@@ -454,7 +454,7 @@ async fn what_would_be_sent_is_what_is_sent() {
     assert_eq!(stage.requests(), [], "looking sends nothing");
     session.send(prompt_of("go on")).await;
     until_turn_ends(&session).await;
-    assert_eq!(stage.requests(), [shown.clone()]);
+    assert_eq!(stage.requests(), std::slice::from_ref(&shown));
     let last = shown.messages.last().unwrap();
     assert_eq!(last.plain_text(), "Where we are.\ngo on");
     session.send(prompt_of("again")).await;
