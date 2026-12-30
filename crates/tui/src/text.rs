@@ -39,11 +39,12 @@ impl<'a> Iterator for Cells<'a> {
         }
         let cluster = self.text[self.at..].graphemes(true).next()?;
         self.at += cluster.len();
-        Some((shorten_cluster(cluster), cluster_width(cluster)))
+        Some((cluster, cluster_width(cluster)))
     }
 }
 
-fn shorten_cluster(cluster: &str) -> &str {
+/// What of a character goes to the terminal.
+pub fn shorten_cluster(cluster: &str) -> &str {
     if cluster.len() <= MAX_CLUSTER {
         return cluster;
     }
@@ -83,24 +84,20 @@ pub fn width_is_unsure(cluster: &str) -> bool {
     chars.next().is_some() || !(is_cjk || is_plain)
 }
 
-/// Cut to `max` cells, ending in `…` when something was left out.
+/// Cut to `max` cells, ending in `…` when something was left out. Looks no further than that.
 pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
-    if width(text) <= max {
-        return Cow::Borrowed(text);
-    }
-    if max == 0 {
-        return Cow::Borrowed("");
-    }
-    let (mut column, mut end) = (0, 0);
+    let (mut column, mut at, mut cut) = (0, 0, 0);
     for (cluster, width) in cells(text) {
-        let next = column + advance(cluster, width, column);
-        if next > max - 1 {
-            break;
+        column += advance(cluster, width, column);
+        if column > max {
+            return if max == 0 { Cow::Borrowed("") } else { Cow::Owned(format!("{}…", &text[..cut])) };
         }
-        column = next;
-        end += cluster.len();
+        at += cluster.len();
+        if column < max {
+            cut = at;
+        }
     }
-    Cow::Owned(format!("{}…", &text[..end]))
+    Cow::Borrowed(text)
 }
 
 /// Cut the middle out of a path or an address, whose end says the most.
@@ -394,7 +391,7 @@ fn break_at(text: &str, start: usize, room: usize) -> (usize, usize) {
     let (mut column, mut at) = (0, start);
     // The best place to break so far: the row's end, and the next row's start.
     let mut best: Option<(usize, usize)> = None;
-    let mut previous = "";
+    let (mut before, mut previous) = ("", "");
     for (cluster, width) in cells(&text[start..]) {
         let step = advance(cluster, width, column);
         let is_space = matches!(cluster, " " | "\t");
@@ -407,7 +404,7 @@ fn break_at(text: &str, start: usize, room: usize) -> (usize, usize) {
             {
                 *next = at + 1;
             }
-        } else if may_break(previous, cluster) {
+        } else if may_break(before, previous, cluster) {
             best = Some((at, at));
         }
         if column + step > room && !(is_space && best.is_some_and(|(_, next)| next == at + 1)) {
@@ -418,14 +415,15 @@ fn break_at(text: &str, start: usize, room: usize) -> (usize, usize) {
         }
         column += step;
         at += cluster.len();
-        previous = cluster;
+        (before, previous) = (previous, cluster);
     }
     (text.len(), text.len())
 }
 
 /// Between two characters that aren't spaces: Chinese and Japanese break anywhere, except
-/// that closing marks stay with what they close and opening marks with what they open.
-fn may_break(previous: &str, next: &str) -> bool {
+/// that closing marks stay with what they close and opening marks with what they open. A
+/// hyphen inside a word may end a row; the dashes of `--flag` may not.
+fn may_break(start: &str, previous: &str, next: &str) -> bool {
     let (Some(before), Some(after)) = (previous.chars().next(), next.chars().next()) else { return false };
     if before == ' ' || after == ' ' {
         return false;
@@ -436,7 +434,10 @@ fn may_break(previous: &str, next: &str) -> bool {
             .contains(after)
             && !"（［｛「『【〔〈《([{“‘".contains(before);
     }
-    matches!(before, '-' | '–' | '—') && after.is_alphabetic() && previous.len() == before.len_utf8()
+    matches!(before, '-' | '–' | '—')
+        && after.is_alphabetic()
+        && previous.len() == before.len_utf8()
+        && start.chars().next().is_some_and(char::is_alphanumeric)
 }
 
 #[cfg(test)]
@@ -498,7 +499,7 @@ mod tests {
     fn odd_characters_end_in_bounded_rows() {
         let piled = format!("e{}", "\u{301}".repeat(5000));
         let (cluster, width) = cells(&piled).next().unwrap();
-        assert!(cluster.len() <= MAX_CLUSTER && width == 1);
+        assert!(shorten_cluster(cluster).len() <= MAX_CLUSTER && width == 1);
         assert_eq!(rows("漢字", 1), ["漢", "字"]);
         assert_eq!(rows("\u{301}", 4).len(), 1);
         assert_eq!(rows("\u{200b}", 4).len(), 1);
@@ -541,6 +542,12 @@ mod tests {
     fn a_model_can_not_send_escape_codes() {
         assert_eq!(prose("\x1b]52;c;Y3Vy\x07"), "␛]52;c;Y3Vy␇");
         assert_eq!(prose("a\u{2028}b\u{85}c\rd\r\ne"), "a\nb\nc\nd\ne");
+    }
+
+    #[test]
+    fn a_flag_stays_whole() {
+        assert_eq!(rows("use code --wait now", 13), ["use code", "--wait now"]);
+        assert_eq!(rows("a well-known word", 7), ["a well-", "known", "word"]);
     }
 
     #[test]
