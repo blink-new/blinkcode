@@ -40,7 +40,7 @@ pub enum Encoding {
 
 pub fn failed(shared: &Shared, path: &Path, context: &ToolContext, error: &std::io::Error) -> ToolError {
     if error.kind() == std::io::ErrorKind::NotFound {
-        return crate::paths::missing(path, &shared.folder(context), &context.cwd);
+        return crate::paths::missing(path, &shared.folder(context), context);
     }
     ToolError::Failed(format!("{}: {error}", shared.shown(path, context)))
 }
