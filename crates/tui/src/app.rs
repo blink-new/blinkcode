@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 mod agent_keys;
 mod clicking;
+mod connecting;
 mod draw;
 mod keys;
 mod paying;
@@ -27,6 +28,7 @@ use crate::{
     changes::{self, Since},
     commands::{self, CustomCommand},
     composer::Composer,
+    connect::{Connect, Step},
     diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
@@ -135,6 +137,9 @@ pub struct App {
     agents: Agents,
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
+    /// `/connect`, and the number of its last step.
+    connecting: Option<Connect>,
+    steps: u64,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
     /// one waits in `parked`, together with its draft.
     shown_agent: Option<String>,
@@ -271,6 +276,11 @@ pub enum Effect {
     /// Look for new money; answer with [`App::money`].
     AwaitMoney,
     StopWaiting,
+    /// A step in `/connect`; answer with [`App::connect_page`] and the same number.
+    Connect {
+        asked: u64,
+        step: Step,
+    },
     /// Draw every cell again.
     Redraw,
 }
@@ -335,6 +345,8 @@ impl App {
             turn: None,
             agents: Agents::default(),
             agent_list: None,
+            connecting: None,
+            steps: 0,
             shown_agent: None,
             parked: Default::default(),
             queue: Vec::new(),

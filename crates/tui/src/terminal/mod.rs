@@ -352,6 +352,12 @@ impl Window<'_> {
                         });
                     }
                     Effect::StopWaiting => self.host.stop_waiting(),
+                    Effect::Connect { asked, step } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Connect { asked, page: host.connect(step) });
+                        });
+                    }
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -470,6 +476,10 @@ impl Window<'_> {
                 }
                 Message::Help(help) => {
                     app.help(help);
+                    self.is_dirty = true;
+                }
+                Message::Connect { asked, page } => {
+                    app.connect_page(asked, page);
                     self.is_dirty = true;
                 }
                 Message::Money(result) => {

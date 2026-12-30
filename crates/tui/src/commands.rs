@@ -46,6 +46,12 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
+    builtin(
+        "connect",
+        &["providers"],
+        "provider",
+        "Use models of any provider: by name, by address, or from a curl example",
+    ),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -118,6 +124,8 @@ pub enum Asked {
     Help,
     Status,
     Usage,
+    /// With a name or an address, if one was given.
+    Connect(String),
     Login,
     Logout,
     Trust,
@@ -157,6 +165,7 @@ pub fn read(line: &str) -> Asked {
     match builtin.name {
         "help" => Asked::Help,
         "usage" => Asked::Usage,
+        "connect" => Asked::Connect(rest.to_owned()),
         "login" => Asked::Login,
         "logout" => Asked::Logout,
         "plan" => Asked::Plan,

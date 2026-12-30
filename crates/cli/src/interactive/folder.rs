@@ -10,10 +10,10 @@ use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Help, Host, SignedIn, Since, Trusted};
+use blinkcode_tui::{Choice, Help, Host, Page, SignedIn, Since, Step, Trusted};
 use ignore::WalkBuilder;
 
-use super::{changes, look, paying::Paying, trust::Waiting};
+use super::{changes, connecting::Connecting, look, paying::Paying, trust::Waiting};
 use crate::models;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -23,11 +23,12 @@ pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
     paying: Paying,
+    connecting: Connecting,
 }
 
 impl Folder {
     pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
-        Self { path, waiting, paying }
+        Self { path, waiting, paying, connecting: Connecting::default() }
     }
 
     /// `~/code/orders`
@@ -150,6 +151,10 @@ impl Host for Folder {
         self.paying.stop_waiting();
     }
 
+    fn connect(&self, step: Step) -> Page {
+        self.connecting.step(step)
+    }
+
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         self.waiting.trust(which)
     }
@@ -170,8 +175,8 @@ impl Host for Folder {
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
         let short = short_names().map(|(short, full)| {
-            let Choice { detail, .. } = choice(&catalog.get(full));
-            Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
+            let long = choice(&catalog.get(full));
+            Choice { value: short.to_owned(), detail: format!("{full}   {}", long.detail), ..long }
         });
         let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
         short.chain(all).collect()

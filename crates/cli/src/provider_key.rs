@@ -10,6 +10,7 @@ use url::Url;
 use crate::{
     account::{Failure, Here},
     exit::Exit,
+    logout::Said,
     out,
     secret_field::{Input, SecretField},
     session::other_provider,
@@ -26,12 +27,6 @@ pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<
     let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
     let trouble = keys.take_over(&paths.config.join(FILE)).err();
     (keys, trouble.map(|error| format!("Saved keys could not be moved to {}: {error}", paths.data.display())))
-}
-
-fn keys(here: &Here) -> ProviderKeys {
-    let (keys, trouble) = saved(&here.environment, here.config.paths());
-    trouble.iter().for_each(|words| out::note(words));
-    keys
 }
 
 pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -> Result<Exit, Failure> {
@@ -67,7 +62,7 @@ pub async fn keep(
     home: Option<&Url>,
     otherwise: &str,
 ) -> Result<(), Failure> {
-    let keys = keys(here);
+    let (keys, _) = saved(&here.environment, here.config.paths());
     if in_file {
         return Ok(keys.save_in_file(provider, key, home)?);
     }
@@ -79,14 +74,17 @@ pub async fn keep(
     })
 }
 
-pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
-    keys(here).forget(provider).await?;
-    out::line(&format!("Forgot the key for {provider}. It still works until you delete it at {provider}."));
+pub async fn forget(here: &Here, provider: &str) -> Result<Said, Failure> {
+    let (keys, trouble) = saved(&here.environment, here.config.paths());
+    let mut said = Said { notes: trouble.into_iter().collect(), ..Said::default() };
+    keys.forget(provider).await?;
+    said.done
+        .push(format!("Forgot the key for {provider}. It still works until you delete it at {provider}."));
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
-        out::note(&format!("{variable} is still set, and its key is used."));
+        said.notes.push(format!("{variable} is still set, and its key is used."));
     }
-    Ok(Exit::Done)
+    Ok(said)
 }
 
 pub fn from_input() -> Result<Secret, Failure> {

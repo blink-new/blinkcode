@@ -87,6 +87,9 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if let Some(connect) = &mut self.connecting {
+            let did = connect.key(key);
+            self.did_connect(did);
         } else if self.agent_list.is_some() {
             self.agents_key(key);
         } else if self.reading.is_some() {
@@ -110,6 +113,10 @@ impl App {
             && let Some(plan) = self.questions.planned()
         {
             return plan.paste(text);
+        }
+        if let Some(connect) = &mut self.connecting {
+            let did = connect.paste(text);
+            return self.did_connect(did);
         }
         self.reading = None;
         self.shortcuts.forget_waiting();
@@ -577,6 +584,7 @@ impl App {
             Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
+            Asked::Connect(rest) => self.open_connect(&rest),
             Asked::Login => self.effects.push(Effect::SignIn),
             Asked::Logout => {
                 if self.turn.is_some() {

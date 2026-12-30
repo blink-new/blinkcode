@@ -29,6 +29,11 @@ impl App {
                 }
             }
             Hit::Item(at) => {
+                if let Some(connect) = &mut self.connecting {
+                    let did = connect.click(at);
+                    self.did_connect(did);
+                    return true;
+                }
                 if let Some(menu) = &mut self.menu {
                     menu.selected = at;
                     self.take_item(true);

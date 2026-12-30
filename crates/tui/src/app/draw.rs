@@ -54,6 +54,7 @@ impl App {
         let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
+            _ if self.connecting.is_some() => self.draw_connect(screen, &place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
@@ -66,7 +67,7 @@ impl App {
             }
             Some(Panel { what: What::Payer(question), selected, .. }) => {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width);
-                draw_rows(screen, &place, bottom, rows)
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
@@ -264,18 +265,13 @@ impl App {
             line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS)), TEXT);
             panel.rows.extend([Line::default(), line]);
         }
-        let top = bottom.saturating_sub(panel.rows.len() + 1);
-        if let Some((col, row)) = panel.cursor {
-            screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
-        }
-        for (at, line) in panel.rows.iter().enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
-        if let Some(mark) = panel.mark {
-            screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
-        }
-        screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
-        top
+        draw_panel(screen, place, bottom, panel)
+    }
+
+    fn draw_connect(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let height = bottom.saturating_sub(if screen.rows() > 24 { 6 } else { 3 });
+        let Some(connect) = &self.connecting else { return bottom };
+        draw_panel(screen, place, bottom, connect.rows(place.width, height.saturating_sub(2)))
     }
 
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
@@ -642,4 +638,20 @@ pub(super) fn effort_name(effort: Effort) -> &'static str {
         Effort::Xhigh => "extra high",
         Effort::Max => "max",
     }
+}
+
+/// A panel in the place of the prompt, with its cursor, its mark and what can be clicked.
+fn draw_panel(screen: &mut Screen, place: &Place, bottom: usize, panel: question::Panel) -> usize {
+    let top = bottom.saturating_sub(panel.rows.len() + 1);
+    if let Some((col, row)) = panel.cursor {
+        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
+    }
+    for (at, line) in panel.rows.iter().enumerate() {
+        screen.put_line(place.left, top + at, place.right, line);
+    }
+    if let Some(mark) = panel.mark {
+        screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+    }
+    screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
+    top
 }

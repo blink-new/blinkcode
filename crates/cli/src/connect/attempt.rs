@@ -2,6 +2,8 @@
 //! choice of a model, and saving. Until the last step nothing is changed. The command and the
 //! screen take the same steps; only their questions differ.
 
+use std::sync::Arc;
+
 use blinkcode_config::{Config, Edit, Level};
 use blinkcode_models::{Endpoint, ModelInfo, look::Trouble};
 use blinkcode_protocol::Secret;
@@ -18,8 +20,8 @@ use crate::{
     session::other_provider,
 };
 
-pub struct Attempt<'a> {
-    here: &'a Here,
+pub struct Attempt {
+    here: Arc<Here>,
     pub plan: Plan,
     pub endpoint: Endpoint,
     pub key: Option<Found>,
@@ -27,8 +29,8 @@ pub struct Attempt<'a> {
     pub models: Vec<ModelInfo>,
 }
 
-impl<'a> Attempt<'a> {
-    pub fn new(here: &'a Here, plan: Plan) -> Result<Self, Failure> {
+impl Attempt {
+    pub fn new(here: &Arc<Here>, plan: Plan) -> Result<Self, Failure> {
         if plan.id == "blink" {
             return Err(Failure::new(
                 "That is Blink itself. To use it, sign in: blinkcode login",
@@ -37,11 +39,11 @@ impl<'a> Attempt<'a> {
         }
         here.config.policy().provider(&plan.id)?;
         let endpoint = endpoint(&here.config, &plan)?;
-        Ok(Self { here, plan, endpoint, key: None, models: Vec::new() })
+        Ok(Self { here: Arc::clone(here), plan, endpoint, key: None, models: Vec::new() })
     }
 
     fn holder(&self) -> Holder<'_> {
-        Holder { here: self.here, plan: &self.plan, endpoint: &self.endpoint }
+        Holder { here: &self.here, plan: &self.plan, endpoint: &self.endpoint }
     }
 
     /// Looks where a key could be already. `true` when one is needed and there is none.
@@ -56,9 +58,14 @@ impl<'a> Attempt<'a> {
         Ok(())
     }
 
+    /// Whether a key was given that is saved nowhere yet.
+    pub fn has_new_key(&self) -> bool {
+        self.key.as_ref().is_some_and(|key| key.source == Source::New)
+    }
+
     /// Asks the address what it is, and corrects the entry by its answer.
     pub async fn look(&mut self) -> Result<(), Trouble> {
-        let seen = look::ask(self.here, &self.endpoint, self.key.as_ref().map(|key| &key.secret)).await?;
+        let seen = look::ask(&self.here, &self.endpoint, self.key.as_ref().map(|key| &key.secret)).await?;
         let plan = &mut self.plan;
         plan.has_key = self.key.is_some();
         look::correct(plan, &self.endpoint, &seen);

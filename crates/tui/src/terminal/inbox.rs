@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
+    connect::Page,
     payer::Help,
     trust::{HeldBack, Trusted},
 };
@@ -47,6 +48,10 @@ pub enum Message {
     /// Earlier prompts have been read.
     History(Vec<String>),
     Models(Vec<Choice>),
+    Connect {
+        asked: u64,
+        page: Page,
+    },
     Look(Look),
     StatusLine(String),
     Commands(Vec<CustomCommand>),

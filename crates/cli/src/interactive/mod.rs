@@ -5,6 +5,7 @@
 
 mod changes;
 mod commands;
+mod connecting;
 mod earlier;
 mod effort;
 mod first_start;

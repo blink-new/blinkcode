@@ -21,24 +21,30 @@ pub struct Arguments {
 pub fn run(arguments: Arguments) -> Exit {
     account::run(|here| async move {
         match &arguments.provider {
-            Some(provider) => provider_key::forget(&here, provider).await,
+            Some(provider) => Ok(provider_key::forget(&here, provider).await?.print()),
             None => logout(&here, arguments),
         }
     })
 }
 
 fn logout(here: &Here, arguments: Arguments) -> Result<Exit, Failure> {
-    let said = forget(here, arguments.profile)?;
-    said.done.iter().for_each(|line| out::line(line));
-    said.notes.iter().for_each(|line| out::note(line));
-    Ok(Exit::Done)
+    Ok(forget(here, arguments.profile)?.print())
 }
 
-/// What to tell the person after a sign-in was forgotten.
+/// What to tell the person after something was forgotten. A command prints it; the screen has a
+/// place of its own.
 #[derive(Default)]
 pub struct Said {
     pub done: Vec<String>,
     pub notes: Vec<String>,
+}
+
+impl Said {
+    pub fn print(&self) -> Exit {
+        self.done.iter().for_each(|line| out::line(line));
+        self.notes.iter().for_each(|line| out::note(line));
+        Exit::Done
+    }
 }
 
 /// Takes a sign-in off this computer: the one in use, or the named one.

@@ -16,6 +16,7 @@ use crate::{
     app::RESULTS,
     changes::Since,
     commands::Choice,
+    connect::{Page, Step},
     fuzzy,
     payer::{Help, SignedIn},
     trust::Trusted,
@@ -94,6 +95,12 @@ pub trait Host: Send + Sync {
     }
 
     fn stop_waiting(&self) {}
+
+    /// The next page of `/connect`. It may wait for the network. After [`Step::Close`] nothing
+    /// that is still on its way may be saved.
+    fn connect(&self, _step: Step) -> Page {
+        Page::Done { words: "No provider can be connected here".into(), model: None }
+    }
 
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {

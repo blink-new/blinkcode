@@ -1,14 +1,17 @@
 //! `blinkcode connect`: use any provider of models, from what somebody has at hand.
 
-mod attempt;
-mod found;
+pub mod attempt;
+pub mod found;
 mod key;
 mod list;
-mod look;
-mod plan;
-mod read;
+pub mod look;
+pub mod plan;
+pub mod read;
 
-use std::io::{self, IsTerminal, Read};
+use std::{
+    io::{self, IsTerminal, Read},
+    sync::Arc,
+};
 
 use blinkcode_account::usual_variable;
 use blinkcode_config::{Edit, Level, Protocol};
@@ -21,6 +24,7 @@ use serde_json::{Value, json};
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
+    logout::Said,
     out,
 };
 use attempt::{Attempt, endpoint};
@@ -99,6 +103,7 @@ fn form(text: &str) -> Result<Protocol, String> {
 
 pub fn run(arguments: Arguments) -> Exit {
     account::run(|here| async move {
+        let here = Arc::new(here);
         if arguments.list {
             return list::all(&here, arguments.json).await;
         }
@@ -106,7 +111,7 @@ pub fn run(arguments: Arguments) -> Exit {
             return test(&here, name, arguments.json).await;
         }
         if let Some(name) = &arguments.remove {
-            return remove(&here, name).await;
+            return Ok(take_out(&here, name).await?.print());
         }
         let plan = match &arguments.example {
             Some(Example::Curl { words }) => {
@@ -182,7 +187,7 @@ fn is_a_name(what: &str) -> bool {
     what.len() < 24 && what != "localhost" && is_plain && !read::looks_like_a_key(what)
 }
 
-async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<Exit, Failure> {
+async fn connect(here: &Arc<Here>, arguments: &Arguments, mut plan: Plan) -> Result<Exit, Failure> {
     if let Some(protocol) = arguments.protocol {
         plan.entry.insert("protocol".into(), json!(plan::word_for(protocol)));
     }
@@ -215,7 +220,7 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
     Ok(Exit::Done)
 }
 
-async fn ask_for_key(attempt: &mut Attempt<'_>) -> Result<(), Failure> {
+async fn ask_for_key(attempt: &mut Attempt) -> Result<(), Failure> {
     let plan = &attempt.plan;
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         let variable = match &plan.key {
@@ -244,7 +249,7 @@ fn not_connected(plan: &Plan, endpoint: &Endpoint, trouble: &Trouble) -> Failure
     Failure::new(words, look::exit_for(&trouble.kind))
 }
 
-fn report(arguments: &Arguments, attempt: &Attempt<'_>, is_saved: bool) {
+fn report(arguments: &Arguments, attempt: &Attempt, is_saved: bool) {
     let (plan, endpoint) = (&attempt.plan, &attempt.endpoint);
     let key = is_saved.then(|| attempt.key.as_ref().map(|key| &key.source));
     let settings = plan.lines();
@@ -331,7 +336,9 @@ async fn test(here: &Here, name: &str, json: bool) -> Result<Exit, Failure> {
     Ok(if problem.is_some() { Exit::Unavailable } else { Exit::Done })
 }
 
-async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
+/// Takes a provider out of the settings, with its key and with a usual model of it.
+pub async fn take_out(here: &Here, name: &str) -> Result<Said, Failure> {
+    let mut said = Said::default();
     let was_there = here.config.settings().providers.contains_key(name);
     let plan = Plan::own(name, &here.config).or_else(|| Plan::known(name));
     let plan = plan
@@ -346,25 +353,29 @@ async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
             let words = format!("{name} is also set in a file that can't be changed from here.");
             return Err(Failure::new(words, Exit::Failed));
         }
-        out::line(&format!("Took {name} out of your settings."));
+        said.done.push(format!("Took {name} out of your settings."));
     }
     // A session that starts with a model of it could not begin any more.
     let is_of_it = |model: &str| model.split_once(':').is_some_and(|(provider, _)| provider == name);
     if here.config.settings().model.as_deref().is_some_and(is_of_it) {
         let config = here.config.write(Level::User, &[Edit::Remove(vec!["model".into()])])?;
-        out::note(match config.settings().model.as_deref().filter(|model| is_of_it(model)) {
+        let words = match config.settings().model.as_deref().filter(|model| is_of_it(model)) {
             None => "Your usual model was one of it. New sessions start with our choice again.",
             Some(_) => "Your usual model is one of it, set outside your own settings. Change it there.",
-        });
+        };
+        said.notes.push(words.into());
     }
     if let Some(endpoint) = &endpoint {
         let holder = Holder { here, plan: &plan, endpoint };
         if holder.is_saved().await {
-            return crate::provider_key::forget(here, name).await;
+            let forgot = crate::provider_key::forget(here, name).await?;
+            said.done.extend(forgot.done);
+            said.notes.extend(forgot.notes);
+            return Ok(said);
         }
     }
     if !was_there {
-        out::line(&format!("Nothing of {name} is saved here."));
+        said.done.push(format!("Nothing of {name} is saved here."));
     }
-    Ok(Exit::Done)
+    Ok(said)
 }
