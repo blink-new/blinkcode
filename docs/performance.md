@@ -21,6 +21,8 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Find 2,000 skills, after the first frame | 60 ms (same) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
+| Search a million files for a text | 6 s, 2 s for a name ([load.rs](../crates/tools/tests/load.rs)) |
+| 1 GB of output from a command | 10 s and 200 MB (same) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
 

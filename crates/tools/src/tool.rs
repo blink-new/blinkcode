@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -10,25 +10,36 @@ use blinkcode_api::{ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::ToolOptions;
+use crate::{ToolOptions, shell::Shells};
 
 /// What the tools of one session share.
 pub struct Shared {
     pub(crate) options: ToolOptions,
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
-    /// Where the path of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, PathBuf>>,
+    /// Where the paths of each call led when it asked for permission.
+    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
+    pub(crate) shells: Shells,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        Self { options, folders: Mutex::default(), asked: Mutex::default() }
+        let shells = Shells::new(options.keep_running);
+        Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
     }
 
     /// The folder relative paths start from: where the agent's last command left the shell.
     pub fn folder(&self, context: &ToolContext) -> PathBuf {
         lock(&self.folders).get(&context.agent_id).cloned().unwrap_or_else(|| context.cwd.clone())
+    }
+
+    pub(crate) fn set_folder(&self, context: &ToolContext, folder: &Path) {
+        let mut folders = lock(&self.folders);
+        if folder == context.cwd {
+            folders.remove(&context.agent_id);
+        } else {
+            folders.insert(context.agent_id.clone(), folder.to_owned());
+        }
     }
 }
 
