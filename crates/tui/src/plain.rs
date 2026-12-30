@@ -260,7 +260,8 @@ impl Plain {
                 | Asked::Theme(_)
                 | Asked::Status
                 | Asked::Changes(_)
-                | Asked::Keys(_) => {
+                | Asked::Keys(_)
+                | Asked::Server(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}

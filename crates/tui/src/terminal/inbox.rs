@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::Choice,
+    servers::Server,
     trust::{HeldBack, Trusted},
 };
 
@@ -48,6 +49,7 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    Servers(Vec<Server>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
@@ -136,6 +138,11 @@ impl Inbox {
     /// The settings have been read.
     pub fn look(&self, look: Look) {
         self.system(Message::Look(look));
+    }
+
+    /// All servers of the session. Send them again whenever one of them has changed.
+    pub fn servers(&self, servers: Vec<Server>) {
+        self.system(Message::Servers(servers));
     }
 
     /// Something the person should know, shown for a moment.
