@@ -1,0 +1,287 @@
+//! macOS: Seatbelt, the sandbox of the system, through `sandbox-exec`.
+
+mod servers;
+
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fmt::Write,
+    io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use crate::{
+    plan::{Plan, Rule, Wanted},
+    runner::Confined,
+    spawn::{Launch, STATUS, entrance},
+};
+
+/// Never looked up in the search path. If this one is not the system's, nothing is.
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+const POLICY: &str = include_str!("policy.sbpl");
+
+/// The process groups of the commands that run in this session. They may talk to each other's
+/// servers.
+#[derive(Debug, Default, Clone)]
+pub struct Session(Arc<Mutex<BTreeSet<i32>>>);
+
+impl Session {
+    fn groups(&self) -> std::sync::MutexGuard<'_, BTreeSet<i32>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub struct Setup {
+    session: Session,
+}
+
+/// Seatbelt holds for a process and all it starts, for good. There is nothing to watch.
+pub struct Walls {
+    session: Session,
+    group: i32,
+}
+
+impl Setup {
+    pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
+        Ok(first.map(|group| {
+            self.session.groups().insert(group);
+            Walls { session: self.session.clone(), group }
+        }))
+    }
+}
+
+impl Walls {
+    pub fn group(&self) -> Option<i32> {
+        Some(self.group)
+    }
+
+    pub fn is_alive(&self) -> Option<bool> {
+        None
+    }
+
+    pub fn kill(&self) {}
+}
+
+impl Drop for Walls {
+    fn drop(&mut self) {
+        self.session.groups().remove(&self.group);
+    }
+}
+
+pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+    let plan = Plan::new(&Wanted {
+        cwd: confined.cwd,
+        writable: confined.writable,
+        hidden: confined.hidden,
+        shown: confined.shown,
+        ours: confined.ours,
+        homes: confined.homes,
+        kept: &[crate::folders::cache()],
+        is_placeholder: &|_| false,
+    })?;
+    let mut policy = Policy::default();
+    policy.folders(&plan);
+    policy.sockets(confined);
+    if let Some(terminal) = confined.terminal {
+        let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
+        let name = policy.path(&name);
+        let _ = writeln!(
+            policy.rules,
+            "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
+        );
+    }
+    policy.servers(confined.session)?;
+    // Two commands to the disk that change a file which is only open for reading.
+    policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
+
+    let mut args: Vec<OsString> = vec!["-p".into(), format!("{POLICY}\n{}", policy.rules).into()];
+    args.extend(policy.values);
+    args.push("--".into());
+    args.extend(entrance("/bin/dash", confined.command.iter().cloned()));
+    let launch = Launch {
+        program: SANDBOX_EXEC.into(),
+        args,
+        environment: confined.environment.clone(),
+        folder: confined.cwd.to_owned(),
+        keep: vec![],
+        terminal: confined.terminal.map(|_| STATUS + 1),
+    };
+    Ok((launch, Setup { session: confined.session.clone() }))
+}
+
+#[derive(Default)]
+struct Policy {
+    rules: String,
+    /// Paths go in as values, so no character in one can end up as a rule.
+    values: Vec<OsString>,
+}
+
+impl Policy {
+    fn path(&mut self, path: &Path) -> String {
+        let name = format!("PATH_{}", self.values.len());
+        let mut value = format!("-D{name}=").into_bytes();
+        value.extend_from_slice(path.as_os_str().as_bytes());
+        self.values.push(OsString::from_vec(value));
+        format!("(param \"{name}\")")
+    }
+
+    fn folders(&mut self, plan: &Plan) {
+        let mut hidden = Vec::new();
+        for (path, rule) in &plan.rules {
+            if *rule == Rule::Hidden {
+                hidden.push(path.as_path());
+                continue;
+            }
+            // Before what lies inside.
+            self.hide(&std::mem::take(&mut hidden));
+            let name = self.path(path);
+            let _ = match rule {
+                // Reading is opened again, in case this lies in a hidden folder. The folder itself
+                // stays where it is, or something else could be put in its place for the next
+                // command. Moving it counts as removing its name.
+                Rule::Writable | Rule::Pinned => writeln!(
+                    self.rules,
+                    "(allow file-read* file-write* (subpath {name}))\n\
+                     (deny file-write-unlink (require-all (literal {name}) (vnode-type DIRECTORY)))"
+                ),
+                Rule::ReadOnly | Rule::Hidden => writeln!(
+                    self.rules,
+                    "(allow file-read* (subpath {name}))\n(deny file-write* (subpath {name}))"
+                ),
+            };
+        }
+        self.hide(&hidden);
+        for (path, _) in &plan.missing {
+            let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
+        }
+    }
+
+    /// A hundred paths in a few patterns take a tenth of the time of a hundred rules.
+    fn hide(&mut self, paths: &[&Path]) {
+        let mut patterns: Vec<String> = Vec::new();
+        for path in paths {
+            let path = exactly(path);
+            match patterns.last_mut() {
+                Some(last) if last.len() + path.len() < LONGEST_PATTERN => {
+                    last.push('|');
+                    last.push_str(&path);
+                }
+                _ => patterns.push(path),
+            }
+        }
+        if patterns.is_empty() {
+            return;
+        }
+        let all = |end: &str| -> String {
+            patterns.iter().map(|pattern| format!(" (regex #\"^({pattern}){end}\")")).collect()
+        };
+        // That it is there may be seen, or `ls` in the folder above fails.
+        let (below, itself) = (all("(/|$)"), all("$"));
+        let _ =
+            writeln!(self.rules, "(deny file-read* file-write*{below})\n(allow file-read-metadata{itself})");
+    }
+
+    /// Any program that listens on a Unix socket somewhere else belongs to the computer outside.
+    fn sockets(&mut self, confined: &Confined<'_>) {
+        let own = self.path(&confined.temporary.own);
+        let _ = writeln!(
+            self.rules,
+            "(allow network-bind (local unix-socket (subpath {own})))\n\
+             (allow network-outbound (remote unix-socket (subpath {own})))"
+        );
+        for socket in confined.sockets {
+            let name = self.path(socket);
+            let _ = writeln!(self.rules, "(allow network-outbound (remote unix-socket (literal {name})))");
+        }
+    }
+
+    /// Without a network of its own a command would reach every server on this computer:
+    /// databases, a proxy, other people's tests. Those that listen now are closed to it.
+    fn servers(&mut self, session: &Session) -> Result<(), String> {
+        let groups = session.groups().clone();
+        let ports = servers::ports_of_others(&groups)
+            .map_err(|error| format!("the servers on this computer can't be listed: {error}"))?;
+        let Some(ports) = ports else {
+            self.rules.push_str("(deny network-outbound (remote ip \"localhost:*\"))\n");
+            return Ok(());
+        };
+        for (kind, ports) in [("tcp", ports.tcp), ("udp", ports.udp)] {
+            if ports.is_empty() {
+                continue;
+            }
+            self.rules.push_str("(deny network-outbound");
+            for port in ports {
+                let _ = write!(self.rules, " (remote {kind} \"localhost:{port}\")");
+            }
+            self.rules.push_str(")\n");
+        }
+        Ok(())
+    }
+}
+
+/// The system reads no longer text in a policy than about a thousand letters.
+const LONGEST_PATTERN: usize = 700;
+
+/// A pattern for this path only.
+fn exactly(path: &Path) -> String {
+    let mut pattern = String::new();
+    path.to_string_lossy().chars().for_each(|letter| itself(&mut pattern, letter));
+    pattern
+}
+
+/// A pattern for the path however its last part is written. A disk that ignores case takes
+/// `.Claude` for `.claude`, and two letters outside ASCII for `k` and `s`.
+fn spelled_any_way(path: &Path) -> String {
+    let mut pattern = exactly(path.parent().unwrap_or(path));
+    if !pattern.ends_with('/') {
+        pattern.push('/');
+    }
+    for letter in path.file_name().unwrap_or_default().to_string_lossy().chars() {
+        match letter.to_ascii_lowercase() {
+            'k' => pattern.push_str("([kK]|\u{212a})"),
+            's' => pattern.push_str("([sS]|\u{17f})"),
+            small @ 'a'..='z' => {
+                let _ = write!(pattern, "[{small}{}]", small.to_ascii_uppercase());
+            }
+            _ => itself(&mut pattern, letter),
+        }
+    }
+    pattern
+}
+
+/// Any letter that could mean something in a pattern, or end it, stands for itself.
+fn itself(pattern: &mut String, letter: char) {
+    match letter {
+        '"' | '\\' | '^' | '[' | ']' | '\u{fffd}' => pattern.push('.'),
+        '!'..='~' if !letter.is_ascii_alphanumeric() && !matches!(letter, '/' | '-' | '_') => {
+            // One letter in brackets is only itself.
+            let _ = write!(pattern, "[{letter}]");
+        }
+        _ => pattern.push(letter),
+    }
+}
+
+pub fn explain(said: &str) -> String {
+    let said = said.trim().trim_start_matches("sandbox-exec: ");
+    if said.contains("sandbox_apply") {
+        return "Blink Code itself runs in a sandbox, and macOS allows no second one inside".into();
+    }
+    if said.is_empty() {
+        "sandbox-exec ended without a word".into()
+    } else {
+        format!("sandbox-exec says: {said}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_in_a_pattern_is_only_itself() {
+        assert_eq!(spelled_any_way(Path::new("/a.b/c (d)/.mcp")), "/a[.]b/c [(]d[)]/[.][mM][cC][pP]");
+        assert_eq!(exactly(Path::new("/q\"\\ü|/$x")), "/q..ü[|]/[$]x");
+    }
+}

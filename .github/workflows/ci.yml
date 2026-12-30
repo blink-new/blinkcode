@@ -72,11 +72,18 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - if: env.LATER != 'true'
         uses: taiki-e/install-action@nextest
+      # The tests of the sandbox fail where none can be built, instead of being left out.
+      - if: env.LATER != 'true' && runner.os == 'Linux'
+        run: scripts/dev/allow-sandbox.sh
+      - if: env.LATER != 'true' && runner.os == 'macOS'
+        run: brew install --quiet go && python3 -m pip install --quiet --break-system-packages pytest
       # A real keychain for the sign-in tests. macOS and Windows have theirs.
       - if: env.LATER != 'true' && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq dbus gnome-keyring
       - if: env.LATER != 'true'
         run: cargo nextest run --workspace --locked --no-fail-fast
+      - if: env.LATER != 'true' && runner.os == 'macOS'
+        run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
 
   bench:
     runs-on: ubuntu-latest
@@ -99,6 +106,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
+      - run: scripts/dev/allow-sandbox.sh
       # `--test load` builds only these. All tests of the program in this profile take 10 minutes.
       # The server that the tests of MCP start has to be built by its name then.
       - run: cargo build --locked --profile limits -p blinkcode-mcp --examples

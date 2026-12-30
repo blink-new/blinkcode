@@ -13,7 +13,7 @@ git config --global --remove-section 'credential.https://github.com' 2>/dev/null
 git config --global --remove-section 'credential.https://gist.github.com' 2>/dev/null || true
 
 sudo apt-get update -qq
-sudo apt-get install -y -qq build-essential pkg-config clang mold cmake musl-tools bubblewrap socat tmux ripgrep jq hyperfine python3 >/dev/null
+sudo apt-get install -y -qq build-essential golang-go pkg-config clang mold cmake musl-tools bubblewrap socat tmux ripgrep jq hyperfine python3 python3-pytest >/dev/null
 
 if ! command -v cargo >/dev/null && [ ! -x ~/.cargo/bin/cargo ]; then
   curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c rustfmt -c clippy >/dev/null
