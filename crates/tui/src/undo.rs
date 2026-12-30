@@ -23,18 +23,26 @@ pub fn rows(
     width: usize,
     height: usize,
 ) -> (Vec<Line>, usize) {
+    let choices = choices(plan);
+    // What stays and what is lost is always shown; the files that go back share the rest.
+    let exceptions = exceptions(plan, width);
+    let asked = 4 + exceptions.len() + usize::from(!exceptions.is_empty()) + choices.len();
+    // Air is the first thing to go in a low window: one row is for the files.
+    let has_air = asked < height;
+    let air = |out: &mut Vec<Line>| {
+        if has_air {
+            out.push(Line::default());
+        }
+    };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
     let prompt = text::prose(plan.prompt.trim()).replace('\n', " ");
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);
     }
-    out.push(Line::default());
+    air(&mut out);
 
-    let choices = choices(plan);
-    // What stays and what is lost is always shown; the files that go back share the rest.
-    let exceptions = exceptions(plan, width);
-    let fixed = out.len() + exceptions.len() + usize::from(!exceptions.is_empty()) + 1 + choices.len();
+    let fixed = if has_air { asked } else { out.len() + exceptions.len() + choices.len() };
     let room = height.saturating_sub(fixed).max(1);
     let rows = group(plan);
     let all_listed = rows.len() <= room && plan.files.len() as u64 == plan.file_count;
@@ -49,10 +57,10 @@ pub fn rows(
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
     }
     if !exceptions.is_empty() {
-        out.push(Line::default());
+        air(&mut out);
         out.extend(exceptions);
     }
-    out.push(Line::default());
+    air(&mut out);
     let mark = out.len() + selected;
     out.extend(choices::rows(&choices, selected, armed, width));
     (out, mark)

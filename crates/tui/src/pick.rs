@@ -215,7 +215,10 @@ mod tests {
         assert_eq!(pick.key(Key::new(Code::Enter)), Some(Picked::Take("openai".into())), "what is in use");
         typed(&mut pick, "open");
         let panel = pick.rows(60, 20);
-        assert_eq!(text(&panel)[..5], ["Yours", "OpenAI ✓   a key", "", "Others", "Together   open models"]);
+        assert_eq!(
+            text(&panel)[..5],
+            ["Yours", "OpenAI ✓    a key", "", "Others", "Together    open models"]
+        );
         assert_eq!(pick.key(Key::new(Code::Down)), None);
         assert_eq!(pick.key(Key::new(Code::Enter)), Some(Picked::Take("together".into())));
         typed(&mut pick, "zzz");
