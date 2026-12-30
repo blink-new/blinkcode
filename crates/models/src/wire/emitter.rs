@@ -143,18 +143,10 @@ impl Emitter {
     pub fn call_arguments(&mut self, index: usize, piece: &str) {
         let Some(call) = self.calls.get_mut(index) else { return };
         let piece = call.halves.join(piece, self.halves);
-        // Some servers send the whole once more at the end.
+        // Some servers send the whole once more at the end. That can be told only when what we
+        // have is complete: `{"filter":` and then `{"filter":1}}` is one object inside another.
         let repeated = piece.starts_with('{') && piece == call.arguments && is_json(&call.arguments);
         if piece.is_empty() || repeated {
-            return;
-        }
-        if !call.arguments.is_empty() && piece.starts_with(&call.arguments) {
-            let rest = &piece[call.arguments.len()..];
-            if rest.is_empty() {
-                return;
-            }
-            call.arguments.push_str(rest);
-            self.events.push(ModelEvent::ToolCallDelta { index, arguments: rest.to_owned() });
             return;
         }
         call.arguments.push_str(&piece);
@@ -263,13 +255,13 @@ impl Emitter {
         self.finish.is_some()
     }
 
-    pub fn has_price(&self) -> bool {
-        self.reported.is_some()
+    /// Tokens were counted. Servers that charge nothing send no more than this.
+    pub fn has_usage(&self) -> bool {
+        self.usage.is_some()
     }
 
-    /// A stream-level failure invalidates a finish reason that arrived before the failure.
-    pub fn interrupt(&mut self) {
-        self.finish = None;
+    pub fn has_price(&self) -> bool {
+        self.reported.is_some()
     }
 
     /// The stream is over. False when it was cut off: then there is no `Finish`, but what the

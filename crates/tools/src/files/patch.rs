@@ -249,6 +249,7 @@ fn apply(
                 let opened =
                     open::open(&path).map_err(|error| open::failed(shared, &path, context, &error))?;
                 drop(opened);
+                open::writable(&path, &name)?;
                 let before = context.files.read(&path)?;
                 let before = open::decode(&before, Encoding::Utf8).unwrap_or_default();
                 diffs.push(("Deleted", Diff::of(&name, &before, ""), name));
