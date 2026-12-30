@@ -37,6 +37,11 @@ impl App {
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            Some(Panel { what: What::Trust(question), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
@@ -325,6 +330,9 @@ impl App {
         fact("Model", model, self.options.price.as_deref());
         if let Some(safety) = &self.options.safety {
             fact("Sandbox", safety, None);
+        }
+        if !self.held.things.is_empty() {
+            fact("Trust", &trust::notice(&self.held), None);
         }
         fact("Undo", "/undo takes back every change, also what commands did", None);
         for (index, idea) in self.options.ideas.iter().enumerate() {

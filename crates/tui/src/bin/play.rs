@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, Host, Inbox, Input, Key, Options, Screen, Setup, Theme, end_by,
-    picture, run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
+    Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -37,6 +37,8 @@ struct Arguments {
     agents: bool,
     /// Type this before drawing the picture.
     typed: String,
+    /// What the project would run, from a file.
+    held: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// The file of earlier prompts.
@@ -48,7 +50,10 @@ struct Arguments {
 fn main() -> ExitCode {
     let result = arguments().and_then(|arguments| {
         let events = read_events(&arguments.session)?;
-        let app = App::new(read_options(arguments.options.as_deref())?);
+        let mut app = App::new(read_options(arguments.options.as_deref())?);
+        if let Some(path) = &arguments.held {
+            app.hold(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
+        }
         if arguments.svg.is_some() || arguments.text {
             return draw(app, events, &arguments).map(|()| ExitCode::SUCCESS);
         }
@@ -73,6 +78,7 @@ fn arguments() -> Result<Arguments, String> {
         commands: None,
         agents: false,
         typed: String::new(),
+        held: None,
         plain: false,
         history: None,
         panic: None,
@@ -86,6 +92,7 @@ fn arguments() -> Result<Arguments, String> {
             "--text" => out.text = true,
             "--plain" => out.plain = true,
             "--agents" => out.agents = true,
+            "--held" => out.held = Some(value()?),
             "--type" => out.typed = value()?,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
@@ -133,7 +140,10 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     app.set_models(ThisFolder.models());
-    arguments.typed.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+    for letter in arguments.typed.chars() {
+        let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
+        app.input(Input::Key(Key::new(code)));
+    }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
     let theme = Theme::new(Depth::True, Some(arguments.ground));
@@ -192,6 +202,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
+        Ok(Trusted { said: format!("{} trusted", which.len()), left: HeldBack::default() })
+    }
+
     fn models(&self) -> Vec<Choice> {
         let model = |value: &str, detail: &str| Choice { value: value.into(), detail: detail.into() };
         vec![

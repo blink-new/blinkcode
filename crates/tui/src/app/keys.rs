@@ -297,6 +297,10 @@ impl App {
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
             Asked::Agents => self.open_agents(),
+            Asked::Trust if self.held.things.is_empty() => {
+                self.say("This project brings nothing that waits for a yes")
+            }
+            Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Wrong(_) | Asked::Unknown => {}
@@ -663,12 +667,22 @@ impl App {
         let count = match &panel.what {
             What::Takeover(_) => 3,
             What::Undo(plan) => undo::choices(plan).len(),
+            What::Trust(question) => question.choices().len(),
         };
+        // To leave, the last choice; what runs something never stands where Esc goes.
+        let leaves = if matches!(panel.what, What::Trust(_)) { 0 } else { count - 1 };
         match key.code {
             Code::Up => panel.selected = panel.selected.saturating_sub(1),
             Code::Down => panel.selected = (panel.selected + 1).min(count - 1),
             Code::Enter if counts => self.take_panel(None),
-            Code::Escape if counts => self.take_panel(Some(count - 1)),
+            Code::Escape if counts => self.take_panel(Some(leaves)),
+            Code::PageUp | Code::PageDown if matches!(panel.what, What::Trust(_)) => {
+                if let What::Trust(question) = &mut panel.what {
+                    let by = if key.code == Code::PageUp { -5 } else { 5 };
+                    question.scroll = question.scroll.saturating_add_signed(by);
+                }
+            }
+            Code::Char('y') if counts && matches!(panel.what, What::Trust(_)) => self.take_panel(Some(1)),
             Code::Char(digit @ '1'..='9') if counts && (digit as usize - '1' as usize) < count => {
                 self.take_panel(Some(digit as usize - '1' as usize));
             }
@@ -686,6 +700,11 @@ impl App {
             // The full view of what would be sent comes with the transcript of the other agent.
             (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
             (What::Takeover(_), _) => {}
+            (What::Trust(question), choice) => match question.choose(choice) {
+                trust::Outcome::Next(question) => self.open(What::Trust(question)),
+                trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
+                trust::Outcome::LeaveOff => {}
+            },
             (What::Undo(plan), choice) => {
                 let has_conflicts = !plan.conflicts.is_empty();
                 let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };

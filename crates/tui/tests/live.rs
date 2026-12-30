@@ -150,6 +150,28 @@ fn commands_are_typed_and_never_pasted() {
     assert_eq!(played.commands(3).len(), 3, "not a paid message by accident");
 }
 
+/// The project's own hooks and servers stay off, the prompt works, and one can be trusted alone.
+#[test]
+fn what_a_project_would_run_waits_for_a_yes() {
+    let held = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/held.json");
+    let played = play("first-start", &["--held", held], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("2 things this project would run are off").unwrap();
+    terminal.type_text("/trust").unwrap();
+    terminal.wait_for("› /trust").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("+ curl -s https://example.com/count").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.type_text("3").unwrap();
+    terminal.wait_for("Trust this? 1 of 2").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trust this? 2 of 2").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("1 trusted").unwrap();
+}
+
 /// CC-178, CC-179, CC-1406: chosen from a list, filtered by a few letters, or typed whole.
 #[test]
 fn a_model_and_an_effort_are_chosen_from_lists() {

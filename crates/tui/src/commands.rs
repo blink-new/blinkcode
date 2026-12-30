@@ -48,6 +48,7 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
+    builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
@@ -88,6 +89,7 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum Asked {
     Help,
     Usage,
+    Trust,
     Copy,
     Exit,
     Redo,
@@ -116,6 +118,7 @@ pub fn read(line: &str) -> Asked {
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
+        "trust" => Asked::Trust,
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })

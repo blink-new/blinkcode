@@ -27,7 +27,7 @@ pub use clipboard::{Copied, base64};
 use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
-pub use inbox::{Inbox, keep_end};
+pub use inbox::{Inbox, Message as Arrived, keep_end};
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 #[cfg(unix)]
@@ -138,6 +138,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         wakes_at: None,
         is_first_read: true,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
+        host: Arc::clone(&setup.host),
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
@@ -187,6 +188,7 @@ struct Window<'a> {
     /// Nothing has been read yet.
     is_first_read: bool,
     finder: Finder,
+    host: Arc<dyn Host>,
     history: Option<PathBuf>,
     title: String,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
@@ -219,6 +221,11 @@ impl Window<'_> {
                     Effect::Remember(text) => self.remember(app, text),
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
+                    Effect::Trust(which) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // It reads and writes files, and may start what was off.
+                        thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
+                    }
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -283,6 +290,14 @@ impl Window<'_> {
                 }
                 Message::History(prompts) => app.set_history(prompts),
                 Message::Models(models) => app.set_models(models),
+                Message::Held(held) => {
+                    app.hold(held);
+                    self.is_dirty = true;
+                }
+                Message::Trusted(result) => {
+                    app.trusted(result);
+                    self.is_dirty = true;
+                }
                 Message::Codes(codes) => {
                     self.codes.extend(codes);
                     self.is_dirty = true;

@@ -32,6 +32,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     transcript::{Doing, Transcript, VERBS},
+    trust::{self, HeldBack},
     undo,
 };
 
@@ -122,6 +123,8 @@ pub struct App {
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
+    /// What the project would run, and may not yet.
+    held: HeldBack,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
@@ -171,6 +174,8 @@ pub enum Effect {
         text: String,
         what: String,
     },
+    /// The person said yes to these things that the project would run.
+    Trust(Vec<usize>),
     /// Draw every cell again.
     Redraw,
 }
@@ -199,6 +204,7 @@ struct Panel {
 enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
+    Trust(trust::Question),
 }
 
 impl App {
@@ -229,6 +235,7 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
+            held: HeldBack::default(),
             menu: None,
             asked: 0,
             history: Vec::new(),
@@ -573,6 +580,24 @@ impl App {
     }
 
     /// Say something that goes away by itself.
+    /// The project would run these, and may not yet. That stops nothing else.
+    pub fn hold(&mut self, held: HeldBack) {
+        if !held.things.is_empty() && !self.transcript.is_empty() {
+            self.transcript.note(&trust::notice(&held), SOFT);
+        }
+        self.held = held;
+    }
+
+    pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
+        match result {
+            Ok(trust::Trusted { said, left }) => {
+                self.held = left;
+                self.say(&said);
+            }
+            Err(why) => self.say(&format!("Still off: {why}")),
+        }
+    }
+
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

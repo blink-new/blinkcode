@@ -49,6 +49,32 @@ fn receipt_of_a_turn() {
     insta::assert_snapshot!(screen("receipt", 80, 34));
 }
 
+/// What the project would run is shown with the lines that changed, and Enter leaves it off.
+#[test]
+fn trust_shows_what_would_run() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let open = || {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        let held = fs::read_to_string(format!("{folder}/held.json")).unwrap();
+        app.set_time(10_000);
+        app.hold(serde_json::from_str(&held).unwrap());
+        for code in "/trust".chars().map(Code::Char).chain([Code::Enter]) {
+            app.input(Input::Key(Key::new(code)));
+        }
+        let mut screen = Screen::new(80, 30);
+        app.settle_for_picture(&mut screen);
+        (app, screen.text())
+    };
+    let (mut app, shown) = open();
+    insta::assert_snapshot!(shown);
+    app.input(Input::Key(Key::new(Code::Enter)));
+    assert!(!app.take_effects().iter().any(|effect| matches!(effect, Effect::Trust(_))));
+    let (mut app, _) = open();
+    app.input(Input::Key(Key::new(Code::Char('y'))));
+    assert!(app.take_effects().contains(&Effect::Trust(vec![0, 1])));
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

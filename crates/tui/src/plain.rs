@@ -19,9 +19,10 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     question::{Asker, Permission},
-    terminal::{Ended, Inbox},
+    terminal::{Arrived, Ended, Inbox},
     text,
     transcript::{describe, one_line},
+    trust,
 };
 
 /// An answer that was begun before the question could be read isn't one.
@@ -249,7 +250,9 @@ impl Plain {
                 }
                 Asked::Usage => return self.say(format!("{} so far.", format::dollars(self.dollars))),
                 Asked::Wrong(why) => return self.say(why),
-                Asked::Copy | Asked::Redo | Asked::Agents => return self.say("This needs the full screen."),
+                Asked::Copy | Asked::Redo | Asked::Agents | Asked::Trust => {
+                    return self.say("This needs the full screen.");
+                }
                 Asked::Unknown => {}
             }
         }
@@ -352,6 +355,13 @@ pub fn run_plain(inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<End
         }
         for line in batch.lines {
             plain.line(&line, now);
+        }
+        for message in batch.system {
+            if let Arrived::Held(held) = message
+                && !held.things.is_empty()
+            {
+                plain.say(trust::notice(&held));
+            }
         }
         if batch.closed {
             for text in plain.out.drain(..) {

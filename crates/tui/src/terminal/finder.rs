@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy};
+use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -23,6 +23,11 @@ pub trait Host: Send + Sync {
     /// The models to choose from, and what to say about each. Asked once, after the first frame.
     fn models(&self) -> Vec<Choice> {
         Vec::new()
+    }
+
+    /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
+    fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
+        Err("Nothing can be trusted here".into())
     }
 }
 
