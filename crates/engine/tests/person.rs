@@ -234,11 +234,12 @@ async fn an_interrupt_at_any_moment_leaves_every_call_with_one_result() {
         session.send(prompt_of("go on")).await;
         let mut events = until_turn_ends(&session).await;
         let first = outcome(&events);
-        while stage
-            .requests()
-            .last()
-            .is_none_or(|r| !r.messages.last().unwrap().plain_text().contains("go on"))
-        {
+        // An interrupt before the first request leaves the scripted calls to the second turn.
+        let was_read = |stage: &Stage| {
+            let requests = stage.requests();
+            requests.iter().flat_map(|r| &r.messages).any(|m| m.plain_text().contains("go on"))
+        };
+        while !was_read(&stage) {
             events.extend(until_turn_ends(&session).await);
         }
         assert!(matches!(first, TurnOutcome::Done | TurnOutcome::Interrupted));
@@ -540,4 +541,33 @@ async fn idle_means_that_everything_sent_before_is_done() {
     assert_eq!(stage.requests().len(), 1);
     session.send(Command::Shutdown).await;
     session.idle().await;
+}
+
+/// For a person the work is done when the answer is there. Going back then waits for the last
+/// moments of the turn, and in the middle of the work it is refused at once.
+#[tokio::test]
+async fn going_back_right_after_the_answer_is_not_refused() {
+    let gate = Arc::new(Notify::new());
+    let stage =
+        Stage::new([call(&[("a", "Bash", "{}")]), say("done")]).with(FakeTool::echo("Bash").waits_for(&gate));
+    let (end, waits) = std::sync::mpsc::channel();
+    *stage.files.slow_count.lock().unwrap() = Some(waits);
+    let session = stage.start();
+    let back = || Command::Rewind { to_event: 1, files: true, conversation: true, overwrite: Vec::new() };
+    let is_notice = |body: &EventBody| matches!(body, EventBody::Notice { .. });
+    let said = |event: Event| match event.body {
+        EventBody::Notice { text } => text,
+        other => panic!("{other:?}"),
+    };
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the command", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(back()).await;
+    assert_eq!(said(wait_for(&session, "a no", is_notice).await), "Stop the work first, then go back.");
+    gate.notify_one();
+    let is_answer = |body: &EventBody| matches!(body, EventBody::MessageAdded { message } if message.plain_text() == "done");
+    wait_for(&session, "the answer", is_answer).await;
+    session.send(back()).await;
+    end.send(()).unwrap();
+    // These files keep nothing, so they say no themselves: it got as far as asking them.
+    assert_eq!(said(wait_for(&session, "the files", is_notice).await), "There is no undo in this session.");
 }

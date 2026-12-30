@@ -60,6 +60,14 @@ def test_idle_cpu_and_output_are_what_the_program_does(measured):
     assert 11_000 < measured["session"]["idle_bytes_per_minute"] < 12_600
 
 
+def test_an_enter_that_a_starting_program_swallows_is_pressed_again_and_the_time_goes_on(measured):
+    """The letters are typed about 0.8 s after the prompt shows; the program listens to Enter after 1.5 s."""
+    empty = measured["empty"]
+    assert "problem" not in empty, empty
+    assert empty["enters"] in (2, 3)
+    assert 500 < empty["first_request_after_ms"] < 1600
+
+
 def test_version_is_timed_to_its_end(measured):
     assert 200 < measured["version"]["version_ms"] < 400
 
@@ -84,7 +92,7 @@ def test_the_probe_refuses_to_run_outside_a_container(tmp_path):
 
 
 def test_a_question_cut_in_two_is_answered_once():
-    """TUI-279 seen from the terminal's side: one answer for each question, however the bytes arrive."""
+    """One answer for each question of a program to its terminal, however the bytes arrive."""
     answers = []
     terminal = object.__new__(probe.Terminal)
     terminal.send = answers.append

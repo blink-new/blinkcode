@@ -1,15 +1,31 @@
 //! The change journal, in the form the engine asks for.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use blinkcode_api::FileJournal;
-use blinkcode_engine::{Files, Watch};
-use blinkcode_protocol::report::{FileCount, RewindAction};
-use blinkcode_store::{ChangeJournal, CommandWatch, RewindScope};
+use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
+use blinkcode_protocol::{
+    Event,
+    report::{self, FileCount, RewindAction},
+};
+use blinkcode_store::{
+    ChangeJournal, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+};
+use similar::TextDiff;
 
 /// How long the first command waits for the project to be saved. What isn't by then can't be
 /// taken back for that command.
 const FIRST_LOOK: Duration = Duration::from_secs(10);
+
+/// What a reviewer gets to read, in bytes.
+const LONGEST_DIFF: usize = 120_000;
+
+/// How many files a plan lists.
+const SHOWN: usize = 200;
 
 /// Folders programs fill by themselves. What changes there is not the work.
 const BY_THE_WAY: [&str; 10] = [
@@ -25,23 +41,26 @@ const BY_THE_WAY: [&str; 10] = [
     "coverage",
 ];
 
-pub struct ProjectFiles(pub ChangeJournal);
+pub struct ProjectFiles {
+    pub journal: ChangeJournal,
+    pub session: SessionWriter,
+}
 
 impl Files for ProjectFiles {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
-        Arc::new(self.0.for_agent(agent_id))
+        Arc::new(self.journal.for_agent(agent_id))
     }
 
     fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
-        let watch = self.0.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
         Some(Box::new(Watched(watch)))
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
-        let Ok(plan) = self.0.plan_rewind(event, RewindScope::Files) else { return count };
-        for file in self.0.describe(&plan, String::new(), usize::MAX).files {
+        let Ok(plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
             if is_by_the_way(Path::new(&file.path)) {
                 continue;
             }
@@ -56,6 +75,85 @@ impl Files for ProjectFiles {
         }
         count
     }
+
+    fn diff_since(&self, event: u64) -> String {
+        let mut diff = String::new();
+        let mut left_out = Vec::new();
+        for file in self.journal.changed_since(event).unwrap_or_default() {
+            if is_by_the_way(&file.path) {
+                continue;
+            }
+            let name = file.path.display().to_string();
+            let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
+                let lines = TextDiff::from_lines(&before, &after);
+                lines.unified_diff().header(&format!("a/{name}"), &format!("b/{name}")).to_string()
+            });
+            match part {
+                Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
+                _ => left_out.push(name),
+            }
+        }
+        if !left_out.is_empty() {
+            diff.push_str(&format!("Changed too, and not shown here: {}\n", left_out.join(", ")));
+        }
+        diff
+    }
+
+    fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
+        let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
+        let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
+        let to_event = to_event.ok_or("There is nothing to take back.")?;
+        // Redo goes to an event that is no prompt.
+        let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
+        let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
+        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+    }
+
+    fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
+        let scope = match (wish.files, wish.conversation) {
+            (true, true) => RewindScope::Both,
+            (true, false) => RewindScope::Files,
+            (false, true) => RewindScope::Conversation,
+            (false, false) => return Err("Choose files, the conversation, or both.".into()),
+        };
+        let plan = self.journal.plan_rewind(wish.to_event, scope).map_err(words)?;
+        let names = self.journal.describe(&plan, String::new(), 0).conflicts;
+        let conflicts = plan.conflicts.iter().zip(&names);
+        let overwrite: Vec<PathBuf> = conflicts
+            .filter(|(_, name)| wish.overwrite.contains(name))
+            .map(|(conflict, _)| conflict.path.clone())
+            .collect();
+        let on_conflict =
+            if overwrite.is_empty() { OnConflict::Keep } else { OnConflict::Overwrite(overwrite) };
+        let report = self.journal.rewind(&plan, on_conflict).map_err(words)?;
+        let number = report.event.ok_or("Nothing was changed.")?;
+        let reader = self.session.reader().map_err(words)?;
+        let at = reader.position(number).ok_or("The session file does not have the step back.")?;
+        let record = reader.records(at..at + 1).map_err(words)?.into_iter().next();
+        let event = record.and_then(|record| {
+            let body = record.known()?.clone();
+            Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
+        });
+        let event = event.ok_or("The session file does not have the step back.")?;
+        Ok(WentBack { event, now: super::replay(&self.session).map_err(words)? })
+    }
+}
+
+impl ProjectFiles {
+    /// `None` for what isn't text or is too long to read.
+    fn text_of(&self, state: &FileState) -> Option<String> {
+        match state {
+            FileState::Absent => Some(String::new()),
+            FileState::File { content, bytes, .. } if *bytes <= LONGEST_DIFF as u64 => {
+                String::from_utf8(self.journal.content(content).ok()?).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn words(error: StoreError) -> String {
+    error.to_string()
 }
 
 struct Watched(CommandWatch);

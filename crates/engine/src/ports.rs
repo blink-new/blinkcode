@@ -1,7 +1,7 @@
 //! What the engine needs from the rest of the program.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -10,8 +10,13 @@ use std::{
 };
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
-use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope, report::FileCount};
+use blinkcode_protocol::{
+    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    report::{FileCount, RewindPlan},
+};
 use serde_json::Value;
+
+use crate::Resume;
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -25,6 +30,8 @@ pub struct Parts {
     pub commands: Arc<dyn CommandRunner>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
+    pub surroundings: Arc<dyn Surroundings>,
+    pub servers: Option<Arc<dyn Servers>>,
     pub log: Arc<dyn SessionLog>,
 }
 
@@ -75,6 +82,112 @@ pub trait Files: Send + Sync {
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
+
+    /// The same as a diff, for a reader who has not seen the files. Very long ones are cut, with
+    /// the names of what is left out.
+    fn diff_since(&self, _event: u64) -> String {
+        String::new()
+    }
+
+    /// What going back to just before an event would do. Without one it is the last prompt.
+    fn plan_rewind(&self, _to_event: Option<u64>) -> Result<RewindPlan, String> {
+        Err("There is no undo in this session.".into())
+    }
+
+    /// Goes back, files first. When this returns, the session file knows it.
+    fn rewind(&self, _wish: &RewindWish) -> Result<WentBack, String> {
+        Err("There is no undo in this session.".into())
+    }
+}
+
+/// What the person wants taken back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindWish {
+    pub to_event: u64,
+    pub files: bool,
+    pub conversation: bool,
+    /// Files somebody else changed since, to put back all the same.
+    pub overwrite: Vec<String>,
+}
+
+/// The session after it went back.
+pub struct WentBack {
+    /// The event the session file got.
+    pub event: Event,
+    pub now: Resume,
+}
+
+/// What files around a session have for its agents: skills, and instructions of subfolders.
+/// Every call may take as long as the disk does.
+pub trait Surroundings: Send + Sync {
+    /// The instructions of a skill or a command, filled in. `None` when nothing has this name.
+    /// Some are only for the person, others only for the model.
+    fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>>;
+
+    /// What an agent has to be told because its work touched these files. Told once.
+    fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String>;
+
+    /// What changed in the instruction files since this agent was told.
+    fn changed(&self, agent_id: Option<&str>) -> Option<String>;
+
+    /// The conversation of this agent was summarised: it no longer knows what it was told on
+    /// the way.
+    fn forgotten(&self, agent_id: Option<&str>);
+}
+
+/// The tools of other people's servers. All agents of a session share the connections.
+#[async_trait::async_trait]
+pub trait Servers: Send + Sync {
+    /// Waits for servers that are still starting, a moment at most. Called before the first
+    /// request. Gives what the person should know, such as one that doesn't answer.
+    async fn ready(&self) -> Vec<String>;
+
+    /// The tools for one agent, whose model reads this many tokens at once.
+    fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+
+    /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
+    async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
+        None
+    }
+
+    /// The session is over. When this returns, nothing of theirs runs any more.
+    async fn end(&self);
+}
+
+/// Tools that come and go while a session runs.
+pub trait ToolSource: Send + Sync {
+    /// Takes in what changed. Called between turns only. The text tells the model about it.
+    fn update(&self) -> Option<String>;
+
+    /// Those to send with a request, new ones at the end.
+    fn tools(&self) -> Vec<Arc<dyn Tool>>;
+
+    /// Loads what fits words, or `select:name,name`, and gives it back.
+    fn find(&self, query: &str) -> Vec<ToolSpec>;
+}
+
+/// A skill, ready for the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillText {
+    pub text: String,
+    /// It wants an agent of its own, of this kind.
+    pub fork: Option<Option<String>>,
+}
+
+/// No skills and no files.
+pub struct Nothing;
+
+impl Surroundings for Nothing {
+    fn skill(&self, _: &str, _: &str, _: bool) -> Option<Result<SkillText, String>> {
+        None
+    }
+    fn touched(&self, _: Option<&str>, _: &[PathBuf]) -> Option<String> {
+        None
+    }
+    fn changed(&self, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn forgotten(&self, _: Option<&str>) {}
 }
 
 /// The files as they were before a command.

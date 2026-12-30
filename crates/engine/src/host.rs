@@ -5,27 +5,31 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, FileJournal, SessionHost, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
-    ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
+    ToolCall, ToolSpec,
 };
 use serde_json::Value;
-use tokio::sync::{Notify, oneshot};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
-    meter::Meter,
+    meter::{Meter, Purses},
     outbox::Outbox,
+    place::Place,
     receipt::Evidence,
     toolbox::Toolbox,
 };
@@ -40,10 +44,17 @@ pub(crate) struct Shared {
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
     pub evidence: Evidence,
+    /// How changes are reviewed. `None` when they are not.
+    pub review: Option<ReviewOptions>,
+    /// The plan the person said yes to. It outlives a summary.
+    pub plan: Mutex<Option<String>>,
     pub crew: Crew,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
+    /// The instruction files alone.
+    #[expect(dead_code, reason = "the swarm is its first user")]
+    pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
     /// The model for agents, when the person set one.
@@ -74,6 +85,9 @@ pub(crate) enum OpenRequest {
     Question {
         answer: oneshot::Sender<Vec<String>>,
     },
+    Plan {
+        answer: oneshot::Sender<PlanAnswer>,
+    },
 }
 
 /// The answer to a permission question and who gave it.
@@ -87,6 +101,18 @@ impl Shared {
     pub fn try_now(&self) {
         *lock(&self.quiet_until) = None;
         self.retry_now.notify_waiters();
+    }
+
+    /// Reads a skill away from the threads that answer the person.
+    pub async fn skill(
+        &self,
+        name: &str,
+        arguments: &str,
+        by_person: bool,
+    ) -> Option<Result<SkillText, String>> {
+        let around = Arc::clone(&self.parts.surroundings);
+        let (name, arguments) = (name.to_owned(), arguments.to_owned());
+        spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
     }
 
     fn open_request(&self, request: OpenRequest) -> u64 {
@@ -139,7 +165,9 @@ impl Shared {
     /// The person answered a permission question. An answer to one that is gone is ignored,
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else {
+        let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
+        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
+        else {
             return;
         };
         let rule = match &decision {
@@ -153,16 +181,23 @@ impl Shared {
     }
 
     pub fn answer_question(&self, request_id: &str, answers: Vec<String>) {
-        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, false) {
+        let is_question = |open: &OpenRequest| matches!(open, OpenRequest::Question { .. });
+        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, is_question) {
             answer.send(answers).ok();
         }
     }
 
-    fn take_request(&self, request_id: &str, permission: bool) -> Option<OpenRequest> {
+    pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
+        let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
+        if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
+            answer.send(given).ok();
+        }
+    }
+
+    fn take_request(&self, request_id: &str, fits: impl Fn(&OpenRequest) -> bool) -> Option<OpenRequest> {
         let id: u64 = request_id.parse().ok()?;
         let mut open = lock(&self.open);
-        let fits = matches!(open.get(&id)?, OpenRequest::Permission { .. }) == permission;
-        if fits { open.remove(&id) } else { None }
+        if fits(open.get(&id)?) { open.remove(&id) } else { None }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) {
@@ -188,8 +223,7 @@ impl Shared {
             .iter()
             .filter_map(|(id, request)| {
                 let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
-                let check = PermissionCheck { tool, input, access, mode: host.mode(), cwd: &self.cwd };
-                match self.parts.permissions.check(&check) {
+                match host.verdict(&host.check(tool, input, access)) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
                 }
@@ -238,7 +272,9 @@ pub(crate) struct AgentHost {
     pub id: Option<String>,
     pub shared: Arc<Shared>,
     pub tools: Toolbox,
-    pub files: Arc<dyn FileJournal>,
+    pub place: Place,
+    /// What its model calls are paid from.
+    pub purses: Purses,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
     pub todos: Mutex<Vec<Todo>>,
@@ -255,6 +291,10 @@ pub(crate) struct AgentHost {
     pub depth: u32,
     pub own_mode: Option<PermissionMode>,
     pub always_background: bool,
+    /// Told when its first answer begins.
+    pub heard: Mutex<Option<Arc<Notify>>>,
+    /// The last answer is there, and only the end of the turn is left.
+    pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
     me: Weak<AgentHost>,
@@ -270,10 +310,17 @@ impl AgentHost {
     /// Makes the main agent's host, or another one with what `set` changes.
     pub fn make(shared: Arc<Shared>, set: impl FnOnce(&mut Self)) -> Arc<Self> {
         Arc::new_cyclic(|me| {
+            let place = Place {
+                cwd: shared.cwd.clone(),
+                files: shared.parts.files.for_agent(None),
+                permissions: Arc::clone(&shared.parts.permissions),
+                purse: None,
+            };
             let mut host = Self {
                 id: None,
-                tools: Toolbox::new(shared.parts.tools.clone(), shared.parts.later_tools.clone()),
-                files: shared.parts.files.for_agent(None),
+                tools: Toolbox::default(),
+                place,
+                purses: Purses::of_session(&shared.meter),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -286,13 +333,12 @@ impl AgentHost {
                 depth: 0,
                 own_mode: None,
                 always_background: false,
+                heard: Mutex::default(),
+                is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
             };
             set(&mut host);
-            if host.id.is_some() {
-                host.files = host.shared.parts.files.for_agent(host.id.as_deref());
-            }
             host
         })
     }
@@ -301,6 +347,18 @@ impl AgentHost {
     pub fn mode(&self) -> PermissionMode {
         let above = self.parent.as_ref().map_or_else(|| *lock(&self.shared.mode), |parent| parent.mode());
         held_to(self.own_mode, above)
+    }
+
+    /// A call of this agent, as the rules want to see it.
+    pub fn check<'a>(&'a self, tool: &'a str, input: &'a Value, access: &'a Access) -> PermissionCheck<'a> {
+        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd }
+    }
+
+    /// Tells the one who waits for its first answer. Only once.
+    pub fn was_heard(&self) {
+        if let Some(waiting) = lock(&self.heard).take() {
+            waiting.notify_one();
+        }
     }
 
     pub fn emit(&self, body: EventBody) {
@@ -370,8 +428,6 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
     prompts
 }
 
-const NOT_YET: &str = "This is not part of this version yet. Go on without it.";
-
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
@@ -402,8 +458,49 @@ impl SessionHost for AgentHost {
         self.emit(EventBody::TodosChanged { todos });
     }
 
-    async fn propose_plan(&self, _plan: String) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn propose_plan(&self, plan: String) -> Result<ToolOutput, ToolError> {
+        let failed = |text: &str| Err(ToolError::Failed(text.into()));
+        if plan.trim().is_empty() {
+            return failed("The plan is empty. Write it as Markdown.");
+        }
+        if self.mode() != PermissionMode::Plan {
+            return failed("Plan mode is off, so there is nothing to approve. Go on with the work.");
+        }
+        if !self.shared.attended {
+            return Ok(ToolOutput::text(
+                "Nobody is here to approve it. Don't change anything. End now, with the whole plan as your answer.",
+            ));
+        }
+        let cancel = lock(&self.turn).clone();
+        let (answer, answered) = oneshot::channel();
+        let request_id = self.shared.open_request(OpenRequest::Plan { answer });
+        self.emit(EventBody::PlanProposed { request_id: request_id.to_string(), plan: plan.clone() });
+        let answer = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            answer = answered => answer.ok(),
+        };
+        lock(&self.shared.open).remove(&request_id);
+        let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
+        self.emit(EventBody::PlanAnswered { request_id: request_id.to_string(), approved });
+        match answer {
+            None => Err(ToolError::Interrupted("the plan was not answered".into())),
+            Some(PlanAnswer::Approve { mode }) => {
+                *lock(&self.shared.plan) = Some(plan);
+                // A yes to a plan that left us planning would mean nothing.
+                self.shared.set_mode(if mode == PermissionMode::Plan {
+                    PermissionMode::Default
+                } else {
+                    mode
+                });
+                Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
+            }
+            Some(PlanAnswer::Revise { feedback }) => {
+                let said = feedback.filter(|text| !text.trim().is_empty());
+                let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
+                failed(&format!("The person did not approve the plan.{said} Change it and show it again."))
+            }
+        }
     }
 
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {
@@ -413,8 +510,18 @@ impl SessionHost for AgentHost {
         }
     }
 
-    async fn load_skill(&self, _name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        let skill = match self.shared.skill(name, args, false).await {
+            None => return Err(ToolError::Failed(format!("There is no skill named {name}."))),
+            Some(Err(problem)) => return Err(ToolError::Failed(problem)),
+            Some(Ok(skill)) => skill,
+        };
+        let (Some(agent), Some(host)) = (skill.fork, self.me.upgrade()) else {
+            return Ok(ToolOutput::text(skill.text));
+        };
+        let request =
+            AgentRequest { description: name.into(), prompt: skill.text, agent, ..AgentRequest::default() };
+        host.start_agent(request).await
     }
 
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {

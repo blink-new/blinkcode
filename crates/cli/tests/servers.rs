@@ -1,0 +1,355 @@
+//! `blinkcode mcp`, as a person types it, with real servers.
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+#[path = "../../mcp/tests/support/office.rs"]
+#[allow(dead_code, reason = "shared with the tests of the crate")]
+mod office;
+#[path = "../../mcp/tests/support/web.rs"]
+#[allow(dead_code, reason = "shared with the tests of the crate")]
+mod web;
+
+use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+
+use office::{Manners, Office};
+use serde_json::{Value, json};
+use support::*;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    net::TcpStream,
+    process::{Child, ChildStderr, Command},
+};
+use url::Url;
+
+/// A program that is an MCP server. The word after it says how it behaves.
+fn test_server() -> String {
+    let test = std::env::current_exe().unwrap();
+    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
+    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
+    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
+    found.to_str().unwrap().to_owned()
+}
+
+async fn servers(stage: &Stage) -> Vec<Value> {
+    let listed = stage.run(&["mcp", "list", "--json"]).await;
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    serde_json::from_str(&listed.stdout).unwrap()
+}
+
+async fn done(stage: &Stage, args: &[&str]) -> Ended {
+    let ended = stage.run(args).await;
+    assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+    ended
+}
+
+/// F-0333
+#[tokio::test]
+async fn a_server_is_added_looked_at_and_removed() {
+    let stage = Stage::new([]).await;
+    assert!(done(&stage, &["mcp", "list"]).await.stdout.contains("There are no MCP servers"));
+
+    let mut add = stage.command(&["mcp", "add", "files", "-e", "TOKEN=${FILES_TOKEN}", "--"]);
+    add.args([&test_server(), "good"]).env("FILES_TOKEN", "a-value-nobody-may-see");
+    let added = stage.end(add, None).await;
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    assert!(added.stdout.contains("settings.local.json"), "yours, in this project: {}", added.stdout);
+
+    // It is asked about nowhere: the person has just typed it.
+    let mut list = stage.command(&["mcp", "list", "--json"]);
+    list.env("FILES_TOKEN", "a-value-nobody-may-see");
+    let listed = stage.end(list, None).await;
+    let all: Vec<Value> = serde_json::from_str(&listed.stdout).unwrap();
+    assert_eq!((all.len(), &all[0]["name"], &all[0]["state"]), (1, &json!("files"), &json!("connected")));
+    let tools: Vec<&str> =
+        all[0]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+    assert!(tools.contains(&"mcp__files__echo"), "{tools:?}");
+
+    let mut get = stage.command(&["mcp", "get", "files"]);
+    get.env("FILES_TOKEN", "a-value-nobody-may-see");
+    let shown = stage.end(get, None).await;
+    assert!(shown.stdout.contains("Variables: TOKEN=${FILES_TOKEN}"), "{}", shown.stdout);
+    assert!(!format!("{}{}", listed.stdout, shown.stdout).contains("nobody-may-see"));
+
+    // Without the variable it can't start, and that is said by name.
+    let without = stage.run(&["mcp", "get", "files"]).await;
+    assert_eq!(without.code, Some(1));
+    assert!(without.stdout.contains("FILES_TOKEN"), "{}", without.stdout);
+
+    done(&stage, &["mcp", "remove", "files"]).await;
+    assert!(servers(&stage).await.is_empty());
+    let gone = stage.run(&["mcp", "remove", "files"]).await;
+    assert_eq!((gone.code, gone.stdout.as_str()), (Some(2), ""));
+}
+
+/// F-0325
+#[tokio::test]
+async fn the_closest_of_three_servers_with_one_name_is_used() {
+    let stage = Stage::new([]).await;
+    for scope in ["user", "project", "local"] {
+        let entry = json!({"command": test_server(), "args": ["good", scope]}).to_string();
+        done(&stage, &["mcp", "add-json", "--scope", scope, "one", &entry]).await;
+        let twice = stage.run(&["mcp", "add-json", "--scope", scope, "one", &entry]).await;
+        assert_eq!(twice.code, Some(2), "never overwritten: {}", twice.stdout);
+    }
+    for (scope, others) in [("local", 2), ("project", 1), ("user", 0)] {
+        let all = servers(&stage).await;
+        assert_eq!(
+            (all.len(), all[0]["scope"].as_str(), all[0]["state"].as_str()),
+            (1, Some(scope), Some("connected"))
+        );
+        assert!(all[0]["target"].as_str().unwrap().ends_with(scope), "{}", all[0]);
+        assert_eq!(all[0]["not_used"].as_array().unwrap().len(), others);
+        let list = done(&stage, &["mcp", "list"]).await.stdout;
+        assert_eq!(list.matches("Not used, because this one is closer").count(), others, "{list}");
+        if others > 0 {
+            let which = stage.run(&["mcp", "remove", "one"]).await;
+            assert_eq!(which.code, Some(2), "which of them is asked: {}", which.stdout);
+        }
+        done(&stage, &["mcp", "remove", "one", "--scope", scope]).await;
+    }
+    assert!(servers(&stage).await.is_empty());
+}
+
+/// What a project brings along is listed, and nothing of it runs before the yes.
+#[tokio::test]
+async fn a_server_of_the_project_waits() {
+    let stage = Stage::new([]).await;
+    let log = stage.home.path().join("log");
+    let entry = json!({"command": test_server(), "args": ["good"], "env": {"LOG": log}});
+    stage.write(".mcp.json", &json!({"mcpServers": {"team": entry}}).to_string());
+    let all = servers(&stage).await;
+    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("held_back")), "{all:?}");
+    assert!(all[0]["target"].as_str().unwrap().contains("mcp_test_server"), "what it would run is shown");
+    assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("waits for your yes"));
+    assert!(!log.exists(), "it never started");
+    let removed = stage.run(&["mcp", "remove", "team"]).await;
+    assert_eq!(removed.code, Some(2));
+    assert!(removed.stderr.contains(".mcp.json"), "that file isn't ours: {}", removed.stderr);
+}
+
+#[tokio::test]
+async fn a_bad_server_says_what_is_wrong_and_a_key_isnt_shared() {
+    let stage = Stage::new([]).await;
+    let server = test_server();
+    done(&stage, &["mcp", "add", "bad", "--", &server, "crash"]).await;
+    done(&stage, &["mcp", "add", "good", "--", &server, "good"]).await;
+    let all = servers(&stage).await;
+    assert_eq!((all[0]["state"].as_str(), all[1]["state"].as_str()), (Some("failed"), Some("connected")));
+    let bad = stage.run(&["mcp", "get", "bad"]).await;
+    assert_eq!(bad.code, Some(1));
+    assert!(bad.stdout.contains("no config file"), "its last words: {}", bad.stdout);
+
+    let header = "Authorization: Bearer sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let add = ["mcp", "add", "--scope", "project", "docs", "https://example.com/mcp", "-H", header];
+    let refused = stage.run(&add).await;
+    assert_ne!(refused.code, Some(0));
+    assert!(refused.stderr.contains("shared with everyone"), "{}", refused.stderr);
+}
+
+fn claude_desktop(stage: &Stage) -> PathBuf {
+    let home = stage.home.path();
+    let settings = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else {
+        home.join(".config")
+    };
+    settings.join("Claude/claude_desktop_config.json")
+}
+
+/// F-0334
+#[tokio::test]
+async fn servers_come_over_from_claude_desktop_once() {
+    let stage = Stage::new([]).await;
+    let file = claude_desktop(&stage);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let entry = json!({"command": test_server(), "args": ["good"]});
+    std::fs::write(&file, json!({"mcpServers": {"files": entry}}).to_string()).unwrap();
+    let nobody = stage.run(&["mcp", "import"]).await;
+    assert_eq!(nobody.code, Some(2));
+    assert!(nobody.stdout.contains("files (Claude Desktop)"), "{}", nobody.stdout);
+    assert!(servers(&stage).await.is_empty(), "nothing without a yes");
+
+    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("Added files"));
+    assert!(done(&stage, &["mcp", "import", "--yes"]).await.stdout.contains("files is there already"));
+    let all = servers(&stage).await;
+    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("connected")));
+}
+
+/// Starts a sign-in and gives the address of its page.
+async fn login(mut command: Command) -> (Child, Lines<BufReader<ChildStderr>>, String) {
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines();
+    loop {
+        let line = said.next_line().await.unwrap().expect("it shows an address");
+        if line.starts_with("http") {
+            return (child, said, line);
+        }
+    }
+}
+
+/// What it printed after that, when it ended well.
+async fn finished(mut child: Child, mut said: Lines<BufReader<ChildStderr>>) -> (String, String) {
+    let ends = async {
+        let mut result = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut result).await.unwrap();
+        let mut rest = String::new();
+        while let Some(line) = said.next_line().await.unwrap() {
+            rest.push_str(&line);
+            rest.push('\n');
+        }
+        assert!(child.wait().await.unwrap().success(), "{rest}");
+        (result, rest)
+    };
+    tokio::time::timeout(Duration::from_secs(20), ends).await.expect("the sign-in ends within 20 s")
+}
+
+/// F-0336, F-0337
+#[tokio::test]
+async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
+    let stage = Stage::new([]).await;
+    let office = Office::new(Manners::default()).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let entry = json!({"type": "http", "url": office.web.url("/mcp"),
+        "oauth": {"clientId": "of-the-company", "callbackPort": port, "scopes": "read write"}});
+    done(&stage, &["mcp", "add-json", "web", &entry.to_string()]).await;
+    assert_eq!(servers(&stage).await[0]["state"], "needs_sign_in");
+
+    let keychain = Keychain::here();
+    let mut command = keychain.command(&stage, &["mcp", "login", "web"]);
+    command.env("SSH_CONNECTION", "here");
+    let (mut child, said, page) = login(command).await;
+    let asked: HashMap<String, String> = Url::parse(&page).unwrap().query_pairs().into_owned().collect();
+    assert_eq!((asked["client_id"].as_str(), asked["scope"].as_str()), ("of-the-company", "read write"));
+    assert_eq!(asked["redirect_uri"], format!("http://localhost:{port}/callback"));
+
+    let back = office.visit(&page);
+    let mut paste = child.stdin.take().unwrap();
+    paste.write_all(format!("https://example.com/other\n{back}\n").as_bytes()).await.unwrap();
+    let (result, rest) = finished(child, said).await;
+    assert_eq!(result, "Signed in to web.\n");
+    assert!(rest.contains("not the page the sign-in ends on"), "a wrong paste is no end: {rest}");
+    let forgotten = stage.end(keychain.command(&stage, &["mcp", "logout", "web"]), None).await;
+    assert_eq!(forgotten.code, Some(0), "{}", forgotten.stderr);
+}
+
+/// The keychain a sign-in finds on this computer.
+enum Keychain {
+    /// As on most servers.
+    None,
+    /// A keychain belongs to the real home. Everything else stays in the stage.
+    System,
+    /// One of GNOME with a bus of its own at this address, until its input ends.
+    Gnome { bus: String, _session: Box<Child> },
+}
+
+impl Keychain {
+    fn here() -> Self {
+        if cfg!(target_os = "linux") { Self::None } else { Self::System }
+    }
+
+    /// `None` where GNOME's isn't installed.
+    async fn gnome(stage: &Stage) -> Option<Self> {
+        let home = stage.home.path();
+        // It says that it runs before anybody can reach it, so its name on the bus is waited for.
+        let script = "printf pw | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit
+            until dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
+                org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | grep -q true
+            do sleep 0.05; done
+            echo \"$DBUS_SESSION_BUS_ADDRESS\"
+            cat";
+        let mut session = Command::new("dbus-run-session")
+            .args(["--", "sh", "-c", script])
+            .envs([("HOME", home), ("XDG_DATA_HOME", home), ("XDG_RUNTIME_DIR", home)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
+        let bus = tokio::time::timeout(Duration::from_secs(20), said.next_line()).await;
+        let bus = bus.expect("the keychain of GNOME starts").unwrap()?;
+        Some(Self::Gnome { bus, _session: Box::new(session) })
+    }
+
+    fn command(&self, stage: &Stage, args: &[&str]) -> Command {
+        let mut command = stage.command(args);
+        match self {
+            Self::None => drop(command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")),
+            Self::Gnome { bus, .. } => drop(command.env("DBUS_SESSION_BUS_ADDRESS", bus)),
+            Self::System => {
+                for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
+                }
+            }
+        }
+        command
+    }
+}
+
+/// F-0335
+#[tokio::test]
+async fn a_sign_in_lasts_and_renews_itself() {
+    let stage = Stage::new([]).await;
+    lasts(&stage, &Keychain::here()).await;
+}
+
+/// F-0335: the keychain of a Linux desktop. CI has it installed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sign_in_is_kept_in_the_keychain_of_gnome() {
+    let stage = Stage::new([]).await;
+    match Keychain::gnome(&stage).await {
+        Some(keychain) => lasts(&stage, &keychain).await,
+        None => assert!(std::env::var_os("CI").is_none(), "gnome-keyring is not installed"),
+    }
+}
+
+async fn lasts(stage: &Stage, keychain: &Keychain) {
+    let office = Office::new(Manners { lasts: 1, padding: 3_000, ..Manners::default() }).await;
+    let run = async |args: &[&str]| {
+        let ended = stage.end(keychain.command(stage, args), None).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+        ended
+    };
+    run(&["mcp", "add", "web", &office.web.url("/mcp")]).await;
+    let (child, said, page) = login(keychain.command(stage, &["mcp", "login", "web", "--no-browser"])).await;
+    // The browser comes back by itself.
+    let back = office.visit(&page);
+    let port = back.port().unwrap();
+    let get =
+        format!("GET {} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n", &back[url::Position::BeforePath..]);
+    TcpStream::connect(("127.0.0.1", port)).await.unwrap().write_all(get.as_bytes()).await.unwrap();
+    let (_, said) = finished(child, said).await;
+
+    let folder = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let files = std::fs::read_dir(&folder).into_iter().flatten().map(|file| file.unwrap().path());
+    let files: Vec<PathBuf> = files.filter(|file| file.extension().unwrap() != "lock").collect();
+    if let Keychain::None = keychain {
+        let place =
+            format!("This computer has no keychain, so the sign-in is kept in {}", files[0].display());
+        assert!(said.contains(&place), "{said}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    } else {
+        assert!(files.is_empty() && !said.contains("keychain"), "{said}");
+    }
+    let renewals =
+        || office.tokens().iter().filter(|request| request.form()["grant_type"] == "refresh_token").count();
+    let before = renewals();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    assert_eq!(listed[0]["state"], "connected", "the next start is signed in: {listed}");
+    assert!(renewals() > before, "with a new key, because the first one ran out");
+
+    run(&["mcp", "logout", "web"]).await;
+    let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    assert_eq!(listed[0]["state"], "needs_sign_in");
+}

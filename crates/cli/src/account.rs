@@ -53,9 +53,17 @@ impl Here {
 
 /// Runs a command that waits for the network, and says why when it fails.
 pub fn run<F: Future<Output = Result<Exit, Failure>>>(command: impl FnOnce(Here) -> F) -> Exit {
-    let result = Here::find().and_then(|here| {
+    run_with(Here::find, command)
+}
+
+/// The same for a command that starts with something else.
+pub fn run_with<T, F: Future<Output = Result<Exit, Failure>>>(
+    find: impl FnOnce() -> Result<T, Failure>,
+    command: impl FnOnce(T) -> F,
+) -> Exit {
+    let result = find().and_then(|found| {
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let result = runtime.block_on(command(here));
+        let result = runtime.block_on(command(found));
         // Something that hangs, such as a slow name server, must not hold up the end.
         runtime.shutdown_background();
         result

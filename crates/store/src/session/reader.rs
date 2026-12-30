@@ -57,6 +57,14 @@ impl Paths {
         self.file("lock")
     }
 
+    /// Bytes of all files of the session.
+    pub fn size(&self) -> u64 {
+        let outputs =
+            std::fs::read_dir(self.outputs()).into_iter().flatten().flatten().map(|entry| entry.path());
+        let files = [self.log(), self.meta(), self.pack(), self.offsets()].into_iter().chain(outputs);
+        files.filter_map(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum()
+    }
+
     pub fn outputs(&self) -> PathBuf {
         self.file("out")
     }
@@ -203,6 +211,11 @@ impl SessionReader {
 
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The first position that starts at or after this byte of the file.
+    pub(crate) fn first_after(&self, offset: u64) -> usize {
+        self.entries.partition_point(|entry| entry.offset < offset)
     }
 
     /// The number of the event at a position.
@@ -368,7 +381,7 @@ impl SessionReader {
             for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
                 for record in self.records(position..position + 1)? {
                     let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    let mut text = message.plain_text();
+                    let mut text = message.words_of_person().collect::<Vec<_>>().join("\n");
                     if text.is_empty() {
                         let pictures =
                             message.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count();

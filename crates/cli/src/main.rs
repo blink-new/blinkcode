@@ -3,17 +3,23 @@
 
 mod account;
 mod auth;
+mod debug_log;
+mod doctor;
 mod exit;
 mod headless;
 mod interactive;
 mod login;
 mod logout;
+mod models;
 mod out;
 mod provider_key;
 mod secret_field;
+mod servers;
 mod session;
 mod uninstall;
 mod update;
+
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -33,6 +39,9 @@ struct Arguments {
     run: RunArgs,
     #[command(flatten)]
     screen: interactive::ScreenArgs,
+    /// Work in this folder instead of the one you are in
+    #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
+    folder: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -46,6 +55,12 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Check the installation, settings, network and sign-in; it changes nothing
+    Doctor(doctor::Arguments),
+    /// List the models you can use, each with its window and price
+    Models(models::Arguments),
+    /// Add, list and sign in to MCP servers, which give the agent more tools
+    Mcp(servers::command::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -56,12 +71,25 @@ enum Command {
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let arguments = Arguments::parse();
+    if let Some(folder) = &arguments.folder
+        && let Err(error) = std::env::set_current_dir(folder)
+    {
+        out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
+    if let Err(problem) = debug_log::start_if_asked(&arguments.run) {
+        out::error(&format!("--debug: {problem}"));
+        return Exit::Usage;
+    }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Doctor(arguments)) => doctor::run(&arguments),
+        Some(Command::Models(own)) => models::run(&own, &arguments.run),
+        Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

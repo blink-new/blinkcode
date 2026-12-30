@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{AgentRequest, Isolation, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Effort, EventBody, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
@@ -26,16 +26,23 @@ use crate::{
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
+    place::Place,
     toolbox::Toolbox,
 };
+
+mod orders;
 
 const NOTE: &str = include_str!("agent-note.md");
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
+/// The tool that shows a plan.
+pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
 /// What a report may add to the conversation of the one who asked, in characters.
 const LONGEST_REPORT: usize = 30_000;
+/// What the screen gets of a report, in characters.
+const SUMMARY: usize = 2_000;
 
 /// A kind of agent, from a file of the person or built in.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -130,6 +137,27 @@ pub(crate) struct Crew {
     members: Mutex<BTreeMap<String, Member>>,
 }
 
+/// What an agent is made of.
+pub(crate) struct Order {
+    pub kind: AgentDefinition,
+    pub prompt: String,
+    /// A few words for the screen. Empty shows the name of the kind.
+    pub title: String,
+    /// Wins over the model of the kind.
+    pub model: Option<String>,
+    /// `None` is the place of the one who gives the order.
+    pub place: Option<Place>,
+    /// What its conversation begins with, in place of what the session begins with.
+    pub opening: Option<String>,
+    /// More tools than its kind has.
+    pub tools: Vec<Arc<dyn Tool>>,
+    /// Told when its first answer begins, or when it ends without one.
+    pub heard: Option<Arc<Notify>>,
+    /// Whether it takes one of the places and counts towards the limit of a session.
+    pub counted: bool,
+    pub stop: CancellationToken,
+}
+
 struct Member {
     host: Arc<AgentHost>,
     /// The agent while it rests, and until its work begins.
@@ -138,18 +166,19 @@ struct Member {
     busy: bool,
     /// What it was asked, to notice the same request again.
     task: String,
+    counted: bool,
     stop: CancellationToken,
     stopped_by_person: bool,
 }
 
 impl Member {
     /// Returns false when it is at work already.
-    fn begin(&mut self) -> bool {
+    fn begin(&mut self, stop: CancellationToken) -> bool {
         if self.busy {
             return false;
         }
         self.busy = true;
-        self.stop = CancellationToken::new();
+        self.stop = stop;
         self.stopped_by_person = false;
         true
     }
@@ -157,8 +186,24 @@ impl Member {
 
 /// What came of an agent's work.
 struct Report {
+    /// For the model that asked.
     text: String,
-    ok: bool,
+    outcome: TurnOutcome,
+    /// The last answer of the agent, as it is.
+    words: String,
+    error: Option<String>,
+    by_person: bool,
+}
+
+impl Report {
+    fn ok(&self) -> bool {
+        self.outcome == TurnOutcome::Done
+    }
+
+    fn failed(text: String) -> Self {
+        let error = Some(text.clone());
+        Self { text, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
+    }
 }
 
 impl Crew {
@@ -203,6 +248,15 @@ impl Crew {
         })
     }
 
+    /// Whether there is a kind of agent with exactly this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.definitions.iter().any(|kind| kind.name == name)
+    }
+
+    pub fn is_busy(&self) -> bool {
+        lock(&self.members).values().any(|member| member.busy)
+    }
+
     /// Stops one agent, or all with `*`. What they did stays.
     pub fn stop(&self, id: &str) -> bool {
         let mut found = false;
@@ -245,7 +299,7 @@ impl Crew {
         let mut members = lock(&self.members);
         let member = members.get_mut(id)?;
         member.host.deliver(Input::Prompt(vec![Part::Text { text }]));
-        Some(member.begin().then(|| Arc::clone(&member.host)))
+        Some(member.begin(CancellationToken::new()).then(|| Arc::clone(&member.host)))
     }
 }
 
@@ -264,6 +318,13 @@ fn rank(mode: PermissionMode) -> u8 {
 /// The mode that holds for an agent: its own wish, held to what the one above it has now.
 pub(crate) fn held_to(wish: Option<PermissionMode>, above: PermissionMode) -> PermissionMode {
     wish.filter(|wish| rank(*wish) < rank(above)).unwrap_or(above)
+}
+
+impl Order {
+    /// The same for two orders that ask for the same.
+    fn task(&self) -> String {
+        format!("{}\n{}\n{:?}", self.kind.name, self.prompt.trim(), self.model)
+    }
 }
 
 impl AgentHost {
@@ -286,7 +347,7 @@ impl AgentHost {
             )));
         }
         let id = match &request.resume {
-            Some(id) => self.wake_agent(id, &request.prompt).map_err(failed)?,
+            Some(id) => self.wake_agent(id, &request.prompt, CancellationToken::new()).map_err(failed)?,
             None => self.make_agent(&request).map_err(failed)?,
         };
         let background = request.background || self.is_background(&id);
@@ -306,7 +367,12 @@ impl AgentHost {
         let turn = lock(&self.turn).clone();
         let report = self.run_member(&id, Some(turn)).await;
         self.tell_finished(&id, &report);
-        if report.ok { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+        if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+    }
+
+    pub(crate) fn too_deep(&self) -> String {
+        let depth = self.shared.crew.limits.depth;
+        format!("Agents may start agents only {depth} deep. Do this part yourself.")
     }
 
     fn is_background(&self, id: &str) -> bool {
@@ -316,18 +382,11 @@ impl AgentHost {
     fn make_agent(self: &Arc<Self>, request: &AgentRequest) -> Result<String, String> {
         let crew = &self.shared.crew;
         if self.depth >= crew.limits.depth {
-            return Err(format!(
-                "Agents may start agents only {} deep. Do this part yourself.",
-                crew.limits.depth
-            ));
+            return Err(self.too_deep());
         }
-        let kind = crew.definition(request.agent.as_deref())?;
-        let task = format!("{}\n{}\n{:?}", kind.name, request.prompt.trim(), request.model);
-        if let Some(id) = self.same_task(&task) {
-            return Err(format!("Agent {id} is already doing exactly this. Wait for its report."));
-        }
-        let using = lock(&self.wanted).clone();
-        let model = self.model_for(kind, request.model.as_deref(), &using.model)?;
+        let kind = crew.definition(request.agent.as_deref())?.clone();
+        let ours = lock(&self.wanted).model.clone();
+        let model = self.model_for(&kind, request.model.as_deref(), &ours)?;
         if request.isolation == Isolation::Worktree || kind.worktree {
             return Err(
                 "Agents with a copy of the project of their own are not part of this version yet. Start it \
@@ -335,7 +394,35 @@ impl AgentHost {
                     .into(),
             );
         }
-        if crew.started.fetch_add(1, Ordering::Relaxed) >= crew.limits.total {
+        let order = Order {
+            kind,
+            prompt: request.prompt.clone(),
+            title: request.description.trim().to_owned(),
+            model: Some(model),
+            place: None,
+            opening: None,
+            tools: Vec::new(),
+            heard: None,
+            counted: true,
+            stop: CancellationToken::new(),
+        };
+        if let Some(id) = self.same_task(&order.task()) {
+            return Err(format!("Agent {id} is already doing exactly this. Wait for its report."));
+        }
+        self.enlist(order)
+    }
+
+    /// Makes an agent. It does nothing until it is run.
+    fn enlist(self: &Arc<Self>, order: Order) -> Result<String, String> {
+        let crew = &self.shared.crew;
+        let task = order.task();
+        let Order { kind, prompt: words, title, model, place, opening, tools, heard, counted, stop } = order;
+        let using = lock(&self.wanted).clone();
+        let model = match model {
+            Some(name) => self.shared.parts.catalog.find(&name)?,
+            None => self.model_for(&kind, None, &using.model)?,
+        };
+        if counted && crew.started.fetch_add(1, Ordering::Relaxed) >= crew.limits.total {
             return Err(format!(
                 "This session has started {} agents, which is the limit for all of them together. Do \
                                 the rest yourself.",
@@ -344,9 +431,14 @@ impl AgentHost {
         }
         let id = format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1);
         let effort = kind.effort.or(using.effort);
+        let place = place.unwrap_or_else(|| self.place_for(&id));
+        let purses = self.purses_for(&place);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
-            host.tools = self.tools_for(kind);
+            host.tools = self.tools_for(&kind, &model).with(tools);
+            host.place = place;
+            host.purses = purses;
+            host.heard = Mutex::new(heard);
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
@@ -359,27 +451,32 @@ impl AgentHost {
             for_model: None,
             append: vec![NOTE.into()],
         };
-        let opening = if kind.without_instructions { &self.shared.facts } else { &self.shared.opening };
+        let opening = opening.or_else(|| {
+            let ours = if kind.without_instructions { &self.shared.facts } else { &self.shared.opening };
+            let all: Vec<String> = ours.iter().cloned().chain(host.about_folder()).collect();
+            (!all.is_empty()).then(|| all.join("\n\n"))
+        });
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
-        let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening.clone(), limits);
+        let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
         agent.conversation = self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
         agent.compaction = self.shared.compaction.clone();
-        host.deliver(Input::Prompt(vec![Part::Text { text: request.prompt.clone() }]));
+        host.deliver(Input::Prompt(vec![Part::Text { text: words.clone() }]));
         let member = Member {
             host,
             resting: Some(agent),
             busy: true,
             task,
-            stop: CancellationToken::new(),
+            counted,
+            stop: stop.child_token(),
             stopped_by_person: false,
         };
         lock(&crew.members).insert(id.clone(), member);
-        let name = if request.description.trim().is_empty() { &kind.name } else { &request.description };
+        let name = if title.is_empty() { kind.name } else { title };
         self.emit(EventBody::AgentStarted {
             id: id.clone(),
-            name: name.clone(),
+            name,
             model,
-            task: self.shared.masker.mask(&request.prompt).into_owned(),
+            task: self.shared.masker.mask(&words).into_owned(),
         });
         Ok(id)
     }
@@ -420,22 +517,38 @@ impl AgentHost {
         }
     }
 
-    fn tools_for(&self, kind: &AgentDefinition) -> Toolbox {
+    fn tools_for(&self, kind: &AgentDefinition, model: &str) -> Toolbox {
         let deepest = self.depth + 1 >= self.shared.crew.limits.depth;
-        let listed =
-            |list: &[String], name: &str| list.iter().any(|rule| rule.split('(').next() == Some(name));
-        let wanted = |name: &str| kind.tools.as_ref().is_some_and(|list| listed(list, name));
-        let may_use = |name: &str| {
-            // Only the main agent talks with the person about plans.
-            name != "ExitPlanMode"
-                && !(deepest && name == TASK)
-                && (kind.tools.is_none() || wanted(name))
-                && !listed(&kind.without_tools, name)
+        let names = |list: &[String]| -> Vec<String> {
+            list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
-        self.tools.part(may_use, wanted)
+        let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
+        let wanted = only.clone().unwrap_or_default();
+        let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
+        let may_use = move |name: &str| {
+            // `mcp__server` stands for all of its tools.
+            let fits = |listed: &String| {
+                name.strip_prefix(listed.as_str()).is_some_and(|rest| {
+                    rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__")
+                })
+            };
+            // Only the main agent talks with the person about plans.
+            name != PLAN
+                && !(deepest && name == TASK)
+                && only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && !without.iter().any(fits)
+        };
+        let window = self.shared.parts.catalog.info(model).context_window;
+        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        self.tools.part(servers, may_use, at_once)
     }
 
-    fn wake_agent(self: &Arc<Self>, id: &str, words: &str) -> Result<String, String> {
+    fn wake_agent(
+        self: &Arc<Self>,
+        id: &str,
+        words: &str,
+        stop: CancellationToken,
+    ) -> Result<String, String> {
         let mut members = lock(&self.shared.crew.members);
         let Some(member) = members.get_mut(id) else {
             let known: Vec<&str> = members.keys().map(String::as_str).collect();
@@ -445,7 +558,7 @@ impl AgentHost {
             ));
         };
         member.host.deliver(Input::Prompt(vec![Part::Text { text: words.to_owned() }]));
-        if !member.begin() {
+        if !member.begin(stop) {
             return Err(format!("Agent {id} is still at work. It reads your words before its next step."));
         }
         self.emit(EventBody::AgentStarted {
@@ -464,23 +577,24 @@ impl AgentHost {
         let (host, name) = (Arc::clone(self), id.to_owned());
         let work = tokio::spawn(async move { host.work_of(&name, turn).await });
         work.await.unwrap_or_else(|_| {
-            let text = format!("Agent {id} ended with an error inside Blink Code. Its work so far stays.");
-            Report { text, ok: false }
+            Report::failed(format!(
+                "Agent {id} ended with an error inside Blink Code. Its work so far stays."
+            ))
         })
     }
 
     async fn work_of(self: &Arc<Self>, id: &str, turn: Option<CancellationToken>) -> Report {
         let crew = &self.shared.crew;
-        let taken = lock(&crew.members)
-            .get_mut(id)
-            .and_then(|member| Some((member.resting.take()?, Arc::clone(&member.host), member.stop.clone())));
-        let Some((mut agent, host, stop)) = taken else {
-            return Report { text: format!("Agent {id} is already at work."), ok: false };
+        let taken = lock(&crew.members).get_mut(id).and_then(|member| {
+            Some((member.resting.take()?, Arc::clone(&member.host), member.stop.clone(), member.counted))
+        });
+        let Some((mut agent, host, stop, counted)) = taken else {
+            return Report::failed(format!("Agent {id} is already at work."));
         };
         let calls_before = host.tool_calls.load(Ordering::Relaxed);
         let halt = CancellationToken::new();
         let outcome = {
-            let work = self.until_done(&mut agent, &host, &halt);
+            let work = self.until_done(&mut agent, &host, counted, &halt);
             tokio::pin!(work);
             tokio::select! {
                 outcome = &mut work => outcome,
@@ -491,6 +605,7 @@ impl AgentHost {
                 }
             }
         };
+        host.was_heard();
         let by_person = lock(&crew.members)
             .get_mut(id)
             .is_some_and(|member| std::mem::take(&mut member.stopped_by_person));
@@ -505,8 +620,8 @@ impl AgentHost {
     }
 
     fn tell_finished(&self, id: &str, report: &Report) {
-        let summary: String = report.text.chars().take(2_000).collect();
-        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok, summary });
+        let summary: String = report.text.chars().take(SUMMARY).collect();
+        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok(), summary });
     }
 
     /// The report of an agent nobody waited for. It is delivered before anybody hears that the
@@ -521,13 +636,14 @@ impl AgentHost {
         self: &Arc<Self>,
         agent: &mut Agent,
         host: &Arc<Self>,
+        counted: bool,
         halt: &CancellationToken,
     ) -> TurnOutcome {
         // A place is held only by an agent that works, so a finished one takes none.
         let _place = tokio::select! {
             biased;
             () = halt.cancelled() => return TurnOutcome::Interrupted,
-            place = self.shared.crew.places.acquire() => place,
+            place = async { if counted { self.shared.crew.places.acquire().await.ok() } else { None } } => place,
         };
         self.tell_start(host, halt).await;
         loop {
@@ -584,24 +700,13 @@ impl AgentHost {
         }
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
-        Report { text, ok: outcome == TurnOutcome::Done }
+        let error = agent.last_error.clone().filter(|_| outcome == TurnOutcome::Failed);
+        Report { text, outcome, words, error, by_person }
     }
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.
     fn fit_report(&self, id: &str, words: &str) -> String {
-        let harmless = [
-            "program-note",
-            "earlier-work",
-            "agent-report",
-            "environment",
-            "instructions",
-            "system-reminder",
-        ]
-        .iter()
-        .fold(words.to_owned(), |text, mark| {
-            text.replace(&format!("<{mark}"), &format!("‹{mark}"))
-                .replace(&format!("</{mark}"), &format!("‹/{mark}"))
-        });
+        let harmless = defang(words);
         let count = harmless.chars().count();
         if count <= LONGEST_REPORT {
             return harmless;
@@ -649,6 +754,26 @@ impl AgentHost {
             self.woken.notified().await;
         }
     }
+}
+
+/// Takes the meaning out of our own marks in a text that others wrote.
+pub(crate) fn defang(text: &str) -> String {
+    let marks = [
+        "program-note",
+        "earlier-work",
+        "agent-report",
+        "environment",
+        "instructions",
+        "system-reminder",
+        "task",
+        "change",
+        "skill",
+        "attached",
+    ];
+    marks.iter().fold(text.to_owned(), |text, mark| {
+        text.replace(&format!("<{mark}"), &format!("‹{mark}"))
+            .replace(&format!("</{mark}"), &format!("‹/{mark}"))
+    })
 }
 
 async fn stopped(stop: &CancellationToken, turn: Option<&CancellationToken>) {

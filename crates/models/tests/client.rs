@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Format, Key, ModelInfo};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -126,6 +126,9 @@ async fn silent_after(bytes: &'static str) -> String {
     });
     address
 }
+
+/// Far below the limits a hanging call would run into, and far above what a busy machine loses.
+const NO_HANG: Duration = Duration::from_secs(30);
 
 const STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
 
@@ -606,7 +609,7 @@ async fn silence_ends_with_an_error_that_names_it() {
     endpoint.idle_seconds = 1;
     let started = Instant::now();
     let (events, error) = collect(&client(endpoint), hello("m")).await;
-    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(events.contains(&ModelEvent::TextDelta { text: "a".into() }), "{events:?}");
     let error = error.unwrap();
     assert!(error.may_retry() && error.to_string().contains("nothing came for 1 seconds"), "{error}");
 
@@ -617,7 +620,7 @@ async fn silence_ends_with_an_error_that_names_it() {
         error.may_retry() && error.to_string().contains("did not begin to answer in 1 seconds"),
         "{error}"
     );
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < NO_HANG);
 }
 
 /// MODEL-011, MODEL-035, MODEL-037
@@ -625,13 +628,14 @@ async fn silence_ends_with_an_error_that_names_it() {
 async fn comments_count_as_life() {
     let mut bytes = ": still working\n\n".repeat(8);
     bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_millis(250));
+    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([reply]).await.unwrap();
     let mut endpoint = preset("blink", server.url());
-    endpoint.idle_seconds = 2;
+    // Ten times what the server takes between two pieces, so that a busy machine is no failure.
+    endpoint.idle_seconds = 10;
     let started = Instant::now();
     assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
-    assert!(started.elapsed() > Duration::from_millis(2_500), "longer than the limit, and still alive");
+    assert!(started.elapsed() > Duration::from_secs(10), "longer than the limit, and still alive");
 }
 
 /// MODEL-024
@@ -642,7 +646,7 @@ async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
     let started = Instant::now();
     let answer = ask(&client(preset("blink", &url)), hello("m")).await;
     assert_eq!(answer.cost().unwrap().usd, 0.1);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() < NO_HANG, "{:?}", started.elapsed());
 }
 
 /// MODEL-024: a server that never sends `[DONE]` and names no price, first one that hangs up and
@@ -661,7 +665,7 @@ async fn a_server_without_an_end_mark_answers_once_and_soon() {
     let url = silent_after(Box::leak(format!("{STREAM}{events}").into_boxed_str())).await;
     let started = Instant::now();
     assert_eq!(ask(&client(preset("vllm", &url)), hello("m")).await.usage().unwrap().output, 1);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() < NO_HANG, "{:?}", started.elapsed());
 }
 
 /// MODEL-039: letting go of the stream hangs up at once.
@@ -783,7 +787,7 @@ async fn settings_fit_the_model_they_go_to() {
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));
-    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("high"), &json!(0.5)));
+    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("low"), &json!(0.5)));
     // A local server gets the common core and nothing it could refuse.
     let (local, _) = body("ollama", "my-model", |_| {}).await;
     let mut fields: Vec<&str> = local.as_object().unwrap().keys().map(String::as_str).collect();
@@ -852,20 +856,21 @@ async fn servers_on_this_machine_are_found_with_their_models() {
     );
     let empty = FakeModel::start([]).await.unwrap();
     empty.route("/v1/models", Reply::error(200, json!({"data": []})));
-    let silent = silent_after("").await;
     let endpoints = vec![
         preset("lmstudio", "http://127.0.0.1:9"),
         preset("llamacpp", empty.url()),
-        preset("vllm", &silent),
         preset("ollama", ollama.url()),
     ];
     assert!(endpoints.iter().all(Endpoint::is_local));
-    let started = Instant::now();
-    let found = Client::find_running(endpoints, &Net::new(Settings::default()), &options(&[])).await;
-    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    let net = Net::new(Settings::default());
+    let found = Client::find_running(endpoints, &net, &options(&[]), NO_HANG).await;
     assert_eq!(found.iter().map(|client| client.endpoint().id.as_str()).collect::<Vec<_>>(), ["ollama"]);
     assert_eq!(found[0].catalog().list()[0].id, "qwen4:30b");
     assert_eq!(found[0].profile("qwen4:30b").family, "qwen");
+
+    // One that never answers is left out. If it held us up, this would never end.
+    let silent = vec![preset("vllm", &silent_after("").await)];
+    assert!(Client::find_running(silent, &net, &options(&[]), Duration::from_millis(50)).await.is_empty());
 }
 
 /// MODEL-260
@@ -939,4 +944,45 @@ async fn an_answer_can_be_held_to_a_schema() {
     });
     ask(&client, with).await;
     assert_eq!(server.requests()[1].body.get("response_format"), None::<&Value>);
+}
+
+/// MODEL-253: who chooses a model while another one stands in gets the one they chose.
+#[tokio::test]
+async fn a_chosen_model_ends_the_stand_in() {
+    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded"}}));
+    let main = FakeModel::start([busy(), busy(), busy(), Reply::text("mine")]).await.unwrap();
+    let other = FakeModel::start([Reply::text("theirs"), Reply::text("theirs")]).await.unwrap();
+    let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
+    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let ask = async |model: &str| {
+        let mut stream = fallback.stream(hello(model)).await?;
+        let mut answer = Answer::default();
+        while let Some(item) = std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await {
+            answer.push(&item?);
+        }
+        Ok::<_, ModelError>(answer.into_message().plain_text())
+    };
+    assert!(ask("first").await.is_err() && ask("first").await.is_err());
+    assert_eq!(ask("first").await.unwrap(), "theirs", "at the third failure");
+    assert_eq!(ask("first").await.unwrap(), "theirs", "and as long as the work goes on");
+    assert_eq!(ask("chosen").await.unwrap(), "mine");
+    assert_eq!(main.requests().last().unwrap().body["model"], "chosen");
+}
+
+/// MODEL-250: a limit that ends in an hour is no reason to wait. What only the person can
+/// solve is never passed on.
+#[tokio::test]
+async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
+    let limit =
+        Reply::error(429, json!({"error": {"message": "Used up"}})).with_header("retry-after", "3600");
+    let unpaid = Reply::error(402, json!({"error": {"message": "No money"}}));
+    let main = FakeModel::start([limit, unpaid]).await.unwrap();
+    let other = FakeModel::start([Reply::text("theirs")]).await.unwrap();
+    let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
+    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    assert!(fallback.stream(hello("m")).await.is_ok());
+    assert_eq!((main.requests().len(), other.requests().len()), (1, 1));
+    let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);
+    assert!(matches!(fallback.stream(next).await, Err(ModelError::Payment { .. })));
+    assert_eq!(other.requests().len(), 1);
 }

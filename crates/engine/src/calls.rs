@@ -1,6 +1,7 @@
 //! Runs the tool calls of one answer and gives back exactly one result for each, in order.
 
 use std::{
+    path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     PermissionCheck, Verdict, Watch,
+    agent::from_program,
     arguments::parse_arguments,
     crew::TASK,
     hooks::{Moment, Permission, Said},
@@ -116,7 +118,10 @@ impl AgentHost {
     }
 
     fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
-        let tool = self.tools.take(&call.name)?;
+        let tool = self
+            .tools
+            .take(&call.name)
+            .map_err(|error| if call.name == TASK { self.too_deep() } else { error })?;
         let name = tool.spec().name.clone();
         let input = parse_arguments(&call.arguments).map_err(|error| {
             format!(
@@ -196,6 +201,10 @@ impl AgentHost {
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
+        let touched = match &access {
+            Access::Read { paths } | Access::Write { paths } => paths.clone(),
+            _ => Vec::new(),
+        };
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
@@ -204,8 +213,35 @@ impl AgentHost {
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         let after = self.after_call(&ready, &result, took, &cancel).await;
+        if !result.is_error {
+            self.tell_instructions(&touched, &mut result).await;
+        }
         add_words(&mut result, before.context, after);
         self.finish(&id, result, took, display)
+    }
+
+    /// Instructions of a folder count from the moment work gets there. They go into the result,
+    /// so everything sent before stays as it was.
+    async fn tell_instructions(&self, touched: &[PathBuf], result: &mut ToolResult) {
+        if let Some(text) = self.told_by(touched).await {
+            result.content.push(ToolContent::Text { text: from_program(&text) });
+        }
+    }
+
+    /// What this agent has to be told because of these files.
+    pub(crate) async fn told_by(&self, touched: &[PathBuf]) -> Option<String> {
+        if touched.is_empty() {
+            return None;
+        }
+        let around = Arc::clone(&self.shared.parts.surroundings);
+        let (agent, touched) = (self.id.clone(), touched.to_vec());
+        spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await.ok().flatten()
+    }
+
+    /// For a tool that runs without a call of the model.
+    pub(crate) fn context_for(self: &Arc<Self>, id: &str) -> ToolContext {
+        let (live, _) = mpsc::unbounded_channel();
+        self.context(id, live, &lock(&self.turn).clone())
     }
 
     /// Looks at the files before a command that may write.
@@ -214,7 +250,7 @@ impl AgentHost {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        if !matches!(access, Access::Execute { .. }) || !writes {
+        if !matches!(access, Access::Execute { .. }) || !writes || self.is_apart() {
             return None;
         }
         let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
@@ -229,6 +265,10 @@ impl AgentHost {
         began: u64,
         watch: Option<Box<dyn Watch>>,
     ) {
+        // What an agent does in a copy proves nothing about the project.
+        if self.is_apart() {
+            return;
+        }
         let evidence = &self.shared.evidence;
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
@@ -258,7 +298,7 @@ impl AgentHost {
         ToolContext {
             call_id: id.to_owned(),
             agent_id: self.id.clone(),
-            cwd: self.shared.cwd.clone(),
+            cwd: self.place.cwd.clone(),
             cancel: cancel.child_token(),
             live,
             commands: Arc::clone(&self.shared.parts.commands),
@@ -268,7 +308,7 @@ impl AgentHost {
                 unreadable: Vec::new(),
                 network: false,
             },
-            files: Arc::clone(&self.files),
+            files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
         }
     }
@@ -328,13 +368,7 @@ impl AgentHost {
         if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
             fields.extend(more);
         }
-        let check = PermissionCheck {
-            tool: &ready.call.name,
-            input: &ready.input,
-            access,
-            mode: self.mode(),
-            cwd: &self.shared.cwd,
-        };
+        let check = self.check(&ready.call.name, &ready.input, access);
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
         self.hooks(Moment { event, subject: &ready.call.name, fields, fits: &fits }, cancel).await
     }
@@ -410,28 +444,21 @@ impl AgentHost {
     ) -> Result<Confinement, ToolResult> {
         let id = &ready.call.id;
         let mode = self.mode();
-        let check = PermissionCheck {
-            tool: &ready.call.name,
-            input: &ready.input,
-            access,
-            mode,
-            cwd: &self.shared.cwd,
+        let check = PermissionCheck { mode, ..self.check(&ready.call.name, &ready.input, access) };
+        let (reason, suggested_rule, destructive, confinement) = match self.verdict(&check) {
+            Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
+                ("A hook wants you to decide.".into(), None, false, confinement)
+            }
+            Verdict::Allow { confinement, .. } => return Ok(confinement),
+            Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
+            // The yes of a hook answers a question. It never beats a rule that says no.
+            Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
+                return Ok(confinement);
+            }
+            Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
+                (reason, suggested_rule, destructive, confinement)
+            }
         };
-        let (reason, suggested_rule, destructive, confinement) =
-            match self.shared.parts.permissions.check(&check) {
-                Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
-                    ("A hook wants you to decide.".into(), None, false, confinement)
-                }
-                Verdict::Allow { confinement, .. } => return Ok(confinement),
-                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
-                // The yes of a hook answers a question. It never beats a rule that says no.
-                Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
-                    return Ok(confinement);
-                }
-                Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
-                    (reason, suggested_rule, destructive, confinement)
-                }
-            };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;

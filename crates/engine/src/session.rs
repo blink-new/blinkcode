@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -14,12 +17,13 @@ use blinkcode_protocol::{
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
-    task::JoinHandle,
+    task::{JoinHandle, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, Spent,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
+    RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::HookSet,
@@ -33,6 +37,8 @@ use crate::{
 
 /// Commands a front end can send ahead before it has to wait.
 const COMMAND_QUEUE: usize = 64;
+/// Counting changes and writing the receipt takes less, unless something is wrong with the disk.
+const ENDING: Duration = Duration::from_secs(3);
 /// How long a session may take to end its running tools.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 
@@ -67,6 +73,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Let an agent that hasn't seen the work check every change once. `None` is no.
+    pub review: Option<ReviewOptions>,
 }
 
 /// Agents this session may start.
@@ -79,6 +87,8 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// The instruction files alone, for agents whose folder is not that of the session.
+    pub instructions: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -98,7 +108,7 @@ pub struct Resume {
 /// One conversation with its agents. Dropping it stops all of them.
 pub struct Session {
     orders: mpsc::Sender<Order>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     task: JoinHandle<()>,
 }
 
@@ -125,9 +135,12 @@ impl Session {
             retry: options.retry,
             hooks,
             evidence: Evidence::default(),
+            plan: Mutex::default(),
+            review: options.review,
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,
+            instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
@@ -155,7 +168,12 @@ impl Session {
             );
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
-        let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
+        let window = shared.parts.catalog.info(&wanted.model).context_window;
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let host = AgentHost::make(Arc::clone(&shared), |host| {
+            host.wanted = Mutex::new(wanted);
+            host.tools = tools.with_servers(servers);
+        });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
         agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
@@ -274,6 +292,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
+                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                        self.rewind(command).await;
+                    }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
@@ -302,6 +323,7 @@ impl Desk {
             Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
+            Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
             Command::SetModel { model } => {
                 lock(&self.host.wanted).model = model;
@@ -323,14 +345,75 @@ impl Desk {
                     self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
                 }
             }
-            Command::Rewind { .. }
-            | Command::PlanRewind { .. }
-            | Command::TakeOver { .. }
-            | Command::Swarm(_) => {
+            Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::TakeOver { .. } | Command::Swarm(_) => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
             Command::Shutdown => {}
+        }
+    }
+
+    /// Shows what going back would do, or goes back. Never under a turn or an agent, which would
+    /// go on with files and a conversation that are no longer there.
+    async fn rewind(&mut self, command: Command) {
+        let files = Arc::clone(&self.host.shared.parts.files);
+        let shared = Arc::clone(&self.host.shared);
+        let failed = |text: String| shared.outbox.emit(None, EventBody::Notice { text });
+        let wish = match command {
+            Command::PlanRewind { to_event } => {
+                match spawn_blocking(move || files.plan_rewind(to_event)).await {
+                    Ok(Ok(plan)) => shared.outbox.emit(None, EventBody::RewindPlanned { plan }),
+                    Ok(Err(problem)) => failed(problem),
+                    Err(_) => failed("Going back could not be planned.".into()),
+                };
+                return;
+            }
+            Command::Rewind { to_event, files, conversation, overwrite } => {
+                RewindWish { to_event, files, conversation, overwrite }
+            }
+            _ => return,
+        };
+        if self.running.is_some() && self.host.is_ending.load(Ordering::Relaxed) {
+            // The answer is there, so for the person the work is done.
+            let end = tokio::time::timeout(ENDING, finished(&mut self.running)).await;
+            if let Ok(done) = end {
+                self.rest(done);
+            }
+        }
+        if self.running.is_some() || shared.crew.is_busy() {
+            failed("Stop the work first, then go back.".into());
+            return;
+        }
+        let conversation = wish.conversation;
+        match spawn_blocking(move || files.rewind(&wish)).await {
+            Ok(Ok(WentBack { event, now })) => {
+                let changed = match &event.body {
+                    EventBody::Rewound { files, .. } => files.clone(),
+                    _ => Vec::new(),
+                };
+                shared.outbox.pass_on(event);
+                if !changed.is_empty() {
+                    shared.evidence.changed();
+                }
+                if let Some(agent) = &mut self.resting {
+                    if conversation {
+                        agent.go_back(now);
+                    } else if !changed.is_empty() {
+                        let text = format!(
+                            "The person took back changes to files. These are as they were before: {}",
+                            changed.join(", ")
+                        );
+                        self.host.deliver(Input::Aside(text));
+                    }
+                }
+            }
+            Ok(Err(problem)) => {
+                failed(problem);
+            }
+            Err(_) => {
+                failed("Going back failed. Look at the files before you go on.".into());
+            }
         }
     }
 
@@ -396,6 +479,9 @@ impl Desk {
         }
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
+        if let Some(servers) = &self.host.shared.parts.servers {
+            servers.end().await;
+        }
         self.host.shared.outbox.finish();
     }
 }
