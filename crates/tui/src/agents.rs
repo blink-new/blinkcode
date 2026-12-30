@@ -118,10 +118,6 @@ impl Agents {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.all.is_empty()
-    }
-
     fn group(agent: &Agent, waiting: &[String]) -> Group {
         match &agent.ended {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
