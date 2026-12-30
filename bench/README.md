@@ -11,6 +11,7 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | [`prices.toml`](prices.toml) | Prices and providers; no price is anywhere else |
 | `blinkcode_bench.trials` | Runs every arm on every task through `harbor run`, says what each trial is worth by one rule, and never runs a finished one twice |
 | `blinkcode_bench.prove` | The same with the scripted model: real harnesses, containers and graders, no cost |
+| `blinkcode_bench.analysis` | Who solves more, by how much, and which sentences that allows |
 | [`arms.toml`](arms.toml) | The harnesses that are compared, all run by Harbor's own adapters |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
