@@ -444,7 +444,7 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     stage.model.push(Reply::tool_calls(&[("n1", "Read", json!({"file_path": path}))]));
     stage.model.push(Reply::tool_calls(&[("n2", "Write", edit)]));
     stage.model.push(Reply::text("Fixed."));
-    let terminal = open(&stage, &[], &[]);
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Change refunds.py?").unwrap();
