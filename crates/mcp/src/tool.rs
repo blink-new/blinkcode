@@ -62,7 +62,7 @@ impl Tool for McpTool {
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }
-        Ok(ToolOutput { content, display: None })
+        Ok(ToolOutput { content, ..ToolOutput::default() })
     }
 }
 
@@ -224,6 +224,8 @@ impl Tool for ReadResource {
         let (server, mcp) =
             server.ok_or_else(|| ToolError::Failed(format!("there is no MCP server named {name:?}")))?;
         let content = mcp.read(&server, uri, &context.call_id, &context.cancel).await;
-        content.map(|content| ToolOutput { content, display: None }).map_err(|error| failed(name, error))
+        content
+            .map(|content| ToolOutput { content, ..ToolOutput::default() })
+            .map_err(|error| failed(name, error))
     }
 }
