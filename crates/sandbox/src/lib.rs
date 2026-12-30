@@ -5,7 +5,6 @@
 
 mod environment;
 mod grant;
-mod network;
 mod runner;
 
 #[cfg(unix)]
@@ -30,7 +29,6 @@ mod running;
 mod spawn;
 
 pub use grant::Grant;
-pub use network::NetworkPolicy;
 #[cfg(unix)]
 pub use private::private_places;
 #[cfg(unix)]

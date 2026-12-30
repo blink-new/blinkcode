@@ -8,13 +8,12 @@ use std::{
     fmt::Write,
     io,
     os::unix::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
 
 use crate::{
-    Grant,
-    plan::{Plan, Rule, Wanted, real},
+    plan::{Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -22,7 +21,6 @@ use crate::{
 /// Never looked up in the search path. If this one is not the system's, nothing is.
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const POLICY: &str = include_str!("policy.sbpl");
-const DOCKER: &str = "/var/run/docker.sock";
 
 /// The process groups of the commands that run in this session. They may talk to each other's
 /// servers.
@@ -73,17 +71,13 @@ impl Drop for Walls {
 }
 
 pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
-    if confined.grants.contains(&Grant::Gpu) {
-        return Err(
-            "the grant for the graphics card works only on Linux so far. Take it out of the settings".into(),
-        );
-    }
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
         hidden: confined.hidden,
+        shown: confined.shown,
         ours: confined.ours,
-        home: confined.home.as_deref(),
+        homes: confined.homes,
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
@@ -131,7 +125,14 @@ impl Policy {
     }
 
     fn folders(&mut self, plan: &Plan) {
+        let mut hidden = Vec::new();
         for (path, rule) in &plan.rules {
+            if *rule == Rule::Hidden {
+                hidden.push(path.as_path());
+                continue;
+            }
+            // Before what lies inside.
+            self.hide(&std::mem::take(&mut hidden));
             let name = self.path(path);
             let _ = match rule {
                 // Reading is opened again, in case this lies in a hidden folder.
@@ -141,17 +142,41 @@ impl Policy {
                     self.rules,
                     "(allow file-read* file-write* (subpath {name}))\n(deny file-write-unlink (literal {name}))"
                 ),
-                Rule::ReadOnly => writeln!(self.rules, "(deny file-write* (subpath {name}))"),
-                // That it is there may be seen, or `ls` in the folder above fails.
-                Rule::Hidden => writeln!(
+                Rule::ReadOnly | Rule::Hidden => writeln!(
                     self.rules,
-                    "(deny file-read* file-write* (subpath {name}))\n(allow file-read-metadata (literal {name}))"
+                    "(allow file-read* (subpath {name}))\n(deny file-write* (subpath {name}))"
                 ),
             };
         }
-        for path in &plan.missing {
-            let _ = writeln!(self.rules, "(deny file-write* (regex #\"{}\"))", spelled_any_way(path));
+        self.hide(&hidden);
+        for (path, _) in &plan.missing {
+            let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
         }
+    }
+
+    /// A hundred paths in a few patterns take a tenth of the time of a hundred rules.
+    fn hide(&mut self, paths: &[&Path]) {
+        let mut patterns: Vec<String> = Vec::new();
+        for path in paths {
+            let path = exactly(path);
+            match patterns.last_mut() {
+                Some(last) if last.len() + path.len() < LONGEST_PATTERN => {
+                    last.push('|');
+                    last.push_str(&path);
+                }
+                _ => patterns.push(path),
+            }
+        }
+        if patterns.is_empty() {
+            return;
+        }
+        let all = |end: &str| -> String {
+            patterns.iter().map(|pattern| format!(" (regex #\"^({pattern}){end}\")")).collect()
+        };
+        // That it is there may be seen, or `ls` in the folder above fails.
+        let (below, itself) = (all("(/|$)"), all("$"));
+        let _ =
+            writeln!(self.rules, "(deny file-read* file-write*{below})\n(allow file-read-metadata{itself})");
     }
 
     /// Any program that listens on a Unix socket somewhere else belongs to the computer outside.
@@ -162,17 +187,9 @@ impl Policy {
             "(allow network-bind (local unix-socket (subpath {own})))\n\
              (allow network-outbound (remote unix-socket (subpath {own})))"
         );
-        let mut open = Vec::new();
-        if confined.grants.contains(&Grant::Docker) {
-            open.push(PathBuf::from(DOCKER));
-        }
-        if confined.grants.contains(&Grant::KeychainGit) {
-            open.extend(std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from));
-            open.extend(confined.home.as_ref().map(|home| home.join(".gnupg")));
-        }
-        for socket in open {
-            let name = self.path(&real(&socket));
-            let _ = writeln!(self.rules, "(allow network-outbound (remote unix-socket (subpath {name})))");
+        for socket in confined.sockets {
+            let name = self.path(socket);
+            let _ = writeln!(self.rules, "(allow network-outbound (remote unix-socket (literal {name})))");
         }
     }
 
@@ -200,38 +217,45 @@ impl Policy {
     }
 }
 
-/// A pattern for the path and all below it, however its last part is written. A disk that
-/// ignores case takes `.Claude` for `.claude`, and two letters outside ASCII for `k` and `s`.
-fn spelled_any_way(path: &Path) -> String {
-    let mut pattern = String::from("^");
-    let last = path.file_name().unwrap_or_default().len();
-    let bytes = path.as_os_str().as_bytes();
-    let (before, name) = bytes.split_at(bytes.len() - last);
-    before.iter().for_each(|byte| exactly(&mut pattern, *byte));
-    for byte in name {
-        match byte.to_ascii_lowercase() {
-            b'k' => pattern.push_str("([kK]|\u{212a})"),
-            b's' => pattern.push_str("([sS]|\u{17f})"),
-            letter @ b'a'..=b'z' => {
-                let _ = write!(pattern, "[{}{}]", letter as char, letter.to_ascii_uppercase() as char);
-            }
-            _ => exactly(&mut pattern, *byte),
-        }
-    }
-    pattern.push_str("(/|$)");
+/// The system reads no longer text in a policy than about a thousand letters.
+const LONGEST_PATTERN: usize = 700;
+
+/// A pattern for this path only.
+fn exactly(path: &Path) -> String {
+    let mut pattern = String::new();
+    path.to_string_lossy().chars().for_each(|letter| itself(&mut pattern, letter));
     pattern
 }
 
-/// Any byte that could mean something in a pattern, or end it, stands for itself.
-fn exactly(pattern: &mut String, byte: u8) {
-    match byte {
-        b'/' | b'-' | b'_' | b' ' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => pattern.push(byte as char),
-        // One letter in brackets is only itself.
-        b'!'..=b'~' if !matches!(byte, b'"' | b'\\' | b'^' | b']' | b'[') => {
-            let _ = write!(pattern, "[{}]", byte as char);
+/// A pattern for the path however its last part is written. A disk that ignores case takes
+/// `.Claude` for `.claude`, and two letters outside ASCII for `k` and `s`.
+fn spelled_any_way(path: &Path) -> String {
+    let mut pattern = exactly(path.parent().unwrap_or(path));
+    if !pattern.ends_with('/') {
+        pattern.push('/');
+    }
+    for letter in path.file_name().unwrap_or_default().to_string_lossy().chars() {
+        match letter.to_ascii_lowercase() {
+            'k' => pattern.push_str("([kK]|\u{212a})"),
+            's' => pattern.push_str("([sS]|\u{17f})"),
+            small @ 'a'..='z' => {
+                let _ = write!(pattern, "[{small}{}]", small.to_ascii_uppercase());
+            }
+            _ => itself(&mut pattern, letter),
         }
-        // Too odd for a pattern. Any letter at this place is refused with it.
-        _ => pattern.push('.'),
+    }
+    pattern
+}
+
+/// Any letter that could mean something in a pattern, or end it, stands for itself.
+fn itself(pattern: &mut String, letter: char) {
+    match letter {
+        '"' | '\\' | '^' | '[' | ']' | '\u{fffd}' => pattern.push('.'),
+        '!'..='~' if !letter.is_ascii_alphanumeric() && !matches!(letter, '/' | '-' | '_') => {
+            // One letter in brackets is only itself.
+            let _ = write!(pattern, "[{letter}]");
+        }
+        _ => pattern.push(letter),
     }
 }
 
@@ -253,7 +277,7 @@ mod tests {
 
     #[test]
     fn a_path_in_a_pattern_is_only_itself() {
-        assert_eq!(spelled_any_way(Path::new("/a.b/c (d)/.mcp")), "^/a[.]b/c [(]d[)]/[.][mM][cC][pP](/|$)");
-        assert_eq!(spelled_any_way(Path::new("/q\"\\é/.a")), "^/q..../[.][aA](/|$)");
+        assert_eq!(spelled_any_way(Path::new("/a.b/c (d)/.mcp")), "/a[.]b/c [(]d[)]/[.][mM][cC][pP]");
+        assert_eq!(exactly(Path::new("/q\"\\ü|/$x")), "/q..ü[|]/[$]x");
     }
 }

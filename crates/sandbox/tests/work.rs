@@ -6,6 +6,7 @@
 
 mod support;
 
+use blinkcode_api::CommandRunner;
 use support::{Ground, has};
 
 const GIT: &str = "git init -q -b main . && git config user.name Ada && git config user.email ada@example.com \
@@ -64,7 +65,10 @@ async fn cargo_builds_and_tests() {
         let place = std::env::var(name).unwrap_or_else(|_| home.join(folder).to_str().unwrap().into());
         ground.env.push((name.into(), place));
     }
-    ground.write("Cargo.toml", "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+    ground.write(
+        "Cargo.toml",
+        "[package]\nname = \"small\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+    );
     ground.write("src/lib.rs", "pub fn two() -> u8 { 2 }\n#[test]\nfn is_two() { assert_eq!(two(), 2); }\n");
     let done = ground.inside("cargo build --offline && cargo test --offline").await;
     assert!(!done.err.contains("warning"), "{}", done.err);
@@ -134,8 +138,19 @@ async fn go_test() {
                   answer, err := http.Get(server.URL)\n\
                   if err != nil || answer.StatusCode != 404 { t.Fatal(answer, err) }\n}\n";
     ground.write("small_test.go", test);
-    let said = ground.inside("go vet ./... && go test ./...").await.ok();
-    assert!(said.starts_with("ok"), "{said}");
+    let work = "go vet ./... && go test ./...";
+    // The first time Go builds its whole library, which takes a minute on a small machine. The
+    // same work without the sandbox shows that it is this and not the sandbox.
+    let limit = std::time::Duration::from_secs(180);
+    let start = std::time::Instant::now();
+    let done = support::finish_within(limit, ground.start(work, ground.sandbox()).await).await.ok();
+    assert!(done.starts_with("ok"), "{done}");
+    let inside = start.elapsed();
+    let mut plain = ground.request(work, blinkcode_api::Confinement::None);
+    plain.env.push(("GOCACHE".into(), ground.root.join("go").to_str().unwrap().into()));
+    let start = std::time::Instant::now();
+    support::finish_within(limit, ground.runner.start(plain).await.unwrap()).await.ok();
+    println!("the first go test: {inside:?} in the sandbox, {:?} without", start.elapsed());
 }
 
 #[tokio::test]

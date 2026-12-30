@@ -24,8 +24,7 @@
 (allow file-write* file-ioctl
   (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 
-; Facts about the computer. `kern.procargs2` is left out on purpose: it shows the variables of
-; other programs, and keys among them.
+; Facts about the computer.
 (allow sysctl-read
   (sysctl-name-prefix "hw.")
   (sysctl-name-prefix "machdep.cpu.")
@@ -58,16 +57,15 @@
 ; Services by name, and only those that normal tools need and that do nothing for a command that
 ; it can't do itself. Left out are the keychain (SecurityServer, securityd), what opens other
 ; programs (launchservicesd, appleevents), the clipboard, and trustd, which loads addresses that
-; a certificate names.
+; a certificate names. Also left out is what tells tools the person's own temporary folder
+; (dirhelper, opendirectoryd.membership): without it they take the one in TMPDIR.
 (allow mach-lookup
   (global-name "com.apple.FSEvents")
-  (global-name "com.apple.bsd.dirhelper")
   (global-name "com.apple.logd")
   (global-name "com.apple.system.DirectoryService.libinfo_v1")
   (global-name "com.apple.system.logger")
   (global-name "com.apple.system.notification_center")
-  (global-name "com.apple.system.opendirectoryd.libinfo")
-  (global-name "com.apple.system.opendirectoryd.membership"))
+  (global-name "com.apple.system.opendirectoryd.libinfo"))
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 
 ; Preferences can be read, as their files can.
