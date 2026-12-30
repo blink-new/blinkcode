@@ -30,7 +30,7 @@ use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
-use blinkcode_tools::ToolOptions;
+use blinkcode_tools::{BlinkSearch, EditForm, SearchProvider, ToolOptions, searches_of_this_person};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -147,7 +147,20 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
     let live = Live::new(config.clone());
-    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
+    let mut search = provider.search;
+    // Another service answers when the first one is at its limit, or without a Blink account.
+    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+        search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
+    }
+    let mut tools = blinkcode_tools::builtin(ToolOptions {
+        edit_form: match client.profile(&model).edit {
+            blinkcode_models::EditForm::Replace => EditForm::Replace,
+            blinkcode_models::EditForm::Patch => EditForm::Patch,
+        },
+        net: provider.net,
+        search,
+        ..ToolOptions::new(&outputs)
+    });
     if settings.memory.enabled != Some(false) {
         tools.push(Arc::new(NotesTool::new(Arc::clone(&live))));
     }
@@ -370,6 +383,9 @@ struct Provider {
     client: Client,
     key: Option<Secret>,
     key_source: String,
+    net: Net,
+    /// The search that belongs to the account.
+    search: Vec<Arc<dyn SearchProvider>>,
 }
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
@@ -387,8 +403,9 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
-        let client = Client::new(endpoint, net, options);
-        return Ok(Provider { name: name.into(), model: model.into(), client, key, key_source });
+        let client = Client::new(endpoint, net.clone(), options);
+        let (name, model) = (name.into(), model.into());
+        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
@@ -405,12 +422,16 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
+    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
     Ok(Provider {
         name: "blink".into(),
         model: named.into(),
-        client: Client::new(endpoint, net, options),
+        client: Client::new(endpoint, net.clone(), options),
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
+        net,
+        search: vec![Arc::new(search)],
     })
 }
 

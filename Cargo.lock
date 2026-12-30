@@ -258,10 +258,12 @@ name = "blinkcode"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "blinkcode-account",
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-engine",
+ "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
@@ -274,6 +276,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "ignore",
+ "image",
  "jiff",
  "jsonschema",
  "rcgen",
@@ -285,6 +288,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "url",
 ]
 

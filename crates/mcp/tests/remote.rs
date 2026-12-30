@@ -58,6 +58,19 @@ async fn a_server_with_an_address_gives_its_tools() {
     }
 }
 
+/// The command that prints headers is started like a server, so it is asked about like one.
+#[tokio::test]
+async fn a_helper_with_an_unknown_file_does_not_run() {
+    let web = Web::new(plain).await;
+    let bench = Bench::idle(|_| {});
+    std::fs::write(bench.path("project/token.sh"), "echo {} > ran").unwrap();
+    let entry = json!({"type": "http", "url": web.url("/"), "headersHelper": "sh token.sh"});
+    bench.settings.set(Scope::User, "web", Some(entry));
+    bench.mcp.start();
+    bench.state("web", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    assert!(!bench.path("project/ran").exists() && web.seen().is_empty());
+}
+
 /// SAFE-179: an answer as a stream, cut inside a character.
 #[tokio::test]
 async fn an_answer_can_come_as_a_stream_in_pieces() {

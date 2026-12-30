@@ -25,7 +25,7 @@ pub use blinkcode_lsp as lsp;
 use tool::Shared;
 
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};
-pub use web::BlinkSearch;
+pub use web::{BlinkSearch, searches_of_this_person};
 
 /// Every built-in tool, for one session.
 pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
@@ -36,7 +36,6 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
             EditForm::Patch => Arc::new(files::ApplyPatch::new(Arc::clone(&shared))),
             EditForm::Replace | EditForm::Anchors => Arc::new(files::Edit::new(Arc::clone(&shared))),
         },
-        Arc::new(files::Write::new(Arc::clone(&shared))),
         Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
         Arc::new(search::Grep::new(Arc::clone(&shared))),
         Arc::new(search::Glob::new(Arc::clone(&shared))),
@@ -45,6 +44,10 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(shell::KillShell::new(Arc::clone(&shared))),
         Arc::new(web::WebFetch::new(Arc::clone(&shared))),
     ];
+    // A patch makes files as well, and a second way to do it only invites mistakes.
+    if shared.options.edit_form != EditForm::Patch {
+        tools.insert(2, Arc::new(files::Write::new(Arc::clone(&shared))));
+    }
     if !shared.options.search.is_empty() {
         tools.push(Arc::new(web::WebSearch::new(shared)));
     }

@@ -301,13 +301,17 @@ async fn a_company_chooses_models_and_providers() {
 #[tokio::test]
 async fn one_run_can_trust_a_place_that_is_thrown_away() {
     let office = Office::new((0..3).map(|_| Reply::text("Hi."))).await;
-    let hook = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo x >> ran"}]}]}});
+    let hook =
+        json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "sh once.sh"}]}]}});
+    office.stage.write("once.sh", "echo x >> ran");
     office.stage.write(".blinkcode/settings.json", &hook.to_string());
     for (args, runs) in [(&["-p", "hi"][..], 0), (&["-p", "hi", "--trust"], 1), (&["-p", "hi"], 1)] {
         office.run(args).await;
         let ran = std::fs::read_to_string(office.stage.project.path().join("ran")).unwrap_or_default();
         assert_eq!(ran.lines().count(), runs, "{args:?}");
     }
+    let data = office.at("blinkcode/data");
+    assert!(!data.join("trust.json").exists() && !data.join("trusted").exists(), "nothing is kept");
 }
 
 /// F-0196: when only the company's hooks may run, a person's doesn't.
