@@ -795,7 +795,7 @@ async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_t
     say(&terminal, "go");
     // So many at once are asked about first.
     terminal.wait_for("Let 200 agents work at the same time?").unwrap();
-    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.wait_for("› 1  Start them").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("15 more waiting").unwrap();
 
