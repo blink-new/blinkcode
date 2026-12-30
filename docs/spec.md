@@ -45,6 +45,16 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 **Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
 
+**Skills, commands, agents and output styles** are found in the folders `skills`, `commands`, `agents` and `output-styles` of the company, of `~/.config/blinkcode`, `~/.agents` and `~/.claude`, of `.blinkcode`, `.agents` and `.claude` in the project, and of plugins.
+- One rule for two with the same name: company, then project (the nearest folder first), then yours; in one folder `.blinkcode` before `.agents` before `.claude`, and a skill before a command. The list shows which one counts and which it hides. What a plugin brings is called `plugin:name`, and a command of the program can't be replaced.
+- A file with a mistake is listed with its line and not loaded. It never loads with other rights than were written.
+- A project's skill or agent gets the rights, hooks and servers it gives itself only once you said yes to them.
+- `$1` is the first argument, or `$0` in a text that uses it; `$ARGUMENTS` is all of them as typed. In a shell line an argument is passed as a variable, so it is never run.
+
+**Plugins** use the public format of Claude Code: `.claude-plugin/plugin.json` and `marketplace.json`. They come from a folder, a Git repository or a marketplace of either. Installing copies files and runs nothing. The question before it shows every hook, server and right. The commit and a hash of all files are kept, and changed files are not loaded. At project level both are written into the shared settings, so everybody gets the same files. An update gets a folder of its own, and a running session keeps the version it has.
+
+**On and off:** each skill, command, agent, output style, MCP server and plugin has a switch under `enabled` in the settings of the level you pick. `*` stands for all others.
+
 ## Parts
 
 ```
