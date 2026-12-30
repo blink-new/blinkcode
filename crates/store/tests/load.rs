@@ -1,6 +1,8 @@
 //! The limits of docs/performance.md, with generated load. Run in an optimised build:
 //! `cargo nextest run -p blinkcode-store --cargo-profile limits --run-ignored only`
 
+#![allow(clippy::unwrap_used, clippy::print_stdout, reason = "a panic is a failed test")]
+
 mod common;
 
 use std::{

@@ -53,7 +53,7 @@ pub(crate) fn read(file: &File, offset: u64, bytes: u64, slice: Range<u64>) -> i
     let mut lengths = vec![0; count * 4];
     fsio::read_at(file, &mut lengths, offset + HEAD as u64)?;
     let lengths: Vec<u64> =
-        lengths.chunks_exact(4).map(|b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))).collect();
+        lengths.as_chunks::<4>().0.iter().map(|b| u64::from(u32::from_le_bytes(*b))).collect();
 
     let first = (slice.start / PIECE as u64) as usize;
     let last = ((slice.end - 1) / PIECE as u64) as usize;
@@ -82,7 +82,11 @@ pub(crate) fn read(file: &File, offset: u64, bytes: u64, slice: Range<u64>) -> i
 
 /// The longest beginning of `text` of at most `bytes` bytes that ends between characters.
 pub(crate) fn beginning(text: &str, bytes: usize) -> &str {
-    &text[..text.floor_char_boundary(bytes)]
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 #[cfg(test)]

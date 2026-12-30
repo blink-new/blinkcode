@@ -1,5 +1,7 @@
 //! Writing, reading and going on with sessions.
 
+#![allow(clippy::unwrap_used, clippy::print_stdout, reason = "a panic is a failed test")]
+
 mod common;
 
 use std::{
@@ -394,6 +396,24 @@ fn long_texts_live_beside_the_session() {
     assert_eq!(reader.long_text(text, end - 9..end + 5).unwrap(), "é日 end");
     assert_eq!(reader.long_text(text, end - 8..end - 5).unwrap(), "", "inside é and 日");
     assert_eq!(reader.long_text(text, end + 5..end + 9).unwrap(), "");
+}
+
+#[test]
+fn a_session_without_its_long_texts_says_what_is_missing() {
+    let place = Place::new();
+    let session = place.start();
+    add(&session, user(&noise(20_000, 6)));
+    add(&session, assistant("fine"));
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    fs::remove_file(path.with_extension("big")).unwrap();
+    let reader = place.store.read(&id).unwrap();
+    let state = reader.replay(None).unwrap();
+    assert_eq!((state.messages.len(), state.shortened), (2, 1));
+    assert!(noise(20_000, 6).starts_with(&state.messages[0].plain_text()));
+    let error = reader.whole(&reader.records(1..2).unwrap()[0]).unwrap_err();
+    assert!(error.to_string().contains("missing"), "{error}");
 }
 
 /// STATE-044, STATE-183.

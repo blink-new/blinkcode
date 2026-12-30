@@ -1,5 +1,5 @@
 //! Made-up sessions for the tests.
-#![allow(dead_code, reason = "each test file uses a part")]
+#![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part, and a panic is a failed test")]
 
 use std::path::{Path, PathBuf};
 

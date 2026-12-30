@@ -17,6 +17,9 @@ pub struct Replay {
     /// compaction, with every rewound part left out. Every tool call has a result; one that
     /// was cut off says so.
     pub messages: Vec<Message>,
+    /// Messages of which only the beginning is left, because the file with their long texts is
+    /// gone or damaged.
+    pub shortened: usize,
     /// The summary `messages` starts after, when there was a compaction.
     pub summary: Option<String>,
     /// Calls that had started when the program stopped, and may have partly run.
@@ -136,7 +139,10 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         match record.known() {
             Some(EventBody::MessageAdded { .. }) => {
                 // The beginning of a long text is better than no conversation at all.
-                let record = reader.whole(&record).unwrap_or(record);
+                let record = reader.whole(&record).unwrap_or_else(|_| {
+                    state.shortened += 1;
+                    record
+                });
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
                     messages.push(message.clone());
                 }

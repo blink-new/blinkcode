@@ -13,4 +13,9 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Binary, compressed download | 20 MB |
 | Time our own code adds to each model call | 5 ms |
 
+| Open a session of 100,000 events and 1 GB of tool output | 200 ms ([load.rs](../crates/store/tests/load.rs)) |
+| Read one screen of it, anywhere | 8 ms (same) |
+| Read a piece of a single result of 1 GB | 8 ms (same) |
+| Save one event | 200 µs (same) |
+
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.

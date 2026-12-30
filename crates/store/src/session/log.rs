@@ -224,7 +224,7 @@ pub(crate) fn scan_with_index(file: &File, index: &Path, header: &[u8], from: u6
     };
     let entries = bytes.strip_prefix(index_head(header).as_slice())?;
     let entries: Vec<Entry> =
-        entries.chunks_exact(INDEX_ENTRY).map(read_index_entry).collect::<Option<_>>()?;
+        entries.as_chunks::<INDEX_ENTRY>().0.iter().map(|e| read_index_entry(e)).collect::<Option<_>>()?;
     let len = file.metadata().ok()?.len();
 
     let mut end = from;

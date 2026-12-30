@@ -1,6 +1,8 @@
 //! Kill the writer at random moments, thousands of times. Whatever it said was saved is
 //! there, in order, and the session goes on.
 
+#![allow(clippy::unwrap_used, clippy::print_stdout, reason = "a panic is a failed test")]
+
 mod common;
 
 use std::{
@@ -22,7 +24,7 @@ fn child_that_writes_until_it_is_killed() {
     let (Ok(data), Ok(id)) = (env::var(DATA), env::var(ID)) else { return };
     let session = Store::open(data).unwrap().resume(&id.parse().unwrap()).unwrap();
     let mut out = std::io::stdout().lock();
-    for i in 0u64.. {
+    for i in 0..u64::MAX {
         // Short ones, and long ones that go into the file beside the session.
         let text = if i % 5 == 4 { noise(20_000, i) } else { format!("message {i}") };
         let seq = add(&session, user(&text));
