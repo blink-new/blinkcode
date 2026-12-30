@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     args::parse,
-    tool::{from_spec, shown, spec},
+    tool::{Form, from_spec, quiet, shown, spec},
 };
 
 pub fn all() -> Vec<Arc<dyn Tool>> {
@@ -24,7 +24,7 @@ pub fn all() -> Vec<Arc<dyn Tool>> {
 }
 
 struct TodoWrite {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -45,8 +45,7 @@ impl TodoWrite {
         Self {
             spec: spec(
                 "TodoWrite",
-                "Replace your to-do list. For work of three or more steps: write the steps first, \
-                 keep one in_progress, and mark each completed as soon as it is done.",
+                "Replace your to-do list, for work of several steps. Complete each as soon as it is done.",
                 json!({"todos": {"type": "array", "items": {
                     "type": "object",
                     "properties": {
@@ -64,7 +63,7 @@ impl TodoWrite {
 #[async_trait::async_trait]
 impl Tool for TodoWrite {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        self.spec.sent()
     }
 
     fn prepare(&self, mut input: Value) -> Result<Value, ToolError> {
@@ -109,7 +108,7 @@ impl Tool for TodoWrite {
 }
 
 struct AskUserQuestion {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -145,15 +144,14 @@ impl AskUserQuestion {
         Self {
             spec: spec(
                 "AskUserQuestion",
-                "Ask the person when only they can decide. Put the option you recommend first. \
-                 They can always answer in their own words, so add no \"Other\".",
+                "Ask what only the person can decide. Best option first.",
                 json!({"questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {
                     "type": "object",
                     "properties": {
                         "question": {"type": "string"},
-                        "header": {"type": "string", "description": "One or two words"},
+                        "header": quiet(json!({"type": "string"})),
                         "options": {"type": "array", "minItems": 2, "maxItems": 4, "items": option},
-                        "multiSelect": {"type": "boolean"},
+                        "multiSelect": quiet(json!({"type": "boolean"})),
                     },
                     "required": ["question", "options"],
                 }}}),
@@ -211,7 +209,7 @@ impl Tool for AskUserQuestion {
 }
 
 struct ExitPlanMode {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -260,7 +258,7 @@ impl Tool for ExitPlanMode {
 }
 
 struct Task {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -281,17 +279,15 @@ impl Task {
         Self {
             spec: spec(
                 "Task",
-                "Give a separate piece of work to a subagent. It knows only `prompt`, so put in \
-                 everything it needs and say what to report back. Several calls in one answer run \
-                 side by side. Do small things yourself.",
+                "Give separate work to a subagent. It knows only `prompt`. Several calls in one answer run side by side.",
                 json!({
-                    "description": {"type": "string", "description": "Three to five words"},
+                    "description": {"type": "string"},
                     "prompt": {"type": "string"},
                     "subagent_type": {"type": "string"},
-                    "model": {"type": "string"},
-                    "run_in_background": {"type": "boolean", "description": "You are told when it ends"},
-                    "isolation": {"type": "string", "enum": ["worktree"]},
-                    "resume": {"type": "string", "description": "Id of an earlier agent to go on with"},
+                    "model": quiet(json!({"type": "string"})),
+                    "run_in_background": {"type": "boolean"},
+                    "isolation": quiet(json!({"type": "string", "enum": ["worktree"]})),
+                    "resume": quiet(json!({"type": "string"})),
                 }),
                 &["description", "prompt"],
             ),
@@ -336,7 +332,7 @@ impl Tool for Task {
 }
 
 struct Skill {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -351,8 +347,7 @@ impl Skill {
         Self {
             spec: spec(
                 "Skill",
-                "Load the instructions of a skill, then follow them. Use it before you start when \
-                 a listed skill fits the task.",
+                "Load a skill that fits the task.",
                 json!({"skill": {"type": "string"}, "args": {"type": "string"}}),
                 &["skill"],
             ),
@@ -379,7 +374,7 @@ impl Tool for Skill {
 }
 
 struct ToolSearch {
-    spec: ToolSpec,
+    spec: Form,
 }
 
 #[derive(Deserialize)]
@@ -392,9 +387,8 @@ impl ToolSearch {
         Self {
             spec: spec(
                 "ToolSearch",
-                "Find tools that are named but not loaded yet. You can call them from your next \
-                 answer on.",
-                json!({"query": {"type": "string", "description": "Words, or `select:Name,Name`"}}),
+                "Load tools you know only by name.",
+                json!({"query": {"type": "string"}}),
                 &["query"],
             ),
         }

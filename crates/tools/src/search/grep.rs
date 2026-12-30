@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use super::{LONGEST, TEXT};
 use crate::{
     args::parse,
-    tool::{Shared, floor, from_spec, lock, shown, spec},
+    tool::{Form, Shared, floor, from_spec, lock, quiet, shown, spec},
 };
 
 const LINES: usize = 200;
@@ -36,7 +36,7 @@ const KEPT_FILES: usize = 200_000;
 const KEPT_TEXT: usize = 32 * 1024 * 1024;
 
 pub struct Grep {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -76,21 +76,21 @@ impl Grep {
         Self {
             spec: spec(
                 "Grep",
-                "Search file contents with a regex (Rust syntax). Ignored and binary files are left out, \
-                 unless `path` names them. Use it instead of grep or rg in Bash.",
+                "Search files with a regex. Skips ignored files.",
                 json!({
                     "pattern": {"type": "string"},
-                    "path": {"type": "string", "description": "File or folder"},
-                    "glob": {"type": "string", "description": "Only these files, such as `*.{ts,tsx}`"},
-                    "type": {"type": "string", "description": "Only this language, such as `rust`"},
-                    "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count"],
-                        "description": "File names if absent"},
-                    "-i": {"type": "boolean", "description": "Ignore case"},
-                    "-n": {"type": "boolean", "description": "Line numbers, on if absent"},
-                    "-A": lines, "-B": lines, "-C": lines,
-                    "multiline": {"type": "boolean", "description": "Let a match span lines"},
+                    "path": {"type": "string"},
+                    "glob": {"type": "string"},
+                    "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count"]},
+                    "-i": {"type": "boolean"},
+                    "-C": lines,
                     "head_limit": {"type": "integer", "minimum": 0},
-                    "offset": {"type": "integer", "minimum": 0},
+                    "type": quiet(json!({"type": "string"})),
+                    "-n": quiet(json!({"type": "boolean"})),
+                    "-A": quiet(lines.clone()),
+                    "-B": quiet(lines.clone()),
+                    "multiline": quiet(json!({"type": "boolean"})),
+                    "offset": quiet(json!({"type": "integer", "minimum": 0})),
                 }),
                 &["pattern"],
             ),

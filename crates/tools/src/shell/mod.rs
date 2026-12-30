@@ -23,7 +23,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::{
     args::{parse, refusal},
-    tool::{Shared, from_spec, shown, spec},
+    tool::{Form, Shared, from_spec, quiet, shown, spec},
 };
 
 const LONGEST_WAIT: Duration = Duration::from_secs(3600);
@@ -47,7 +47,7 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 ];
 
 pub struct Bash {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -70,22 +70,21 @@ impl Bash {
         Self {
             spec: spec(
                 "Bash",
-                "Run a shell command. The folder is kept for the next call, variables are not. Of a long \
-                 output you get the start and the end, and a file with all of it. What still runs after \
-                 `timeout` goes on in the background. Start servers, watchers and long builds with \
-                 run_in_background: you are woken when they end, so never sleep or poll. To read, search \
-                 or edit files use the other tools.",
+                &format!(
+                    "Run a shell command. `cd` lasts, variables don't. Long output is cut in the middle and \
+                     saved whole to a file. After `timeout` (ms, default {seconds}000) it goes on in the \
+                     background. Use run_in_background for servers and long builds: you are woken when they \
+                     end or print a line matching wake_on, so never sleep or poll."
+                ),
                 json!({
                     "command": {"type": "string"},
-                    "timeout": {"type": "number", "minimum": 0,
-                        "description": format!("Milliseconds, {seconds}000 if absent, up to an hour")},
-                    "description": {"type": "string", "description": "What it does, in five words"},
+                    "description": {"type": "string"},
+                    "timeout": {"type": "number", "minimum": 0},
                     "run_in_background": {"type": "boolean"},
-                    "wake_on": {"type": "string", "description": "Background: also wake me on a line that matches this regex"},
-                    "wake_after": {"type": "number", "minimum": 0, "description": "Background: also wake me after these milliseconds"},
-                    "tty": {"type": "boolean", "description": "Run in a terminal, to answer it with BashOutput"},
-                    "unconfined_reason": {"type": "string",
-                        "description": "Only after the sandbox stopped it: why it must run outside"},
+                    "wake_on": {"type": "string"},
+                    "tty": {"type": "boolean"},
+                    "unconfined_reason": {"type": "string"},
+                    "wake_after": quiet(json!({"type": "number", "minimum": 0})),
                 }),
                 &["command"],
             ),
@@ -119,7 +118,7 @@ fn time(given: f64) -> Duration {
 #[async_trait::async_trait]
 impl Tool for Bash {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        self.spec.sent()
     }
 
     fn prepare(&self, input: Value) -> Result<Value, ToolError> {
@@ -490,7 +489,7 @@ fn find(shared: &Shared, id: &str) -> Result<Arc<Running>, ToolError> {
 }
 
 pub struct BashOutput {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -654,7 +653,7 @@ async fn answer(running: &Running, wait: Duration, context: &ToolContext) {
 }
 
 pub struct KillShell {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 

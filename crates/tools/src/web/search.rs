@@ -4,21 +4,21 @@ use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Access, Secret, ToolSpec};
+use blinkcode_protocol::{Access, Secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
     SearchHit, SearchProvider, SearchQuery,
     args::{parse, refusal},
-    tool::{Shared, floor, from_spec, shown, spec},
+    tool::{Form, Shared, floor, from_spec, shown, spec},
 };
 
 const LONGEST: Duration = Duration::from_secs(30);
 const SUMMARY: usize = 500;
 
 pub struct WebSearch {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 

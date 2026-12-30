@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     args::parse,
-    tool::{Shared, shown, spec},
+    tool::{Form, Shared, shown, spec},
 };
 
 const SHORT_DIFF: usize = 2_000;
@@ -22,7 +22,7 @@ const SHORT_DIFF: usize = 2_000;
 const COMPARE: u64 = 20 * 1024 * 1024;
 
 pub struct Write {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -37,8 +37,7 @@ impl Write {
         Self {
             spec: spec(
                 "Write",
-                "Create a file, or replace all of it. Read an existing file first. For a part of a \
-                 file use Edit. Missing folders are made.",
+                "Create or replace a file. Read an existing one first.",
                 json!({"file_path": {"type": "string"}, "content": {"type": "string"}}),
                 &["file_path", "content"],
             ),
@@ -50,7 +49,7 @@ impl Write {
 #[async_trait::async_trait]
 impl Tool for Write {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        self.spec.sent()
     }
 
     fn prepare(&self, mut input: Value) -> Result<Value, ToolError> {
