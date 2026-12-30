@@ -130,7 +130,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
-    let trial = Trial::start(&paths.data);
+    let trial = Trial::start(&paths.data, !cli.no_session_persistence);
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
@@ -412,8 +412,9 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
+    // A session that leaves nothing behind keeps no list of models either.
+    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
+    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {

@@ -77,6 +77,44 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0018: it works in the folder that was named, wherever it was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_starts_in_the_folder_that_was_named() {
+    let stage = Stage::new([]).await;
+    let other = tempfile::tempdir().unwrap();
+    let write = json!({"file_path": "note.txt", "content": "here\n"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
+    stage.model.push(Reply::text("Written."));
+    let terminal = open(&stage, &["-C", other.path().to_str().unwrap(), "--permission-mode", "default"], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "write a note");
+    terminal.wait_for("note.txt?").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Written.").unwrap();
+    assert_eq!(std::fs::read_to_string(other.path().join("note.txt")).unwrap(), "here\n");
+    assert!(!stage.project.path().join("note.txt").exists());
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let nowhere = stage.run(&["-C", "/no/such/folder", "-p", "go"]).await;
+    assert_eq!(nowhere.code, Some(2));
+    assert!(nowhere.stderr.contains("/no/such/folder"), "{}", nowhere.stderr);
+}
+
+/// F-0019: nobody presses a key, and what nobody can see is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_prompt_can_stand_on_the_command_line() {
+    let stage = Stage::new([Reply::text("All green.")]).await;
+    let terminal = open(&stage, &["fix\u{200b} the \u{202e}tests\u{e0064}\u{e0065}\u{e006c}"], &[]);
+    terminal.wait_for("All green.").unwrap();
+    let request = stage.asked().remove(0);
+    assert!(last_text(&request).ends_with("fix the tests"), "{}", last_text(&request));
+    assert!(!request.to_string().contains(['\u{200b}', '\u{202e}', '\u{e0064}']));
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// CC-005, CC-731: the next start shows what was said, and the model still knows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_goes_on_after_a_restart() {

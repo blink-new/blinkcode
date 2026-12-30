@@ -74,8 +74,12 @@ fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
 }
 
-/// Where we keep files that can be made again.
+/// Where we keep files that can be made again. `BLINKCODE_HOME` moves everything of ours.
 pub fn cache() -> PathBuf {
+    let own = std::env::var_os("BLINKCODE_HOME").map(PathBuf::from).filter(|own| own.is_absolute());
+    if let Some(own) = own {
+        return own.join("cache");
+    }
     let system = || {
         let home = crate::private::home()?;
         Some(home.join(if cfg!(target_os = "macos") { "Library/Caches" } else { ".cache" }))
