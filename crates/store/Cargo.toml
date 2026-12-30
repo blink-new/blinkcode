@@ -28,6 +28,7 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 [dev-dependencies]
 blake3 = "1.8"
 memchr = "2.8"
+rusqlite = "0.44"
 tempfile = "3"
 
 [lints]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from blinkcode_bench import report
 
 
@@ -30,7 +32,10 @@ def program(label, samples, **more):
 
 def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
     lost = [{"problem": "it ended during start"}] * 2
-    ran = {"version_ms": {"median": 12.3, "low": 11.0, "high": 20.0, "runs": 3}}
+    ran = {
+        "version_ms": {"median": 12.3, "low": 11.0, "high": 20.0, "runs": 3},
+        "enters": {"median": 2, "low": 1, "high": 3, "runs": 3},
+    }
     text = "\n".join(
         report.speed_section(
             result(
@@ -45,7 +50,15 @@ def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
     assert "| Download for 64-bit Linux, MB | — | 5 |" in text
     assert text.count("it ended during start") == 1
     assert "**A:** It is young." in text
-    assert "**A, 2 of 3 runs without a number:**" in text
+    assert "**B** ignored Enter right after start, up to 2 times" in text and "**A** ignored" not in text
+    assert "**A, 2 of 3 runs incomplete:**" in text
+
+
+def test_the_newest_result_is_the_one_measured_last_whatever_its_name(tmp_path):
+    for name, hour in (("2026-01-02.json", "03"), ("2026-01-02-b.json", "09"), ("2026-01-01.json", "23")):
+        day = name[:10]
+        (tmp_path / name).write_text(json.dumps({"measured_at": f"{day}T{hour}:00:00+00:00"}))
+    assert report.newest_speed_result(tmp_path).name == "2026-01-02-b.json"
 
 
 def test_the_document_is_made_from_the_newest_result():
