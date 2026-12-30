@@ -1,0 +1,94 @@
+//! What the project would run, told to the screen, and the yes that comes back.
+
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+use blinkcode_config::{Config, HeldBack, RunFile};
+use blinkcode_tui::{self as tui, Trusted};
+use similar::TextDiff;
+
+/// What waits for a yes, and the settings to write it to. Empty until the session has started.
+#[derive(Clone, Default)]
+pub struct Waiting(Arc<Mutex<Option<Held>>>);
+
+struct Held {
+    config: Config,
+    things: Vec<HeldBack>,
+}
+
+impl Waiting {
+    /// Remember what waits, and say it as the screen shows it.
+    pub fn hold(&self, config: Config, things: Vec<HeldBack>) -> tui::HeldBack {
+        let shown = shown(&config, &things);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things });
+        shown
+    }
+
+    /// The person said yes to these, by their place in what the screen was given.
+    pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(Held { config, things }) = waiting.as_mut() else {
+            return Err("the session hasn't started yet".into());
+        };
+        let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();
+        let all = chosen.len() == things.len();
+        let next = if all { config.trust_project_with(&chosen, true) } else { config.approve(&chosen, true) };
+        *config = next.map_err(|error| error.to_string())?;
+        let mut at = 0;
+        things.retain(|_| {
+            at += 1;
+            !which.contains(&(at - 1))
+        });
+        let said = if chosen.len() == 1 { "It counts" } else { "They count" };
+        Ok(Trusted {
+            said: format!("Trusted. {said} from the next start of blinkcode"),
+            left: shown(config, things),
+        })
+    }
+}
+
+fn shown(config: &Config, held: &[HeldBack]) -> tui::HeldBack {
+    let root = &config.project().root;
+    tui::HeldBack {
+        things: held.iter().map(|held| thing(held, root)).collect(),
+        only_now: !config.trust().can_be_kept,
+    }
+}
+
+fn thing(held: &HeldBack, root: &Path) -> tui::Held {
+    // A plugin's or an agent's own rights have the name of who asks for them.
+    let kind = match held.kind.as_str() {
+        "hooks" => "Hook",
+        "mcpServers" => "Server",
+        "statusLine" => "Status",
+        "env" => "Variable",
+        "permissions" => "Rule",
+        "plugins" => "Plugin",
+        "skills" => "Skill",
+        "agents" => "Agent",
+        "commands" => "Command",
+        "imports" => "File",
+        "rights" => "Rights",
+        _ => "Setting",
+    };
+    let name = if held.name == held.kind { String::new() } else { held.name.clone() };
+    tui::Held {
+        kind: kind.into(),
+        name,
+        what: held.what.clone(),
+        files: held.files.iter().map(|file| changed(file, root)).collect(),
+        unclear: held.unclear.clone(),
+    }
+}
+
+fn changed(file: &RunFile, root: &Path) -> tui::HeldFile {
+    let path = file.path.strip_prefix(root).unwrap_or(&file.path).display().to_string();
+    let before = file.before.as_deref();
+    let change = file
+        .now
+        .as_deref()
+        .map(|now| TextDiff::from_lines(before.unwrap_or(""), now).unified_diff().to_string());
+    tui::HeldFile { path, is_new: before.is_none(), change }
+}

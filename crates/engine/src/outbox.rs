@@ -110,6 +110,11 @@ impl Outbox {
         }
     }
 
+    /// The number of the last recorded event.
+    pub fn last_number(&self) -> u64 {
+        lock(&self.state).last.0
+    }
+
     /// Why the session can't be saved at the moment.
     pub fn storage_error(&self) -> Option<String> {
         self.log.unsaved()

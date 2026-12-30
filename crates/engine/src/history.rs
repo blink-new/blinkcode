@@ -86,6 +86,12 @@ impl History {
         })
     }
 
+    /// The last words of the model.
+    pub fn last_answer(&self) -> String {
+        let last = self.entries.iter().rev().find(|entry| entry.message.role == Role::Assistant);
+        last.map(|entry| entry.message.plain_text()).unwrap_or_default()
+    }
+
     /// How many messages come before the newest ones that hold about `fresh` tokens.
     pub fn older_than(&self, fresh: u64) -> usize {
         let mut size = 0;
