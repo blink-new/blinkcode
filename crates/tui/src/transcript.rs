@@ -3,7 +3,10 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use blinkcode_protocol::{Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult};
+use blinkcode_protocol::{
+    Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    event::{Todo, TodoStatus},
+};
 use serde_json::Value;
 
 use crate::{
@@ -11,7 +14,7 @@ use crate::{
     format,
     markdown::Document,
     receipt,
-    style::{ACCENT, BAD, SOFT, Style, TEXT},
+    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT},
     terminal::keep_end,
     text::{self, Line, wrap},
 };
@@ -74,6 +77,7 @@ enum Body {
     Note { text: String, style: Style },
     Receipt { receipt: Box<Receipt>, ms: u64, since: u64 },
     Counted { count: u64, since: u64 },
+    Todos(Vec<Todo>),
 }
 
 #[derive(Debug)]
@@ -191,6 +195,20 @@ impl Transcript {
     /// What comes next belongs to this event.
     pub fn at_event(&mut self, seq: u64) {
         self.seq = seq;
+    }
+
+    /// The plan, as it is now. Within one turn it stays one list that changes.
+    pub fn todos(&mut self, todos: &[Todo]) {
+        let turn = self.items.iter().rposition(|item| item.body.is_prompt()).unwrap_or(0);
+        let known = self.items[turn..].iter_mut().find(|item| matches!(item.body, Body::Todos(_)));
+        match known {
+            Some(item) => (item.body, item.rows) = (Body::Todos(todos.to_vec()), None),
+            None if todos.is_empty() => {}
+            None => {
+                self.push(Body::Todos(todos.to_vec()));
+                self.live_from = self.items.len();
+            }
+        }
     }
 
     /// Go back to just before an event. Gives the words of the prompt that was taken back.
@@ -605,6 +623,17 @@ impl Body {
             Self::Tool(tool) => tool.rows(width, out),
             Self::Receipt { receipt, ms, .. } => receipt::rows(receipt, *ms, width, out),
             Self::Counted { count, .. } => out.push(counted(*count)),
+            Self::Todos(todos) => {
+                for todo in todos {
+                    let (mark, mark_style, style) = match todo.status {
+                        TodoStatus::Done => ("✓ ", GOOD, SOFT),
+                        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
+                        TodoStatus::Pending => ("○ ", SOFT, TEXT),
+                    };
+                    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
+                    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
+                }
+            }
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
                     wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
@@ -880,6 +909,17 @@ mod tests {
         transcript.void_live();
         transcript.text_delta("Hello.", 2);
         assert_eq!(text(&mut transcript), "hi\n\nHello.\n");
+    }
+
+    #[test]
+    fn a_plan_stays_one_list_that_changes() {
+        let todo = |text: &str, status| Todo { text: text.into(), status };
+        let mut transcript = Transcript::default();
+        transcript.message(&Message::user("go"), 0);
+        transcript.todos(&[todo("read", TodoStatus::InProgress), todo("write", TodoStatus::Pending)]);
+        transcript.note("something", SOFT);
+        transcript.todos(&[todo("read", TodoStatus::Done), todo("write", TodoStatus::InProgress)]);
+        assert_eq!(text(&mut transcript), "go\n\n✓ read\n▸ write\n\nsomething\n");
     }
 
     #[test]

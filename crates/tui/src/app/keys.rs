@@ -44,6 +44,11 @@ impl App {
 
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
+        if self.questions.is_armed(self.now)
+            && let Some(ask) = self.questions.asked()
+        {
+            return ask.paste(text);
+        }
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
             self.is_command = false;
@@ -464,6 +469,24 @@ impl App {
     /// with the whole question on screen, answers.
     fn question_key(&mut self, key: Key) {
         let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
+        // Once it takes answers, typing is the answer in one's own words. Enter still has to
+        // stand alone.
+        let is_armed = self.questions.is_armed(self.now) && (counts || key.code != Code::Enter);
+        if is_armed && let Some(ask) = self.questions.asked() {
+            if key.code == Code::Escape {
+                if !ask.back() {
+                    // No answer is an answer too: the model hears that, and the work goes on.
+                    let request_id = ask.request_id.clone();
+                    self.questions.done();
+                    self.commands.push(Command::Answer { request_id, answers: Vec::new() });
+                }
+            } else if let Some(answers) = ask.key(key) {
+                let request_id = ask.request_id.clone();
+                self.questions.done();
+                self.commands.push(Command::Answer { request_id, answers });
+            }
+            return;
+        }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
             Code::Up | Code::Down if counts || key.repeat => {

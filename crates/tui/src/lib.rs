@@ -6,6 +6,7 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod app;
+mod ask;
 mod attach;
 mod choices;
 mod code;

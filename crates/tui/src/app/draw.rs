@@ -123,6 +123,9 @@ impl App {
             panel.rows.extend([Line::default(), line]);
         }
         let top = bottom.saturating_sub(panel.rows.len() + 1);
+        if let Some((col, row)) = panel.cursor {
+            screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
+        }
         for (at, line) in panel.rows.iter().enumerate() {
             screen.put_line(place.left, top + at, place.right, line);
         }

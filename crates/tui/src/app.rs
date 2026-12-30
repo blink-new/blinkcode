@@ -13,6 +13,7 @@ mod keys;
 pub use keys::RESULTS;
 
 use crate::{
+    ask::Ask,
     attach::{self, Dropped},
     commands::CustomCommand,
     composer::Composer,
@@ -20,7 +21,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
-    question::{self, Permission, Questions},
+    question::{self, Pending, Permission, Questions},
     screen::Screen,
     style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
     takeover,
@@ -252,7 +253,12 @@ impl App {
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
-            EventBody::PermissionResolved { request_id, .. } => self.questions.withdraw(&request_id),
+            EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                let agent = event.agent_id;
+                self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::PermissionResolved { request_id, .. }
+            | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
             EventBody::AgentStarted { .. } => self.agents_running += 1,
             EventBody::AgentFinished { .. } => self.agents_running = self.agents_running.saturating_sub(1),
             EventBody::Rewound { to_event, files, conversation } => {
@@ -310,6 +316,7 @@ impl App {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
                 }
             }
+            EventBody::TodosChanged { todos } => self.transcript.todos(&todos),
             EventBody::Compacted { before_tokens, after_tokens, .. } => {
                 self.meter.context = after_tokens;
                 let (before, after) = (format::count(before_tokens), format::count(after_tokens));
