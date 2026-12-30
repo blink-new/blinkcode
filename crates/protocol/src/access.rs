@@ -76,6 +76,42 @@ pub enum RuleScope {
     User,
 }
 
+/// Where a command can send what it knows, going by what really holds it and never by what the
+/// model says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reach {
+    Nowhere,
+    /// The sandbox lets it reach these and nothing else.
+    Hosts {
+        list: Vec<String>,
+    },
+    /// Nothing holds it: it runs outside the sandbox.
+    Anywhere,
+}
+
+/// How long the yes for a secret counts, and how long the secret is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keep {
+    /// For one command, once.
+    Command,
+    /// In memory, until the session ends.
+    Session,
+    /// In the keychain of this computer, for the same folder.
+    Project,
+}
+
+/// The secrets a command wants, by the names of their variables. Only a person says yes to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretUse {
+    pub names: Vec<String>,
+    pub reach: Reach,
+    /// The answers there are. `Command` is `Allow`; the others are `AllowAlways` with the scope
+    /// `Session` or `ProjectLocal`, and what its `rule` says doesn't count.
+    pub keep: Vec<Keep>,
+}
+
 /// What the person says to a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

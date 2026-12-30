@@ -350,6 +350,7 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                secret: _,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.notify("A permission is needed".to_owned());

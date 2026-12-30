@@ -12,8 +12,8 @@ use std::{
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
-    ToolCall, ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope,
+    SecretUse, Todo, ToolCall, ToolSpec,
 };
 use serde_json::Value;
 use tokio::{
@@ -31,6 +31,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    secrets::GivenSecret,
     toolbox::Toolbox,
 };
 
@@ -87,6 +88,9 @@ pub(crate) enum OpenRequest {
     },
     Plan {
         answer: oneshot::Sender<PlanAnswer>,
+    },
+    Secret {
+        answer: oneshot::Sender<Option<GivenSecret>>,
     },
 }
 
@@ -146,6 +150,7 @@ impl Shared {
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
                 destructive: question.destructive,
+                secret: question.secret,
             },
         );
         let answered = tokio::select! {
@@ -190,6 +195,14 @@ impl Shared {
     pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
         let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
         if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
+            answer.send(given).ok();
+        }
+    }
+
+    /// The value never goes through a queue or into an event.
+    pub fn answer_secret(&self, request_id: &str, given: Option<GivenSecret>) {
+        let is_secret = |open: &OpenRequest| matches!(open, OpenRequest::Secret { .. });
+        if let Some(OpenRequest::Secret { answer }) = self.take_request(request_id, is_secret) {
             answer.send(given).ok();
         }
     }
@@ -257,6 +270,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    pub secret: Option<SecretUse>,
 }
 
 /// Something that waits for an agent's next look at its inbox.

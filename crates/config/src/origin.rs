@@ -49,6 +49,55 @@ impl Level {
     }
 }
 
+/// Whose files count: settings, servers, instructions, skills, agents and commands. The company's,
+/// the variables and the command line always do.
+///
+/// A file that is left out still gives everything that can only protect: refusals, questions, the
+/// limits of the sandbox and the budgets. Nobody gets around a refusal by not reading it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Levels {
+    /// The person's own, for every project.
+    pub user: bool,
+    /// Shared in the project.
+    pub project: bool,
+    /// The person's own, for this project.
+    pub local: bool,
+}
+
+impl Levels {
+    pub const ALL: Self = Self { user: true, project: true, local: true };
+    pub const NONE: Self = Self { user: false, project: false, local: false };
+
+    /// `user,project,local`, or some of them. Nothing at all leaves out all three.
+    pub fn read(text: &str) -> Result<Self, String> {
+        let mut levels = Self::NONE;
+        for name in text.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+            match name {
+                "user" => levels.user = true,
+                "project" => levels.project = true,
+                "local" => levels.local = true,
+                _ => return Err(format!("there is no source {name}. There is: user, project, local")),
+            }
+        }
+        Ok(levels)
+    }
+
+    pub fn has(self, level: Level) -> bool {
+        match level {
+            Level::User => self.user,
+            Level::Project => self.project,
+            Level::ProjectLocal => self.local,
+            _ => true,
+        }
+    }
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 /// The file and line a value was read from.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Origin {

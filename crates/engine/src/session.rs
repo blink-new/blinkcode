@@ -22,8 +22,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
-    RewindWish, Spent, WentBack,
+    AgentDefinition, Compaction, CrewLimits, GivenSecret, Hook, Hooks, Limits, Parts, RetryPolicy,
+    ReviewOptions, RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::{Exports, HookSet},
@@ -206,6 +206,12 @@ impl Session {
     /// False when the session has ended.
     pub async fn send(&self, command: Command) -> bool {
         self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// The answer to `SecretRequested`. `None` means that the person said no. An answer to a request
+    /// that is gone is dropped.
+    pub fn give_secret(&self, request_id: &str, given: Option<GivenSecret>) {
+        self.shared.answer_secret(request_id, given);
     }
 
     /// Returns when no turn runs and nothing is left that would start one, or when the

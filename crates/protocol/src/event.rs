@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, SwarmStep, Takeover, ToolCall,
-    ToolResult, Usage, model::Effort,
+    Access, Cost, Keep, Message, Part, PermissionMode, Reach, Receipt, RewindPlan, SecretUse, SwarmStep,
+    Takeover, ToolCall, ToolResult, Usage, model::Effort,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,6 +90,9 @@ pub enum EventBody {
         /// It can destroy something. A front end must not let one careless key say yes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         destructive: bool,
+        /// The command gets secrets of the person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secret: Option<SecretUse>,
     },
     PermissionResolved {
         request_id: String,
@@ -109,6 +112,35 @@ pub enum EventBody {
     QuestionAnswered {
         request_id: String,
         answers: Vec<String>,
+    },
+    /// The agent needs a key or a password. The person types it into a hidden field, and it goes
+    /// to the session by a call and never as a `Command`: those are written down and sent on.
+    /// All texts are words of the model, except for `reach`.
+    SecretRequested {
+        request_id: String,
+        /// Of the variable the command finds it in.
+        name: String,
+        /// What it is, for people: `Stripe secret key`.
+        label: String,
+        why: String,
+        /// Where the person finds it. An `https` address.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
+        /// The whole command it is for, as it will run. Giving the secret is the yes for it.
+        /// Without one, the command is asked about when it comes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        /// What that command can reach.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reach: Option<Reach>,
+        /// The choices there are.
+        keep: Vec<Keep>,
+    },
+    /// Closes the request, also after an interrupt.
+    SecretAnswered {
+        request_id: String,
+        name: String,
+        given: bool,
     },
     /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
     PlanProposed {
