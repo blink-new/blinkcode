@@ -169,12 +169,20 @@ impl Scene {
                         }
                         Answer::Say(Decision::Deny { .. }) => self.session.give_secret(request_id, None),
                         Answer::Interrupt => assert!(self.session.send(Command::Interrupt).await),
-                        Answer::Say(other) => panic!("{other:?} is no answer to a card"),
+                        Answer::Say(_) | Answer::Bypass => panic!("this is no answer to a card"),
                     }
                 }
                 EventBody::PermissionRequested { request_id, secret, suggested_rule, .. } => {
                     assert!(secret.is_none() || suggested_rule.is_none(), "a rule never covers a secret");
-                    let Answer::Say(decision) = answer(Seen::Question(secret.clone())) else { panic!() };
+                    let decision = match answer(Seen::Question(secret.clone())) {
+                        Answer::Say(decision) => decision,
+                        Answer::Bypass => {
+                            let mode = PermissionMode::Bypass;
+                            self.session.send(Command::SetPermissionMode { mode }).await;
+                            Decision::Deny { feedback: None }
+                        }
+                        Answer::Give(_) | Answer::Interrupt => panic!("this is no answer to a question"),
+                    };
                     let request_id = request_id.clone();
                     self.session.send(Command::Permission { request_id, decision }).await;
                 }
@@ -215,6 +223,8 @@ impl Scene {
 enum Answer {
     Give(Keep),
     Say(Decision),
+    /// First the mode that asks about nothing, and then a no.
+    Bypass,
     Interrupt,
 }
 
@@ -285,6 +295,21 @@ async fn another_command_is_a_question_in_every_mode() {
         assert_eq!(scene.ran()[5], ("free".into(), false));
         scene.assert_nothing_shows();
     }
+}
+
+/// F-0691. A question that is open stays open, also when the person stops being asked about the rest.
+#[tokio::test]
+async fn a_new_mode_answers_no_question_about_a_secret() {
+    let calls = [asks(json!({"command": "one"})), runs("two")];
+    let mut scene = scene(&calls, None, |_| {});
+    let seen = scene.play([Answer::Give(Keep::Session), Answer::Bypass]).await;
+    assert_eq!(seen.len(), 2);
+    let by = scene.events.iter().find_map(|event| match &event.body {
+        EventBody::PermissionResolved { allowed, by, .. } => Some((*allowed, by.clone())),
+        _ => None,
+    });
+    assert_eq!(by, Some((false, "person".into())));
+    assert!(scene.ran().is_empty());
 }
 
 /// F-0691. The next session asks nothing about what was kept for the project, and asks about the rest.
@@ -386,6 +411,7 @@ async fn no_hook_says_yes_for_the_person() {
     let mut scene = scene(&calls, None, |stage| {
         stage.hooks.list = ["PreToolUse", "PermissionRequest", "PostToolUse"].map(hook).into();
         stage.hooks.net = Some(Net::new(Settings::default()));
+        stage.rules.asks.lock().unwrap().push("Bash".into());
     });
     let seen = scene.play([Answer::Give(Keep::Session), YES]).await;
     assert_eq!(seen[1], question(&[Keep::Command, Keep::Session]));
