@@ -5,6 +5,8 @@ use std::{path::PathBuf, time::Duration};
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
 
+use super::words;
+
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
                               6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
@@ -14,6 +16,7 @@ pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage,
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// What to do. Put it before options that take several values, or behind `--`
+    #[arg(value_parser = words::read)]
     pub prompt: Option<String>,
 
     /// Do the task without the screen, print the answer and exit
