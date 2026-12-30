@@ -1,8 +1,8 @@
 # Command sandbox
 
 `blinkcode-sandbox` is the `CommandRunner` implementation used by the engine. Every command
-gets a cleaned environment, its own process group, a bounded head-and-tail output capture, and
-a complete output file under the runner's output directory.
+gets a cleaned environment, its own process group, and a bounded output queue. The tools crate
+keeps the head and tail and writes the complete stream to its size-limited file.
 
 ## Host enforcement
 
@@ -24,8 +24,9 @@ when the command ends.
 
 ## Output and lifecycle
 
-The public receiver gets at most the configured in-memory limit. The first half is emitted while
-the command runs, and the final half is retained and emitted when it exits. The complete stream
-is copied to a size-limited file. Stopping sends a group signal, waits for the grace period and
-then sends a force signal. A supervisor always reaps the direct child, and the output reader is
-released after a bounded drain even when a background child keeps a pipe open.
+The public receiver has sixteen 64 KiB slots and receives every byte in order from each stream.
+A slow reader applies pipe back-pressure. `wait` returns the shell's exit code without waiting for
+a background descendant to close a pipe, while the output reader continues through EOF. Stopping
+sends a group signal, waits for the grace period and then sends a force signal. A supervisor always
+reaps the direct child. `detach` leaves the process group running for a server that is meant to
+outlive the command object.

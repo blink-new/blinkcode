@@ -326,6 +326,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-sandbox"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blinkcode-api",
+ "libc",
+ "portable-pty",
+ "tokio",
+ "tokio-util",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "blinkcode-store"
 version = "0.1.0"
 dependencies = [

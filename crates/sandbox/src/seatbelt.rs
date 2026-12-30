@@ -54,11 +54,11 @@ fn profile(
     for path in writable {
         rules.push(format!("(allow file-write* (subpath \"{}\"))", escape(path)));
     }
-    let protected = protected_paths(unreadable, writable);
+    let protected = protected_paths(unreadable, writable, grants);
     for path in protected {
         rules.push(format!("(deny file-read* (subpath \"{}\"))", escape(&path)));
     }
-    for path in protected_paths(&[], writable) {
+    for path in protected_paths(&[], writable, grants) {
         rules.push(format!("(deny file-write* (subpath \"{}\"))", escape(&path)));
     }
     if grants.contains(&Grant::Docker) {
@@ -76,17 +76,32 @@ fn profile(
     rules.join("\n")
 }
 
-fn protected_paths(unreadable: &[PathBuf], writable: &[PathBuf]) -> Vec<PathBuf> {
+fn protected_paths(unreadable: &[PathBuf], writable: &[PathBuf], grants: &[Grant]) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/Users"));
     let mut paths = unreadable.to_vec();
     paths.extend([
-        home.join(".ssh"),
         home.join(".config/blink"),
+        home.join(".aws"),
+        home.join(".netrc"),
+        home.join(".npmrc"),
+        home.join(".gnupg"),
+        home.join(".kube"),
+        home.join(".config/gh"),
+        home.join(".config/gcloud"),
+        home.join(".config/google-chrome"),
+        home.join(".config/BraveSoftware"),
+        home.join(".mozilla"),
         home.join("Library/Keychains"),
         home.join("Library/Application Support/Google/Chrome"),
+        home.join("Library/Application Support/Google/Chrome Beta"),
+        home.join("Library/Application Support/BraveSoftware"),
+        home.join("Library/Application Support/Firefox"),
         home.join("Library/Application Support/CloudDocs"),
         home.join(".local/share/blinkcode"),
     ]);
+    if !grants.contains(&Grant::KeychainGit) {
+        paths.extend([home.join(".ssh"), home.join(".local/share/keyrings"), home.join(".password-store")]);
+    }
     for root in writable {
         paths.push(root.join(".git/config"));
         paths.push(root.join(".git/hooks"));

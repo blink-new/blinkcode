@@ -19,7 +19,6 @@ pub use capabilities::{SandboxCapabilities, detect_capabilities};
 pub use command::{SandboxCommand, SandboxOptions, SandboxRunner};
 pub use environment::{clean_environment, shell_path};
 pub use network::{NetworkPolicy, NetworkProxy, is_private_address};
-pub use output::CaptureSummary;
 
 /// Named exceptions for real work.  Grants are opt-in and are never inferred from a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
@@ -31,8 +30,3 @@ pub enum Grant {
     /// Makes the user's SSH/keychain material available for a Git operation.
     KeychainGit,
 }
-
-/// Maximum bytes retained in the in-memory head and tail by default.
-pub const DEFAULT_MEMORY_LIMIT: usize = 8 * 1024 * 1024;
-/// Maximum bytes copied to a command's complete-output file by default.
-pub const DEFAULT_FILE_LIMIT: u64 = 1024 * 1024 * 1024;

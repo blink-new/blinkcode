@@ -3,10 +3,37 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Select the person's shell without trusting it as an environment variable inside the child.
+/// Select a predictable POSIX shell. A user's fish, nushell or command shell is never used to
+/// interpret the command sent by the engine.
 pub fn shell_path() -> PathBuf {
-    let candidate = env::var_os("SHELL").map(PathBuf::from);
-    candidate.filter(|path| path.is_absolute() && path.is_file()).unwrap_or_else(default_shell)
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(path) = git_bash_path() {
+            return path;
+        }
+        return PathBuf::from(r"C:\Windows\System32\cmd.exe");
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/usr/bin/zsh", "/bin/sh", "/usr/bin/sh"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .unwrap_or_else(default_shell)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn git_bash_path() -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    for directory in env::split_paths(&path) {
+        let git = directory.join("git.exe");
+        let bash = directory.join("bash.exe");
+        if git.is_file() && bash.is_file() && !bash.starts_with(r"C:\Windows\System32") {
+            return Some(bash);
+        }
+    }
+    None
 }
 
 fn default_shell() -> PathBuf {
@@ -28,15 +55,7 @@ pub fn clean_environment(
     additions: &[(String, String)],
     terminal: bool,
 ) -> Vec<(String, String)> {
-    let mut result = Vec::new();
-    let inherited = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "COLORTERM", "TMPDIR"];
-    for name in inherited {
-        if let Some(value) = env::var_os(name)
-            && let Some(value) = value.to_str()
-        {
-            result.push((name.to_owned(), value.to_owned()));
-        }
-    }
+    let mut result = env::vars().filter(|(name, _)| safe_environment_name(name)).collect::<Vec<_>>();
     if !result.iter().any(|(name, _)| name == "PATH") {
         result.push(("PATH".into(), default_path()));
     }
@@ -69,7 +88,23 @@ fn safe_environment_name(name: &str) -> bool {
         return false;
     }
     let upper = name.to_ascii_uppercase();
-    if upper.starts_with("BLINK")
+    if upper == "BASH_ENV"
+        || upper == "ENV"
+        || upper == "ZDOTDIR"
+        || upper == "SSH_AUTH_SOCK"
+        || upper == "SSH_AGENT_PID"
+        || upper == "GPG_AGENT_INFO"
+        || upper.ends_with("_SOCK")
+        || upper == "LD_PRELOAD"
+        || upper == "LD_LIBRARY_PATH"
+        || upper == "DYLD_INSERT_LIBRARIES"
+        || upper == "DYLD_LIBRARY_PATH"
+        || upper == "PYTHONPATH"
+        || upper == "PYTHONHOME"
+        || upper == "RUBYOPT"
+        || upper == "PERL5OPT"
+        || upper == "NODE_OPTIONS"
+        || upper.starts_with("BLINK")
         || upper.starts_with("AWS_")
         || upper.starts_with("GOOGLE_")
         || upper.starts_with("AZURE_")
@@ -104,5 +139,18 @@ mod tests {
         );
         assert!(!env.iter().any(|(name, _)| name == "API_TOKEN"));
         assert!(env.iter().any(|(name, value)| name == "FEATURE_FLAG" && value == "on"));
+    }
+
+    /// SAFE-162: inherited proxy variables are retained for unconfined commands and replaced by
+    /// the command proxy when a sandbox opts into network access.
+    #[test]
+    fn clean_environment_keeps_build_environment() {
+        let env = clean_environment(
+            Path::new("/tmp/project"),
+            &[("CARGO_HOME".into(), "/cache/cargo".into()), ("HTTP_PROXY".into(), "http://proxy".into())],
+            false,
+        );
+        assert!(env.iter().any(|(name, value)| name == "CARGO_HOME" && value == "/cache/cargo"));
+        assert!(env.iter().any(|(name, value)| name == "HTTP_PROXY" && value == "http://proxy"));
     }
 }

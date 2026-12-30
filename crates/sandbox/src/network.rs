@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkPolicy {
     domains: Vec<String>,
+    denied_domains: Vec<String>,
 }
 
 /// A short-lived loopback HTTP proxy. It resolves each request itself, checks every resulting
@@ -71,17 +72,42 @@ impl Drop for NetworkProxy {
 
 impl NetworkPolicy {
     pub fn new(domains: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self { domains: domains.into_iter().map(|domain| domain.into().to_ascii_lowercase()).collect() }
+        Self::with_denied_domains(domains, std::iter::empty::<String>())
+    }
+
+    /// Build a policy from the allow and deny lists in settings. A deny always wins, including
+    /// when a parent domain is allowed.
+    pub fn with_denied_domains(
+        domains: impl IntoIterator<Item = impl Into<String>>,
+        denied_domains: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self { domains: normalize_domains(domains), denied_domains: normalize_domains(denied_domains) }
     }
 
     pub fn allows_domain(&self, domain: &str) -> bool {
         let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-        self.domains.iter().any(|allowed| domain == *allowed || domain.ends_with(&format!(".{allowed}")))
+        if self.denied_domains.iter().any(|denied| matches_domain(&domain, denied)) {
+            return false;
+        }
+        self.domains.iter().any(|allowed| matches_domain(&domain, allowed))
     }
 
     pub fn allows_address(&self, address: IpAddr) -> bool {
         !is_private_address(address)
     }
+}
+
+fn normalize_domains(domains: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
+    domains
+        .into_iter()
+        .map(Into::into)
+        .map(|domain| domain.trim().trim_end_matches('.').trim_start_matches("*.").to_ascii_lowercase())
+        .filter(|domain| !domain.is_empty())
+        .collect()
+}
+
+fn matches_domain(domain: &str, rule: &str) -> bool {
+    domain == rule || domain.ends_with(&format!(".{rule}"))
 }
 
 /// Reject loopback, link-local, private, multicast, unspecified and documentation addresses.
@@ -165,7 +191,10 @@ async fn serve(mut stream: TcpStream, policy: NetworkPolicy, cancel: Cancellatio
     if !policy.allows_domain(&host) {
         return reject(&mut stream, "domain is not allowed").await;
     }
-    let address = resolve_public(&host, port, &policy).await?;
+    let address = match resolve_public(&host, port, &policy).await {
+        Ok(address) => address,
+        Err(error) => return reject(&mut stream, &error.to_string()).await,
+    };
     let connect = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
         result = TcpStream::connect(address) => result,
@@ -256,15 +285,18 @@ mod tests {
     /// SAFE-158: subdomains are covered by a domain grant while lookalikes are not.
     #[test]
     fn network_policy_matches_domain_boundaries() {
-        let policy = NetworkPolicy::new(["example.com"]);
+        let policy = NetworkPolicy::with_denied_domains(["*.example.com"], ["private.example.com"]);
         assert!(policy.allows_domain("api.example.com"));
+        assert!(!policy.allows_domain("private.example.com"));
+        assert!(!policy.allows_domain("deep.private.example.com"));
         assert!(!policy.allows_domain("example.com.evil.test"));
     }
 
-    /// SAFE-156, SAFE-157 and SAFE-158: the local proxy rejects private targets after resolution.
+    /// SAFE-156, SAFE-157 and SAFE-158: an allowed name that resolves to a private address is
+    /// rejected after resolution, so the allow-list cannot bypass the address check.
     #[tokio::test]
     async fn proxy_rejects_private_connect_targets() {
-        let proxy = NetworkProxy::start(NetworkPolicy::new(["example.com"])).await.expect("proxy");
+        let proxy = NetworkProxy::start(NetworkPolicy::new(["127.0.0.1"])).await.expect("proxy");
         let address = proxy.address().strip_prefix("http://").expect("proxy URL");
         let mut stream = TcpStream::connect(address).await.expect("proxy connection");
         stream

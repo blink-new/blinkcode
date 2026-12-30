@@ -40,6 +40,8 @@ pub(crate) fn command(
         "--unshare-pid".into(),
         "--unshare-uts".into(),
         "--unshare-ipc".into(),
+        "--disable-userns".into(),
+        "--assert-userns-disabled".into(),
         "--cap-drop".into(),
         "ALL".into(),
         "--proc".into(),
@@ -59,7 +61,7 @@ pub(crate) fn command(
         let path = path.to_string_lossy().into_owned();
         args.extend(["--bind".into(), path.clone(), path]);
     }
-    for path in unreadable.iter().chain(protected_paths(cwd, writable).iter()) {
+    for path in unreadable.iter().chain(protected_paths(cwd, writable, grants).iter()) {
         if path.is_dir() {
             args.extend(["--tmpfs".into(), path.to_string_lossy().into_owned()]);
         } else if path.exists() {
@@ -81,7 +83,8 @@ pub(crate) fn command(
     if grants.contains(&Grant::Gpu) {
         args.extend(["--dev-bind".into(), "/dev".into(), "/dev".into()]);
     }
-    let seccomp = seccomp_profile().map_err(|error| format!("could not create seccomp filter: {error}"))?;
+    let seccomp =
+        seccomp_profile(network).map_err(|error| format!("could not create seccomp filter: {error}"))?;
     let seccomp_fd = seccomp.as_raw_fd().to_string();
     args.extend(["--seccomp".into(), seccomp_fd]);
     args.extend([
@@ -95,7 +98,7 @@ pub(crate) fn command(
     Ok(CommandSpec { program: bwrap, args, cwd: cwd.to_owned(), sandboxed: true, seccomp: Some(seccomp) })
 }
 
-fn seccomp_profile() -> std::io::Result<File> {
+fn seccomp_profile(network: bool) -> std::io::Result<File> {
     // bubblewrap consumes the raw sock_filter array from this descriptor. The filter is
     // deny-list based so unknown syscalls keep working on new kernels.
     let mut path = std::env::temp_dir();
@@ -108,8 +111,8 @@ fn seccomp_profile() -> std::io::Result<File> {
     let _ = fs::remove_file(&path);
     let mut filters = Vec::new();
     filters.push(SockFilter::load_syscall());
-    for syscall in denied_syscalls() {
-        filters.push(SockFilter::jump_eq(*syscall));
+    for syscall in denied_syscalls(network) {
+        filters.push(SockFilter::jump_eq(syscall));
         filters.push(SockFilter::errno(libc::EPERM as u32));
     }
     filters.push(SockFilter::allow());
@@ -152,16 +155,26 @@ impl SockFilter {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn denied_syscalls() -> &'static [u32] {
-    &[101, 250, 165, 166, 155, 272, 308, 425, 426, 427, 435, 442]
+fn denied_syscalls(network: bool) -> Vec<u32> {
+    let mut syscalls = vec![101, 250, 165, 166, 155, 272, 308, 425, 426, 427, 435, 442];
+    if !network {
+        // connect is the common escape to TCP, Unix and abstract sockets. Network-enabled
+        // commands are forced through the short-lived proxy by their environment.
+        syscalls.push(42);
+    }
+    syscalls
 }
 #[cfg(target_arch = "aarch64")]
-fn denied_syscalls() -> &'static [u32] {
-    &[117, 219, 40, 39, 41, 97, 268, 425, 426, 427, 435, 442]
+fn denied_syscalls(network: bool) -> Vec<u32> {
+    let mut syscalls = vec![117, 219, 40, 39, 41, 97, 268, 425, 426, 427, 435, 442];
+    if !network {
+        syscalls.push(203);
+    }
+    syscalls
 }
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-fn denied_syscalls() -> &'static [u32] {
-    &[]
+fn denied_syscalls(_network: bool) -> Vec<u32> {
+    Vec::new()
 }
 
 fn set_inheritable(fd: RawFd) -> std::io::Result<()> {
@@ -175,14 +188,27 @@ fn set_inheritable(fd: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-fn protected_paths(cwd: &Path, writable: &[PathBuf]) -> Vec<PathBuf> {
+fn protected_paths(cwd: &Path, writable: &[PathBuf], grants: &[Grant]) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/home"));
     let mut paths = vec![
-        home.join(".ssh"),
         home.join(".config/blink"),
         home.join(".local/share/blinkcode"),
+        home.join(".aws"),
+        home.join(".netrc"),
+        home.join(".npmrc"),
+        home.join(".gnupg"),
+        home.join(".kube"),
+        home.join(".config/gh"),
+        home.join(".config/gcloud"),
+        home.join(".config/google-chrome"),
+        home.join(".config/chromium"),
+        home.join(".config/BraveSoftware"),
+        home.join(".mozilla"),
         PathBuf::from("/var/run/docker.sock"),
     ];
+    if !grants.contains(&Grant::KeychainGit) {
+        paths.extend([home.join(".ssh"), home.join(".local/share/keyrings"), home.join(".password-store")]);
+    }
     for root in writable {
         paths.extend([
             root.join(".git/config"),
