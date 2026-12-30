@@ -3,7 +3,7 @@
 //! It is only ever added to. That keeps the start of every request the same byte for byte,
 //! which is what makes a provider's cache work.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, ToolResult, Usage};
 
@@ -23,7 +23,7 @@ pub(crate) struct History {
 
 #[derive(Debug)]
 struct Entry {
-    message: Message,
+    message: Arc<Message>,
     /// The model that wrote it. Its thinking means nothing to another one.
     model: Option<String>,
     tokens: u64,
@@ -43,7 +43,7 @@ impl History {
             return;
         }
         let tokens = message_tokens(&message);
-        self.entries.push(Entry { message, model: model.map(str::to_owned), tokens });
+        self.entries.push(Entry { message: Arc::new(message), model: model.map(str::to_owned), tokens });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -68,17 +68,18 @@ impl History {
         base + self.entries[from..].iter().map(|entry| entry.tokens).sum::<u64>()
     }
 
-    /// The messages for a request to `model`.
-    pub fn messages_for(&self, model: &str, accepts_images: bool) -> Vec<Message> {
-        let mut messages: Vec<Message> = Vec::with_capacity(self.entries.len());
+    /// The messages for a request to `model`. They are shared with this history; only one that
+    /// has to look different to this model is copied.
+    pub fn messages_for(&self, model: &str, accepts_images: bool) -> Vec<Arc<Message>> {
+        let mut messages: Vec<Arc<Message>> = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
+            let mut message = Arc::clone(&entry.message);
             let foreign = entry.model.as_deref().is_some_and(|author| author != model);
-            let mut message = entry.message.clone();
-            if foreign {
-                message.parts.retain(|part| !matches!(part, Part::Reasoning { .. }));
+            if foreign && message.parts.iter().any(is_reasoning) {
+                Arc::make_mut(&mut message).parts.retain(|part| !is_reasoning(part));
             }
-            if !accepts_images {
-                message.parts.iter_mut().for_each(describe_images);
+            if !accepts_images && message.parts.iter().any(has_image) {
+                Arc::make_mut(&mut message).parts.iter_mut().for_each(describe_images);
             }
             if message.parts.is_empty() {
                 continue;
@@ -86,12 +87,24 @@ impl History {
             match messages.last_mut() {
                 // Some chat templates refuse two messages of one person in a row.
                 Some(last) if last.role == Role::User && message.role == Role::User => {
-                    last.parts.append(&mut message.parts);
+                    Arc::make_mut(last).parts.extend(message.parts.iter().cloned());
                 }
                 _ => messages.push(message),
             }
         }
         messages
+    }
+}
+
+fn is_reasoning(part: &Part) -> bool {
+    matches!(part, Part::Reasoning { .. })
+}
+
+fn has_image(part: &Part) -> bool {
+    match part {
+        Part::Image { .. } => true,
+        Part::ToolResult(result) => result.content.iter().any(|c| matches!(c, ToolContent::Image { .. })),
+        _ => false,
     }
 }
 

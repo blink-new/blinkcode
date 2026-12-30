@@ -25,17 +25,11 @@ async fn our_own_time_for_a_call_stays_small_in_a_long_session() {
     let calls = (0..CALLS).map(|n| call(&[("c", "Read", &format!("{{\"offset\":{n}}}"))]));
     let mut stage = Stage::new(calls.chain([say("done")])).with(tool.reads());
     stage.info.context_window = 100_000_000;
-    // Nobody reads the events here, so the reader must not be what is measured.
     let session = stage.start();
     session.send(prompt_of("go")).await;
     let limit = Duration::from_secs(50);
-    let end = tokio::time::timeout(limit, async {
-        loop {
-            let events = until_turn_ends(&session).await;
-            break outcome(&events);
-        }
-    });
-    assert_eq!(end.await.unwrap(), TurnOutcome::Done);
+    let events = tokio::time::timeout(limit, until_turn_ends(&session)).await.unwrap();
+    assert_eq!(outcome(&events), TurnOutcome::Done);
     let asked = stage.model.asked_at.lock().unwrap();
     let finished = finished.lock().unwrap();
     // From the end of a tool to the next request: permission, events, history and request.
@@ -48,6 +42,9 @@ async fn our_own_time_for_a_call_stays_small_in_a_long_session() {
         sorted[sorted.len() / 2]
     };
     println!("own time: median {:?}, with 2,000 messages {:?}", median(&own), median(&last));
-    let limit = Duration::from_millis(if cfg!(debug_assertions) { 50 } else { 5 });
-    assert!(median(&last) < limit, "{:?} for a call at the end of a long session", median(&last));
+    assert!(
+        median(&last) < Duration::from_millis(5),
+        "{:?} for a call at the end of a long session",
+        median(&last)
+    );
 }

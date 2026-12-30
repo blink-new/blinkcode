@@ -192,6 +192,8 @@ impl Desk {
             }
             Command::Compact { .. }
             | Command::Rewind { .. }
+            | Command::PlanRewind { .. }
+            | Command::TakeOver { .. }
             | Command::AgentMessage { .. }
             | Command::AgentStop { .. } => {
                 let text = "This is not part of this version yet.".into();
