@@ -75,6 +75,8 @@ pub struct Batch {
     pub lines: Vec<String>,
     /// The engine will send nothing more.
     pub closed: bool,
+    /// Whoever waits here will look at the events at a time of their own.
+    collects: bool,
 }
 
 #[derive(Default)]
@@ -103,7 +105,10 @@ impl Inbox {
         } else {
             batch.events.push_back(event);
         }
-        self.0.changed.notify_one();
+        // While text streams in, being woken for each word would cost more than drawing them.
+        if !batch.collects {
+            self.0.changed.notify_one();
+        }
     }
 
     /// Nothing more will come: the screen may close.
@@ -134,7 +139,7 @@ impl Inbox {
 
     /// Events and lines, at the latest after `wait`.
     pub fn take_plain(&self, wait: Duration) -> Batch {
-        self.take(Some(wait))
+        self.take(Some(wait), false)
     }
 
     pub(super) fn bytes(&self, bytes: &[u8]) {
@@ -147,18 +152,23 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
-    /// Everything that has arrived, at the latest after `wait`.
-    pub(super) fn take(&self, wait: Option<Duration>) -> Batch {
+    /// Everything that has arrived, at the latest after `wait`. With `collects`, events alone
+    /// are no reason to come back earlier; keys and signals always are.
+    pub(super) fn take(&self, wait: Option<Duration>, collects: bool) -> Batch {
         let deadline = wait.map(|wait| Instant::now() + wait);
+        let take = |batch: &mut Batch| {
+            let closed = batch.closed;
+            std::mem::replace(batch, Batch { closed, ..Batch::default() })
+        };
         let mut batch = self.lock();
         loop {
-            if !batch.is_empty() || (batch.closed && deadline.is_some()) {
-                let closed = batch.closed;
-                return std::mem::replace(&mut *batch, Batch { closed, ..Batch::default() });
+            if !batch.is_empty(collects) || (batch.closed && deadline.is_some()) {
+                return take(&mut batch);
             }
+            batch.collects = collects;
             batch = match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
                 None => self.0.changed.wait(batch).unwrap_or_else(PoisonError::into_inner),
-                Some(Duration::ZERO) => return Batch { closed: batch.closed, ..Batch::default() },
+                Some(Duration::ZERO) => return take(&mut batch),
                 Some(left) => {
                     self.0.changed.wait_timeout(batch, left).unwrap_or_else(PoisonError::into_inner).0
                 }
@@ -178,7 +188,7 @@ impl Inbox {
         let deadline = Instant::now() + most;
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            let batch = self.take(Some(left));
+            let batch = self.take(Some(left), false);
             seen.extend(batch.bytes.concat());
             let is_answer = |part: &[u8]| {
                 part.starts_with(b"\x1b[?")
@@ -196,8 +206,9 @@ impl Inbox {
 }
 
 impl Batch {
-    fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty() && self.lines.is_empty()
+    fn is_empty(&self, collects: bool) -> bool {
+        let no_events = collects || self.events.is_empty();
+        self.bytes.is_empty() && self.system.is_empty() && no_events && self.lines.is_empty()
     }
 }
 
@@ -255,7 +266,7 @@ mod tests {
         inbox.send(delta(1_000, Some("x"), "b"));
         inbox.send(delta(1_001, None, "c"));
         let texts: Vec<_> = inbox
-            .take(None)
+            .take(None, false)
             .events
             .into_iter()
             .map(|event| match event.body {
@@ -275,7 +286,7 @@ mod tests {
             let body = EventBody::ToolOutputDelta { call_id: "c".into(), text: text.clone() };
             inbox.send(Event { seq, at: 0, agent_id: None, body });
         }
-        let batch = inbox.take(None);
+        let batch = inbox.take(None, false);
         assert_eq!(batch.events.len(), 1);
         let EventBody::ToolOutputDelta { text, .. } = &batch.events[0].body else { panic!() };
         assert!(text.len() <= MAX_LIVE_OUTPUT * 2 && text.ends_with("y\n"));

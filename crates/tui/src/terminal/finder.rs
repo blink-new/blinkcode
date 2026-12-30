@@ -176,7 +176,7 @@ mod tests {
         let mut answers = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            for message in inbox.take(Some(Duration::from_millis(50))).system {
+            for message in inbox.take(Some(Duration::from_millis(50)), false).system {
                 if let Message::Found { asked, files, .. } = message {
                     answers.push((asked, files));
                 }
