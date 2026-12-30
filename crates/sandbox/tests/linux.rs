@@ -133,6 +133,29 @@ async fn protection_lasts_as_long_as_anything_runs() {
     assert!(!place.exists());
 }
 
+/// Two sessions in one project, whose settings and caches lie in different folders. When one
+/// ends, what the other still needs stays.
+#[tokio::test]
+async fn sessions_with_different_homes_know_of_each_other() {
+    let ground = Ground::new();
+    let mut first = ground.start("echo up; read end", ground.sandbox()).await;
+    support::until(&mut first, "up").await;
+    // SAFETY: no other thread reads variables now.
+    unsafe {
+        std::env::set_var("XDG_CACHE_HOME", ground.outside.join("cache"));
+        std::env::set_var("BLINKCODE_HOME", ground.outside.join("own"));
+    }
+    let make = "echo up; read go; mkdir -p .claude; echo x > .claude/settings.json && echo made";
+    let mut second = ground.start(make, ground.sandbox()).await;
+    support::until(&mut second, "up").await;
+    first.write(b"\n").await.unwrap();
+    support::finish(first).await.ok();
+    second.write(b"\n").await.unwrap();
+    let done = support::finish(second).await;
+    assert!(done.code != 0 && !done.out.contains("made"), "{done:?}");
+    assert!(!ground.project.join(".claude").exists(), "nothing stays behind");
+}
+
 /// What a killed run leaves in the project goes when the program next starts, not only once a
 /// command runs there again.
 #[tokio::test]

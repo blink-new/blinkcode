@@ -80,6 +80,18 @@ fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
 }
 
+/// Where the sandboxes note what they put into whose project. It is the same for every session of
+/// a person, whatever `HOME` and the variables that move our folders say: two sessions in one
+/// project have to know of each other, or one takes away what the other needs.
+#[cfg(target_os = "linux")]
+pub fn locks() -> io::Result<PathBuf> {
+    // SAFETY: only reads a number.
+    let me = unsafe { libc::getuid() };
+    let shared = Path::new("/tmp").canonicalize()?.join(format!("blinkcode-{me}"));
+    private_folder(&shared, me)?;
+    Ok(shared.join("locks"))
+}
+
 /// Where we keep files that can be made again.
 pub fn cache() -> PathBuf {
     let system = || {

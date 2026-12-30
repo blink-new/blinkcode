@@ -89,7 +89,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         confined.reach_through(port);
     }
     let lookup = Lookup::default();
-    let locks = crate::folders::cache().join("locks");
+    let locks = crate::folders::locks().map_err(|error| error.to_string())?;
     // Which places are missing, and that they stay so, is settled in one go.
     let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
     turn.sweep();
