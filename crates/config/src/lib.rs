@@ -23,7 +23,10 @@ mod check;
 mod config;
 mod extension;
 mod files;
+mod front;
+mod instructions;
 mod jsonc;
+mod memory;
 mod merge;
 mod origin;
 mod paths;
@@ -32,11 +35,17 @@ mod project;
 mod secrets;
 mod settings;
 mod shape;
+mod text;
 mod trust;
 
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
+pub use instructions::{
+    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
+    render as render_instructions,
+};
 pub use jsonc::Edit;
+pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 pub use origin::{Level, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
 pub use policy::{
