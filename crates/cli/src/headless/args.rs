@@ -140,6 +140,10 @@ pub struct RunArgs {
     #[arg(short = 'i', long = "image", value_name = "FILE")]
     pub image: Vec<PathBuf>,
 
+    /// MCP servers for this run, beside yours: a file in the form of .mcp.json, or JSON
+    #[arg(long, num_args = 1.., value_name = "FILE|JSON")]
+    pub mcp_config: Vec<String>,
+
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]
