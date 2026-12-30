@@ -159,11 +159,11 @@ pub struct Row<'a> {
     pub since: Option<u64>,
     /// The first row of something the person wrote.
     pub is_prompt: bool,
-    /// The item it belongs to, which row of it this is, blank ones before it included, and
-    /// whether it is the first one with words.
+    /// The item it belongs to, which row of it this is, blank ones before it included.
     pub item: usize,
     pub row: usize,
-    pub is_first: bool,
+    /// Where `u undo` stands, while that is what the key does.
+    pub undo: Option<std::ops::Range<usize>>,
     pub moment: Option<Moment>,
 }
 
@@ -572,12 +572,17 @@ impl Transcript {
                     since: None,
                     is_prompt: false,
                     item: index,
-                    is_first: false,
+                    undo: None,
                     moment: None,
                 });
             }
             let item = &self.items[index];
             let since = item.running_since();
+            let undo = |line: &Line| {
+                let at = text::width(&line.text[..line.text.find(receipt::UNDO)?]);
+                Some(at..at + receipt::UNDO.len())
+            };
+            let offers_undo = index + 1 == self.items.len() && self.offers_undo();
             for (at, line) in item.rows().enumerate().skip(skip.saturating_sub(gap)) {
                 rows.push(Row {
                     row: gap + at,
@@ -585,7 +590,7 @@ impl Transcript {
                     since: since.filter(|_| at == 0),
                     is_prompt: at == 0 && item.body.is_prompt(),
                     item: index,
-                    is_first: at == 0,
+                    undo: if offers_undo { undo(line) } else { None },
                     moment: item.moment().filter(|_| at == 0),
                 });
             }
@@ -800,6 +805,25 @@ impl Transcript {
     }
 
     /// Open or close an item. False when it has nothing more to show.
+    /// Would a click on this row open or close something?
+    pub fn opens(&self, point: Point) -> bool {
+        let body = self.items.get(point.item).map(|item| &item.body);
+        let has_more = match body {
+            Some(Body::Tool(tool)) => !matches!(tool.detail, Detail::None),
+            Some(Body::Thinking { .. }) => true,
+            _ => false,
+        };
+        has_more && self.is_first_row(point)
+    }
+
+    /// The address of a link there.
+    pub fn link_at(&self, point: Point) -> Option<String> {
+        let line = self.row(point)?;
+        let at = text::byte_at(&line.text, point.col);
+        let run = line.runs.iter().find(|run| at < run.end)?;
+        run.link.as_ref().map(ToString::to_string)
+    }
+
     pub fn toggle(&mut self, item: usize) -> bool {
         let Some(Item { body, rows, .. }) = self.items.get_mut(item) else { return false };
         match body {

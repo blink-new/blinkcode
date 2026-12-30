@@ -1,6 +1,7 @@
 //! The list of agents, and the way into one of them and back.
 
 use super::{draw::Place, *};
+use crate::areas::Hit;
 
 impl App {
     pub(super) fn open_agents(&mut self) {
@@ -85,6 +86,9 @@ impl App {
         }
         for (at, (mark, style)) in rows.marks {
             screen.put(place.mark, 1 + at, place.left, mark, style);
+        }
+        for (at, id) in rows.agents {
+            screen.areas.push(Area::new(1 + at, place.mark..place.right, Hit::Agent(id)));
         }
         if let Some(at) = rows.marked {
             screen.highlight(place.mark, 1 + at, place.right, Paper::Selected);

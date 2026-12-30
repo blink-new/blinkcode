@@ -11,11 +11,12 @@ use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
-    areas::Area,
+    areas::{Area, Hit},
     ask::Ask,
     choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
+    input::{Code, Key},
     plan::Plan,
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
@@ -137,6 +138,11 @@ impl Questions {
             Some(Pending::Plan(plan)) => Some(plan),
             _ => None,
         }
+    }
+
+    /// The question on screen, as the engine calls it.
+    pub fn id(&self) -> Option<&str> {
+        self.waiting.front().map(Pending::request_id)
     }
 
     /// The model's question is answered, or put aside.
@@ -300,11 +306,11 @@ impl Questions {
         self.selected = self.selected.saturating_add_signed(by).min(count.saturating_sub(1));
     }
 
-    pub fn scroll(&mut self, by: isize) {
-        if let Some(plan) = self.planned() {
-            return plan.scroll(by);
+    pub fn scroll(&mut self, forward: bool) {
+        match self.planned() {
+            Some(plan) => plan.scroll_page(forward),
+            None => self.scroll = self.scroll.saturating_add_signed(if forward { 5 } else { -5 }),
         }
-        self.scroll = self.scroll.saturating_add_signed(by);
     }
 
     /// Take the marked choice. `None` when it opened a second step instead of answering.
@@ -403,9 +409,14 @@ impl Questions {
             head.push(Line::default());
         }
         let first_choice = head.len();
+        let mut areas: Vec<_> =
+            (0..choices.len()).map(|at| Area::new(first_choice + at, 0..width, Hit::Choice(at))).collect();
+        if self.len() > 1 {
+            areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
+        }
         head.extend(choices);
         let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None, areas: Vec::new() }
+        Panel { rows: head, mark, cursor: None, areas }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {

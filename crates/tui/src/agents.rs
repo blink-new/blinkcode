@@ -181,14 +181,17 @@ impl Agents {
         let last_start = body.len().saturating_sub(room);
         let skipped = marked.map_or(0, |at| at.saturating_sub(room / 2)).min(last_start);
         let above = rows.len();
-        let mut marks = Vec::new();
-        for (at, (line, _, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
+        let (mut marks, mut agents) = (Vec::new(), Vec::new());
+        for (at, (line, agent, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
             if let Some(mark) = mark {
                 marks.push((above + at - skipped, mark));
             }
+            if let Some(agent) = agent {
+                agents.push((above + at - skipped, agent.id.clone()));
+            }
             rows.push(line);
         }
-        Rows { rows, marks, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
+        Rows { rows, marks, agents, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
     }
 }
 
@@ -198,6 +201,8 @@ pub struct Rows {
     /// The state of the agent on a row.
     pub marks: Vec<(usize, (&'static str, Style))>,
     pub marked: Option<usize>,
+    /// The agent on a row.
+    pub agents: Vec<(usize, String)>,
 }
 
 impl Agent {

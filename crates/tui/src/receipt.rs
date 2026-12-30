@@ -56,6 +56,9 @@ pub fn is_all_proved(receipt: &Receipt) -> bool {
         && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
+/// The key that takes the turn back, and what it does.
+pub const UNDO: &str = "u undo";
+
 /// `3 changed, 1 deleted  +40 −2   u undo` on the left, the price on the right.
 fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
     let files = &receipt.files;
@@ -72,7 +75,8 @@ fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
         if files.lines_removed > 0 {
             line.push(&format!("  −{}", format::count(files.lines_removed)), BAD);
         }
-        line.push("   u undo", SOFT);
+        line.push("   ", TEXT);
+        line.push(UNDO, SOFT);
     }
     let mut right = Line::new(&format::took(ms), SOFT);
     if let Some(rate) = receipt.usage.cache_hit_rate() {

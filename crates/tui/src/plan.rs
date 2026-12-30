@@ -4,6 +4,7 @@
 use blinkcode_protocol::{PermissionMode, PlanAnswer};
 
 use crate::{
+    areas::{Area, Hit},
     choices::{self, Choice},
     composer::Composer,
     input::{Code, Key},
@@ -22,6 +23,9 @@ const MODES: [(PermissionMode, &str); 2] = [
 pub fn yeses(forbidden: &[PermissionMode]) -> Vec<(PermissionMode, &'static str)> {
     MODES.into_iter().filter(|(mode, _)| !forbidden.contains(mode)).collect()
 }
+
+const EDITOR: &str = "ctrl+g opens it in your editor";
+const READ_ON: &str = "enter reads on";
 
 #[derive(Debug)]
 pub struct Plan {
@@ -75,8 +79,19 @@ impl Plan {
         self.selected == self.modes.len()
     }
 
-    pub fn scroll(&mut self, by: isize) {
+    pub fn scroll_page(&mut self, forward: bool) {
+        let page = self.page as isize;
+        self.scroll(if forward { page } else { -page });
+    }
+
+    fn scroll(&mut self, by: isize) {
         self.scroll = self.scroll.saturating_add_signed(by).min(self.most);
+    }
+
+    /// Mark a row that was clicked. True when it is a yes that could be given now.
+    pub fn mark(&mut self, row: usize) -> bool {
+        self.selected = row.min(self.modes.len());
+        self.is_read && !self.is_writing()
     }
 
     /// The person saw all of it in the editor.
@@ -145,6 +160,10 @@ impl Plan {
 
     pub fn rows(&mut self, width: usize, height: usize, armed: bool) -> Panel {
         let mut rows = vec![title(self.is_changed, width), Line::default()];
+        let hint = |row: usize, words: &str, key: Key| {
+            Area::new(row, width.saturating_sub(words.len())..width, Hit::Key(key))
+        };
+        let mut areas = vec![hint(0, EDITOR, Key { ctrl: true, ..Key::new(Code::Char('g')) })];
         let own_words = self.word_rows(width, armed);
         let fixed = rows.len() + 1 + self.modes.len() + own_words.len();
         let room = height.saturating_sub(fixed).max(1);
@@ -160,11 +179,13 @@ impl Plan {
         let (above, below) = (self.scroll * signs, (self.most - self.scroll) * signs);
         let window = room - usize::from(above > 0) - usize::from(below > 0);
         if above > 0 {
+            areas.push(hint(rows.len(), "pgup", Key::new(Code::PageUp)));
             rows.push(hidden(above, "above", "pgup", width));
         }
         rows.extend(text.into_iter().skip(self.scroll).take(window));
         if below > 0 {
-            rows.push(hidden(count - self.scroll - window, "below", "enter reads on", width));
+            areas.push(hint(rows.len(), READ_ON, Key::new(Code::PageDown)));
+            rows.push(hidden(count - self.scroll - window, "below", READ_ON, width));
         }
         rows.push(Line::default());
 
@@ -173,13 +194,16 @@ impl Plan {
         rows.extend(choices::rows(&labels, self.selected, armed && self.is_read, width));
         let start = rows.len();
         rows.extend(own_words);
+        areas.extend((first..start).enumerate().map(|(at, row)| Area::new(row, 0..width, Hit::Choice(at))));
+        let own = self.modes.len();
+        areas.extend((start..rows.len()).map(|row| Area::new(row, 0..width, Hit::Choice(own))));
         let cursor = (armed && self.is_writing()).then(|| {
             let drawn = self.words.rows(width.saturating_sub(3).max(1));
             let (col, row) = self.words.place(&drawn);
             (col + 3, start + row)
         });
         let is_shown = armed && (self.is_read || self.is_writing());
-        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas: Vec::new() }
+        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas }
     }
 
     /// The last choice is a line to write in.
@@ -209,7 +233,7 @@ fn title(is_changed: bool, width: usize) -> Line {
     if is_changed {
         line.push("   changed by you", SOFT);
     }
-    with_hint(line, "ctrl+g opens it in your editor", width)
+    with_hint(line, EDITOR, width)
 }
 
 fn hidden(count: usize, place: &str, key: &str, width: usize) -> Line {

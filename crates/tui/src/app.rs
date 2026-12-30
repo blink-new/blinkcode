@@ -8,6 +8,7 @@ use blinkcode_protocol::{
 use serde::Deserialize;
 
 mod agent_keys;
+mod clicking;
 mod draw;
 mod keys;
 mod reading;
@@ -19,6 +20,7 @@ use reading::Reading;
 use crate::{
     agents::{Agent, AgentList, Agents},
     ansi,
+    areas::Area,
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
@@ -94,6 +96,8 @@ pub struct Look {
     pub still: bool,
     /// The widest a line of an answer gets.
     pub text_width: Option<usize>,
+    /// Marking text with the mouse doesn't copy it. Ctrl+C does.
+    pub copies_by_key: bool,
 }
 
 #[derive(Debug)]
@@ -150,6 +154,9 @@ pub struct App {
     proposed: Option<String>,
     is_editing_plan: bool,
     selecting: selecting::Selecting,
+    clicked: Option<clicking::Clicked>,
+    /// Column and row of the pointer, until a key is pressed.
+    pointer: Option<(usize, usize)>,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
@@ -262,6 +269,8 @@ struct Places {
     transcript: (usize, usize),
     /// What stands on each row of the conversation, and where its first column and its last are.
     spots: Vec<Point>,
+    /// What can be clicked in the last frame.
+    areas: Vec<Area>,
     left: usize,
     width: usize,
 }
@@ -278,6 +287,17 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+}
+
+impl What {
+    /// How many answers it has.
+    fn count(&self) -> usize {
+        match self {
+            Self::Takeover(_) => 3,
+            Self::Undo(plan) => undo::choices(plan).len(),
+            Self::Trust(question) => question.choices().len(),
+        }
+    }
 }
 
 impl App {
@@ -309,6 +329,8 @@ impl App {
             proposed: None,
             is_editing_plan: false,
             selecting: selecting::Selecting::default(),
+            clicked: None,
+            pointer: None,
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),

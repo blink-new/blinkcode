@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    areas::Hit,
     search,
     style::{GOOD, Paper},
     transcript::{MOMENT_MS, Moment, Row, counted, ledger},
@@ -50,17 +51,18 @@ impl App {
         }
         let mut bottom = self.draw_own_lines(screen, &place);
         bottom = self.draw_meter(screen, &place, bottom);
+        let count = self.panel.as_ref().map_or(0, |panel| panel.what.count());
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows)
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
             Some(Panel { what: What::Trust(question), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows)
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
@@ -74,6 +76,8 @@ impl App {
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
+        self.places.areas.clone_from(&screen.areas);
+        self.draw_pointer(screen);
     }
 
     /// The person's own lines stand at the very bottom, when there is room for them.
@@ -105,15 +109,32 @@ impl App {
         let agents = self.agents.running();
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
+        let model_width = left.width() - text::width(mode_name(self.mode)) - 3;
+        let (mut effort_name, mut agents_at) = (String::new(), None);
         for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
-            if !words.is_empty() && left.width() + gap.len() + words.len() <= most {
-                left.push(gap, TEXT);
-                left.push(&words, style);
+            if words.is_empty() || left.width() + gap.len() + words.len() > most {
+                continue;
             }
+            left.push(gap, TEXT);
+            let from = left.width();
+            left.push(&words, style);
+            if gap.is_empty() { effort_name = words } else { agents_at = Some(from..left.width()) }
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = meter.line(room);
         let end = screen.put_line(place.left, row, place.right, &left);
+        let mode = text::width(mode_name(self.mode));
+        let model = mode + 3..mode + 3 + model_width;
+        let mut parts = vec![(0..mode, Hit::List("/mode ")), (model.clone(), Hit::List("/model "))];
+        parts.extend(
+            (!effort_name.is_empty())
+                .then(|| (model.end + 1..model.end + effort_name.len(), Hit::List("/effort "))),
+        );
+        parts.extend(agents_at.map(|cols| (cols, Hit::Agents)));
+        // An agent has its own model, and nothing of it can be changed from here.
+        for (cols, hit) in parts.into_iter().filter(|(_, hit)| agent.is_none() || *hit == Hit::Agents) {
+            screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
+        }
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
         screen.put_line(start, row, place.right, &right);
         row
@@ -150,6 +171,10 @@ impl App {
             line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
             line.push(hint, SOFT);
             screen.put_line(place.left, row, place.right, &line);
+            if !hint.is_empty() {
+                let cols = place.right.saturating_sub(hint.len())..place.right;
+                screen.areas.push(Area::new(row, cols, Hit::Key(Code::Up.into())));
+            }
         }
         row
     }
@@ -180,7 +205,13 @@ impl App {
             } else {
                 "Ask for anything, / for commands, ? for help"
             };
-            screen.put(place.left, top, place.right, &text::shorten(hint, place.width), SOFT);
+            let hint = text::shorten(hint, place.width);
+            screen.put(place.left, top, place.right, &hint, SOFT);
+            if let Some(at) = hint.find("esc goes back") {
+                let from = place.left + text::width(&hint[..at]);
+                let cols = from..from + "esc goes back".len();
+                screen.areas.push(Area::new(top, cols, Hit::Key(Code::Escape.into())));
+            }
         }
         // Only the place that has the keyboard carries the accent.
         let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
@@ -202,6 +233,15 @@ impl App {
         }
         for (at, line) in rows.iter().skip(skipped).enumerate() {
             screen.put_line(place.left, top + at, place.right, line);
+        }
+        let first = menu.selected - mark.unwrap_or(menu.selected);
+        for at in 0..rows.len().saturating_sub(skipped) {
+            // What is under the list can't be clicked through it.
+            screen.areas.retain(|area| area.row != top + at);
+            if mark.is_some() && first + skipped + at < menu.count() {
+                let item = Hit::Item(first + skipped + at);
+                screen.areas.push(Area::new(top + at, place.mark..place.right, item));
+            }
         }
         if let Some(mark) = mark.and_then(|mark| mark.checked_sub(skipped)) {
             screen.put(place.mark, top + mark, place.left, menu::MARK.0, menu::MARK.1);
@@ -230,6 +270,7 @@ impl App {
         if let Some(mark) = panel.mark {
             screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
         }
+        screen.areas.extend(panel.areas.into_iter().map(|area| area.moved(place.left, top)));
         top
     }
 
@@ -287,7 +328,7 @@ impl App {
         };
         let hint_at = place.right.saturating_sub(hint.len());
         if !asks && hint_at > end + 2 {
-            screen.put(hint_at, row, place.right, hint, SOFT);
+            screen.put_hint(hint_at, row, place.right, hint, Code::Escape.into());
         }
         row
     }
@@ -335,7 +376,7 @@ impl App {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
             screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);
-            draw_rows(screen, place, height + 1, (rows, mark));
+            draw_rows(screen, place, height + 1, (rows, mark), (*selected, 3));
             return;
         }
         let mut is_welcome = self.transcript.has_not_begun();
@@ -443,6 +484,10 @@ fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row
             let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
             screen.highlight(place.left + from, top + at, place.left + to, paper);
         }
+        if let Some(cols) = &row.undo {
+            let cols = place.left + cols.start..place.left + cols.end;
+            screen.areas.push(Area::new(top + at, cols, Hit::Undo));
+        }
         if let Some((from, to)) = view.selected {
             let here = (row.item, row.row);
             let start = if here == (from.item, from.row) { from.col } else { 0 };
@@ -507,7 +552,14 @@ fn eased(ms: u64) -> usize {
 }
 
 /// Draw rows that end one row above `bottom`, with the mark beside one of them.
-fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (Vec<Line>, usize)) -> usize {
+/// Rows with choices at their end, of which number `selected` of `count` carries the mark.
+fn draw_rows(
+    screen: &mut Screen,
+    place: &Place,
+    bottom: usize,
+    (rows, mark): (Vec<Line>, usize),
+    (selected, count): (usize, usize),
+) -> usize {
     let top = bottom.saturating_sub(rows.len() + 1);
     let skipped = (rows.len() + 1).saturating_sub(bottom);
     for (at, line) in rows.iter().skip(skipped).enumerate() {
@@ -515,6 +567,11 @@ fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (V
     }
     if let Some(mark) = mark.checked_sub(skipped) {
         screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+    }
+    for choice in 0..count {
+        if let Some(row) = (top + mark + choice).checked_sub(selected + skipped) {
+            screen.areas.push(Area::new(row, place.mark..place.right, Hit::Choice(choice)));
+        }
     }
     top
 }

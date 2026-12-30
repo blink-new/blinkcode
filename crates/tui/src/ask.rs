@@ -174,6 +174,11 @@ impl Ask {
         if self.is_writing() { None } else { self.enter() }
     }
 
+    /// Would this row send the answers?
+    pub fn sends(&self, row: usize) -> bool {
+        self.is_last_page() && row >= self.questions.len()
+    }
+
     /// Question number `at`, or behind the last one the page with all answers.
     pub fn open(&mut self, at: usize) {
         self.is_leaving = false;

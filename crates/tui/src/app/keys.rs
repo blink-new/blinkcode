@@ -34,6 +34,7 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
         }
@@ -66,7 +67,7 @@ impl App {
         }
     }
 
-    fn known_key(&mut self, key: Key) {
+    pub(super) fn known_key(&mut self, key: Key) {
         if key.ctrl && key.code == Code::Char('c') && self.copy_marked() {
             // A selection stands, so that is what the key is about. The next one stops the turn.
             self.selecting.clear();
@@ -210,10 +211,12 @@ impl App {
 
     fn mouse(&mut self, mouse: Mouse) {
         let only_focused = self.focused_at.is_some_and(|at| self.now.saturating_sub(at) < CLICK_MS);
+        self.hover(mouse);
         match mouse.kind {
+            MouseKind::Move => {}
+            MouseKind::Press if !only_focused && self.click(mouse) => {}
             MouseKind::WheelUp => self.transcript.scroll(-WHEEL),
             MouseKind::WheelDown => self.transcript.scroll(WHEEL),
-            // A question is never answered with the mouse: a click lands too easily.
             MouseKind::Press if !only_focused && !self.questions.is_empty() => {
                 self.press_on_text(mouse);
             }
@@ -319,7 +322,7 @@ impl App {
     }
 
     /// Begin a command with a key. What was being written waits, and comes back afterwards.
-    fn type_command(&mut self, start: &str) {
+    pub(super) fn type_command(&mut self, start: &str) {
         if self.covered.is_none() {
             self.covered = Some(std::mem::take(&mut self.draft));
         }
@@ -870,7 +873,7 @@ impl App {
         true
     }
 
-    fn take_item(&mut self, may_run: bool) {
+    pub(super) fn take_item(&mut self, may_run: bool) {
         let Some(menu) = self.menu.take() else { return };
         let Some(item) = menu.marked().cloned() else { return };
         match menu.kind {
@@ -922,7 +925,7 @@ impl App {
     /// Letters always belong to the draft. Only a key that stands alone, after a quiet moment
     /// with the whole question on screen, answers.
     /// A key that counts, for the plan on screen. False when there is none.
-    fn plan_key(&mut self, key: Key) -> bool {
+    pub(super) fn plan_key(&mut self, key: Key) -> bool {
         let Some(plan) = self.questions.planned() else { return false };
         let request_id = plan.request_id.clone();
         match plan.key(key) {
@@ -961,7 +964,7 @@ impl App {
         self.commands.push(Command::Answer { request_id, answers });
     }
 
-    fn question_key(&mut self, key: Key) {
+    pub(super) fn question_key(&mut self, key: Key) {
         let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
         // Once it takes answers, typing is the answer in one's own words. Enter still has to
         // stand alone.
@@ -986,7 +989,7 @@ impl App {
                 None
             }
             Code::PageUp | Code::PageDown => {
-                self.questions.scroll(if key.code == Code::PageUp { -5 } else { 5 });
+                self.questions.scroll(key.code == Code::PageDown);
                 None
             }
             Code::Enter if counts => self.questions.choose(),
@@ -1054,11 +1057,11 @@ impl App {
         let is_empty = self.draft.is_empty();
         let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
-        let (count, leaves, trusts) = match &panel.what {
-            What::Takeover(_) => (3, 2, false),
-            What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
+        let count = panel.what.count();
+        let (leaves, trusts) = match &panel.what {
+            What::Takeover(_) | What::Undo(_) => (count - 1, false),
             // What runs something never stands where Esc goes.
-            What::Trust(question) => (question.choices().len(), 0, true),
+            What::Trust(_) => (0, true),
         };
         let answer = match key.code {
             Code::Up => return panel.selected = panel.selected.saturating_sub(1),
@@ -1086,7 +1089,7 @@ impl App {
         }
     }
 
-    fn take_panel(&mut self, choice: usize) {
+    pub(super) fn take_panel(&mut self, choice: usize) {
         self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {

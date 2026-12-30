@@ -78,6 +78,11 @@ impl Menu {
         self.height = most.clamp(1, HEIGHT);
     }
 
+    /// How many fit what was typed.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn marked(&self) -> Option<&Item> {
         self.items.get(self.selected)
     }

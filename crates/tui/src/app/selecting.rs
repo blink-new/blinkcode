@@ -2,7 +2,7 @@
 //! margins and bullets, and a sentence over three rows as one line.
 
 use super::*;
-use crate::input::Mouse;
+use crate::input::{Mouse, MouseKind};
 
 /// Two presses at one place this close together mean the word, and three mean the line.
 const AGAIN_MS: u64 = 400;
@@ -115,9 +115,22 @@ impl App {
     /// The button is let go: what is marked is copied, once. Without a mark it was a click.
     pub(super) fn let_go(&mut self) {
         let Some((point, _)) = self.selecting.held.take() else { return };
-        if !self.copy_marked() && self.transcript.is_first_row(point) && self.questions.is_empty() {
+        if self.selecting.marked.is_some() {
+            if !self.look.copies_by_key {
+                self.copy_marked();
+            }
+        } else if let Some(address) = self.transcript.link_at(point) {
+            self.effects.push(Effect::Open(address));
+        } else if self.transcript.opens(point) && self.questions.is_empty() {
             self.transcript.toggle(point.item);
         }
+    }
+
+    /// Is there a block or a link that a click here would open?
+    pub(super) fn can_open(&self, col: usize, row: usize) -> bool {
+        let mouse = Mouse { kind: MouseKind::Move, col, row };
+        let point = self.places.point(mouse).filter(|_| self.places.is_on_conversation(mouse));
+        point.is_some_and(|point| self.transcript.opens(point) && self.questions.is_empty())
     }
 
     /// False when nothing is marked.
