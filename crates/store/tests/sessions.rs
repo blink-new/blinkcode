@@ -1,0 +1,513 @@
+//! Writing, reading and going on with sessions.
+
+mod common;
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+};
+
+use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult};
+use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
+use common::*;
+
+/// The conversation as one line for each message.
+fn said(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|m| {
+            let parts = m.parts.iter().map(|p| match p {
+                Part::Text { text } => text.chars().take(40).collect(),
+                Part::ToolCall(call) => format!("call {}", call.id),
+                Part::ToolResult(r) if r.is_error => format!("error {}", r.call_id),
+                Part::ToolResult(r) => format!("result {}: {}", r.call_id, text_of(r)),
+                other => format!("{other:?}"),
+            });
+            format!("{:?}: {}", m.role, parts.collect::<Vec<_>>().join(", "))
+        })
+        .collect()
+}
+
+/// CC-731, CX-197.
+#[test]
+fn a_session_is_a_header_and_one_event_a_line() {
+    let place = Place::new();
+    let session = place.store.create(new_in(&place.project)).unwrap();
+    assert!(!place.store.data().join("sessions").join("index").exists());
+    add(&session, started(&place.project));
+    add(&session, user("two\nlines"));
+    let live = session.append(None, EventBody::TextDelta { text: "x".into() }).unwrap();
+    assert_eq!(live.event.seq, 2, "a live piece takes no number");
+
+    let text = fs::read_to_string(file_of(&place, &session)).unwrap();
+    let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[0]["blinkcode_session"], 1);
+    assert_eq!(lines[0]["id"], session.id().as_str());
+    assert_eq!(lines[1]["seq"], 1);
+    assert_eq!(lines[2]["message"]["parts"][0]["text"], "two\nlines", "STATE-019");
+}
+
+/// CC-733, CX-197, STATE-172, STATE-186.
+#[test]
+fn resuming_goes_on_where_it_stopped() {
+    let place = Place::new();
+    let session = place.start();
+    let id = session.id().clone();
+    add(&session, EventBody::TurnStarted { turn: 1 });
+    add(&session, user("hello"));
+    add(&session, assistant("hi"));
+    add(&session, spent("model-a", 5, Some(0.25)));
+    add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
+    assert_eq!(agent.unsaved, None);
+    let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
+    drop(session);
+
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.last_seq(), 8);
+    assert_eq!(add(&session, user("again")), 9);
+    let reader = session.reader().unwrap();
+    assert_eq!(reader.recovery(), &Default::default());
+    let state = reader.replay(None).unwrap();
+    assert_eq!(said(&state.messages), ["User: hello", "Assistant: hi", "User: again"]);
+    assert_eq!((state.model.as_deref(), state.turn), (Some("model-b"), 1));
+    assert_eq!(state.cwd.unwrap(), place.project);
+    assert_eq!((state.spent["model-a"].usd, state.spent["model-a"].reported), (0.25, true));
+    assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
+    assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
+    let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
+    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+}
+
+/// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
+#[test]
+fn every_call_has_a_result_after_a_crash() {
+    let place = Place::new();
+    let session = place.start();
+    let made = [call("a", "ls"), call("b", "make"), call("c", "rm x")];
+    add(&session, user("go"));
+    add(&session, calls(&made));
+    add(&session, tool_started(&made[0]));
+    add(&session, tool_finished("a", "files"));
+    add(&session, tool_started(&made[1]));
+    let state = session.reader().unwrap().replay(None).unwrap();
+    assert_eq!(said(&state.messages)[2..], ["Tool: result a: files, error b, error c"]);
+    let Part::ToolResult(cut) = &state.messages[2].parts[1] else { panic!() };
+    assert!(text_of(cut).contains("may have partly run"));
+    let Part::ToolResult(never) = &state.messages[2].parts[2] else { panic!() };
+    assert!(text_of(never).contains("Not run"));
+    assert_eq!(state.interrupted, [made[1].clone()]);
+
+    // Whole turns are left as they are, and a result without a call is not sent.
+    add(
+        &session,
+        results(vec![ToolResult::ok("a", "1"), ToolResult::ok("b", "2"), ToolResult::ok("c", "3")]),
+    );
+    add(&session, results(vec![ToolResult::ok("nobody", "?")]));
+    let state = session.reader().unwrap().replay(None).unwrap();
+    assert_eq!(said(&state.messages)[2..], ["Tool: result a: 1, result b: 2, result c: 3"]);
+    assert!(state.interrupted.is_empty());
+}
+
+/// STATE-173: a question that was open is still open.
+#[test]
+fn an_open_permission_question_survives() {
+    let place = Place::new();
+    let session = place.start();
+    let ask = |id: &str| EventBody::PermissionRequested {
+        request_id: id.into(),
+        call: call("a", "rm -rf build"),
+        access: blinkcode_protocol::Access::None,
+        reason: "it deletes".into(),
+        suggested_rule: None,
+    };
+    add(&session, ask("p1"));
+    add(&session, ask("p2"));
+    add(
+        &session,
+        EventBody::PermissionResolved { request_id: "p1".into(), allowed: true, by: "person".into() },
+    );
+    let state = session.reader().unwrap().replay(None).unwrap();
+    assert_eq!(state.open_permissions, [ask("p2")]);
+}
+
+/// STATE-175, CC-738: only what follows the summary goes to the model; the file keeps all.
+#[test]
+fn compaction_starts_the_conversation_anew() {
+    let place = Place::new();
+    let session = place.start();
+    let first = add(&session, user("old"));
+    add(&session, assistant("old answer"));
+    let summary = noise(20_000, 1);
+    let compacted =
+        add(&session, EventBody::Compacted { before_tokens: 9, after_tokens: 1, summary: summary.clone() });
+    add(&session, user("new"));
+    let reader = session.reader().unwrap();
+    let state = reader.replay(None).unwrap();
+    assert_eq!(said(&state.messages), ["User: new"]);
+    assert_eq!(state.summary.as_deref(), Some(summary.as_str()));
+    assert_eq!(said(&reader.replay_before(compacted, None).unwrap().messages).len(), 2);
+    assert!(reader.replay_before(first, None).unwrap().messages.is_empty());
+
+    // Back to before the compaction, and the whole conversation is there again.
+    add(&session, EventBody::Rewound { to_event: compacted, files: vec![], conversation: true });
+    let state = session.reader().unwrap().replay(None).unwrap();
+    assert_eq!(said(&state.messages), ["User: old", "Assistant: old answer"]);
+    assert_eq!(state.summary, None);
+}
+
+/// STATE-003, STATE-055, STATE-056, STATE-058, OC-052: undo, redo, and undo again.
+#[test]
+fn the_conversation_goes_back_and_forward() {
+    let place = Place::new();
+    let session = place.start();
+    let one = add(&session, user("one"));
+    add(&session, assistant("1"));
+    let two = add(&session, user("two"));
+    add(&session, assistant("2"));
+    let now = || said(&session.reader().unwrap().replay(None).unwrap().messages);
+    let back =
+        |to_event, conversation| add(&session, EventBody::Rewound { to_event, files: vec![], conversation });
+    let all = now();
+
+    let undo = back(two, true);
+    assert_eq!(now(), ["User: one", "Assistant: 1"]);
+    assert_eq!(session.reader().unwrap().prompts().unwrap().len(), 1);
+    back(undo, true);
+    assert_eq!(now(), all, "redo");
+    back(one, true);
+    assert!(now().is_empty());
+    let three = add(&session, user("three"));
+    assert_eq!(now(), ["User: three"]);
+    let undo_three = back(three, true);
+    back(undo_three, true);
+    assert_eq!(now(), ["User: three"], "redo comes back to the branch it left");
+    back(one, false);
+    assert_eq!(now(), ["User: three"], "files only");
+    let state = session.reader().unwrap().replay(None).unwrap();
+    assert_eq!(state.model.as_deref(), Some("model-a"));
+}
+
+/// CC-735, CX-023, STATE-039, STATE-040: a fork is on its own.
+#[test]
+fn a_fork_has_the_history_and_leaves_the_original_alone() {
+    let place = Place::new();
+    let parent = place.start();
+    let big = noise(50_000, 2);
+    add(&parent, user(&big));
+    let second = add(&parent, user("second"));
+    add(&parent, assistant("answer"));
+    let before = fs::read(file_of(&place, &parent)).unwrap();
+
+    // While the parent is open and being written.
+    let child = place.store.fork(parent.id(), ForkPoint::Before(second), new_in(&place.project)).unwrap();
+    assert_ne!(child.id(), parent.id());
+    assert_eq!(child.last_seq(), 2);
+    add(&child, user("another way"));
+    let all = place.store.fork(parent.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    assert_eq!(fs::read(file_of(&place, &parent)).unwrap(), before);
+    place
+        .store
+        .erase(&{
+            let id = parent.id().clone();
+            drop(parent);
+            id
+        })
+        .unwrap();
+
+    let reader = child.reader().unwrap();
+    let messages = reader.replay(None).unwrap().messages;
+    assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
+    assert_eq!(messages[1].plain_text(), "another way");
+    assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
+    assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
+}
+
+/// CX-203, STATE-007, STATE-156, STATE-160: one writer, any number of readers.
+#[test]
+fn a_second_program_can_read_and_fork_but_not_write() {
+    let place = Place::new();
+    let session = place.start();
+    let other = blinkcode_store::Store::open(place.store.data()).unwrap();
+    assert!(matches!(other.resume(session.id()), Err(StoreError::InUse { .. })));
+    let mut reader = other.read(session.id()).unwrap();
+    assert_eq!(reader.len(), 1);
+    add(&session, user("more"));
+    add(&session, user(&noise(30_000, 3)));
+    assert_eq!(reader.refresh().unwrap(), 2);
+    assert_eq!(reader.refresh().unwrap(), 0);
+    let record = &reader.records(2..3).unwrap()[0];
+    assert_eq!(record.long.len(), 1);
+    assert!(reader.whole(record).unwrap().long.is_empty());
+    let id = session.id().clone();
+    let clone = session.clone();
+    drop(session);
+    assert!(other.resume(&id).is_err(), "a clone still holds it");
+    drop(clone);
+    other.resume(&id).unwrap();
+}
+
+/// STATE-007, STATE-013: where locks don't work, a second writer is noticed at once.
+#[test]
+fn a_writer_stops_when_somebody_else_wrote() {
+    let place = Place::new();
+    let session = place.start();
+    let path = file_of(&place, &session);
+    let line = b"{\"seq\":2,\"at\":1,\"type\":\"notice\",\"text\":\"from elsewhere\"}\n";
+    OpenOptions::new().append(true).open(&path).unwrap().write_all(line).unwrap();
+    assert!(matches!(session.append(None, user("mine")), Err(StoreError::WrittenByOther)));
+    assert!(matches!(session.append(None, user("mine")), Err(StoreError::WrittenByOther)));
+    let id = session.id().clone();
+    drop(session);
+    assert_eq!(place.store.read(&id).unwrap().len(), 2);
+}
+
+/// STATE-001, STATE-018, STATE-048, STATE-191: cut the file anywhere, and what was whole is
+/// still there and can be added to.
+#[test]
+fn a_file_cut_at_any_byte_opens_and_goes_on() {
+    let place = Place::new();
+    let session = place.start();
+    add(&session, user("größe 日本 👩‍💻"));
+    add(&session, assistant("ok"));
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    let whole = fs::read(&path).unwrap();
+    let header = memchr::memchr(b'\n', &whole).unwrap() + 1;
+    for cut in header..whole.len() {
+        fs::write(&path, &whole[..cut]).unwrap();
+        // Half the time with the offset file of before, which now says too much.
+        if cut % 2 == 0 {
+            let _ = fs::remove_file(path.with_extension("idx"));
+        }
+        let complete = whole[header..cut].iter().filter(|&&b| b == b'\n').count();
+        // A line that only lacks its line break is complete.
+        let complete = complete + usize::from(whole[cut] == b'\n' && whole[cut - 1] != b'\n');
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!(reader.len(), complete, "cut at {cut}");
+        assert!(reader.recovery().missing.is_empty());
+        assert!(reader.recovery().broken.iter().all(|line| line.half_written));
+
+        let session = place.store.resume(&id).unwrap();
+        assert_eq!(add(&session, user("next")), complete as u64 + 1);
+        drop(session);
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!(reader.len(), complete + 1, "cut at {cut}");
+        assert!(reader.recovery().missing.is_empty(), "cut at {cut}");
+        assert!(reader.recovery().broken.iter().all(|line| line.half_written), "cut at {cut}");
+        assert_eq!(reader.replay(None).unwrap().messages.last().unwrap().plain_text(), "next");
+    }
+}
+
+/// STATE-020, STATE-021, STATE-028, STATE-049, STATE-180, STATE-181, STATE-182.
+#[test]
+fn damage_costs_only_what_is_damaged() {
+    let place = Place::new();
+    let session = place.start();
+    for i in 2..=9 {
+        add(&session, user(&format!("message {i}")));
+    }
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    lines[3] = "{bad".into();
+    lines[4] = r#"{"seq":4,"at":1,"type":"future_event","note":{"x":[1]}}"#.into();
+    lines[6] = r#"{"seq":6,"seq":60,"at":1,"type":"notice","text":"two numbers"}"#.into();
+    lines[8] = r#"{"seq":18446744073709551616,"at":1,"type":"notice","text":"too large"}"#.into();
+    // With a byte order mark and the line ends of Windows.
+    fs::write(&path, format!("\u{feff}{}\r\n", lines.join("\r\n"))).unwrap();
+
+    for with_offsets in [false, true] {
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!(reader.len(), 6);
+        let broken = &reader.recovery().broken;
+        assert_eq!(broken.len(), 3);
+        assert!(broken.iter().all(|line| !line.half_written), "{broken:?}");
+        assert_eq!(reader.recovery().missing, [3..4, 6..7, 8..9], "with offsets: {with_offsets}");
+        let RecordBody::Unknown(future) = &reader.records(2..3).unwrap()[0].body else { panic!() };
+        assert_eq!(future["note"]["x"][0], 1);
+        assert_eq!(reader.replay(None).unwrap().messages.len(), 4);
+        // Opening it for writing makes the offset file again.
+        drop(place.store.resume(&id).unwrap());
+    }
+}
+
+/// STATE-037, STATE-130, STATE-133: a newer format is read when that is safe, never written.
+#[test]
+fn a_newer_session_is_not_misread() {
+    let place = Place::new();
+    let session = place.start();
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    let text = fs::read_to_string(&path).unwrap();
+    let newer = text.replacen("\"blinkcode_session\":1", "\"blinkcode_session\":2", 1);
+    fs::write(&path, &newer).unwrap();
+    assert_eq!(place.store.read(&id).unwrap().len(), 1);
+    assert!(matches!(place.store.resume(&id), Err(StoreError::NewerFormat { readable: true, .. })));
+    fs::write(&path, newer.replacen("\"read_by\":1", "\"read_by\":2", 1)).unwrap();
+    let refused = place.store.read(&id).unwrap_err();
+    assert!(refused.to_string().contains("update to read it"), "{refused}");
+    assert!(fs::read_to_string(&path).unwrap().contains("\"read_by\":2"), "left as it was");
+}
+
+/// STATE-022, STATE-023, STATE-106, STATE-107, STATE-167.
+#[test]
+fn long_texts_live_beside_the_session() {
+    let place = Place::new();
+    let session = place.start();
+    let long = format!("start {}é日 end", noise(10 << 20, 4));
+    add(&session, tool_finished("a", &long));
+    add(&session, results(vec![ToolResult::ok("a", long.clone())]));
+    let picture = Part::Image { media_type: "image/png".into(), data: noise(40_000, 5) };
+    add(
+        &session,
+        EventBody::MessageAdded { message: Message { role: Role::User, parts: vec![picture.clone()] } },
+    );
+    let path = file_of(&place, &session);
+    assert!(fs::metadata(&path).unwrap().len() < 8_000, "the lines stay short");
+    assert!(
+        fs::metadata(path.with_extension("big")).unwrap().len() < long.len() as u64,
+        "kept once, compressed"
+    );
+
+    let reader = session.reader().unwrap();
+    let records = reader.records(1..4).unwrap();
+    assert_eq!(records[0].long[0].at, "/result/content/0/text");
+    let Some(EventBody::ToolFinished { result, .. }) = records[0].known() else { panic!() };
+    assert!(long.starts_with(text_of(result)) && text_of(result).len() > 900);
+    let whole = reader.whole(&records[0]).unwrap();
+    let Some(EventBody::ToolFinished { result, .. }) = whole.known() else { panic!() };
+    assert_eq!(text_of(result), long);
+    let whole = reader.whole(&records[2]).unwrap();
+    let Some(EventBody::MessageAdded { message }) = whole.known() else { panic!() };
+    assert_eq!(message.parts, [picture]);
+
+    let text = &records[0].long[0];
+    assert_eq!(reader.long_text(text, 0..5).unwrap(), "start");
+    let end = text.bytes;
+    assert_eq!(reader.long_text(text, end - 9..end + 5).unwrap(), "é日 end");
+    assert_eq!(reader.long_text(text, end - 8..end - 5).unwrap(), "", "inside é and 日");
+    assert_eq!(reader.long_text(text, end + 5..end + 9).unwrap(), "");
+}
+
+/// STATE-044, STATE-183.
+#[test]
+fn values_json_cannot_hold_do_not_break_the_line() {
+    let place = Place::new();
+    let session = place.start();
+    for usd in [f64::NAN, f64::INFINITY, -1.0] {
+        add(&session, spent("m", 1, Some(usd)));
+    }
+    let reader = session.reader().unwrap();
+    assert!(reader.records(0..9).unwrap().iter().all(|r| r.known().is_some()));
+    let state = reader.replay(None).unwrap();
+    assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
+}
+
+/// CC-058, CC-749, STATE-046.
+#[test]
+fn a_chosen_id_is_used_once() {
+    let place = Place::new();
+    let id: SessionId = "3F2504E0-4F89-41D3-9A0C-0305E82C3301".parse().unwrap();
+    let new = || NewSession { id: Some(id.clone()), ..new_in(&place.project) };
+    let session = place.store.create(new()).unwrap();
+    add(&session, user("x"));
+    assert!(matches!(place.store.create(new()), Err(StoreError::SessionExists(_))));
+    drop(session);
+    assert!(matches!(place.store.create(new()), Err(StoreError::SessionExists(_))));
+}
+
+/// CC-020, CC-748: the complete output of a tool is a plain file that goes with the session.
+#[test]
+fn tool_output_files_are_beside_the_session_and_go_with_it() {
+    let place = Place::new();
+    let session = place.start();
+    let mut first = session.output_file("../../call 1").unwrap();
+    first.write_all(b"all of it").unwrap();
+    let second = session.output_file("../../call 1").unwrap();
+    assert_ne!(first.path(), second.path());
+    let outputs = file_of(&place, &session).with_extension("out");
+    assert_eq!(first.path().parent(), Some(outputs.as_path()));
+    let mut text = String::new();
+    fs::File::open(first.path()).unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "all of it");
+    let id = session.id().clone();
+    drop((first, second));
+    assert!(matches!(place.store.erase(&id), Err(StoreError::InUse { .. })));
+    drop(session);
+    place.store.erase(&id).unwrap();
+    assert!(!outputs.exists());
+    assert!(matches!(place.store.read(&id), Err(StoreError::NoSuchSession(_))));
+}
+
+/// CC-734, STATE-030, STATE-031, STATE-032, STATE-204: names, also while it is open elsewhere.
+#[test]
+fn names_and_deleting_do_not_touch_the_session_file() {
+    let place = Place::new();
+    let session = place.start();
+    let neighbour = place.start();
+    let before = fs::read(file_of(&place, &session)).unwrap();
+    let id = session.id().clone();
+    place.store.rename(&id, " fix the\nbug ").unwrap();
+    place.store.set_tags(&id, &["a".into(), "a".into(), " ".into()]).unwrap();
+    place.store.delete(&id).unwrap();
+    assert_eq!(fs::read(file_of(&place, &session)).unwrap(), before);
+    drop(session);
+    assert!(matches!(place.store.resume(&id), Err(StoreError::Deleted(_))));
+    place.store.undelete(&id).unwrap();
+    assert_eq!(place.store.resume(&id).unwrap().last_seq(), 1);
+    add(&neighbour, user("still here"));
+}
+
+/// STATE-024, STATE-025, STATE-194: nothing but a file is a session.
+#[cfg(unix)]
+#[test]
+fn a_pipe_or_folder_in_place_of_a_session_is_no_session() {
+    let place = Place::new();
+    let session = place.start();
+    let path = file_of(&place, &session);
+    drop(session);
+    let pipe = path.with_file_name("pipe.jsonl");
+    std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    fs::create_dir(path.with_file_name("folder.jsonl")).unwrap();
+    for id in ["pipe", "folder"] {
+        assert!(matches!(place.store.read(&id.parse().unwrap()), Err(StoreError::NoSuchSession(_))));
+    }
+    fs::write(path.with_file_name("other.jsonl"), "{\"a\":1}\n").unwrap();
+    assert!(matches!(place.store.read(&"other".parse().unwrap()), Err(StoreError::NotASession(_))));
+}
+
+#[test]
+fn an_offset_file_that_lies_is_not_believed() {
+    let place = Place::new();
+    let session = place.start();
+    for i in 0..100 {
+        add(&session, user(&format!("message {i}")));
+    }
+    let id = session.id().clone();
+    let path = file_of(&place, &session);
+    drop(session);
+    let offsets = path.with_extension("idx");
+    let good = fs::read(&offsets).unwrap();
+    assert_eq!(good.len(), 24 + 24 * 101, "every line is in it");
+    let mut lies = vec![Vec::new(), b"nonsense".to_vec(), good[..good.len() - 30].to_vec()];
+    for at in [0, 9, 24, 24 * 50 + 3, good.len() - 24, good.len() - 4] {
+        let mut lie = good.clone();
+        lie[at] ^= 0x55;
+        lies.push(lie);
+    }
+    lies.push([good.clone(), good[24..].to_vec()].concat());
+    for lie in lies {
+        fs::write(&offsets, lie).unwrap();
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!(reader.len(), 101);
+        assert_eq!(reader.kind(1), Some(EventKind::Prompt));
+        assert_eq!(reader.prompts().unwrap().len(), 100);
+    }
+}
