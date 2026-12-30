@@ -2,7 +2,7 @@ use std::{
     io::{Read, Write},
     num::NonZero,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -57,6 +57,81 @@ impl Key {
     }
 }
 
+/// What this terminal says when a program asks it something, and how badly it says it.
+///
+/// Real terminals differ: some answer at once, some after seconds over a slow link, some cut
+/// an answer into pieces, and some say nothing at all.
+#[derive(Debug, Clone, Default)]
+pub struct Answers {
+    pairs: Vec<(Vec<u8>, Vec<u8>)>,
+    cursor: bool,
+    delay: Duration,
+    pause: Option<Duration>,
+}
+
+impl Answers {
+    /// Says nothing, like a serial line.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Says only where the cursor is.
+    pub fn cursor() -> Self {
+        Self { cursor: true, ..Self::default() }
+    }
+
+    /// A modern terminal with these colors, written as `rgb:ffff/ffff/ffff`. It speaks the
+    /// kitty keyboard protocol and shows whole frames (mode 2026).
+    pub fn modern(text: &str, paper: &str) -> Self {
+        Self::cursor()
+            .also("\x1b]10;?", format!("\x1b]10;{text}\x1b\\"))
+            .also("\x1b]11;?", format!("\x1b]11;{paper}\x1b\\"))
+            .also("\x1b[?u", "\x1b[?0u")
+            .also("\x1b[?2026$p", "\x1b[?2026;2$y")
+            .also("\x1b[>0q", "\x1bP>|testkit 1.0\x1b\\")
+            .also("\x1b[c", "\x1b[?62;22c")
+    }
+
+    /// Answer `question` with `answer`, every time it is asked.
+    #[must_use]
+    pub fn also(mut self, question: impl Into<Vec<u8>>, answer: impl Into<Vec<u8>>) -> Self {
+        self.pairs.push((question.into(), answer.into()));
+        self
+    }
+
+    /// Every answer comes this much later.
+    #[must_use]
+    pub fn after(self, delay: Duration) -> Self {
+        Self { delay, ..self }
+    }
+
+    /// Every answer comes one byte at a time, with this pause between them.
+    #[must_use]
+    pub fn byte_by_byte(self, pause: Duration) -> Self {
+        Self { pause: Some(pause), ..self }
+    }
+
+    /// The answers to what stands in `written` from `from` on, and where to look next time.
+    fn find(&self, written: &[u8], from: usize, cursor: (u16, u16)) -> (Vec<Vec<u8>>, usize) {
+        let mut found: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+        let where_is_it = b"\x1b[6n".to_vec();
+        let place = format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).into_bytes();
+        let pairs = self.pairs.iter().map(|(question, answer)| (question, answer));
+        for (question, answer) in pairs.chain(self.cursor.then_some((&where_is_it, &place))) {
+            let new = written[from..].windows(question.len()).enumerate();
+            for (at, _) in new.filter(|(_, window)| window == question) {
+                found.push((from + at, question.len(), answer.clone()));
+            }
+        }
+        found.sort();
+        // A question may be cut in two by the read, so its longest beginning is looked at again.
+        let answered = found.last().map_or(from, |(at, length, _)| at + length);
+        let longest = self.pairs.iter().map(|(question, _)| question.len()).max().unwrap_or(4).max(4);
+        let next = answered.max(written.len().saturating_sub(longest - 1));
+        (found.into_iter().map(|(_, _, answer)| answer).collect(), next)
+    }
+}
+
 /// The real program in a real pseudo-terminal.
 pub struct Terminal {
     screen: Arc<Mutex<vt100::Parser>>,
@@ -65,10 +140,17 @@ pub struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     started: Instant,
+    /// Held while the terminal doesn't read, so that the program's writes block.
+    reading: Arc<Mutex<()>>,
 }
 
 impl Terminal {
+    /// A terminal that says where the cursor is, and nothing else.
     pub fn start(options: TerminalOptions) -> Result<Self> {
+        Self::start_with(options, Answers::cursor())
+    }
+
+    pub fn start_with(options: TerminalOptions, answers: Answers) -> Result<Self> {
         let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
         let pair = native_pty_system().openpty(size)?;
         let mut command = CommandBuilder::new(&options.program);
@@ -90,9 +172,26 @@ impl Terminal {
         let raw = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
         let mut reader = pair.master.try_clone_reader()?;
-        let (screen_in, raw_in, answers) = (Arc::clone(&screen), Arc::clone(&raw), Arc::clone(&writer));
+        let reading = Arc::new(Mutex::new(()));
+        let (screen_in, raw_in, may_read) = (Arc::clone(&screen), Arc::clone(&raw), Arc::clone(&reading));
+        let (say, to_say) = mpsc::channel::<(Instant, Vec<u8>)>();
+        let (pause, voice) = (answers.pause, Arc::clone(&writer));
+        thread::spawn(move || {
+            for (due, answer) in to_say {
+                thread::sleep(due.saturating_duration_since(Instant::now()));
+                // Held for the whole answer: bytes of one key never land inside it, however
+                // slow the link is.
+                let mut writer = lock(&voice);
+                for part in answer.chunks(if pause.is_some() { 1 } else { answer.len().max(1) }) {
+                    // The program may be gone by now.
+                    writer.write_all(part).and_then(|()| writer.flush()).ok();
+                    thread::sleep(pause.unwrap_or_default());
+                }
+            }
+        });
         thread::spawn(move || {
             let mut buffer = [0; 8192];
+            let mut looked_at = 0;
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
                 let cursor = {
@@ -100,15 +199,20 @@ impl Terminal {
                     screen.process(bytes);
                     screen.screen().cursor_position()
                 };
-                lock(&raw_in).extend_from_slice(bytes);
-                // A program that asks where the cursor is waits for the terminal's answer.
-                if bytes.windows(4).any(|window| window == b"\x1b[6n") {
-                    let answer = format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1);
-                    lock(&answers).write_all(answer.as_bytes()).ok();
+                let found = {
+                    let mut raw = lock(&raw_in);
+                    raw.extend_from_slice(bytes);
+                    let (found, next) = answers.find(&raw, looked_at, cursor);
+                    looked_at = next;
+                    found
+                };
+                for answer in found {
+                    say.send((Instant::now() + answers.delay, answer)).ok();
                 }
+                drop(lock(&may_read));
             }
         });
-        Ok(Self { screen, raw, writer, master: pair.master, child, started })
+        Ok(Self { screen, raw, writer, master: pair.master, child, started, reading })
     }
 
     pub fn type_text(&self, text: &str) -> Result<()> {
@@ -129,6 +233,12 @@ impl Terminal {
         writer.write_all(bytes)?;
         writer.flush()?;
         Ok(())
+    }
+
+    /// Stop taking what the program writes until the guard is dropped, as Ctrl+S or a stalled
+    /// link does.
+    pub fn stop_reading(&self) -> MutexGuard<'_, ()> {
+        lock(&self.reading)
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
@@ -223,6 +333,28 @@ mod tests {
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for("hi ada").unwrap();
         assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    }
+
+    /// TUI-279: late, in pieces, and to a question that was itself cut in two.
+    #[test]
+    fn answers_as_slowly_as_it_is_told() {
+        let answers = Answers::modern("rgb:0/0/0", "rgb:f/f/f")
+            .after(Duration::from_millis(100))
+            .byte_by_byte(Duration::from_millis(2));
+        let script = "stty raw -echo; printf '\\033]11'; sleep 0.05; printf ';?\\033\\\\\\033[c'; \
+                      head -c 25 | od -An -c | tr -d ' \\n'; printf 'end'";
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            rows: 10,
+            cols: 80,
+        };
+        let terminal = Terminal::start_with(options, answers).unwrap();
+        assert!(terminal.wait_for("end").unwrap() >= Duration::from_millis(150));
+        let screen = terminal.screen();
+        assert!(screen.contains("]11;rgb:f/f/f033\\033[?62;22c"), "{screen}");
     }
 
     #[test]

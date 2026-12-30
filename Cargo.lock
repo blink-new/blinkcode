@@ -391,13 +391,18 @@ dependencies = [
 name = "blinkcode-tui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "insta",
+ "libc",
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

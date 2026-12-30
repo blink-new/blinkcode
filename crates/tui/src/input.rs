@@ -5,7 +5,29 @@
 pub enum Input {
     Key(Key),
     Paste(String),
+    /// The paste key, in a terminal that leaves the clipboard to the program.
+    PasteKey,
+    Mouse(Mouse),
+    /// The window came to the front, or left it.
     Focus(bool),
+}
+
+/// Cells are counted from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mouse {
+    pub kind: MouseKind,
+    pub col: usize,
+    pub row: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseKind {
+    Press,
+    Drag,
+    Release,
+    Middle,
+    WheelUp,
+    WheelDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,6 +11,7 @@ expression: "screen(\"permission\", 110, 44)"
 
 
 
+
    › Add a browser test for the checkout page.
 
      The project has no browser tests yet. I'd use Playwright, because package.json already has its
@@ -36,12 +37,11 @@ expression: "screen(\"permission\", 110, 44)"
        curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
          playwright install chromium --with-deps
 
-     Why      It reaches the network and runs a script from there. No rule allows that.
+     Why      It downloads a script and runs it, outside the sandbox.
      It says  The installer and the browser come from the internet, which the sandbox blocks.
      Folder   ~/code/orders
 
-   › 1  Yes, this once                                                                              enter
-     2  Yes, and don't ask again for commands that start with playwright install
-     3  No                                                                                            esc
+     1  Yes, this once                                                                                  y
+   › 2  No                                                                                          enter
 
-     Asks first   deepseek-v4.1-flash high                       19k of 1M   87% cached   $0.002 of $2.00
+     Asks first   deepseek-v4.1-flash high                       19k of 1M   87% cached   $0.001 of $2.00
