@@ -121,13 +121,13 @@ pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 macro_rules! settings {
     ($(
         $(#[doc = $about:literal])*
-        pub struct $name:ident {
+        $vis:vis struct $name:ident {
             $( $(#[doc = $help:literal])* $field:ident $key:literal: $type:ty = $merge:ident, $from:ident; )*
         }
     )*) => { $(
         $(#[doc = $about])*
         #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-        pub struct $name { $(
+        $vis struct $name { $(
             $(#[doc = $help])*
             #[serde(rename = $key, default, skip_serializing_if = "crate::shape::is_default")]
             pub $field: $type,
