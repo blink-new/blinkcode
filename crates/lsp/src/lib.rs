@@ -30,7 +30,6 @@ const WAIT: Duration = Duration::from_millis(2_500);
 
 /// The language servers of one session. Dropping this ends them.
 pub struct Servers {
-    confinement: Confinement,
     known: Vec<Server>,
     wait: Duration,
     running: Mutex<HashMap<ServerAndFolder, Running>>,
@@ -57,16 +56,16 @@ impl Drop for Servers {
     }
 }
 
+impl Default for Servers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Servers {
     /// Starts nothing yet. Make one only for a project the person trusts.
-    pub fn new(confinement: Confinement) -> Self {
-        Self {
-            confinement,
-            known: list::common(),
-            wait: WAIT,
-            running: Mutex::default(),
-            stop: CancellationToken::new(),
-        }
+    pub fn new() -> Self {
+        Self { known: list::common(), wait: WAIT, running: Mutex::default(), stop: CancellationToken::new() }
     }
 
     /// Add a server, or replace the built-in one for the same endings.
@@ -83,10 +82,11 @@ impl Servers {
     /// Errors that were not there before this edit. `before` is `None` for a new file.
     ///
     /// Empty also when no server is installed, when it is still starting, or when it failed:
-    /// an edit never fails because of it.
+    /// an edit never fails because of it. `confinement` holds for a server this starts.
     pub async fn errors_after(
         &self,
         commands: &Arc<dyn CommandRunner>,
+        confinement: &Confinement,
         project: &Path,
         path: &Path,
         before: Option<&str>,
@@ -98,7 +98,9 @@ impl Servers {
         let candidates = self.known.iter().filter_map(|server| Some((server, server.language(&ending)?)));
         for (server, language) in candidates {
             let root = server.root(path, project);
-            let Some(client) = self.client(server, root, project, commands).await else { continue };
+            let Some(client) = self.client(server, root, project, commands, confinement).await else {
+                continue;
+            };
             let found = client.errors_after(path, language, before, after, self.wait).await;
             // One that is there but doesn't work leaves the file to the next one.
             if !client.has_ended() {
@@ -114,6 +116,7 @@ impl Servers {
         root: PathBuf,
         project: &Path,
         commands: &Arc<dyn CommandRunner>,
+        confinement: &Confinement,
     ) -> Option<Arc<Client>> {
         let mut running = self.running.lock().await;
         let key = (server.name.clone(), root);
@@ -123,9 +126,7 @@ impl Servers {
         let started = match server.program(&key.1, project) {
             Some(program) => {
                 let token = self.stop.child_token();
-                Client::start(server, &program, &key.1, commands, &self.confinement, token)
-                    .await
-                    .map(Arc::new)
+                Client::start(server, &program, &key.1, commands, confinement, token).await.map(Arc::new)
             }
             None => None,
         };

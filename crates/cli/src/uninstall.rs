@@ -46,6 +46,9 @@ const DATA: [&str; 12] = [
     ".blinkcode.lock",
 ];
 
+/// What the sandbox keeps in its cache folder. With `BLINKCODE_HOME` that is in the data folder.
+const CACHE: [&str; 2] = ["sandbox", "locks"];
+
 #[derive(clap::Args)]
 pub struct Arguments {
     /// Remove your settings too, with your own skills, agents and commands and saved provider keys
@@ -70,6 +73,7 @@ struct Plan {
     /// What it is, and the paths of it that exist.
     settings: Vec<PathBuf>,
     data: Vec<PathBuf>,
+    cache: Option<PathBuf>,
     paths: Paths,
     update: PathBuf,
 }
@@ -107,6 +111,7 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
     // The program goes last: as long as something is left, it can be asked again.
     if data {
         remove_all(&plan.data, &plan.paths.data)?;
+        plan.cache.iter().for_each(|cache| remove_if_empty(cache));
     }
     if settings {
         remove_all(&plan.settings, &plan.paths.config)?;
@@ -135,11 +140,13 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (mut settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (mut settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
         // They belong to what a person has set up, wherever they lie.
         settings.extend(there(&paths.data, &[provider_key::FILE]));
         settings.dedup();
-        Ok(Self { installation, settings, data, paths, update })
+        let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
+        data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
+        Ok(Self { installation, settings, data, cache, paths, update })
     }
 
     fn show(&self, settings: bool, data: bool) -> Result<(), Failure> {
@@ -200,6 +207,16 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn cache_folder() -> Option<PathBuf> {
+    Some(blinkcode_sandbox::cache_folder())
+}
+
+#[cfg(not(unix))]
+fn cache_folder() -> Option<PathBuf> {
+    None
 }
 
 /// Only a clear yes counts, and only from a person.

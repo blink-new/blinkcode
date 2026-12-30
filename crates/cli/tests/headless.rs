@@ -235,7 +235,7 @@ async fn what_needs_a_person_is_refused_and_listed() {
     let path = stage.project.path().join("new.txt");
     stage.model.push(Reply::tool_calls(&[("c1", "Write", json!({"file_path": path, "content": "x"}))]));
     stage.model.push(Reply::text("I could not write it."));
-    let ended = stage.run(&["-p", "write", "--output-format", "json"]).await;
+    let ended = stage.run(&["-p", "write", "--output-format", "json", "--permission-mode", "default"]).await;
     let denied = &ended.result()["permission_denials"];
     assert_eq!(ended.code, Some(0));
     assert_eq!(

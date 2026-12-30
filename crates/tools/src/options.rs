@@ -1,8 +1,11 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_api::ToolError;
+use blinkcode_api::{Confinement, ToolError};
 use blinkcode_lsp::Servers;
 use blinkcode_net::{Net, Settings};
+use blinkcode_protocol::PermissionMode;
+
+use crate::files::Formatters;
 
 /// What differs between models, front ends and tests.
 #[derive(Clone)]
@@ -27,6 +30,10 @@ pub struct ToolOptions {
     /// Report the errors an edit makes, as the language servers on this machine see them. They
     /// run code of the project: leave it out until the person trusts that.
     pub language_servers: Option<Arc<Servers>>,
+    /// Lay files out after an edit, with the formatter of the project or one the person names.
+    pub formatters: Option<Arc<Formatters>>,
+    /// What holds for programs that run by themselves after an edit.
+    pub helpers: HoldHelpers,
     pub net: Net,
     /// Let `WebFetch` open addresses of this machine and of the network around it.
     pub local_pages: bool,
@@ -45,11 +52,25 @@ impl ToolOptions {
             keep_running: false,
             image_side: 1568,
             language_servers: None,
+            formatters: None,
+            helpers: Arc::new(|_, _| None),
             net: Net::new(Settings::from_env()),
             local_pages: false,
             search: Vec::new(),
         }
     }
+}
+
+/// Asked right before a helper is used, with the mode that holds then. `None` leaves it out.
+pub type HoldHelpers = Arc<dyn Fn(PermissionMode, Helper) -> Option<Confinement> + Send + Sync>;
+
+/// A program that runs by itself after an edit, without a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Helper {
+    /// The person named it in their own settings.
+    Named,
+    /// Found in the project or on this computer.
+    Found,
 }
 
 /// How a model names the place it wants to change. A setting of the model's profile.

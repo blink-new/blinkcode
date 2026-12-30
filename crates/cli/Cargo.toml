@@ -19,6 +19,7 @@ blinkcode-models.workspace = true
 blinkcode-net.workspace = true
 blinkcode-permissions.workspace = true
 blinkcode-protocol.workspace = true
+blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-tui.workspace = true
