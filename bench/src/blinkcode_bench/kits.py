@@ -12,6 +12,7 @@ import asyncio
 import dataclasses
 import json
 import tomllib
+from collections import defaultdict
 from pathlib import Path
 from typing import override
 
@@ -110,12 +111,13 @@ async def _docker(*words: str) -> str:
     return out.decode().strip()
 
 
-_making = asyncio.Lock()
+#: One for each harness: several trials may ask for the same kit at once.
+_making: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 async def fitted(arm: Arm) -> Arm:
-    """The arm with its kit, made now if it is the first time. One at a time: several trials may ask."""
-    async with _making:
+    """The arm with its kit, made now if it is the first time."""
+    async with _making[arm.key]:
         if not kit_file(_CLASSES[arm.agent].name(), arm.version).exists():
             await _make(arm)
     return with_kit(arm)
@@ -138,7 +140,6 @@ async def _make(arm: Arm) -> None:
     container = await _docker("ps", "-aq", "--filter", f"label=com.docker.compose.project={project}")
     if not container:
         raise harbor_job.Refused(f"the container in which {arm.label} was installed is gone ({project})")
-    image = await _docker("inspect", "-f", "{{.Image}}", container)
     try:
         if trouble:
             raise harbor_job.Refused(
@@ -152,5 +153,5 @@ async def _make(arm: Arm) -> None:
         await _docker("cp", f"{container}:/tmp/kit.tgz", str(partial))
         partial.replace(kit)
     finally:
+        # Its small image stays: the next kit may be in the middle of using it.
         await _docker("rm", "-f", container)
-        await _docker("image", "rm", "-f", image)

@@ -27,8 +27,12 @@ from .proxy import Proxy
 from .script import Scene
 from .wire import Format
 
-#: Small tasks of the development set whose graders don't measure time: a busy machine must not fail them.
-TASKS = ("cancel-async-tasks", "sanitize-git-repo")
+#: Small tasks of the development set whose graders have no clock: a busy machine must not fail them.
+#: `cancel-async-tasks` has one. It interrupts a program half a second after its start.
+TASKS = ("sparql-university", "sanitize-git-repo")
+#: Blink Code has a change reviewed by an agent that hasn't seen the work, with the task in its prompt.
+#: It comes before the task itself, or the reviewer would be told to solve it.
+REVIEW = Scene(when="Check the change against the task.", say="It does what was asked.\n\nVERDICT: ok")
 MODEL = "deepseek-v4.1-flash-1214"
 #: Where containers reach this machine in a default Docker installation.
 DOCKER_HOST = "172.17.0.1"
@@ -71,15 +75,13 @@ _INTERNET = (
 )
 
 
-def scene(task: Path, solve: bool, by_writing: bool) -> Scene:
+def scene(task: Path, solve: bool) -> Scene:
     """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
     look = _INTERNET + "; env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
     if not solve:
         return Scene(when=words, commands=(look,), say="Done.")
     solution = (task / "solution" / "solve.sh").read_text()
-    if by_writing:
-        return Scene(when=words, files=files_of(solution), say="Done.")
     # A solution may need the files beside it, such as a patch.
     beside = [file for file in sorted((task / "solution").iterdir()) if file.name != "solve.sh"]
     place = "".join(
@@ -96,7 +98,13 @@ def holding(folder: Path, secret: str) -> list[Path]:
     return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
 
 
-def invalid_trajectories(folder: Path, shown: bool, offline: bool) -> list[str]:
+def unscripted(folder: Path) -> list[str]:
+    """What the script had no answer to. Then a trial says nothing about its harness."""
+    calls = (json.loads(line) for line in (folder / "model.jsonl").read_text().splitlines())
+    return sorted({call["error"] for call in calls if call.get("status") == 400})
+
+
+def invalid_trajectories(folder: Path, offline: bool) -> list[str]:
     """What Harbor's own validator says about the trajectories the adapters wrote."""
     from harbor.utils.trajectory_validator import TrajectoryValidator
 
@@ -108,9 +116,9 @@ def invalid_trajectories(folder: Path, shown: bool, offline: bool) -> list[str]:
         # Both ways, so that the check itself is known to work: ordinary tasks do have the internet.
         found, other = ("CLOSED", "REACHED") if offline else ("REACHED", "CLOSED")
         text = file.read_text()
-        if shown and (f"INTERNET-{found}\\n" not in text or f"INTERNET-{other}\\n" in text):
+        if f"INTERNET-{found}\\n" not in text or f"INTERNET-{other}\\n" in text:
             problems.append(f"{file} doesn't show that the internet was {found.lower()}")
-        if shown and "HOME=" not in text:
+        if "HOME=" not in text:
             problems.append(
                 f"{file} doesn't show what the harness was given, so nothing is known about leaks"
             )
@@ -129,7 +137,6 @@ async def prove(
     out: Path,
     solve: bool,
     key: str,
-    by_writing: bool,
     from_kits: bool,
 ) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
@@ -137,7 +144,7 @@ async def prove(
     # The script needs to read them. They stay out of this repository.
     for task in chosen:
         await harbor_job.fetch(task.package, out / "home", out / "tasks")
-    scenes = [scene(out / "tasks" / task.name, solve, by_writing) for task in chosen]
+    scenes = [REVIEW, *(scene(out / "tasks" / task.name, solve) for task in chosen)]
     server = ModelServer(scenes, out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
@@ -169,13 +176,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    # Blink Code runs no commands yet, so it is proved by itself, with --by-writing.
+    # Blink Code has to be built first, so it is proved by itself.
     rivals = sorted(set(known) - {"blinkcode"})
     parser.add_argument("--arms", nargs="+", choices=sorted(known), default=rivals)
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
-    parser.add_argument("--by-writing", action="store_true", help="solve with the tool that writes files")
     parser.add_argument("--offline", action="store_true", help="fail if a trial can reach the internet")
     parser.add_argument("--from-kits", action="store_true", help="install as in a task without internet")
     parser.add_argument(
@@ -187,9 +193,7 @@ def main() -> None:
     chosen = source.with_program([known[key] for key in options.arms], options.blinkcode)
     out = options.out.resolve()
     key = f"sk-{secrets.token_hex(24)}"
-    found = asyncio.run(
-        prove(chosen, options.tasks, out, not options.do_nothing, key, options.by_writing, options.from_kits)
-    )
+    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key, options.from_kits))
     for line in found:
         shown = (
             "arm",
@@ -205,7 +209,9 @@ def main() -> None:
         print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
     if leaks := holding(out, key):
         sys.exit(f"The key of the provider can be read in {leaks[0]}")
-    if problems := invalid_trajectories(out, shown=not options.by_writing, offline=options.offline):
+    if missing := unscripted(out):
+        sys.exit("The script had no answer to a request:\n" + "\n".join(missing))
+    if problems := invalid_trajectories(out, offline=options.offline):
         sys.exit("\n".join(problems))
     good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
     # A machine that failed is tried again, and only the last word on a trial counts.
