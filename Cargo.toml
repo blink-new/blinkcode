@@ -17,8 +17,8 @@ blinkcode-engine = { path = "crates/engine" }
 blinkcode-models = { path = "crates/models" }
 blinkcode-net = { path = "crates/net" }
 blinkcode-protocol = { path = "crates/protocol" }
-blinkcode-store = { path = "crates/store" }
 blinkcode-testkit = { path = "crates/testkit" }
+blinkcode-store = { path = "crates/store" }
 
 anyhow = "1"
 async-trait = "0.1"
