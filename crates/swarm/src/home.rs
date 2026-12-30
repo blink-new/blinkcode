@@ -95,6 +95,8 @@ pub struct Conflict {
     pub files: Vec<String>,
     /// The files with both sides in them.
     pub text: String,
+    /// The result with this work on it and both sides in the files, for [`Home::renew`].
+    pub merged: String,
 }
 
 /// A file of the result for the person's folder.
@@ -164,6 +166,12 @@ impl Home {
         home.break_locks();
         home.undo()?;
         Ok(home)
+    }
+
+    /// The root of the project that a folder belongs to: of its repository, or the folder itself.
+    pub fn root_of(cwd: &Path) -> Outcome<PathBuf> {
+        let cwd = real(cwd)?;
+        Ok(Theirs::find(&cwd)?.map_or(cwd, |theirs| theirs.root))
     }
 
     pub fn folder(&self) -> &Path {
@@ -247,8 +255,28 @@ impl Home {
             let shown: String = String::from_utf8_lossy(&content).chars().take(LONGEST_CONFLICT).collect();
             both.push_str(&format!("{name}:\n{shown}\n"));
         }
+        let merged = if files.is_empty() { Err(why) } else { self.as_it_stands() };
         self.undo()?;
-        if files.is_empty() { Err(why) } else { Ok(Err(Conflict { files, text: both })) }
+        Ok(Err(Conflict { files, text: both, merged: merged? }))
+    }
+
+    /// The result's copy with everything in it, also what isn't solved, as a commit on the result.
+    fn as_it_stands(&self) -> Outcome<String> {
+        self.on_result(&["add", "-A", "--", "."])?;
+        let tree = line(self.on_result(&["write-tree"])?);
+        self.commit(&tree, Some(&self.result()?), "both sides")
+    }
+
+    /// Gives a copy everything that has landed, with its own work on top as it is in `merged`, a
+    /// commit whose parent is the result. Without one it had no work. What Git ignores stays.
+    pub fn renew(&self, copy: &str, merged: Option<&str>) -> Outcome<()> {
+        let (state, start) = match merged {
+            Some(merged) => (merged.to_owned(), self.commit_of(&format!("{merged}^"))?),
+            None => (self.result()?, self.result()?),
+        };
+        // Everything in the copy is in a commit already, so nothing is lost here.
+        self.in_copy(copy, &["read-tree", "-u", "--reset", &state])?;
+        self.git(&["update-ref", &start_of(copy), &start]).map(drop)
     }
 
     /// The result is now what stands in its copy.
@@ -448,7 +476,7 @@ impl Home {
     }
 
     /// Deletes everything of this swarm. Links are removed and never followed.
-    pub fn remove(self) -> Outcome<()> {
+    pub fn remove(&self) -> Outcome<()> {
         if !self.folder.join("ours").is_file() {
             return Err(format!("{} was not made by a swarm, so it stays.", self.folder.display()));
         }
