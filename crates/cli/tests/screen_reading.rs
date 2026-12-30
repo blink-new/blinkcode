@@ -714,3 +714,56 @@ async fn an_inline_session_stays_in_the_scrollback() {
     }
     assert!(!all.contains("Ask for anything"), "nothing of the prompt is left\n{all}");
 }
+
+/// F-0632: the list, a look into one, a word to it, back to the same draft; the others go on, and
+/// one is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_are_watched_told_and_stopped() {
+    let stage = Stage::new([]).await;
+    let task = |part: &str| json!({"description": part, "prompt": format!("Work on {part}."), "run_in_background": true});
+    stage
+        .model
+        .push(Reply::tool_calls(&[("c1", "Task", task("the parser")), ("c2", "Task", task("the printer"))]));
+    // Neither ends by itself while the test looks at it.
+    let long = |part: &str| {
+        Reply::text(&format!("I look at {part}. {}", "word ".repeat(2_000)))
+            .with_pause(Duration::from_millis(50))
+    };
+    stage.model.answer_to("Work on the parser.", long("the parser"));
+    stage.model.answer_to("Work on the printer.", long("the printer"));
+    stage.model.push(Reply::text("Both are at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("Both are at work.").unwrap();
+    terminal.wait_for("2 agents").unwrap();
+    terminal.type_text("my draft").unwrap();
+    terminal.wait_for("› my draft").unwrap();
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the parser").unwrap();
+    terminal.wait_for("the printer").unwrap();
+    terminal.type_text("printer").unwrap();
+    terminal.wait_until("only the one that fits", |screen| !screen.contains("the parser")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("I look at the printer.").unwrap();
+    assert!(!terminal.screen().contains("my draft"), "each has a prompt of its own");
+    say(&terminal, "be brief");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("› my draft").unwrap();
+    terminal.wait_for("Both are at work.").unwrap();
+    assert!(terminal.screen().contains("2 agents"), "looking stops nobody\n{}", terminal.screen());
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("the parser").unwrap();
+    terminal.type_text("parser").unwrap();
+    terminal.wait_until("only the one that fits", |screen| !screen.contains("the printer")).unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("ctrl+x again stops").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    for _ in 0..2 {
+        terminal.press(Key::Escape).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    terminal.wait_for("1 agent ").unwrap();
+    terminal.wait_for("› my draft").unwrap();
+}
