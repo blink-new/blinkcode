@@ -57,5 +57,5 @@ pub use serve::{Toolbox, serve, serve_stdio};
 pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;
 pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};
-pub use tokens::Vault;
+pub use tokens::{Kept, Vault, VaultError};
 pub use toolset::{ToolSearch, Toolset};
