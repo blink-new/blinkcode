@@ -553,7 +553,7 @@ fn to_result(
                 let text = "The user interrupted the work while this ran.".into();
                 content.push(ToolContent::Text { text });
             }
-            (ToolResult { call_id: id.into(), content, is_error: false }, output.display)
+            (ToolResult { call_id: id.into(), content, is_error: output.is_error }, output.display)
         }
         Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
         Err(ToolError::Interrupted(text)) => {

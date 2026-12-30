@@ -262,8 +262,7 @@ impl AgentHost {
             lock(&self.background).insert(id.clone(), title);
             tokio::spawn(async move {
                 let report = host.run_member(&name, None).await;
-                lock(&host.background).remove(&name);
-                host.deliver(Input::Note(report.text));
+                host.take_report(&name, report);
             });
             return Ok(ToolOutput::text(format!(
                 "Agent {id} works in the background. You are told when it is done. Don't wait for it by asking; go \
@@ -272,6 +271,7 @@ impl AgentHost {
         }
         let turn = lock(&self.turn).clone();
         let report = self.run_member(&id, Some(turn)).await;
+        self.tell_finished(&id, &report);
         if report.ok { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
     }
 
@@ -431,7 +431,6 @@ impl AgentHost {
         let work = tokio::spawn(async move { host.work_of(&name, turn).await });
         work.await.unwrap_or_else(|_| {
             let text = format!("Agent {id} ended with an error inside Blink Code. Its work so far stays.");
-            self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: false, summary: text.clone() });
             Report { text, ok: false }
         })
     }
@@ -467,9 +466,20 @@ impl AgentHost {
             member.resting = Some(agent);
             member.busy = false;
         }
+        report
+    }
+
+    fn tell_finished(&self, id: &str, report: &Report) {
         let summary: String = report.text.chars().take(2_000).collect();
         self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok, summary });
-        report
+    }
+
+    /// The report of an agent nobody waited for. It is delivered before anybody hears that the
+    /// agent is done, so a script that waits for that never ends in between.
+    fn take_report(&self, id: &str, report: Report) {
+        lock(&self.background).remove(id);
+        self.deliver(Input::Note(report.text.clone()));
+        self.tell_finished(id, &report);
     }
 
     async fn until_done(
@@ -587,8 +597,7 @@ impl AgentHost {
                 lock(&parent.background).insert(id.clone(), format!("agent {id}"));
                 tokio::spawn(async move {
                     let report = parent.run_member(&id, None).await;
-                    lock(&parent.background).remove(&id);
-                    parent.deliver(Input::Note(report.text));
+                    parent.take_report(&id, report);
                 });
             }
         }

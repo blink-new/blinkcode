@@ -16,9 +16,7 @@ blinkcode-config.workspace = true
 blinkcode-engine.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
-blinkcode-permissions = { path = "../permissions" }
 blinkcode-protocol.workspace = true
-blinkcode-sandbox = { path = "../sandbox" }
 blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-update.workspace = true

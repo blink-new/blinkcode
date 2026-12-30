@@ -1,11 +1,11 @@
 //! Puts a session together from the command line, the settings and the crates of the program.
 //! The screen and a run without it both start here.
 
+mod careful;
 mod extensions;
 mod facts;
 mod parts;
 mod plain_files;
-mod rules;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -13,8 +13,8 @@ use blinkcode_account::{
     ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
     choose_key,
 };
-use blinkcode_api::{CommandRunner, Tool};
-use blinkcode_config::{Config, Instructions, Options, Paths, Settings, Severity};
+use blinkcode_api::Tool;
+use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
     Unrecorded,
@@ -22,19 +22,19 @@ use blinkcode_engine::{
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
-use blinkcode_sandbox::{NetworkPolicy, SandboxOptions, SandboxRunner};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
     headless::args::{RunArgs, split_rules},
     out::note,
 };
+use careful::{CarefulPermissions, NoCommands};
 use parts::{Log, Models};
 use plain_files::PlainFiles;
-use rules::Rules;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -69,6 +69,8 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// Temporary files. They are deleted when this is dropped.
+    pub scratch: Option<TempDir>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -77,7 +79,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
-    let config = load_config(cli, paths, cwd.clone())?;
+    let Loaded { config, found, instructions } =
+        load(load_config(cli, paths, cwd.clone())?, cli.trust, attended)?;
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
@@ -97,8 +100,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let store = Store::open(&config.paths().data).map_err(failed)?;
     let saved = open_session(cli, &store, cwd.clone())?;
     let session_id = saved.id.clone();
-    let mut tools =
-        blinkcode_tools::builtin(ToolOptions::new(config.paths().data.join("outputs").join(&session_id)));
+    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&saved.outputs));
     choose_tools(cli, &config, &mut tools);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
@@ -106,20 +108,18 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     }
 
     let mut opening = facts::opening(&cwd, attended).await;
-    // Until rules can be asked, no file is refused here; imports of keys and logins are
-    // refused by the reader itself.
-    let instructions = Instructions::load(&config, &|_| false);
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
+    // The model reads there what was too long for the conversation.
+    roots.push(saved.outputs.clone());
     let facts = opening.text();
     opening.more = vec![instructions.prompt(), config.memory_prompt()];
-    let found = config.find_extensions(&[]);
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         note(&format!("{}: {}", problem.origin, problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
     let mut hooks = extensions::hooks(&config, &found, net);
     hooks.transcript = saved.path.clone();
-    hooks.scratch = config.paths().data.join("outputs").join(&session_id);
+    hooks.scratch = saved.outputs.clone();
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
     let effort = settings
@@ -143,26 +143,14 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "version": env!("CARGO_PKG_VERSION"),
     });
 
-    let commands = SandboxRunner::with_options(SandboxOptions {
-        output_dir: config.paths().data.join("outputs").join(&session_id),
-        network_policy: network_policy(settings),
-        ..SandboxOptions::default()
-    });
-    let mut rules = Rules::new(&config.permission_rules(), settings.sandbox.clone(), roots);
-    rules.home = config.paths().home.clone();
-    rules.own_folders = vec![config.paths().config.clone(), config.paths().data.clone()];
-    rules.can_confine = commands.can_confine();
-    rules.cautious = config.cautious();
-    for rule in rules.unread() {
-        note(&format!("A permission rule can't be read, so it allows nothing: {rule}"));
-    }
+    let permissions = CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config) };
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
-        commands: Arc::new(commands),
+        commands: Arc::new(NoCommands),
         files: Arc::new(PlainFiles::default()),
-        permissions: Arc::new(rules),
+        permissions: Arc::new(permissions),
         log: saved.log,
     };
     let compaction = Compaction {
@@ -197,7 +185,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             agents,
         },
     );
-    Ok(Assembled { session, session_id, start })
+    Ok(Assembled { session, session_id, start, scratch: saved.scratch })
 }
 
 fn failed(error: StoreError) -> Failure {
@@ -247,6 +235,41 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf) -> Result<Config, Fail
         note(&format!("{}: {}", problem.origin, problem.message));
     }
     Ok(config)
+}
+
+/// The settings and everything they and the folder bring.
+struct Loaded {
+    config: Config,
+    found: Extensions,
+    instructions: Instructions,
+}
+
+fn load(config: Config, trust: bool, attended: bool) -> Result<Loaded, Failure> {
+    let read = |config: Config| {
+        let found = config.find_extensions(&[]);
+        // Until rules can be asked, no file is refused here; imports of keys and logins are
+        // refused by the reader itself.
+        let instructions = Instructions::load(&config, &|_| false);
+        Loaded { config, found, instructions }
+    };
+    let loaded = read(config);
+    let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
+    if trust {
+        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+    }
+    // With a person there, the screen asks.
+    let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();
+    if !attended && !waiting.is_empty() {
+        let mut names: Vec<String> =
+            waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
+        names.truncate(5);
+        let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
+        note(&format!(
+            "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
+            names.join(", ")
+        ));
+    }
+    Ok(loaded)
 }
 
 fn permission_mode(cli: &RunArgs, config: &Config) -> Result<PermissionMode, Failure> {
@@ -369,6 +392,10 @@ struct Saved {
     id: String,
     /// The session file, unless the person wants none.
     path: Option<PathBuf>,
+    /// For long outputs of tools.
+    outputs: PathBuf,
+    /// The same folder when it goes away with the session.
+    scratch: Option<TempDir>,
     log: Arc<dyn SessionLog>,
     resume: Option<Resume>,
 }
@@ -378,7 +405,16 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
         let id = new.id.map_or_else(random_id, String::from);
-        return Ok(Saved { id, path: None, log: Arc::new(Unrecorded::default()), resume: None });
+        let scratch = tempfile::tempdir()
+            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        return Ok(Saved {
+            id,
+            path: None,
+            outputs: scratch.path().to_path_buf(),
+            scratch: Some(scratch),
+            log: Arc::new(Unrecorded::default()),
+            resume: None,
+        });
     }
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
@@ -398,8 +434,15 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     }
     .map_err(failed)?;
     let resume = earlier.map(|_| replay(&writer)).transpose()?;
-    let path = Some(writer.path().to_path_buf());
-    Ok(Saved { id: writer.id().to_string(), path, log: Arc::new(Log(writer)), resume })
+    let (path, outputs) = (Some(writer.path()), writer.output_folder());
+    Ok(Saved {
+        id: writer.id().to_string(),
+        path,
+        outputs,
+        scratch: None,
+        log: Arc::new(Log(writer)),
+        resume,
+    })
 }
 
 /// For a session that leaves no file. It names the conversation to the provider and nothing else.
@@ -454,8 +497,25 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
     Ok(SystemPrompt { replace, for_model, append })
 }
 
-/// Domains commands may reach. Without any, commands in the sandbox have no network.
-fn network_policy(settings: &Settings) -> Option<NetworkPolicy> {
-    let network = &settings.sandbox.network;
-    (!network.allowed_domains.is_empty()).then(|| NetworkPolicy::new(network.allowed_domains.clone()))
+/// Rules that forbid or ask need the permission engine, which is not part of this version yet.
+/// Until it is, one such rule makes every call a question, and none is passed over in silence.
+fn rules_are_ignored(config: &Config) -> bool {
+    let tool_only = |rule: &str| !rule.contains('(');
+    let ignored: Vec<String> = config
+        .permission_rules()
+        .into_iter()
+        .filter(|rule| match rule.behavior {
+            Behavior::Allow => false,
+            Behavior::Deny => !tool_only(&rule.rule),
+            Behavior::Ask => true,
+        })
+        .map(|rule| rule.rule)
+        .collect();
+    if !ignored.is_empty() {
+        note(&format!(
+            "This version can't apply these rules yet, so it asks about every call: {}",
+            ignored.join(", ")
+        ));
+    }
+    !ignored.is_empty()
 }

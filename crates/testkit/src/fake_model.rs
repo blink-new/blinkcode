@@ -158,6 +158,8 @@ impl RecordedRequest {
 struct State {
     replies: VecDeque<Reply>,
     routes: Vec<(String, Reply)>,
+    /// Answers for requests whose last message holds this text.
+    texts: Vec<(String, Reply)>,
     requests: Vec<RecordedRequest>,
 }
 
@@ -199,6 +201,12 @@ impl FakeModel {
         lock(&self.state).routes.push((path.into(), reply));
     }
 
+    /// Always answer like this when the last message holds `text`, for conversations that go on
+    /// side by side.
+    pub fn answer_to(&self, text: &str, reply: Reply) {
+        lock(&self.state).texts.push((text.into(), reply));
+    }
+
     pub fn requests(&self) -> Vec<RecordedRequest> {
         lock(&self.state).requests.clone()
     }
@@ -224,8 +232,12 @@ async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
         let mut state = lock(state);
         let path = request.path.split('?').next().unwrap_or_default().to_owned();
         let routed = state.routes.iter().find(|(route, _)| *route == path).map(|(_, reply)| reply.clone());
+        let last = request.body["messages"].as_array().and_then(|all| all.last()).map(Value::to_string);
+        let to_text = last.and_then(|last| {
+            state.texts.iter().find(|(text, _)| last.contains(text.as_str())).map(|(_, reply)| reply.clone())
+        });
         state.requests.push(request);
-        routed.or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
+        routed.or(to_text).or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
             Reply::error(500, json!({"error": {"message": "the fake model has no reply left"}}))
         })
     };

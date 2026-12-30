@@ -406,11 +406,13 @@ impl SessionHost for AgentHost {
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
         let note = self.shared.masker.mask(&note).into_owned();
-        if ended && lock(&self.background).remove(id).is_some() {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note: note.clone() });
-        }
+        let was_running = ended && lock(&self.background).remove(id).is_some();
         if !note.is_empty() {
             self.deliver(Input::Note(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
         }
     }
 }
