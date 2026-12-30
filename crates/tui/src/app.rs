@@ -325,7 +325,8 @@ impl App {
     }
 
     /// Commands from files, skills and plugins, for the list after `/`.
-    pub fn set_commands(&mut self, commands: Vec<CustomCommand>) {
+    pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
+        commands.retain(|custom| !commands::is_builtin(&custom.name));
         self.custom = commands;
     }
 
@@ -582,7 +583,7 @@ impl App {
         // After a stop nothing goes out by itself: the person had a reason.
         if outcome == TurnOutcome::Done && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
-            self.commands.push(Command::Prompt { parts: next.take() });
+            self.send_parts(next.take());
         }
     }
 
@@ -648,6 +649,7 @@ impl App {
                 Dropped::Image(chip) => {
                     self.draft.attach(chip);
                     self.draft.type_text(" ");
+                    self.warn_of_blind_model();
                 }
                 Dropped::File(path) if path.contains(char::is_whitespace) => {
                     self.draft.paste(&format!("@\"{path}\" "));

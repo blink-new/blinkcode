@@ -16,7 +16,7 @@ use crate::{
     app::Look,
     attach::Dropped,
     changes::Since,
-    commands::Choice,
+    commands::{Choice, CustomCommand},
     trust::{HeldBack, Trusted},
 };
 
@@ -48,6 +48,7 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    Commands(Vec<CustomCommand>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
@@ -147,6 +148,11 @@ impl Inbox {
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String) {
         self.system(Message::Preview { request_id, path, change });
+    }
+
+    /// The person's own commands and skills, for the list after `/`.
+    pub fn commands(&self, commands: Vec<CustomCommand>) {
+        self.system(Message::Commands(commands));
     }
 
     /// What the person's own status command printed, colors and links included.

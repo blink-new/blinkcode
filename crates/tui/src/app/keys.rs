@@ -399,7 +399,50 @@ impl App {
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
-        self.commands.push(Command::Prompt { parts: self.draft.take() });
+        if self.draft.has_pictures() && self.is_model_blind() && !self.is_confirmed(&text) {
+            return self.say(&format!(
+                "{} can't see pictures. Enter again sends the words without them, /model has others",
+                self.model_name()
+            ));
+        }
+        let parts = self.draft.take();
+        self.send_parts(parts);
+    }
+
+    /// A model that gets a picture it can't read refuses it, and every later message with it.
+    pub(super) fn send_parts(&mut self, mut parts: Vec<Part>) {
+        if self.is_model_blind() {
+            parts.retain(|part| !matches!(part, Part::Image { .. }));
+        }
+        if parts.is_empty() {
+            return self.say("Without the picture nothing is left to send");
+        }
+        self.commands.push(Command::Prompt { parts });
+    }
+
+    fn model_name(&self) -> String {
+        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model))
+    }
+
+    fn is_model_blind(&self) -> bool {
+        self.models.iter().any(|model| model.value == self.model && model.is_blind)
+    }
+
+    /// Said when the picture comes in, so that nobody writes a question about it first.
+    pub(super) fn warn_of_blind_model(&mut self) {
+        if self.is_model_blind() {
+            self.say(&format!("{} can't see pictures. /model has others", self.model_name()));
+        }
+    }
+
+    /// The second Enter for the same words. The first one only says what is wrong.
+    fn is_confirmed(&mut self, text: &str) -> bool {
+        let before = self.confirmed_message.take();
+        let is_confirmed = before.as_deref() == Some(text);
+        if !is_confirmed {
+            self.confirmed_message = Some(text.to_owned());
+        }
+        is_confirmed
     }
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
@@ -423,18 +466,14 @@ impl App {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         match asked {
-            Asked::Unknown if self.custom.iter().any(|custom| custom.name == name) => return false,
-            Asked::Unknown if name.contains('/') || self.confirmed_message.as_deref() == Some(text) => {
-                self.confirmed_message = None;
-                return false;
-            }
+            _ if self.custom.iter().any(|custom| custom.name == name) => return false,
+            Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 // Not a paid message by accident.
                 self.say(&format!(
                     "There is no command /{}. Enter again sends it as a message",
                     text::exact(&name)
                 ));
-                self.confirmed_message = Some(text.to_owned());
                 return true;
             }
             Asked::Wrong(why) => {
@@ -655,6 +694,13 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>) {
         self.models = models;
+        if self.draft.has_pictures() {
+            self.warn_of_blind_model();
+        }
+        if self.menu.is_none() && self.draft.text().ends_with(' ') && is("model", self.command_name()) {
+            // In the first session of all they arrive a moment after the start, and somebody waits.
+            self.complete(Key::new(Code::Char(' ')));
+        }
     }
 
     fn search(&mut self, query: String) {
@@ -713,8 +759,14 @@ impl App {
                 "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
             ))
         });
-        let custom =
-            self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));
+        let custom = self.custom.iter().map(|custom| {
+            let what = [&*custom.argument, &*custom.description].join(if custom.argument.is_empty() {
+                ""
+            } else {
+                "  "
+            });
+            Item::new(format!("/{}", custom.name), what).that_wants_more(!custom.argument.is_empty())
+        });
         builtin.chain(custom).collect()
     }
 

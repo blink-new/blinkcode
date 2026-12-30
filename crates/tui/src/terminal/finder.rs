@@ -20,7 +20,8 @@ pub trait Host: Send + Sync {
         found(Vec::new());
     }
 
-    /// The models to choose from, and what to say about each. Asked once, after the first frame.
+    /// The models to choose from, and what to say about each. Asked once, after the first
+    /// frame, on a thread that may wait for them.
     fn models(&self) -> Vec<Choice> {
         Vec::new()
     }

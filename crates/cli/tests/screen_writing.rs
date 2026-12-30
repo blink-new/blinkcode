@@ -372,6 +372,9 @@ async fn shortcuts_of_ones_own() {
     terminal.wait_for("No other agents have worked here").unwrap();
 }
 
+/// One black point, as any program would save it.
+const POINT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
+
 /// A picture from the clipboard reaches the model whole, and one that was taken away again
 /// doesn't. Text comes in with the same key.
 #[tokio::test(flavor = "multi_thread")]
@@ -386,8 +389,7 @@ async fn a_picture_from_the_clipboard() {
         "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
     std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
     std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    // One black point, as any program would copy it.
-    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
+    let png = POINT;
     std::fs::write(stage.home.path().join("picture"), png).unwrap();
     let path = format!("{}:/usr/bin:/bin", tools.display());
     let terminal = open(&stage, &[], &[("WAYLAND_DISPLAY", "wayland-0"), ("PATH", &path)]);
@@ -420,4 +422,93 @@ async fn a_picture_from_the_clipboard() {
     paste("› copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
+}
+
+/// F-0589: the list after `/` has our commands and the person's own, a word that is nearly right
+/// marks what was meant, and one that fits nothing runs nothing and costs nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
+    let stage = Stage::new([Reply::text("Added.")]).await;
+    let commands = stage.home.path().join(".claude/commands");
+    std::fs::create_dir_all(&commands).unwrap();
+    let text = "---\ndescription: Look at one more folder.\nargument-hint: '[folder]'\n---\nRead $1 too.";
+    std::fs::write(commands.join("add-dir.md"), text).unwrap();
+    // One of the other names of ours is no reason to take a person's own command away.
+    std::fs::write(commands.join("stats.md"), "---\ndescription: How we did.\n---\nCount.").unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+
+    terminal.type_text("/").unwrap();
+    terminal.wait_for("Take back the last turn, files and conversation").unwrap();
+    terminal.type_text("adddir").unwrap();
+    let is_marked = |row: &str| {
+        row.contains("› /add-dir") && row.contains("[folder]") && row.contains("Look at one more folder.")
+    };
+    terminal.wait_until("it to be marked", |screen| screen.lines().any(is_marked)).unwrap();
+    // It wants to know which folder, so Enter only puts it into the prompt.
+    terminal.press(Key::Enter).unwrap();
+    terminal
+        .wait_until("its place in the prompt", |screen| {
+            screen.contains("› /add-dir") && !screen.contains("Look at one")
+        })
+        .unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    terminal.type_text("../shop").unwrap();
+    terminal.wait_for("/add-dir ../shop").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Added.").unwrap();
+    assert!(stage.asked()[0].to_string().contains("Read ../shop too."), "{}", stage.asked()[0]);
+
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/nosuchthing");
+    terminal.wait_for("There is no command /nosuchthing").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert_eq!(stage.asked().len(), 1, "it cost nothing");
+    stage.model.push(Reply::text("Well."));
+    say(&terminal, "/stats");
+    terminal.wait_for("Well.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0583: a picture is seen in the prompt and can be taken away. In the very first session, a
+/// model that can't see pictures says so before anything is sent, and then gets only the words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
+    let stage = Stage::new([Reply::text("Words are fine.")]).await;
+    let row = json!({"id": "test/model", "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    let picture = stage.project.path().join("a point.png");
+    std::fs::write(&picture, POINT).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    let drop_it = || terminal.paste(&format!("'{}'", picture.display())).unwrap();
+    drop_it();
+    terminal.wait_for("[image a point.png]").unwrap();
+    terminal.wait_for("model can't see pictures. /model has others").unwrap();
+    for _ in 0..2 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_for("Ask for anything").unwrap();
+
+    drop_it();
+    terminal.wait_for("[image a point.png]").unwrap();
+    terminal.type_text("what is this?").unwrap();
+    terminal.wait_for("what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Enter again sends the words without them").unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Words are fine.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(request.contains("what is this?") && !request.contains("data:image"), "{request}");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    // The list of models is there in the first session too.
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("› test/model").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert_eq!(leave(terminal), 0);
 }

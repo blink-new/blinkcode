@@ -386,7 +386,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
-                Message::Models(models) => app.set_models(models),
+                Message::Models(models) => {
+                    app.set_models(models);
+                    self.is_dirty = true;
+                }
                 Message::Look(look) => {
                     app.set_look(look);
                     self.is_dirty = true;
@@ -415,6 +418,7 @@ impl Window<'_> {
                     app.input(Input::Paste(text));
                     self.is_dirty = true;
                 }
+                Message::Commands(commands) => app.set_commands(commands),
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;

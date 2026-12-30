@@ -9,6 +9,8 @@ use crate::{changes::Since, shortcuts, theme};
 pub struct CustomCommand {
     /// Without the slash.
     pub name: String,
+    /// What may follow, such as `[file]`. Empty when nothing does.
+    pub argument: String,
     pub description: String,
 }
 
@@ -68,12 +70,14 @@ pub const BUILTINS: &[Builtin] = &[
 ];
 
 /// A choice that may follow a command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Choice {
     pub value: String,
     /// What the person reads, when that isn't the value itself.
     pub label: Option<String>,
     pub detail: String,
+    /// A model that can't be shown pictures. False also when nobody says.
+    pub is_blind: bool,
 }
 
 /// What may follow, where that is known here. Models come from outside.
@@ -127,6 +131,11 @@ pub enum Asked {
     Wrong(String),
     /// Not a command of ours.
     Unknown,
+}
+
+/// One of ours by its real name. Our other names give way to a command the person made.
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.iter().any(|builtin| builtin.name == name)
 }
 
 pub fn find(name: &str) -> Option<&'static Builtin> {

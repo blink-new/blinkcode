@@ -129,12 +129,24 @@ impl Host for Folder {
     /// The models of the Blink gateway as this program knows them, without asking anybody.
     fn models(&self) -> Vec<Choice> {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let mut models = Catalog::new(&Endpoint::blink().id, cache).list();
+        let mut models = Vec::new();
+        // In the first session of all, the session fetches them while the person looks around.
+        for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
+            models = Catalog::new(&Endpoint::blink().id, cache.clone()).list();
+            if !models.is_empty() {
+                break;
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
         models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
     }
 }
+
+/// How long the first list of models may take, and how often to look for it.
+const FIRST_MODELS: Duration = Duration::from_secs(20);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
@@ -145,7 +157,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
 fn ago(ms: u64) -> String {
@@ -176,7 +188,12 @@ fn choice(model: &ModelInfo) -> Choice {
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+    Choice {
+        value: model.id.clone(),
+        label: None,
+        detail: detail.join("   "),
+        is_blind: model.images == Some(false),
+    }
 }
 
 #[cfg(test)]

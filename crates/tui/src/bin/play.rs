@@ -235,8 +235,12 @@ impl Host for ThisFolder {
     }
 
     fn models(&self) -> Vec<Choice> {
-        let model =
-            |value: &str, detail: &str| Choice { value: value.into(), label: None, detail: detail.into() };
+        let model = |value: &str, detail: &str| Choice {
+            value: value.into(),
+            label: None,
+            detail: detail.into(),
+            is_blind: false,
+        };
         vec![
             model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
             model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
