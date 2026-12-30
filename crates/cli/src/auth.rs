@@ -35,6 +35,15 @@ enum Command {
         /// A name from `blinkcode auth list`
         name: String,
     },
+    /// Make a key for automation, such as CI. It is printed once and not saved
+    Token {
+        /// Dollars a month to suggest for its limit
+        #[arg(long, value_name = "DOLLARS")]
+        limit: Option<u32>,
+        /// Only show the address
+        #[arg(long)]
+        no_browser: bool,
+    },
     /// The same as `blinkcode login`
     Login(login::Arguments),
     /// The same as `blinkcode logout`
@@ -46,6 +55,7 @@ pub fn run(arguments: Arguments) -> Exit {
         Command::Status { json, profile } => account::run(|here| status(here, json, profile)),
         Command::List => account::run(|here| async move { list(&here) }),
         Command::Switch { name } => account::run(|here| async move { switch(&here, &name) }),
+        Command::Token { limit, no_browser } => account::run(|here| token(here, limit, no_browser)),
         Command::Login(arguments) => login::run(arguments),
         Command::Logout(arguments) => logout::run(arguments),
     }
@@ -139,6 +149,21 @@ fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountE
         }
     }
     all
+}
+
+/// The key alone goes to standard output: `blinkcode auth token | gh secret set BLINK_API_KEY`.
+async fn token(here: Here, limit: Option<u32>, no_browser: bool) -> Result<Exit, Failure> {
+    let Some(done) = login::key_for_automation(&here, limit, no_browser).await? else {
+        out::error("Cancelled. If the page made a key already, delete it there.");
+        return Ok(Exit::Failed);
+    };
+    out::line(done.key.expose());
+    out::note(&format!(
+        "This key is not shown again and not saved here. It runs AI and nothing else.\n\
+         Give it to the program that needs it as BLINK_API_KEY. You can delete it here: {}",
+        here.account.hosts().keys_page()
+    ));
+    Ok(Exit::Done)
 }
 
 fn list(here: &Here) -> Result<Exit, Failure> {

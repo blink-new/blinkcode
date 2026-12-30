@@ -6,7 +6,7 @@
     "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words of Gemini 4"
   ],
   "formats": ["chat", "messages", "responses"],
-  "effort": { "values": ["low", "medium", "high"], "instead": { "minimal": "low", "xhigh": "high", "max": "high" } },
+  "effort": { "values": ["low", "medium", "high"] },
   "thinking": "always",
   "temperature": "send",
   "replay": "keep",
@@ -19,7 +19,7 @@
   "variants": [
     {
       "match": ["gemini-4-neon"],
-      "effort": { "values": ["low", "medium", "high", "xhigh"], "instead": { "minimal": "low", "max": "xhigh" } }
+      "effort": { "values": ["low", "medium", "high", "xhigh"] }
     },
     { "match": ["gemini-3"], "effort": { "values": ["minimal", "low", "medium", "high"] } },
     { "match": ["gemini-2-5"], "effort": { "values": ["none", "low", "medium", "high"] }, "thinking": "optional" }

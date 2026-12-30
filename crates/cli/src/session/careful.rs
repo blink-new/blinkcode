@@ -34,6 +34,9 @@ impl Permissions for CarefulPermissions {
             Access::Execute { unconfined_reason, .. } => {
                 self.command(request.mode, unconfined_reason.as_deref())
             }
+            Access::Write { .. } if request.mode == PermissionMode::Plan => Verdict::Deny {
+                reason: "Plan mode changes no file. Show your plan with ExitPlanMode first.".into(),
+            },
             _ if self.cautious => ask(NO_RULES.into()),
             _ if request.mode == PermissionMode::Bypass => allow("mode bypass"),
             Access::None => allow("touches nothing"),
@@ -169,6 +172,8 @@ mod tests {
         assert!(verdict(AcceptEdits, write(root.join("new/file")), &root));
         assert!(!verdict(AcceptEdits, write(root.join(".git/hooks/pre-commit")), &root));
         assert!(verdict(Bypass, write(root.join("a")), &root));
+        assert!(!verdict(PermissionMode::Plan, write(root.join("a")), &root));
+        assert!(verdict(PermissionMode::Plan, read(root.join("a")), &root));
         for mode in [Default, AcceptEdits, Bypass] {
             assert!(
                 !decide(mode, read(root.join("a")), &root, true),

@@ -753,7 +753,8 @@ mod tests {
     fn five_megabytes_are_pasted_and_edited_at_once() {
         let mut composer = Composer::default();
         composer.paste(&"0123456789012345678901234567890123456789012345678\n".repeat(100_000));
-        let begun = std::time::Instant::now();
+        // The paste stands beside the text that keys work on, so its length costs a key nothing.
+        assert!(composer.text().len() < 10, "{} bytes", composer.text().len());
         press(&mut composer, Code::End);
         for letter in ('a'..='z').cycle().take(2_000) {
             press(&mut composer, Code::Char(letter));
@@ -762,7 +763,7 @@ mod tests {
             composer.go_row(false);
         }
         composer.rows(80);
-        assert!(begun.elapsed().as_millis() < 1_000, "{:?}", begun.elapsed());
+        assert!(composer.text().len() < 2_010, "{} bytes", composer.text().len());
         assert_eq!(composer.full_text().len(), 5_000_000 + 2_000);
     }
 

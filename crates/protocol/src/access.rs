@@ -75,3 +75,16 @@ pub enum RuleScope {
     Project,
     User,
 }
+
+/// What the person says to a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlanAnswer {
+    /// Do it, in this mode from now on.
+    Approve { mode: PermissionMode },
+    /// Not like this. The plan is changed and shown again.
+    Revise {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+    },
+}
