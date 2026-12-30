@@ -15,7 +15,7 @@ use blinkcode_engine::{HooksNow, SkillText, Surroundings};
 use blinkcode_net::Net;
 
 use super::{
-    Notes, changes, extensions,
+    Draft, Ground, Notes, changes, extensions,
     facts::{self, Beginning},
     setup,
 };
@@ -25,10 +25,16 @@ const REVIEW: &str = "review";
 /// A wrong name is no reason to fill the context.
 const MOST_NAMES: usize = 100;
 
-pub struct Around {
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    if !ground.cli.bare {
+        draft.parts.surroundings = Arc::new(Around::new(ground));
+    }
+}
+
+struct Around {
     /// As the files are now.
     config: Mutex<Arc<Config>>,
-    found: Extensions,
+    found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
     beginning: Beginning,
@@ -39,25 +45,16 @@ pub struct Around {
 }
 
 impl Around {
-    /// `instructions` are those the session begins with.
-    pub fn new(
-        config: Config,
-        found: Extensions,
-        instructions: Instructions,
-        session_id: String,
-        cwd: PathBuf,
-        beginning: Beginning,
-    ) -> Self {
-        let config = Mutex::new(Arc::new(config));
-        let day = Mutex::new(beginning.opening.date.clone());
+    fn new(ground: &Ground<'_>) -> Self {
+        let beginning = Beginning::of(ground);
         Self {
-            config,
-            found,
-            session_id,
-            cwd,
+            config: Mutex::new(Arc::new(ground.config.clone())),
+            found: Arc::clone(&ground.found),
+            session_id: ground.session_id(),
+            cwd: ground.cwd.clone(),
+            day: Mutex::new(beginning.opening.date.clone()),
             beginning,
-            day,
-            told: Mutex::new([(None, instructions)].into()),
+            told: Mutex::new([(None, ground.instructions.clone())].into()),
         }
     }
 
@@ -172,7 +169,7 @@ impl Surroundings for Around {
     fn hooks(&self) -> Option<HooksNow> {
         let before = self.config();
         let now = before.reload().ok()??;
-        let notes = Notes { has_screen: true, kept: Mutex::default() };
+        let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
             notes.add(format!(
                 "{} {} is new or changed. It is off until you say yes to it.",

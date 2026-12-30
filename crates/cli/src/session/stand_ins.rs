@@ -1,14 +1,23 @@
 //! The models that answer when the first one can't.
 
-use blinkcode_config::Config;
-use blinkcode_models::Client;
-use blinkcode_protocol::Secret;
+use std::sync::Arc;
 
-use super::{Failure, Notes, connect, other_provider, usage};
+use blinkcode_config::Config;
+use blinkcode_models::{Client, Fallback};
+use blinkcode_protocol::{Masker, Secret};
+
+use super::{Draft, Failure, Ground, Notes, connect, other_provider, usage};
 use crate::headless::args::RunArgs;
 
+pub async fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    let (provider, notes) = (&ground.provider, &ground.notes);
+    let found = StandIns::find(ground.cli, &ground.config, notes, (&provider.name, &provider.client)).await;
+    draft.parts.model = Arc::new(Fallback::new(provider.client.clone(), found.clients));
+    draft.options.masker = Masker::new(provider.key.iter().cloned().chain(found.keys));
+}
+
 #[derive(Default)]
-pub struct StandIns {
+struct StandIns {
     /// Each with the name its provider knows the model by.
     pub clients: Vec<(Client, String)>,
     pub keys: Vec<Secret>,
