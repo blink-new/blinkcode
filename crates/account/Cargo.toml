@@ -1,0 +1,39 @@
+[package]
+name = "blinkcode-account"
+description = "The Blink account, shared with the blink CLI: sign-in, keys, plan, balance and limits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.23"
+blinkcode-net.workspace = true
+blinkcode-protocol.workspace = true
+getrandom = "0.4"
+keyring-core = "1.1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1.1"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.1", default-features = false, features = ["crypto-rust", "rt-tokio"] }
+
+[dev-dependencies]
+anyhow.workspace = true
+blinkcode-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,456 @@
+//! The loop: one prompt, its tool calls, and everything that can go wrong with an answer.
+
+mod support;
+
+use blinkcode_api::{ModelError, ToolOutput};
+use blinkcode_engine::{Limits, ModelInfo};
+use blinkcode_protocol::{Command, ErrorKind, EventBody, FinishReason, ModelEvent, Role, TurnOutcome};
+use support::*;
+
+fn errors(events: &[blinkcode_protocol::Event]) -> Vec<(ErrorKind, String)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::Error { kind, message, .. } => Some((*kind, message.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_prompt_is_answered_and_recorded() {
+    let stage = Stage::new([say("Hello there")]);
+    let events = stage.play("hi").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let messages = messages(&events);
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].plain_text(), "hi");
+    assert_eq!(messages[1].plain_text(), "Hello there");
+    let request = &stage.requests()[0];
+    assert_eq!(request.system, "You are a test.");
+    assert_eq!(request.conversation.as_deref(), Some("c1"));
+    // The file has every recorded event, numbered without a gap, and no live piece.
+    let disk = stage.disk.events.lock().unwrap();
+    assert!(
+        disk.iter().enumerate().all(|(at, event)| event.seq == at as u64 + 1 && event.body.is_recorded())
+    );
+}
+
+/// MODEL-131: results go back in the order of the calls, whatever finishes first.
+#[tokio::test]
+async fn reading_calls_run_side_by_side_and_answer_in_order() {
+    let slow = FakeTool::echo("Read").reads().takes(std::time::Duration::from_millis(30));
+    let stage = Stage::new([
+        call(&[("a", "Read", r#"{"n":1}"#), ("b", "Read", r#"{"n":2}"#), ("c", "Read", r#"{"n":3}"#)]),
+        say("done"),
+    ])
+    .with(slow);
+    let events = stage.play("read").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(stage.tools[0].most_together.load(std::sync::atomic::Ordering::SeqCst), 3);
+    let sent: Vec<_> =
+        results(&stage.requests()[1]).iter().map(|r| (r.call_id.clone(), text_of(r))).collect();
+    let expected = [("a", "{\"n\":1}"), ("b", "{\"n\":2}"), ("c", "{\"n\":3}")];
+    assert_eq!(sent, expected.map(|(id, text)| (id.to_owned(), text.to_owned())));
+}
+
+/// MODEL-097
+#[tokio::test]
+async fn five_hundred_calls_run_ten_at_a_time_and_all_have_a_result() {
+    let ids: Vec<(String, String)> = (0..500).map(|n| (format!("c{n}"), format!("{{\"n\":{n}}}"))).collect();
+    let calls: Vec<_> = ids.iter().map(|(id, arguments)| (id.as_str(), "Read", arguments.as_str())).collect();
+    let stage = Stage::new([call(&calls), say("done")])
+        .with(FakeTool::echo("Read").reads().takes(std::time::Duration::from_millis(1)));
+    stage.play("read").await;
+    assert_eq!(stage.tools[0].most_together.load(std::sync::atomic::Ordering::SeqCst), 10);
+    let sent = results(&stage.requests()[1]);
+    assert_eq!(sent.len(), 500);
+    assert!(sent.iter().zip(&ids).all(|(result, (id, _))| result.call_id == *id));
+}
+
+/// MODEL-099
+#[tokio::test]
+async fn writing_calls_run_one_after_another() {
+    let tool = FakeTool::echo("Edit").takes(std::time::Duration::from_millis(5));
+    let stage = Stage::new([call(&[("a", "Edit", r#"{"n":1}"#), ("b", "Edit", r#"{"n":2}"#)]), say("done")])
+        .with(tool);
+    stage.play("edit").await;
+    assert_eq!(stage.tools[0].count(), 2);
+    assert_eq!(stage.tools[0].most_together.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// MODEL-098
+#[tokio::test]
+async fn the_same_writing_call_twice_in_one_answer_runs_once() {
+    let arguments = r#"{"command":"date >> log"}"#;
+    let same = [("a", "Bash", arguments), ("b", "Bash", arguments)];
+    let reads = [("c", "Read", "{}"), ("d", "Read", "{}")];
+    let stage = Stage::new([call(&same), call(&reads), say("done")])
+        .with(FakeTool::echo("Bash"))
+        .with(FakeTool::echo("Read").reads());
+    stage.play("go").await;
+    assert_eq!(stage.tools[0].count(), 1);
+    assert_eq!(stage.tools[1].count(), 2, "calls that only read may both run");
+    let sent = results(&stage.requests()[1]);
+    assert_eq!(sent[1].call_id, "b");
+    assert!(text_of(&sent[1]).contains("ran only once") && text_of(&sent[1]).contains(arguments));
+}
+
+/// MODEL-101, MODEL-105, MODEL-108, MODEL-115
+#[tokio::test]
+async fn one_bad_call_does_not_stop_the_good_ones() {
+    let stage = Stage::new([
+        call(&[
+            ("a", "Read", r#"{"n":1,}"#),
+            ("b", "Read", "{path: 'a'}"),
+            ("c", "functions.read", "{}"),
+            ("d", "str_replace_editor", "{}"),
+            ("e", "Read", r#"{"bad":1}"#),
+        ]),
+        say("done"),
+    ])
+    .with(FakeTool::echo("Read").reads());
+    let events = stage.play("go").await;
+    let sent = results(&stage.requests()[1]);
+    assert_eq!(sent.iter().map(|r| r.is_error).collect::<Vec<_>>(), [false, true, false, true, true]);
+    assert!(text_of(&sent[1]).contains("can't be read"));
+    assert!(
+        text_of(&sent[3]).contains("no tool named str_replace_editor") && text_of(&sent[3]).contains("Read")
+    );
+    assert!(text_of(&sent[4]).contains("the arguments are: path"));
+    // MODEL-313: each call ends exactly once, also when it never started.
+    assert_eq!(count(&events, |body| matches!(body, EventBody::ToolFinished { .. })), 5);
+    assert_eq!(count(&events, |body| matches!(body, EventBody::ToolStarted { .. })), 2);
+}
+
+/// MODEL-114
+#[tokio::test]
+async fn unreadable_calls_do_not_go_on_for_ever() {
+    let bad = || call(&[("a", "Read", "{broken")]);
+    let stage = Stage::new(std::iter::repeat_with(bad).take(100)).with(FakeTool::echo("Read"));
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Failed);
+    assert_eq!(stage.requests().len(), 10);
+    assert!(errors(&events)[0].1.contains("10 calls in a row"));
+}
+
+/// MODEL-112: the model is told, and the turn goes on.
+#[tokio::test]
+async fn a_repeated_call_changes_what_the_model_is_told() {
+    let same = || call(&[("a", "Read", r#"{"path":"a"}"#)]);
+    let stage = Stage::new([same(), same(), same(), say("I see")]).with(FakeTool::echo("Read").reads());
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let requests = stage.requests();
+    assert!(!text_of(&results(&requests[2])[0]).contains("Note from the program"));
+    assert!(text_of(&results(&requests[3])[0]).contains("call number 3 to Read"));
+}
+
+/// MODEL-102, MODEL-103, MODEL-166
+#[tokio::test]
+async fn an_answer_cut_by_the_limit_runs_only_what_was_complete() {
+    let cut = Script::new(
+        [
+            ModelEvent::ToolCallStart { index: 0, id: "a".into(), name: "Write".into() },
+            ModelEvent::ToolCallDelta { index: 0, arguments: r#"{"path":"a"}"#.into() },
+            ModelEvent::ToolCallEnd { index: 0 },
+            ModelEvent::ToolCallStart { index: 1, id: "b".into(), name: "Write".into() },
+            ModelEvent::ToolCallDelta { index: 1, arguments: r#"{"path":"b"}"#.into() },
+        ],
+        FinishReason::Length,
+    );
+    let text = Script::new([words("The answer is long and")], FinishReason::Length);
+    let stage = Stage::new([cut, text, say(" ends here.")]).with(FakeTool::echo("Write"));
+    let events = stage.play("go").await;
+    assert_eq!(stage.tools[0].count(), 1);
+    let requests = stage.requests();
+    let sent = results(&requests[1]);
+    assert_eq!(sent.len(), 1);
+    assert!(text_of(&sent[0]).contains("cut in the middle of a call to Write"));
+    let last = requests[2].messages.last().unwrap();
+    assert!(last.role == Role::User && last.plain_text().contains("Go on exactly where it stopped"));
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+}
+
+/// MODEL-157, MODEL-158, MODEL-029
+#[tokio::test]
+async fn an_empty_answer_is_asked_for_again_twice_and_then_said() {
+    let empty = || Script::new([words(" \n")], FinishReason::ToolCalls);
+    let stage = Stage::new([empty(), say("Here I am")]);
+    assert_eq!(outcome(&stage.play("hi").await), TurnOutcome::Done);
+    let stage = Stage::new([empty(), empty(), empty(), say("too late")]);
+    let events = stage.play("hi").await;
+    assert_eq!(outcome(&events), TurnOutcome::Failed);
+    assert_eq!(errors(&events)[0].0, ErrorKind::EmptyAnswer);
+    assert_eq!(stage.requests().len(), 3);
+}
+
+/// MODEL-152, MODEL-153
+#[tokio::test]
+async fn thinking_without_an_answer_is_no_answer() {
+    let only_thought = || Script::new([thought("hm, so")], FinishReason::Length);
+    let stage = Stage::new([only_thought(), only_thought(), only_thought()]);
+    let events = stage.play("hi").await;
+    assert!(errors(&events)[0].1.contains("whole output limit for thinking"));
+    assert!(messages(&events).iter().all(|message| message.role != Role::Assistant));
+}
+
+/// MODEL-161, MODEL-162
+#[tokio::test]
+async fn announced_work_is_pushed_once() {
+    let stage = Stage::new([say("Now I will edit the file:"), say("Now I will edit the file:")]);
+    let events = stage.play("fix it").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(stage.requests().len(), 2);
+    let stage = Stage::new([say("Should I edit the file?")]);
+    stage.play("fix it").await;
+    assert_eq!(stage.requests().len(), 1);
+}
+
+/// MODEL-118, MODEL-124
+#[tokio::test]
+async fn a_call_written_as_text_is_never_run() {
+    let as_text = say("court\n<tool_call>{\"name\":\"Bash\",\"arguments\":{\"command\":\"ls\"}}</tool_call>");
+    let stage = Stage::new([as_text, say("Sorry, done.")]).with(FakeTool::echo("Bash"));
+    let events = stage.play("list").await;
+    assert_eq!(stage.tools[0].count(), 0);
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert!(stage.requests()[1].messages.last().unwrap().plain_text().contains("wrote a tool call as text"));
+}
+
+/// MODEL-159
+#[tokio::test]
+async fn a_refused_answer_is_said_and_not_repeated() {
+    let stage = Stage::new([Script::new([words("I can")], FinishReason::ContentFilter), say("no")]);
+    let events = stage.play("hi").await;
+    assert_eq!(errors(&events)[0].0, ErrorKind::Refused);
+    assert_eq!(stage.requests().len(), 1);
+}
+
+/// MODEL-163
+#[tokio::test]
+async fn the_same_words_for_ever_are_stopped() {
+    let endless = Script::raw(std::iter::repeat_with(|| words("ny ny ny ")).take(20_000));
+    let stage = Stage::new([endless, say("Sorry. Done.")]);
+    let events = stage.play("hi").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(messages(&events).last().unwrap().plain_text(), "Sorry. Done.");
+}
+
+#[tokio::test]
+async fn the_limit_of_calls_ends_the_turn() {
+    let again = |n: u32| call(&[("a", "Read", &format!("{{\"n\":{n}}}"))]);
+    let mut stage = Stage::new((0..10).map(again)).with(FakeTool::echo("Read"));
+    stage.limits = Limits { turns: Some(3), ..Limits::default() };
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::TurnLimit);
+    assert_eq!(stage.requests().len(), 3);
+}
+
+/// MODEL-257
+#[tokio::test]
+async fn the_money_limit_stops_before_it_is_crossed() {
+    let again = |n: u32| call(&[("a", "Read", &format!("{{\"n\":{n}}}"))]).costs(0.40);
+    let mut stage = Stage::new((0..10).map(again)).with(FakeTool::echo("Read"));
+    stage.limits = Limits { usd: Some(1.0), ..Limits::default() };
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::BudgetLimit);
+    assert!(
+        count(&events, |body| matches!(body, EventBody::Notice { text } if text.contains("limit of $1.00")))
+            == 1
+    );
+    let spent = session.spent();
+    assert!(spent.usd <= 1.2 + 1e-9 && spent.calls == 3, "{spent:?}");
+}
+
+#[tokio::test]
+async fn the_token_limit_stops_the_run() {
+    let again = |n: u32| call(&[("a", "Read", &format!("{{\"n\":{n}}}"))]);
+    let mut stage = Stage::new((0..10).map(again)).with(FakeTool::echo("Read"));
+    stage.limits = Limits { tokens: Some(2_000), ..Limits::default() };
+    assert_eq!(outcome(&stage.play("go").await), TurnOutcome::BudgetLimit);
+    assert_eq!(stage.requests().len(), 2);
+}
+
+/// MODEL-267
+#[tokio::test]
+async fn a_money_limit_without_a_price_refuses_to_start() {
+    let mut stage = Stage::new([say("hi")]);
+    stage.info = ModelInfo { price: None, ..stage.info };
+    stage.limits = Limits { usd: Some(1.0), ..Limits::default() };
+    assert_eq!(outcome(&stage.play("go").await), TurnOutcome::BudgetLimit);
+    assert!(stage.requests().is_empty());
+}
+
+/// MODEL-210, MODEL-211: every request begins with all of the one before.
+#[tokio::test]
+async fn the_start_of_every_request_stays_the_same() {
+    let mut stage = Stage::new([
+        call(&[("a", "Read", r#"{"n":1}"#)]),
+        Script::new([thought("hm"), words("half an answer")], FinishReason::Length),
+        say("done"),
+        say("again"),
+    ])
+    .with(FakeTool::echo("Read"));
+    stage.opening = Some("Today is Monday.".into());
+    let session = stage.start();
+    session.send(prompt_of("one")).await;
+    until_turn_ends(&session).await;
+    session.send(prompt_of("two")).await;
+    until_turn_ends(&session).await;
+    let requests = stage.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].messages[0].plain_text().starts_with("Today is Monday.\none"));
+    for pair in requests.windows(2) {
+        assert_eq!(pair[0].system, pair[1].system);
+        assert_eq!(pair[0].tools, pair[1].tools);
+        assert_eq!(pair[0].messages[..], pair[1].messages[..pair[0].messages.len()]);
+    }
+}
+
+/// MODEL-169, MODEL-252
+#[tokio::test]
+async fn another_model_that_answers_is_named_once() {
+    let start = || ModelEvent::Start { model: Some("other".into()), id: None };
+    let mut first = call(&[("a", "Read", "{}")]);
+    first = Script::raw([start()]).followed_by(first);
+    let second = Script::raw([start()]).followed_by(say("done"));
+    let stage = Stage::new([first, second]).with(FakeTool::echo("Read"));
+    let events = stage.play("go").await;
+    assert_eq!(
+        count(&events, |body| matches!(body, EventBody::Notice { text } if text.contains("other answered"))),
+        1
+    );
+}
+
+/// MODEL-171, MODEL-191: the output limit leaves room for the context.
+#[tokio::test]
+async fn the_output_limit_fits_into_what_is_left() {
+    let mut stage = Stage::new([say("ok")]);
+    stage.info.context_window = 12_000;
+    stage.play(&"word ".repeat(6_000)).await;
+    let limit = stage.requests()[0].max_output_tokens.unwrap();
+    assert!((1_000..5_000).contains(&limit), "{limit}");
+}
+
+/// MODEL-223
+#[tokio::test]
+async fn a_new_model_counts_from_the_next_call() {
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let first = Script::new(
+        [
+            thought("secret of main"),
+            ModelEvent::ToolCallStart { index: 0, id: "a".into(), name: "Read".into() },
+            ModelEvent::ToolCallEnd { index: 0 },
+        ],
+        FinishReason::ToolCalls,
+    );
+    let stage = Stage::new([first, say("done")]).with(FakeTool::echo("Read").waits_for(&gate));
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the tool to start", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(Command::SetModel { model: "second".into() }).await;
+    session.send(Command::SetPermissionMode { mode: blinkcode_protocol::PermissionMode::Plan }).await;
+    wait_for(&session, "the mode", |body| matches!(body, EventBody::PermissionModeChanged { .. })).await;
+    gate.notify_one();
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::ModelChanged { .. })), 1);
+    let requests = stage.requests();
+    assert_eq!((requests[0].model.as_str(), requests[1].model.as_str()), ("main", "second"));
+}
+
+/// MODEL-325
+#[tokio::test]
+async fn nothing_is_paid_for_while_the_session_can_not_be_saved() {
+    let stage = Stage::new([say("hi")]);
+    *stage.disk.full.lock().unwrap() = true;
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(errors(&events)[0].0, ErrorKind::Storage);
+    assert!(stage.requests().is_empty());
+    *stage.disk.full.lock().unwrap() = false;
+    session.send(Command::Prompt { parts: Vec::new() }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert_eq!(stage.requests()[0].messages[0].plain_text(), "go", "the words are not lost and not doubled");
+}
+
+/// MODEL-264: work goes on after the money came, without typing it again.
+#[tokio::test]
+async fn an_empty_balance_keeps_the_work() {
+    let broke =
+        ModelError::Payment { message: "no money".into(), url: Some("https://example.com/add".into()) };
+    let stage =
+        Stage::new([call(&[("a", "Read", "{}")]), refuse(broke), say("done")]).with(FakeTool::echo("Read"));
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let events = until_turn_ends(&session).await;
+    let url = events.iter().find_map(|event| match &event.body {
+        EventBody::Error { kind: ErrorKind::Payment, url, .. } => url.clone(),
+        _ => None,
+    });
+    assert_eq!(url.as_deref(), Some("https://example.com/add"));
+    session.send(Command::Prompt { parts: Vec::new() }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert_eq!(stage.tools[0].count(), 1);
+    let requests = stage.requests();
+    assert_eq!(requests[1].messages, requests[2].messages);
+}
+
+/// MODEL-301, MODEL-052
+#[tokio::test]
+async fn a_key_in_a_result_reaches_neither_the_model_nor_the_disk() {
+    let leak = FakeTool::new("Bash", |_, context| {
+        context.live.send("KEY=blnk_ak_".into()).ok();
+        context.live.send("TESTTESTTESTTEST\n".into()).ok();
+        Ok(ToolOutput::text("KEY=blnk_ak_TESTTESTTESTTEST"))
+    });
+    let refused = ModelError::SignIn { message: "bad key blnk_ak_TESTTESTTESTTEST".into() };
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), refuse(refused)]).with(leak);
+    let events = stage.play("env").await;
+    for text in [format!("{events:?}"), format!("{:?}", stage.requests()), format!("{:?}", stage.disk.events)]
+    {
+        assert!(!text.contains("TESTTEST"), "{text}");
+    }
+    assert_eq!(count(&events, |body| matches!(body, EventBody::ToolOutputDelta { .. })), 1);
+}
+
+/// MODEL-028, MODEL-023
+#[tokio::test]
+async fn a_complete_call_runs_and_a_cut_one_does_not_whatever_the_reason_says() {
+    let start = || ModelEvent::ToolCallStart { index: 0, id: "a".into(), name: "Read".into() };
+    let complete = Script::new([start(), ModelEvent::ToolCallEnd { index: 0 }], FinishReason::Stop);
+    let half = Script::new([start()], FinishReason::ToolCalls);
+    let stage = Stage::new([complete, half, say("done")]).with(FakeTool::echo("Read"));
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(stage.tools[0].count(), 1);
+    assert!(
+        stage.requests()[2].messages.last().unwrap().plain_text().contains("cut in the middle of a call")
+    );
+}
+
+/// MODEL-213, MODEL-270, MODEL-271
+#[tokio::test]
+async fn a_resumed_session_sends_the_same_history_and_keeps_its_spending() {
+    let first = Stage::new([call(&[("a", "Read", "{}")]), say("done")]).with(FakeTool::echo("Read"));
+    let events = first.play("one").await;
+    let mut second = Stage::new([say("more")]);
+    second.limits = Limits { usd: Some(5.0), ..Limits::default() };
+    let spent = blinkcode_engine::Spent { usd: 3.20, calls: 2, ..Default::default() };
+    second.resume =
+        Some(blinkcode_engine::Resume { messages: messages(&events), turn: 1, spent, ..Default::default() });
+    second.opening = Some("Not again.".into());
+    let session = second.start();
+    session.send(prompt_of("two")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::SessionStarted { .. })), 0);
+    assert!(events.iter().any(|event| matches!(event.body, EventBody::TurnStarted { turn: 2 })));
+    let before = &first.requests()[1].messages;
+    let after = &second.requests()[0].messages;
+    assert_eq!(before[..], after[..before.len()]);
+    assert_eq!(after.last().unwrap().plain_text(), "two");
+    assert!((session.spent().usd - 3.21).abs() < 1e-9);
+}

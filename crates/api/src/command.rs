@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 
 /// Runs shell commands, held to a [`Confinement`] by the operating system.
 #[async_trait::async_trait]
@@ -15,12 +15,13 @@ pub trait CommandRunner: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandRequest {
+    /// For a POSIX shell: Bash, Zsh or `sh`, also when the person's own shell is another one.
     pub command: String,
     pub cwd: PathBuf,
     /// Added to a cleaned environment. Our own keys are never in it.
     pub env: Vec<(String, String)>,
     pub confinement: Confinement,
-    /// Give it a pseudo-terminal of this size, for programs that insist on one.
+    /// Give it a pseudo-terminal of this many rows and columns, for programs that insist on one.
     pub terminal: Option<(u16, u16)>,
 }
 
@@ -41,11 +42,16 @@ pub enum Confinement {
 /// A command and everything it started. Dropping it ends the whole group.
 #[async_trait::async_trait]
 pub trait RunningCommand: Send {
-    fn output(&mut self) -> &mut UnboundedReceiver<CommandOutput>;
+    /// Everything it prints, complete and as it comes: what to keep of it is for the reader to
+    /// decide. The queue is bounded, so a command that prints faster than it is read waits, as
+    /// with any pipe. It ends when nothing holds the pipe any more, which can be long after
+    /// the shell has ended: `server &` goes on printing.
+    fn output(&mut self) -> &mut Receiver<CommandOutput>;
     async fn write(&mut self, input: &[u8]) -> Result<(), CommandError>;
     /// Ask it to stop, then force it after `grace`.
     async fn stop(&mut self, grace: Duration) -> Result<(), CommandError>;
-    /// The exit code, or 128 plus the signal that ended it.
+    /// Until the shell itself has ended, whatever it left running. The exit code, or 128 plus
+    /// the signal that ended it.
     async fn wait(&mut self) -> Result<i32, CommandError>;
     /// Whether anything it started still runs, the shell itself included. When that can't be
     /// told, it counts as alive.

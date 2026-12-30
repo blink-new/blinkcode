@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from blinkcode_bench.speed import run
 from blinkcode_bench.speed.screen import Replay, shows
 
@@ -15,6 +17,11 @@ def test_a_word_is_seen_when_its_last_letter_is_drawn():
     assert recorded.until(shows("DONE")) == 3
     assert "DONE" in recorded.screen_at(3)
     assert recorded.screen_at() == ""
+
+
+def test_each_heading_is_seen_once_at_its_first_moment():
+    recorded = replay(b"Step 1\r\n", b"Step 2\r\n", b"\x1b[2J\x1b[HStep 2 Step 3")
+    assert recorded.first_seen(re.compile(r"Step (\d+)")) == {"1": 0, "2": 1, "3": 2}
 
 
 def test_sequences_that_draw_nothing_leave_no_text():

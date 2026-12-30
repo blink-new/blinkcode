@@ -1,0 +1,1254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Blink Code settings",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string",
+      "description": "The model a new session starts with. In a project's file it counts once you trust it."
+    },
+    "smallModel": {
+      "type": "string",
+      "description": "A cheaper model for titles, summaries and other small work. In a project's file it counts once you trust it."
+    },
+    "fallbackModels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Models to try, in order, when the first one is not available. In a project's file it counts once you trust it."
+    },
+    "effort": {
+      "enum": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "How hard the model thinks: off, minimal, low, medium, high, xhigh or max. In a project's file it counts once you trust it."
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "effort": {
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "How hard this model thinks. In a project's file it counts once you trust it."
+          },
+          "contextWindow": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The size of the context window in tokens, when the provider doesn't say. In a project's file it counts once you trust it."
+          },
+          "compactAt": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Summarise the conversation at this many tokens. In a project's file it counts once you trust it."
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The longest answer in tokens. In a project's file it counts once you trust it."
+          },
+          "temperature": {
+            "type": "number",
+            "minimum": 0,
+            "description": "How much answers vary. Zero is the least. In a project's file it counts once you trust it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Settings for one model, by its name. In a project's file it counts once you trust it."
+    },
+    "modelPicker": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The models the picker shows, in this order. Empty shows all of them. Ignored in a project's file."
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "baseUrl": {
+            "type": "string",
+            "description": "Where requests go, such as `http://localhost:8000/v1`. Ignored in a project's file."
+          },
+          "protocol": {
+            "enum": [
+              "chat",
+              "responses",
+              "messages"
+            ],
+            "description": "The form of requests: chat, responses or messages. Ignored in a project's file."
+          },
+          "apiKeyEnv": {
+            "type": "string",
+            "description": "The environment variable that holds the key. Never write the key itself here. Ignored in a project's file."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Headers sent with each request. Ignored in a project's file."
+          },
+          "headersHelper": {
+            "type": "string",
+            "description": "A command that prints headers as JSON, for tokens that change. Ignored in a project's file."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the models it has. Ignored in a project's file."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Places to get models from, by a name of your choice. Ignored in a project's file."
+    },
+    "apiKeyHelper": {
+      "type": "string",
+      "description": "A command that prints an API key. Ignored in a project's file."
+    },
+    "permissions": {
+      "type": "object",
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Done without a question. In a project's file it counts once you trust it."
+        },
+        "ask": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Always asked about."
+        },
+        "deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Never done. A refusal at any level wins."
+        },
+        "defaultMode": {
+          "enum": [
+            "default",
+            "accept-edits",
+            "plan",
+            "auto",
+            "dont-ask",
+            "bypass"
+          ],
+          "description": "The mode a new session starts in. In a project's file it counts once you trust it."
+        },
+        "additionalDirectories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Folders outside the project that may be used like the project. In a project's file it counts once you trust it."
+        },
+        "disableBypass": {
+          "type": "boolean",
+          "description": "Nobody can use the mode that never asks."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What tools may do."
+    },
+    "sandbox": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run commands in the sandbox. This is on unless you switch it off. In a project's file it counts once you trust it."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Run nothing when the sandbox can't be enforced here."
+        },
+        "autoAllow": {
+          "type": "boolean",
+          "description": "Run sandboxed commands without a question. In a project's file it counts once you trust it."
+        },
+        "allowUnconfined": {
+          "type": "boolean",
+          "description": "Let a command that fails in the sandbox ask to run outside it. In a project's file it counts once you trust it."
+        },
+        "excludedCommands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Commands that always run outside the sandbox. In a project's file it counts once you trust it."
+        },
+        "writable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "More places commands may write to. In a project's file it counts once you trust it."
+        },
+        "readOnly": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Places inside the project that commands may not write to."
+        },
+        "unreadable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Places commands may not read."
+        },
+        "readable": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Places that may be read although they are hidden by default. In a project's file it counts once you trust it."
+        },
+        "network": {
+          "type": "object",
+          "properties": {
+            "allowedDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Domains commands may reach, such as `*.crates.io`. In a project's file it counts once you trust it."
+            },
+            "deniedDomains": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Domains commands may never reach."
+            },
+            "local": {
+              "type": "boolean",
+              "description": "Let commands open ports on this computer and connect to them. In a project's file it counts once you trust it."
+            },
+            "unixSockets": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Unix sockets commands may use. In a project's file it counts once you trust it."
+            }
+          },
+          "additionalProperties": false,
+          "description": "What commands may reach on the network."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What commands may touch."
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "matcher": {
+              "type": "string",
+              "description": "The tools or events it is for, such as `Edit|Write`. Empty means all. In a project's file it counts once you trust it."
+            },
+            "hooks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "command",
+                      "http",
+                      "prompt",
+                      "agent",
+                      "mcp_tool"
+                    ],
+                    "description": "The kind: command, http, prompt, agent or mcp_tool. In a project's file it counts once you trust it."
+                  },
+                  "command": {
+                    "type": "string",
+                    "description": "The command line, or the program when `args` is there. In a project's file it counts once you trust it."
+                  },
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Arguments. With them no shell is used. In a project's file it counts once you trust it."
+                  },
+                  "shell": {
+                    "type": "string",
+                    "description": "The shell: bash or powershell. In a project's file it counts once you trust it."
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "Where an http hook is sent. In a project's file it counts once you trust it."
+                  },
+                  "headers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Headers of an http hook. In a project's file it counts once you trust it."
+                  },
+                  "allowedEnvVars": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Environment variables that may be used in headers. In a project's file it counts once you trust it."
+                  },
+                  "prompt": {
+                    "type": "string",
+                    "description": "What a prompt or agent hook asks. In a project's file it counts once you trust it."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "The model for a prompt or agent hook. In a project's file it counts once you trust it."
+                  },
+                  "server": {
+                    "type": "string",
+                    "description": "The MCP server of an mcp_tool hook. In a project's file it counts once you trust it."
+                  },
+                  "tool": {
+                    "type": "string",
+                    "description": "The tool of an mcp_tool hook. In a project's file it counts once you trust it."
+                  },
+                  "input": {
+                    "description": "The input of an mcp_tool hook. In a project's file it counts once you trust it."
+                  },
+                  "if": {
+                    "type": "string",
+                    "description": "A permission rule. The hook runs only for calls it matches. In a project's file it counts once you trust it."
+                  },
+                  "timeout": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Seconds until it is stopped. In a project's file it counts once you trust it."
+                  },
+                  "async": {
+                    "type": "boolean",
+                    "description": "Don't wait for it. In a project's file it counts once you trust it."
+                  },
+                  "asyncRewake": {
+                    "type": "boolean",
+                    "description": "Don't wait for it, and wake the agent when it ends with code 2. In a project's file it counts once you trust it."
+                  },
+                  "onFailure": {
+                    "type": "string",
+                    "description": "`block` stops the action when the hook itself fails. In a project's file it counts once you trust it."
+                  },
+                  "statusMessage": {
+                    "type": "string",
+                    "description": "What the screen shows while it runs. In a project's file it counts once you trust it."
+                  },
+                  "once": {
+                    "type": "boolean",
+                    "description": "Run it only the first time. In a project's file it counts once you trust it."
+                  }
+                },
+                "additionalProperties": false
+              },
+              "description": "What to run. In a project's file it counts once you trust it."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "description": "Commands to run at certain moments, by event. In a project's file it counts once you trust it."
+    },
+    "disableAllHooks": {
+      "type": "boolean",
+      "description": "Run no hooks at all, except the company's. In a project's file it counts once you trust it."
+    },
+    "env": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Environment variables for commands, hooks and MCP servers. In a project's file it counts once you trust it."
+    },
+    "commands": {
+      "type": "object",
+      "properties": {
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Milliseconds until a command is stopped, unless the model asks for another limit. In a project's file it counts once you trust it."
+        },
+        "maxOutput": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many characters of output the model gets."
+        },
+        "shell": {
+          "type": "string",
+          "description": "The shell for commands you type. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "How shell commands run."
+    },
+    "mcpServers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": [
+              "stdio",
+              "http",
+              "sse"
+            ],
+            "description": "How to talk to it: stdio, http or sse. In a project's file it counts once you trust it."
+          },
+          "command": {
+            "type": "string",
+            "description": "The program to start. In a project's file it counts once you trust it."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its arguments. In a project's file it counts once you trust it."
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Its environment variables. In a project's file it counts once you trust it."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "The folder it starts in. In a project's file it counts once you trust it."
+          },
+          "url": {
+            "type": "string",
+            "description": "Its address. In a project's file it counts once you trust it."
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Headers sent to it. In a project's file it counts once you trust it."
+          },
+          "headersHelper": {
+            "type": "string",
+            "description": "A command that prints headers as JSON. In a project's file it counts once you trust it."
+          },
+          "oauth": {
+            "description": "Settings for its sign-in. In a project's file it counts once you trust it."
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds until a call is stopped. In a project's file it counts once you trust it."
+          },
+          "startupTimeout": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Milliseconds it may take to start. In a project's file it counts once you trust it."
+          },
+          "enabledTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The only tools to take from it. In a project's file it counts once you trust it."
+          },
+          "disabledTools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tools to leave out. In a project's file it counts once you trust it."
+          },
+          "alwaysLoad": {
+            "type": "boolean",
+            "description": "Give the model all its tools from the start. In a project's file it counts once you trust it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "MCP servers, by name. In a project's file it counts once you trust it."
+    },
+    "enabled": {
+      "type": "object",
+      "properties": {
+        "skills": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "Skills. In a project's file it counts once you trust it."
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "Agents. In a project's file it counts once you trust it."
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "Custom commands. In a project's file it counts once you trust it."
+        },
+        "outputStyles": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "Output styles. In a project's file it counts once you trust it."
+        },
+        "mcpServers": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "MCP servers. In a project's file it counts once you trust it."
+        },
+        "plugins": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "name-only",
+              "person-only",
+              "off",
+              true,
+              false
+            ]
+          },
+          "description": "Plugins, as `name@marketplace`. In a project's file it counts once you trust it."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What is switched on and off, by kind and name. The name `*` means all others."
+    },
+    "marketplaces": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "description": "`owner/repo`, a Git address or a folder. In a project's file it counts once you trust it."
+          },
+          "autoUpdate": {
+            "type": "boolean",
+            "description": "Look for new versions by itself. In a project's file it counts once you trust it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "Places to install plugins from, by name. In a project's file it counts once you trust it."
+    },
+    "pluginPins": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The Git commit. In a project's file it counts once you trust it."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The hash of its files. In a project's file it counts once you trust it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "description": "The exact version of each plugin a project uses, so that everybody gets the same. In a project's file it counts once you trust it."
+    },
+    "pluginOptions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {}
+      },
+      "description": "Answers to the questions a plugin asks when it is set up. Ignored in a project's file."
+    },
+    "instructions": {
+      "type": "object",
+      "properties": {
+        "extra": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "More files to read. A pattern such as `docs/*.md` is fine. In a project's file it counts once you trust it."
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files to skip, as patterns."
+        },
+        "maxFileBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most bytes taken from one file. Ignored in a project's file."
+        },
+        "maxTotalBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most bytes of all files together. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Which instruction files are read."
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Keep and read notes. This is on unless you switch it off."
+        },
+        "directory": {
+          "type": "string",
+          "description": "The folder for notes. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Notes the agent keeps between sessions."
+    },
+    "claudeFiles": {
+      "type": "boolean",
+      "description": "Read settings, skills, agents and instructions from `.claude` folders too. Ignored in a project's file."
+    },
+    "outputStyle": {
+      "type": "string",
+      "description": "The name of the output style. In a project's file it counts once you trust it."
+    },
+    "language": {
+      "type": "string",
+      "description": "The language of answers, such as `japanese`."
+    },
+    "attribution": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "string",
+          "description": "Added to commit messages."
+        },
+        "pullRequest": {
+          "type": "string",
+          "description": "Added to descriptions of pull requests."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Lines added to commits and pull requests."
+    },
+    "gitInstructions": {
+      "type": "boolean",
+      "description": "Tell the model how to write commits and pull requests."
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "sessionUsd": {
+          "type": "number",
+          "minimum": 0,
+          "description": "One session, its agents included."
+        },
+        "dayUsd": {
+          "type": "number",
+          "minimum": 0,
+          "description": "One day."
+        },
+        "monthUsd": {
+          "type": "number",
+          "minimum": 0,
+          "description": "One month."
+        },
+        "turnSteps": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most model calls in one turn."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Limits on what is spent. The smallest limit of all levels counts."
+    },
+    "compaction": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "type": "boolean",
+          "description": "Summarise by itself when the context is nearly full."
+        },
+        "atPercent": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How full the context gets first, in percent."
+        },
+        "instructions": {
+          "type": "string",
+          "description": "What a summary should keep."
+        }
+      },
+      "additionalProperties": false,
+      "description": "When a long conversation is summarised."
+    },
+    "agents": {
+      "type": "object",
+      "properties": {
+        "parallel": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many run at the same time."
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How deep agents may start agents."
+        },
+        "model": {
+          "type": "string",
+          "description": "The model they use when nothing else says. In a project's file it counts once you trust it."
+        },
+        "effort": {
+          "enum": [
+            "off",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "description": "How hard they think. In a project's file it counts once you trust it."
+        },
+        "askAbove": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Ask before starting more than this many at once."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Limits and defaults for agents started by the agent."
+    },
+    "sessions": {
+      "type": "object",
+      "properties": {
+        "keepDays": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Days until an unused session is deleted. Empty keeps them all. Ignored in a project's file."
+        },
+        "undo": {
+          "type": "boolean",
+          "description": "Save what files were like, so that changes can be undone. Ignored in a project's file."
+        },
+        "undoMegabytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most disk space for undo, in megabytes. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "How saved sessions are kept. Ignored in a project's file."
+    },
+    "worktree": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "`fresh` starts from the remote's main branch, `head` from where you are. In a project's file it counts once you trust it."
+        },
+        "link": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Large folders to link instead of copying, such as `node_modules`. In a project's file it counts once you trust it."
+        },
+        "only": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Check out only these folders. In a project's file it counts once you trust it."
+        }
+      },
+      "additionalProperties": false,
+      "description": "How Git worktrees are made. In a project's file it counts once you trust it."
+    },
+    "plansDirectory": {
+      "type": "string",
+      "description": "Where plans are saved, relative to the project. In a project's file it counts once you trust it."
+    },
+    "screen": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "string",
+          "description": "The colors: `auto`, or the name of a theme. Ignored in a project's file."
+        },
+        "editorMode": {
+          "enum": [
+            "normal",
+            "vim"
+          ],
+          "description": "How keys work in the prompt: normal or vim. Ignored in a project's file."
+        },
+        "fullScreen": {
+          "type": "boolean",
+          "description": "Use the whole window. Off keeps to the terminal's own scrollback. Ignored in a project's file."
+        },
+        "view": {
+          "enum": [
+            "normal",
+            "verbose",
+            "focus"
+          ],
+          "description": "How much is shown: normal, verbose or focus. Ignored in a project's file."
+        },
+        "reducedMotion": {
+          "type": "boolean",
+          "description": "Hold everything still. Ignored in a project's file."
+        },
+        "screenReader": {
+          "type": "boolean",
+          "description": "Plain output for a screen reader. Ignored in a project's file."
+        },
+        "reasoning": {
+          "type": "boolean",
+          "description": "Show the model's thinking. Ignored in a project's file."
+        },
+        "syntaxColors": {
+          "type": "boolean",
+          "description": "Color code. Ignored in a project's file."
+        },
+        "autoScroll": {
+          "type": "boolean",
+          "description": "Follow new text to the bottom. Ignored in a project's file."
+        },
+        "copyOnSelect": {
+          "type": "boolean",
+          "description": "Copy text when it is selected with the mouse. Ignored in a project's file."
+        },
+        "proseWidth": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The widest a line of an answer gets, in columns. Ignored in a project's file."
+        },
+        "notify": {
+          "enum": [
+            "auto",
+            "bell",
+            "desktop",
+            "off"
+          ],
+          "description": "Tell you when a turn ends or a question waits: auto, bell, desktop or off. Ignored in a project's file."
+        },
+        "tips": {
+          "type": "boolean",
+          "description": "Show tips while the agent works. Ignored in a project's file."
+        },
+        "workingWords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Your own words for working, such as `Baking`. Ignored in a project's file."
+        },
+        "turnTime": {
+          "type": "boolean",
+          "description": "Show how long a turn took. Ignored in a project's file."
+        },
+        "terminalTitle": {
+          "type": "boolean",
+          "description": "Name the terminal's window after the session. Ignored in a project's file."
+        },
+        "suggestions": {
+          "type": "boolean",
+          "description": "Suggest what to type next. Ignored in a project's file."
+        },
+        "respectGitignore": {
+          "type": "boolean",
+          "description": "Leave files that Git ignores out of the `@` list. Ignored in a project's file."
+        },
+        "timeFormat": {
+          "enum": [
+            "auto",
+            "12-hour",
+            "24-hour"
+          ],
+          "description": "The time in the program: auto, 12-hour or 24-hour. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "How the screen looks and behaves. Ignored in a project's file."
+    },
+    "statusLine": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The command line. In a project's file it counts once you trust it."
+        },
+        "padding": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Empty columns on the left and right. In a project's file it counts once you trust it."
+        },
+        "refreshSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Seconds between runs. Empty runs it after each answer. In a project's file it counts once you trust it."
+        }
+      },
+      "additionalProperties": false,
+      "description": "A command that prints the status line. In a project's file it counts once you trust it."
+    },
+    "updates": {
+      "type": "object",
+      "properties": {
+        "check": {
+          "type": "boolean",
+          "description": "Look for a new version and tell you. Ignored in a project's file."
+        },
+        "channel": {
+          "enum": [
+            "stable",
+            "latest"
+          ],
+          "description": "Which versions to follow: stable or latest. Ignored in a project's file."
+        },
+        "version": {
+          "type": "string",
+          "description": "Stay on exactly this version, such as `0.4.2`. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "New versions of the program. Ignored in a project's file."
+    },
+    "announcements": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Messages shown at the start. Ignored in a project's file."
+    },
+    "telemetry": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "The address of the collector. Ignored in a project's file."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Headers sent to it. Ignored in a project's file."
+        },
+        "headersHelper": {
+          "type": "string",
+          "description": "A command that prints headers as JSON. Ignored in a project's file."
+        },
+        "content": {
+          "type": "boolean",
+          "description": "Include what was typed and answered. Off unless you switch it on. Ignored in a project's file."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Where to send records of what happened. Nothing is sent when this is empty. Ignored in a project's file."
+    },
+    "policy": {
+      "type": "object",
+      "properties": {
+        "allowedModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The only models that may be used, such as `deepseek/*`. Only for the company's managed.json."
+        },
+        "deniedModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Models that may not be used. Only for the company's managed.json."
+        },
+        "allowedProviders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The only providers that may be used. Only for the company's managed.json."
+        },
+        "deniedProviders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Providers that may not be used. Only for the company's managed.json."
+        },
+        "zeroDataRetentionOnly": {
+          "type": "boolean",
+          "description": "Use only providers that keep nothing. Only for the company's managed.json."
+        },
+        "companyRulesOnly": {
+          "type": "boolean",
+          "description": "Only the company's permission rules may allow something. Only for the company's managed.json."
+        },
+        "companyHooksOnly": {
+          "type": "boolean",
+          "description": "Only the company's hooks run. Only for the company's managed.json."
+        },
+        "deniedModes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "default",
+              "accept-edits",
+              "plan",
+              "auto",
+              "dont-ask",
+              "bypass"
+            ]
+          },
+          "description": "Permission modes nobody may use, such as `bypass`. Only for the company's managed.json."
+        },
+        "sandboxRequired": {
+          "type": "boolean",
+          "description": "Commands run in the sandbox or not at all. Only for the company's managed.json."
+        },
+        "allowedMcpServers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The server's name. Only for the company's managed.json."
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The program and its arguments, exactly. Only for the company's managed.json."
+              },
+              "url": {
+                "type": "string",
+                "description": "The address, where `*` stands for any text. Only for the company's managed.json."
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "The only MCP servers that may be used. Only for the company's managed.json."
+        },
+        "deniedMcpServers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The server's name. Only for the company's managed.json."
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The program and its arguments, exactly. Only for the company's managed.json."
+              },
+              "url": {
+                "type": "string",
+                "description": "The address, where `*` stands for any text. Only for the company's managed.json."
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "MCP servers that may not be used. Only for the company's managed.json."
+        },
+        "allowedPluginSources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The only places plugins may come from. `*` stands for any text. Only for the company's managed.json."
+        },
+        "deniedPluginSources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Places plugins may not come from. Only for the company's managed.json."
+        },
+        "deniedPlugins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Plugins that may not be used, as `name@marketplace`. Only for the company's managed.json."
+        },
+        "pluginsOnly": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "skills",
+              "agents",
+              "hooks",
+              "mcp"
+            ]
+          },
+          "description": "Kinds that only the company and plugins may add, not people or projects. Only for the company's managed.json."
+        },
+        "pluginMessage": {
+          "type": "string",
+          "description": "Added to the question shown before a plugin is installed. Only for the company's managed.json."
+        },
+        "spending": {
+          "type": "object",
+          "properties": {
+            "sessionUsd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "One session, its agents included."
+            },
+            "dayUsd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "One day."
+            },
+            "monthUsd": {
+              "type": "number",
+              "minimum": 0,
+              "description": "One month."
+            },
+            "turnSteps": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The most model calls in one turn."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Limits on what is spent, in dollars. Only for the company's managed.json."
+        },
+        "versions": {
+          "type": "object",
+          "properties": {
+            "minimum": {
+              "type": "string",
+              "description": "The oldest one. Only for the company's managed.json."
+            },
+            "maximum": {
+              "type": "string",
+              "description": "The newest one. Only for the company's managed.json."
+            },
+            "noUpdates": {
+              "type": "boolean",
+              "description": "Never look for new versions. Only for the company's managed.json."
+            }
+          },
+          "additionalProperties": false,
+          "description": "Versions of the program that may be used. Only for the company's managed.json."
+        },
+        "allowedWorkspaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The only Blink workspaces that may be signed in to, by id. Only for the company's managed.json."
+        },
+        "instructions": {
+          "type": "string",
+          "description": "Instructions for the model that come before all others. Only for the company's managed.json."
+        },
+        "noCommandLineExtensions": {
+          "type": "boolean",
+          "description": "Refuse settings, agents, plugins and MCP servers given on the command line. Only for the company's managed.json."
+        },
+        "offlineHours": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Hours a policy from the network may be used without being fetched again. Only for the company's managed.json."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Rules nobody can change. Only for the company's managed.json."
+    },
+    "$schema": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

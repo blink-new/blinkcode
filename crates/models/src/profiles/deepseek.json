@@ -1,0 +1,33 @@
+{
+  "family": "deepseek",
+  "match": ["deepseek"],
+  "sources": [
+    "https://api-docs.deepseek.com/guides/thinking_mode (2026-12-30): efforts and what missing ones mean; reasoning_content must go back on every assistant message when the request has tools, else 400",
+    "https://api-docs.deepseek.com/guides/tool_calls (2026-12-30): parallel calls",
+    "https://api-docs.deepseek.com/news/news261214 (2026-12-14)"
+  ],
+  "formats": ["chat", "messages", "responses"],
+  "effort": {
+    "values": ["none", "low", "high", "max"],
+    "instead": { "minimal": "low", "medium": "high", "xhigh": "high" }
+  },
+  "thinking": "optional",
+  "temperature": "fixed",
+  "replay": "required",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 131072,
+  "system_midway": true,
+  "compact_at": 786432,
+  "review": true,
+  "tool_call_marks": ["<｜DSML｜", "<｜tool▁calls▁begin｜>", "<tool_call>"],
+  "think_tags": true,
+  "variants": [
+    {
+      "match": ["deepseek-v3", "deepseek-r1", "deepseek-coder"],
+      "effort": { "values": [] },
+      "output_tokens": null,
+      "compact_at": null
+    }
+  ]
+}
