@@ -13,15 +13,16 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
 use serde_json::{Map, Value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Profile, ReasoningStyle,
     Temperature,
     endpoint::safe_address,
     estimate_request,
-    failure::{Place, Refusal, is_no_model, retry_after, window_in},
+    failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
     history::Origin,
     json::Read,
@@ -102,6 +103,8 @@ struct Inner {
     learned: Mutex<Learned>,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+    /// A place for each request that may run at the same time, where there is a limit.
+    places: Option<Arc<Semaphore>>,
 }
 
 /// What this server refused, so that it isn't asked for the same twice.
@@ -131,7 +134,9 @@ impl Client {
     /// Does no work: no file is read and no connection is made before the first request.
     pub fn new(endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
         let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        let places = endpoint.parallel.map(|most| Arc::new(Semaphore::new(most.max(1))));
         Self(Arc::new(Inner {
+            places,
             endpoint,
             net,
             options,
@@ -478,6 +483,7 @@ impl Client {
             message: format!("The request can't be written: {error}."),
         })?;
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
+        let sent = body.len();
         let request = http
             .post(&prepared.url)
             .header("content-type", "application/json")
@@ -487,9 +493,11 @@ impl Client {
         let response = match tokio::time::timeout(patience, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
+                self.0.net.renew().await;
                 return Err(place.unreachable(self.0.net.explain(&prepared.url, &error)).into());
             }
             Err(_) => {
+                self.0.net.renew().await;
                 let message = format!(
                     "{} did not begin to answer in {} seconds ({}).",
                     endpoint.title(),
@@ -510,11 +518,32 @@ impl Client {
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
+        refusal.sent = sent;
+        let mut error = place.refused(&refusal);
+        if is_without_tools(&refusal) {
+            error = self.needs_tools(&place.model);
+        }
         Err(Refused {
-            error: place.refused(&refusal),
+            error,
             no_such_model: is_no_model(&refusal),
+            unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
         })
+    }
+
+    /// Every step of the work is a tool call, so a model without them can't do anything here.
+    fn needs_tools(&self, model: &str) -> ModelError {
+        let mut others: Vec<_> =
+            self.catalog().list().into_iter().filter(|other| other.tools == Some(true)).collect();
+        others.sort_by_key(|other| std::cmp::Reverse(other.released));
+        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
+        let instead = match names.is_empty() {
+            true => "Choose another one with /model or --model.".to_owned(),
+            false => format!("These can: {}.", names.join(", ")),
+        };
+        ModelError::BadRequest {
+            message: format!("{model} can't use tools, and nothing works here without them. {instead}"),
+        }
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns
@@ -552,6 +581,14 @@ impl Client {
         request.effort = self.wanted_effort(&request.model, request.effort);
         request.temperature =
             request.temperature.or_else(|| self.own(&request.model).and_then(|own| own.temperature));
+        if !request.tools.is_empty() && self.model(&request.model).tools == Some(false) {
+            return Err(self.needs_tools(&request.model).into());
+        }
+        // Waiting here counts for no time limit: nothing was sent yet.
+        let seat = match &self.0.places {
+            Some(places) => Arc::clone(places).acquire_owned().await.ok(),
+            None => None,
+        };
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -559,7 +596,12 @@ impl Client {
             let prepared = self.prepare(&request)?;
             let place = self.place(&prepared.url, &request.model, key.as_ref());
             match self.send(&prepared, key.as_ref(), &place).await {
-                Ok(response) => return Ok(self.read(&request, prepared, place, response, notices)),
+                Ok(response) => {
+                    return Ok(self.read(&request, prepared, place, response, notices, seat));
+                }
+                Err(Refused { unreadable_call: Some(raw), .. }) => {
+                    return Ok(written_as_text(raw, &request.model));
+                }
                 Err(refused) => {
                     let expired = matches!(refused.error, ModelError::SignIn { .. })
                         && matches!(self.0.endpoint.key, Key::Command(_));
@@ -586,6 +628,7 @@ impl Client {
         place: Place,
         response: Response,
         mut notices: Vec<String>,
+        seat: Option<OwnedSemaphorePermit>,
     ) -> ModelStream {
         let Prepared { format, names, origin, profile, model, .. } = prepared;
         if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
@@ -618,6 +661,7 @@ impl Client {
             model: request.model.clone(),
             conversation: request.conversation.clone(),
             client: self.clone(),
+            _seat: seat,
         };
         Box::pin(futures_util::stream::unfold(live, |mut live| async move {
             let item = live.next().await?;
@@ -648,14 +692,27 @@ pub(crate) struct Refused {
     pub error: ModelError,
     /// The provider doesn't have it, or not for this account.
     pub no_such_model: bool,
+    /// The server failed on the call its own model wrote, which was this.
+    unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, no_such_model: false, body: String::new() }
+        Self { error, no_such_model: false, unreadable_call: None, body: String::new() }
     }
+}
+
+/// The call as the model wrote it, with a mark by which the engine knows it: it tells the model
+/// that nothing was run, and how to do it right.
+fn written_as_text(raw: String, model: &str) -> ModelStream {
+    let events = [
+        ModelEvent::Start { model: Some(model.to_owned()), id: None },
+        ModelEvent::TextDelta { text: format!("<tool_call>\n{raw}") },
+        ModelEvent::Finish { reason: FinishReason::Stop },
+    ];
+    Box::pin(futures_util::stream::iter(events.map(Ok)))
 }
 
 fn is_about_old_reasoning(said: &str) -> bool {
@@ -786,6 +843,7 @@ fn refusal(response: &Response) -> Refusal {
             .find_map(|n| header(response, n)),
         retry_after: retry_after(|name| header(response, name)),
         body: Vec::new(),
+        sent: 0,
     }
 }
 
@@ -818,6 +876,8 @@ struct Live {
     model: String,
     conversation: Option<String>,
     client: Client,
+    /// Whoever waits for a place gets it when this answer is over.
+    _seat: Option<OwnedSemaphorePermit>,
 }
 
 impl Live {
@@ -901,20 +961,18 @@ impl Live {
                 }
                 Ok(Err(error)) => {
                     let why = blinkcode_net::describe(&error);
+                    self.client.0.net.renew().await;
                     return Err(self.place.interrupted(&why));
                 }
                 Err(_) => {}
             }
-            self.silent += step;
-            // One of the clocks may stand still while the computer sleeps, the other doesn't.
             let passed = clock.elapsed().max(wall.elapsed().unwrap_or_default());
-            if passed > step + Duration::from_secs(20) {
-                self.silent = self.silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
-            }
+            self.silent = silent_after(self.silent, step, passed, limit);
             if self.silent >= limit {
+                self.client.0.net.renew().await;
                 let why = format!(
                     "nothing came for {} seconds. If this happens often, a proxy may hold the stream back; \
-                     raise `idle_seconds` of this endpoint",
+                     raise `idleSeconds` of this provider in the settings",
                     limit.as_secs()
                 );
                 return Err(self.place.interrupted(&why));
@@ -923,11 +981,31 @@ impl Live {
     }
 }
 
+/// How long nothing came, after one more step without a word. `passed` is that step by the clock
+/// that goes on while the computer sleeps: whoever just woke up has to notice a dead connection
+/// soon, and not after the rest of a long limit.
+fn silent_after(silent: Duration, step: Duration, passed: Duration, limit: Duration) -> Duration {
+    let silent = silent + step;
+    if passed > step + Duration::from_secs(20) {
+        return silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
+    }
+    silent
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// MODEL-053
+    #[test]
+    fn after_a_sleep_ten_seconds_are_left() {
+        let s = Duration::from_secs;
+        assert_eq!(silent_after(s(5), s(5), s(5), s(300)), s(10));
+        assert_eq!(silent_after(s(5), s(5), s(600), s(300)), s(290));
+        assert_eq!(silent_after(s(292), s(5), s(600), s(300)), s(297), "never more than there was");
+    }
 
     /// MODEL-141, MODEL-176, MODEL-138
     #[test]

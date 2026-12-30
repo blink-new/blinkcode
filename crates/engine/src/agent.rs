@@ -532,7 +532,7 @@ impl Agent {
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
                             self.host.emit(EventBody::Retrying {
-                                attempt: failures.count,
+                                attempt: failures.count.max(1),
                                 max_attempts: shared.retry.attempts,
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
@@ -783,7 +783,7 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
         ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
-        ModelError::Unavailable { .. } => (ErrorKind::Unavailable, None),
+        ModelError::Unavailable { .. } | ModelError::Offline { .. } => (ErrorKind::Unavailable, None),
     };
     Stop::Failed { kind, message, url }
 }

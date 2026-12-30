@@ -141,6 +141,8 @@ pub struct Endpoint {
     pub first_byte_seconds: u64,
     /// How long a stream may be silent. A comment counts as life.
     pub idle_seconds: u64,
+    /// How many requests run at the same time. The others wait before they are sent.
+    pub parallel: Option<usize>,
     pub dialect: Dialect,
 }
 
@@ -168,6 +170,7 @@ impl fmt::Debug for Endpoint {
             .field("generation_url", &self.generation_url.as_deref().map(safe_address))
             .field("first_byte_seconds", &self.first_byte_seconds)
             .field("idle_seconds", &self.idle_seconds)
+            .field("parallel", &self.parallel)
             .field("dialect", &self.dialect)
             .finish()
     }
@@ -189,6 +192,7 @@ impl Default for Endpoint {
             generation_url: None,
             first_byte_seconds: 300,
             idle_seconds: 90,
+            parallel: None,
             dialect: Dialect::default(),
         }
     }

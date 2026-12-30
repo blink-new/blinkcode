@@ -85,6 +85,11 @@ impl Reply {
         Self { pieces: vec![bytes.into()], ..Self::sse(Vec::new()) }
     }
 
+    /// These bytes of a stream, each piece written by itself.
+    pub fn raw_pieces(pieces: Vec<String>) -> Self {
+        Self { pieces: pieces.into_iter().map(String::into_bytes).collect(), ..Self::sse(Vec::new()) }
+    }
+
     /// A whole JSON body, such as a model list.
     pub fn json(body: Value) -> Self {
         Self::error(200, body)

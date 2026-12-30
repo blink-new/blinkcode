@@ -16,6 +16,7 @@ mod history;
 mod json;
 mod names;
 mod own;
+mod pictures;
 mod price;
 mod profile;
 mod reading;

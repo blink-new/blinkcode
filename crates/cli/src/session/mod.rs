@@ -486,6 +486,8 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
             endpoint.key = Key::Env(vec![variable.clone()]);
         }
         endpoint.headers.extend(own.headers.clone());
+        endpoint.idle_seconds = own.idle_seconds.unwrap_or(endpoint.idle_seconds);
+        endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }
     Some(endpoint)
 }

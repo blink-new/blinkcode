@@ -276,6 +276,8 @@ impl Emitter {
         if let Some(usage) = self.usage.take() {
             let cost = match self.reported.take().filter(|_| !self.own_prices) {
                 Some(usd) => Some(Cost { usd, reported: true }),
+                // Nobody was asked for nothing: this server doesn't count, and the engine guesses.
+                None if usage.input == 0 => None,
                 None => self.prices.as_ref().map(|prices| prices.cost(&usage)),
             };
             self.events.push(ModelEvent::Usage { usage, cost });

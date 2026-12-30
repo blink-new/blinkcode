@@ -141,6 +141,10 @@ settings! {
         headers_helper "headersHelper": Option<String> = Replace, Person;
         /// The names of the models it has.
         models "models": Vec<String> = Join, Person;
+        /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
+        parallel "parallel": Option<u64> = Replace, Person;
+        /// How many seconds an answer may be silent before it is asked for again.
+        idle_seconds "idleSeconds": Option<u64> = Replace, Person;
     }
 
     /// What tools may do. A rule looks like `Bash(git status:*)` or `Read(./secrets/**)`.

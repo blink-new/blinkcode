@@ -20,6 +20,7 @@ use crate::{
     json::Read,
     names::Names,
     own::Own,
+    pictures::left_out,
 };
 
 /// Everything a body is made from.
@@ -69,6 +70,7 @@ impl Call<'_> {
             } else {
                 self.reasoning_from
             },
+            left_out: left_out(&self.request.messages, self.profile.large_pictures),
         };
         tidy(&self.request.messages, &rules)
     }

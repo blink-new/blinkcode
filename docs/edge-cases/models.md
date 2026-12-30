@@ -229,7 +229,7 @@ How to read this list: [edge-cases.md](../edge-cases.md).
 
 | ID | What is unusual | How to cause it | What must happen | Harm | Source |
 |---|---|---|---|---|---|
-| MODEL-231 | Many images have a lower limit | 21 screenshots of 2,500 pixels: accepted alone, refused together (over 2,000 pixels) | All are made smaller, or old ones replaced by a note; the session goes on | loses data, sometimes | [claude-code#49537](https://github.com/anthropics/claude-code/issues/49537) |
+| MODEL-231 | Many images have a lower limit | 21 screenshots of 3,500 pixels: accepted alone, refused together (over 3,000 pixels) | All are made smaller, or old ones replaced by a note; the session goes on | loses data, sometimes | [claude-code#49537](https://github.com/anthropics/claude-code/issues/49537) |
 | MODEL-237 | The image in a tool result has no place in the API form | Chat Completions: tool message can't hold an image | The image follows as a user message after all results, tied to the call; order stays valid | wrong result, common | [opencode#15728](https://github.com/anomalyco/opencode/issues/15728) |
 | MODEL-238 | A PDF can't be read by the model or is too large | 300 pages, 45 MB; scanned pages without text; with a password; a model without PDF input | Text or pages are taken out locally in parts, or a clear message; the session is not broken by it | loses data, common | [claude-code#13518](https://github.com/anthropics/claude-code/issues/13518) |
 | MODEL-239 | An image is sent without words | Paste an image and press Enter | No empty text block is sent; 200 | crash or hang, common | [claude-code#50010](https://github.com/anthropics/claude-code/issues/50010) |

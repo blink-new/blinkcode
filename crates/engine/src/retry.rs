@@ -19,6 +19,8 @@ pub struct RetryPolicy {
     pub longest_wait: Duration,
     /// A provider that asks for more than this gets no wait: the person is told instead.
     pub longest_asked: Duration,
+    /// How long to wait for a network. Meanwhile nothing counts as an attempt.
+    pub longest_offline: Duration,
 }
 
 impl Default for RetryPolicy {
@@ -28,6 +30,7 @@ impl Default for RetryPolicy {
             first_wait: Duration::from_millis(500),
             longest_wait: Duration::from_secs(60),
             longest_asked: Duration::from_secs(15 * 60),
+            longest_offline: Duration::from_secs(12 * 60 * 60),
         }
     }
 }
@@ -39,12 +42,17 @@ const SAME_CUTS: usize = 3;
 /// After two lost answers of at least this price the person decides.
 const DEAR_USD: f64 = 1.0;
 
+/// Without a network we look for one at least this often.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
+
 /// The failures of one model call.
 #[derive(Debug, Default)]
 pub(crate) struct Failures {
     pub count: u32,
     cuts: Vec<Duration>,
     dear: u32,
+    /// Since when there is no network, and how often that was seen.
+    offline: Option<(SystemTime, u32)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,6 +74,10 @@ impl Failures {
         if !error.may_retry() {
             return Next::GiveUp(None);
         }
+        if let ModelError::Offline { .. } = error {
+            return self.wait_for_network(policy);
+        }
+        self.offline = None;
         if let Some(late) = lasted.filter(|lasted| *lasted >= LATE) {
             self.cuts.push(late);
             if let Some(after) = self.same_cut() {
@@ -92,6 +104,16 @@ impl Failures {
         }
         self.count += 1;
         Next::Wait(self.wait(policy, error.retry_after()))
+    }
+
+    /// Nothing was sent, so nothing was lost: looking again soon costs nothing.
+    fn wait_for_network(&mut self, policy: &RetryPolicy) -> Next {
+        let (since, times) = self.offline.unwrap_or((SystemTime::now(), 0));
+        self.offline = Some((since, times + 1));
+        if since.elapsed().unwrap_or_default() >= policy.longest_offline {
+            return Next::GiveUp(Some(format!("That was so for {}.", in_words(policy.longest_offline))));
+        }
+        Next::Wait(policy.first_wait.saturating_mul(1 << times.min(5)).min(LOOK_AGAIN))
     }
 
     /// Spread out, so that two hundred agents refused in the same moment don't come back in
@@ -158,6 +180,23 @@ mod tests {
             Next::Wait(wait) => wait,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// MODEL-057: a network that is gone costs no attempt, and what comes after it begins anew.
+    #[test]
+    fn without_a_network_it_waits_and_counts_nothing() {
+        let policy = RetryPolicy::default();
+        let offline = ModelError::Offline { message: "no network".into() };
+        let mut failures = Failures::default();
+        for _ in 0..500 {
+            let Next::Wait(wait) = failures.next(&policy, &offline, None, 0.0) else { panic!("it gave up") };
+            assert!(wait <= LOOK_AGAIN, "{wait:?}");
+        }
+        assert_eq!(failures.count, 0);
+        failures.offline = Some((SystemTime::now() - policy.longest_offline, 9));
+        assert!(matches!(failures.next(&policy, &offline, None, 0.0), Next::GiveUp(Some(_))));
+        wait_after(&mut failures, None);
+        assert_eq!((failures.count, failures.offline), (1, None));
     }
 
     /// MODEL-240, MODEL-243, MODEL-245
