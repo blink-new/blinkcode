@@ -89,7 +89,7 @@ async fn the_keychain_keeps_and_forgets() {
     assert!(missing.contains("Set DEEPSEEK_API_KEY"), "{missing}");
     keys.save_in_keychain("deepseek", &Secret::new("sk-two")).await.unwrap();
     let key = keys.get("deepseek", &AUTO, &home()).await.unwrap();
-    assert_eq!((key.secret().expose(), key.source.as_str(), key.note), ("sk-two", "keychain", None));
+    assert_eq!((key.secret().expose(), key.source.as_str(), &key.note), ("sk-two", "keychain", &None));
     assert!(!folder.path().join("own").exists(), "no file unless the person chose one");
     keys.forget("deepseek").await.unwrap();
     assert!(keys.get("deepseek", &AUTO, &home()).await.is_err());
