@@ -46,6 +46,13 @@ async fn other() -> FakeModel {
     server
 }
 
+/// Text that follows Enter at once is a paste, so the command has to be gone first.
+fn choose(terminal: &Terminal, command: &str) {
+    say(terminal, command);
+    let typed = format!("› {command}");
+    terminal.wait_until("the command to be taken", |screen| !screen.contains(&typed)).unwrap();
+}
+
 fn ended(terminal: &Terminal) {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
 }
@@ -67,14 +74,14 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     terminal.wait_for("The first answer.").unwrap();
     ended(&terminal);
 
-    say(&terminal, "/model openai:gpt-6-luna");
-    // Typed at once: it waits until the new provider is ready.
+    choose(&terminal, "/model openai:gpt-6-luna");
+    // Said at once: it waits until the new provider is ready.
     say(&terminal, "second question");
     terminal.wait_for("The second answer.").unwrap();
     ended(&terminal);
     assert!(terminal.screen().contains("gpt-6-luna"), "{}", terminal.screen());
 
-    say(&terminal, "/model zai/glm-5.4");
+    choose(&terminal, "/model zai/glm-5.4");
     say(&terminal, "third question");
     terminal.wait_for("The third answer.").unwrap();
     assert_eq!(leave(terminal), 0);
@@ -117,7 +124,7 @@ async fn a_provider_set_up_a_moment_ago_is_there() {
         let acme = FakeModel::start([Reply::text(answer)]).await.unwrap();
         acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
         settings(&stage, &json!({"providers": {"acme": {"baseUrl": format!("{}/v1", acme.url())}}}));
-        say(&terminal, "/model acme:org/coder");
+        choose(&terminal, "/model acme:org/coder");
         say(&terminal, "go");
         terminal.wait_for(answer).unwrap();
         ended(&terminal);
@@ -136,7 +143,7 @@ async fn the_key_of_the_new_provider_is_hidden_as_well() {
     settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
     let terminal = open(&stage, &[], &[("OPENAI_API_KEY", OTHER_KEY)]);
     terminal.wait_for("Ask for anything").unwrap();
-    say(&terminal, "/model openai:gpt-6-luna");
+    choose(&terminal, "/model openai:gpt-6-luna");
     say(&terminal, "go");
     terminal.wait_for("I think.").unwrap();
     assert!(!terminal.screen().contains(OTHER_KEY), "{}", terminal.screen());
@@ -176,10 +183,10 @@ async fn a_change_that_cannot_be_leaves_everything_as_it_was() {
     let env = [("OPENAI_API_KEY", OTHER_KEY), ("BLINKCODE_TEST_SYSTEM_FOLDER", company.as_str())];
     let terminal = open(&stage, &[], &env);
     terminal.wait_for("Ask for anything").unwrap();
-    say(&terminal, "/model openai:gpt-6-luna");
+    choose(&terminal, "/model openai:gpt-6-luna");
     terminal.wait_for("The model stays as it was.").unwrap();
     terminal.wait_for("gpt-6-luna is refused by").unwrap();
-    say(&terminal, "/model zai:glm-5.4");
+    choose(&terminal, "/model zai:glm-5.4");
     terminal.wait_for("blinkcode login zai").unwrap();
     say(&terminal, "go");
     terminal.wait_for("Still here.").unwrap();
@@ -234,13 +241,13 @@ async fn a_change_says_what_reading_everything_again_costs() {
     say(&terminal, "one");
     terminal.wait_for("Short.").unwrap();
     ended(&terminal);
-    say(&terminal, "/model test/other");
+    choose(&terminal, "/model test/other");
     terminal.wait_for("Asks first   other").unwrap();
     say(&terminal, "two");
     terminal.wait_for("Long.").unwrap();
     ended(&terminal);
     assert!(!terminal.screen().contains("reads the whole"), "{}", terminal.screen());
-    say(&terminal, "/model test/third");
+    choose(&terminal, "/model test/third");
     terminal.wait_for("about 60k tokens. That costs about $0.12.").unwrap();
     assert_eq!(asked(&stage.model).len(), 2, "said before anything is sent");
     terminal.press(Key::Escape).unwrap();

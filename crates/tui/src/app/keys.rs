@@ -589,6 +589,12 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>) {
         self.models = models;
+        // The list can be open already, and shows the new ones without another key.
+        let query =
+            self.menu.as_ref().filter(|menu| menu.kind == Kind::Argument).map(|menu| menu.query.clone());
+        if let Some(query) = query.filter(|_| is("model", self.command_name())) {
+            self.search(query);
+        }
     }
 
     fn search(&mut self, query: String) {
