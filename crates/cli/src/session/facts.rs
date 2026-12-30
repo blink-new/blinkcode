@@ -2,6 +2,7 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
+use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_engine::Opening;
 use tokio::process::Command;
 
@@ -46,6 +47,9 @@ async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    for name in SECRET_VARIABLES {
+        command.env_remove(name);
+    }
     let output = tokio::time::timeout(GIT_TIME, command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }

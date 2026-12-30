@@ -4,6 +4,7 @@ mod support;
 
 use std::{process::Stdio, time::Duration};
 
+use blinkcode_models::estimate_tokens;
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -474,4 +475,25 @@ fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
     paths.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
+}
+
+/// docs/performance.md: what is sent before the person's first word.
+#[tokio::test]
+async fn the_first_request_is_small() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    stage.run(&["-p", "Hello there"]).await;
+    let request = &stage.asked()[0];
+    let system = estimate_tokens(&text_of(&request["messages"][0]));
+    let opening = estimate_tokens(last_text(request).trim_end_matches("Hello there"));
+    let tools: Vec<(String, u64)> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| {
+            (tool["function"]["name"].as_str().unwrap().to_owned(), estimate_tokens(&tool.to_string()))
+        })
+        .collect();
+    let all = system + opening + tools.iter().map(|(_, tokens)| tokens).sum::<u64>();
+    println!("instructions {system}, opening {opening}, tools {tools:?}: {all}");
+    assert!(all <= 2_500, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
 }

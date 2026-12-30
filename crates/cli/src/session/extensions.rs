@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
+use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Config, Extensions, HookHandler, HookKind};
 use blinkcode_engine::{AgentDefinition, Agents, CrewLimits, Hook, HookAction, Hooks};
 use blinkcode_models::{Endpoint, Key};
@@ -163,7 +164,7 @@ fn environment() -> Variables {
 /// The person's environment without our key and those of providers: a hook that needs one gets
 /// it from where the person keeps it, and what we were started with isn't passed on.
 fn without_keys(config: &Config, environment: &Variables) -> Variables {
-    let mut keys: Vec<&str> = vec!["BLINK_API_KEY"];
+    let mut keys: Vec<&str> = SECRET_VARIABLES.to_vec();
     for provider in Endpoint::presets() {
         if let Key::Env(names) = &provider.key {
             keys.extend(names.iter().map(String::as_str));
