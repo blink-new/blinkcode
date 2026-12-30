@@ -11,6 +11,9 @@ use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
 use support::*;
 
+/// Longer than any test.
+const NEVER: std::time::Duration = std::time::Duration::from_secs(3_600);
+
 fn schema() -> &'static str {
     r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}"#
 }
@@ -136,7 +139,8 @@ async fn a_pipe_is_the_prompt_or_stands_beside_it() {
 #[tokio::test]
 async fn why_a_run_failed_is_in_the_exit_code_and_in_valid_json() {
     let again = || Reply::tool_calls(&[("c", "TodoWrite", json!({"todos": []}))]);
-    let slow = || Reply::text(&"word ".repeat(400)).with_pause(std::time::Duration::from_millis(100));
+    // The server never comes to an end, so only the limit can end the run, on any machine.
+    let endless = || Reply::text("one two").with_pause(NEVER);
     type Case = (Vec<Reply>, &'static [&'static str], i32, &'static str);
     let cases: Vec<Case> = vec![
         (vec![refusal(401, "invalid_api_key")], &[], 3, "sign_in"),
@@ -144,7 +148,7 @@ async fn why_a_run_failed_is_in_the_exit_code_and_in_valid_json() {
         (vec![again(), again(), again()], &["--max-turns", "2"], 5, "turn_limit"),
         (vec![again(), again()], &["--max-budget-usd", "0.00001"], 6, "budget_limit"),
         (vec![refusal(403, "CONTENT_POLICY_BLOCKED")], &[], 8, "refused"),
-        (vec![slow()], &["--max-time", "1s"], 10, "out_of_time"),
+        (vec![endless()], &["--max-time", "1s"], 10, "out_of_time"),
     ];
     let help = stage_help();
     for (replies, more, code, reason) in cases {
@@ -178,8 +182,7 @@ fn stage_help() -> String {
 #[tokio::test]
 async fn an_interruption_has_its_own_exit_code() {
     for (signal, code, reason) in [("-INT", 130, "interrupted"), ("-TERM", 143, "terminated")] {
-        let slow = Reply::text(&"word ".repeat(400)).with_pause(std::time::Duration::from_millis(50));
-        let stage = Stage::new([slow]).await;
+        let stage = Stage::new([Reply::text("one two").with_pause(NEVER)]).await;
         let child = stage.command(&["-p", "go", "--output-format", "json"]).spawn().unwrap();
         let asked = async {
             while stage.asked().is_empty() {
