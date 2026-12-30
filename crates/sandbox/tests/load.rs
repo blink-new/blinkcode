@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 use blinkcode_api::Confinement;
 use support::Ground;
 
+/// The virtual Mac of GitHub takes three to four times as long as a real one for each part of it:
+/// `sandbox-exec` alone, without a rule of ours, is most of the time.
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 75 } else { 15 });
+
 /// In a project with the usual files, and with everything there is to hide and to protect.
 #[tokio::test]
 #[ignore = "measures time"]
@@ -37,7 +41,7 @@ async fn the_sandbox_adds_little_to_a_command() {
     let [plain, confined] = times.each_mut().map(middle);
     let added = confined.saturating_sub(plain);
     println!("a command takes {plain:?}, in the sandbox {confined:?}: {added:?} more");
-    assert!(added < Duration::from_millis(15), "{added:?}");
+    assert!(added < LIMIT, "{added:?}");
 }
 
 #[tokio::test]

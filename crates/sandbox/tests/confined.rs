@@ -102,6 +102,9 @@ async fn nothing_can_be_written_when_nothing_is_allowed() {
     ground.only_without("echo x > a.txt", || made.exists(), undo).await;
     let here = "cat <<'END' > $TMPDIR/x && cat $TMPDIR/x\ntext\nEND";
     assert_eq!(ground.inside(here).await.ok(), "text\n");
+    if Path::new("/bin/zsh").exists() {
+        assert_eq!(ground.inside("zsh -fc 'cat <<END\ntext\nEND'").await.ok(), "text\n");
+    }
 }
 
 /// F-0462: the temporary folder of one session is closed to another, and goes with it.
@@ -597,6 +600,7 @@ async fn docker_is_reached_only_with_its_grant() {
         let listener = UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
             for mut connection in listener.incoming().flatten() {
+                let _ = connection.read(&mut [0; 99]);
                 let _ = connection.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
             }
         });

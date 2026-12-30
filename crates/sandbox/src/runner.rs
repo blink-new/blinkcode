@@ -246,6 +246,8 @@ mod unix {
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 variables.push((name.into(), temporary.short.clone().into_os_string()));
             }
+            // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
+            variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
             let grants = &self.session.options.grants;
             let mut sockets = Vec::new();
             if grants.contains(&Grant::Docker) {
