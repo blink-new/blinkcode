@@ -376,7 +376,7 @@ pub struct Panel {
 }
 
 /// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.
-fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> {
+pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> {
     if rows.len() <= room {
         return rows;
     }

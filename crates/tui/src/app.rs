@@ -31,7 +31,9 @@ use crate::{
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
+    theme,
     transcript::{Doing, Transcript, VERBS},
+    trust::{self, HeldBack},
     undo,
 };
 
@@ -63,11 +65,24 @@ pub struct Options {
     pub price: Option<String>,
     /// One sentence about what commands can do here.
     pub safety: Option<String>,
+    /// Changes to files can be taken back.
+    pub can_undo: bool,
     /// Things to try first, made for this folder.
     pub ideas: Vec<String>,
     pub budget_usd: Option<f64>,
     /// No motion at all.
     pub still: bool,
+}
+
+/// How the person wants the screen to be. It comes from the settings, a moment after the start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    /// One of [`crate::theme::THEMES`]. Empty is `auto`.
+    pub theme: String,
+    /// No motion at all.
+    pub still: bool,
+    /// The widest a line of an answer gets.
+    pub text_width: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -122,6 +137,9 @@ pub struct App {
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
+    /// What the project would run, and may not yet.
+    held: HeldBack,
+    look: Look,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
@@ -153,6 +171,13 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find sessions for the list; answer with [`App::found_sessions`].
+    FindSessions {
+        asked: u64,
+        query: String,
+    },
+    /// Close this session and open that one, or a new one.
+    Switch(Option<String>),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
         text: String,
@@ -171,6 +196,13 @@ pub enum Effect {
         text: String,
         what: String,
     },
+    /// Keep a setting from now on, and say so; answer with [`App::say`].
+    Save {
+        key: &'static str,
+        value: String,
+    },
+    /// The person said yes to these things that the project would run.
+    Trust(Vec<usize>),
     /// Draw every cell again.
     Redraw,
 }
@@ -199,6 +231,7 @@ struct Panel {
 enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
+    Trust(trust::Question),
 }
 
 impl App {
@@ -229,6 +262,8 @@ impl App {
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
+            held: HeldBack::default(),
+            look: Look::default(),
             menu: None,
             asked: 0,
             history: Vec::new(),
@@ -573,6 +608,39 @@ impl App {
     }
 
     /// Say something that goes away by itself.
+    /// The project would run these, and may not yet. That stops nothing else.
+    pub fn hold(&mut self, held: HeldBack) {
+        if !held.things.is_empty() && !self.transcript.is_empty() {
+            self.transcript.note(&trust::notice(&held), SOFT);
+        }
+        self.held = held;
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        if theme::Wish::named(&look.theme).is_none() && !look.theme.is_empty() {
+            self.say(&format!("There is no theme {}. /theme lists them", text::exact(&look.theme)));
+        }
+        self.options.still |= look.still;
+        self.look = look;
+    }
+
+    /// The colors to draw with now: while the list of themes is open, those of the marked one.
+    pub fn colors(&self) -> theme::Wish {
+        let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
+        let name = marked.map_or(&self.look.theme, |item| &item.label);
+        if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+    }
+
+    pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {
+        match result {
+            Ok(trust::Trusted { said, left }) => {
+                self.held = left;
+                self.say(&said);
+            }
+            Err(why) => self.say(&format!("Still off: {why}")),
+        }
+    }
+
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

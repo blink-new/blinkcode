@@ -33,12 +33,14 @@ mod terminal;
 mod text;
 mod theme;
 mod transcript;
+mod trust;
 mod undo;
 
-pub use app::{App, Effect, Options};
+pub use app::{App, Effect, Look, Options};
 pub use commands::{Choice, CustomCommand};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
 pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};
+pub use trust::{Held, HeldBack, HeldFile, Trusted};
