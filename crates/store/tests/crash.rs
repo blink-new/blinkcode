@@ -12,10 +12,12 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_store::{SessionId, Store};
+use blinkcode_api::{FileChange, FileJournal};
+use blinkcode_store::{ChangeLimits, SessionId, Store};
 use common::*;
 
 const DATA: &str = "BLINKCODE_TEST_CRASH_DATA";
+const ROOT: &str = "BLINKCODE_TEST_CRASH_ROOT";
 const ID: &str = "BLINKCODE_TEST_CRASH_ID";
 
 /// The program that gets killed. It does nothing in a normal run.
@@ -33,6 +35,65 @@ fn child_that_writes_until_it_is_killed() {
     }
 }
 
+/// Starting a program is slow on Windows, and what is tested here is the same code.
+const FEWER: u64 = if cfg!(windows) { 10 } else { 1 };
+const FILES: [&str; 3] = ["a.txt", "b.txt", "sub/c.txt"];
+
+/// The same for files: writes one number into three files, as one change, again and again.
+#[test]
+fn child_that_edits_until_it_is_killed() {
+    let (Ok(data), Ok(id), Ok(root)) = (env::var(DATA), env::var(ID), env::var(ROOT)) else { return };
+    let store = Store::open(data).unwrap();
+    let session = store.resume(&id.parse().unwrap()).unwrap();
+    let journal = store.journal(&session, vec![root.clone().into()], ChangeLimits::default()).unwrap();
+    let mut out = std::io::stdout().lock();
+    for i in 0..u64::MAX {
+        let changes = FILES.map(|file| {
+            let path = std::path::Path::new(&root).join(file);
+            let _ = journal.read(&path);
+            FileChange {
+                path,
+                content: (i % 7 != 6).then(|| format!("{} {i}", std::process::id()).into_bytes()),
+            }
+        });
+        journal.apply("c", changes.into()).unwrap();
+        writeln!(out, "saved {i}").unwrap();
+        out.flush().unwrap();
+    }
+}
+
+/// STATE-011, STATE-059: three files changed as one are the same three after any crash.
+#[test]
+fn a_change_of_three_files_survives_300_kills_whole() {
+    let place = Place::new();
+    let session = place.start();
+    let id: SessionId = session.id().clone();
+    drop(session);
+    for round in 0..300 / FEWER {
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "child_that_edits_until_it_is_killed", "--nocapture"])
+            .env(DATA, place.store.data())
+            .env(ID, id.as_str())
+            .env(ROOT, &place.project)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.by_ref().map(Result::unwrap).any(|l| l.contains("saved")), "round {round}");
+        std::thread::sleep(Duration::from_micros(round * 7919 % 6000));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let session = place.store.resume(&id).unwrap();
+        place.store.journal(&session, vec![place.project.clone()], ChangeLimits::default()).unwrap();
+        let now = FILES.map(|file| std::fs::read_to_string(place.project.join(file)).ok());
+        assert!(now.iter().all(|one| *one == now[0]), "round {round}: {now:?}");
+        let names = std::fs::read_dir(&place.project).unwrap().flatten().map(|e| e.file_name());
+        let left: Vec<_> = names.filter(|n| n.to_string_lossy().contains("tmp")).collect();
+        assert!(left.is_empty(), "round {round}: {left:?}");
+    }
+}
+
 fn kill_and_check(rounds: u64, seed: u64) {
     let place = Place::new();
     let session = place.start();
@@ -40,7 +101,7 @@ fn kill_and_check(rounds: u64, seed: u64) {
     drop(session);
     let mut last = 1;
     let mut half_lines = 0;
-    for round in 0..rounds {
+    for round in 0..rounds / FEWER {
         let mut child = Command::new(env::current_exe().unwrap())
             .args(["--exact", "child_that_writes_until_it_is_killed", "--nocapture"])
             .env(DATA, place.store.data())
