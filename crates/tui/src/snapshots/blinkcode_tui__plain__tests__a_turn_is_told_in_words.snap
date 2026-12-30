@@ -1,0 +1,21 @@
+---
+source: crates/tui/src/plain.rs
+expression: told
+---
+Search: RETRY_AFTER
+Read: src/http/retry.rs
+`header_secs` only reads a number, so a date becomes no wait at all. I'll read both forms in one place and keep the longest wait at `self.longest`, so a bad header can't stop the client for hours.
+Edit: src/http/retry.rs
+Write: tests/retry.rs
+Run: cargo test retry
+Done after 13s: Run cargo test retry
+The client now honours both forms of `Retry-After`:
+
+- **Seconds** work as before.
+- **A date** waits until then, and a date in the past means no wait.
+
+No wait is longer than `self.longest`.
+Proved: cargo test retry, exit 0
+Proved: cargo clippy --all-targets, exit 0
+Not proved: Dates with a time zone other than GMT
+Finished after 1m 12s. $0.006 so far. Your turn.

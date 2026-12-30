@@ -2,19 +2,34 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
+    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
     event::TurnOutcome,
 };
 use serde::Deserialize;
 
+mod agent_keys;
+mod draw;
+mod keys;
+mod reading;
+
+pub use keys::RESULTS;
+use reading::Reading;
+
 use crate::{
-    format,
+    agents::{Agent, AgentList, Agents},
+    ask::Ask,
+    attach::{self, Dropped},
+    commands::CustomCommand,
+    composer::Composer,
+    format, fuzzy,
     input::{Code, Input, Key},
+    menu::{self, Menu},
     meter::Meter,
-    question::{self, Permission, Questions},
+    question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
-    style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
+    terminal::Copied,
     text::{self, Line, wrap},
     transcript::{Doing, Transcript, VERBS},
     undo,
@@ -26,6 +41,11 @@ const MAX_TEXT: usize = 100;
 const MARGIN: usize = 4;
 /// After this long without a sign from the model, say so.
 const SILENCE_MS: u64 = 10_000;
+
+/// How long a passing line stays.
+const SAID_MS: u64 = 3_000;
+/// How long the second press that leaves may take.
+const LEAVE_MS: u64 = 2_000;
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
@@ -55,6 +75,8 @@ struct Turn {
     since: u64,
     /// When the model last sent something.
     heard: u64,
+    /// Esc was pressed, and the engine hasn't ended the turn yet.
+    is_stopping: bool,
     retry: Option<Retry>,
 }
 
@@ -69,6 +91,8 @@ struct Retry {
 pub struct App {
     options: Options,
     now: u64,
+    /// Somebody tells us the time. Until then the events do, as when a file is drawn.
+    has_clock: bool,
     model: String,
     effort: Option<Effort>,
     mode: PermissionMode,
@@ -76,12 +100,91 @@ pub struct App {
     questions: Questions,
     meter: Meter,
     turn: Option<Turn>,
-    agents_running: usize,
-    draft: String,
+    agents: Agents,
+    /// The list of agents is on screen.
+    agent_list: Option<AgentList>,
+    /// The agent whose conversation is on screen. `transcript` is then its, and the main
+    /// one waits in `parked`, together with its draft.
+    shown_agent: Option<String>,
+    parked: (Transcript, Composer),
+    /// Prompts for after this turn. They are here until then, so they can still be changed.
+    queue: Vec<Composer>,
+    draft: Composer,
     commands: Vec<Command>,
+    effects: Vec<Effect>,
+    /// A line above the prompt that goes away by itself, and until when.
+    said: Option<(String, u64)>,
+    /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
+    leaving_until: u64,
+    /// The first letter of the prompt is a slash that was typed, not pasted.
+    is_command: bool,
+    /// Looked like a command, wasn't one, and is sent if Enter comes again.
+    confirmed_message: Option<String>,
+    custom: Vec<CustomCommand>,
+    menu: Option<Menu>,
+    /// Counts the questions of the lists, so that an old answer is known as old.
+    asked: u64,
+    /// Earlier prompts, newest last, and which of them is in the editor.
+    history: Vec<String>,
+    browsing: Option<usize>,
+    /// The draft that waits while an earlier prompt is shown.
+    unsent: Option<Composer>,
+    focused_at: Option<u64>,
+    /// The window is in the back, as far as the terminal says.
+    is_away: bool,
+    places: Places,
+    /// The keyboard moves through the conversation.
+    reading: Option<Reading>,
     tokens_this_turn: u64,
     receipt: Option<Receipt>,
+    /// The rewind that `/redo` takes back.
+    redo: Option<u64>,
     panel: Option<Panel>,
+}
+
+/// What only the terminal can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Quit,
+    Suspend,
+    /// Find files for the list; answer with [`App::found`].
+    FindFiles {
+        asked: u64,
+        query: String,
+    },
+    /// These may be files that were dropped on the window; answer with [`App::dropped`].
+    Drop {
+        text: String,
+        paths: Vec<String>,
+    },
+    /// Keep a prompt for the next time.
+    Remember(String),
+    /// Write the prompt in the person's own editor; answer with [`App::edited`].
+    Edit(String),
+    /// Tell somebody who looks elsewhere.
+    Notify(String),
+    /// Open a web address or a file of the project.
+    Open(String),
+    /// Put text into the person's clipboard.
+    Copy {
+        text: String,
+        what: String,
+    },
+    /// Draw every cell again.
+    Redraw,
+}
+
+/// Where things were drawn, for the mouse.
+#[derive(Debug, Default)]
+struct Places {
+    /// First row, count of rows, first column.
+    prompt: (usize, usize, usize),
+    /// Rows of a long prompt that are scrolled away above.
+    prompt_skipped: usize,
+    /// First row and count of rows.
+    transcript: (usize, usize),
+    /// The item on each row of the conversation, and whether the row is its first.
+    items: Vec<(usize, bool)>,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -99,45 +202,89 @@ enum What {
 
 impl App {
     pub fn new(options: Options) -> Self {
-        let meter = Meter { budget: options.budget_usd, ..Meter::default() };
+        let meter = Meter::new(options.budget_usd);
         Self {
             model: options.model.clone(),
             options,
             now: 0,
+            has_clock: false,
             effort: None,
             mode: PermissionMode::Default,
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
             turn: None,
-            agents_running: 0,
-            draft: String::new(),
+            agents: Agents::default(),
+            agent_list: None,
+            shown_agent: None,
+            parked: Default::default(),
+            queue: Vec::new(),
+            draft: Composer::default(),
             commands: Vec::new(),
+            effects: Vec::new(),
+            said: None,
+            leaving_until: 0,
+            is_command: false,
+            confirmed_message: None,
+            custom: Vec::new(),
+            menu: None,
+            asked: 0,
+            history: Vec::new(),
+            browsing: None,
+            unsent: None,
+            focused_at: None,
+            is_away: false,
+            places: Places::default(),
+            reading: None,
             tokens_this_turn: 0,
             receipt: None,
+            redo: None,
             panel: None,
         }
     }
 
+    /// Commands from files, skills and plugins, for the list after `/`.
+    pub fn set_commands(&mut self, commands: Vec<CustomCommand>) {
+        self.custom = commands;
+    }
+
     /// Milliseconds since 1970, like the time of an event.
     pub fn set_time(&mut self, now: u64) {
+        self.has_clock = true;
         self.now = self.now.max(now);
     }
 
     pub fn event(&mut self, event: Event) {
-        self.set_time(event.at);
+        if !self.has_clock {
+            self.now = self.now.max(event.at);
+        }
         let is_main = event.agent_id.is_none();
+        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         match event.body {
-            EventBody::UsageUpdated { usage, cost, context_window, .. } => {
-                self.meter.add(usage, cost);
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                let who = event.agent_id.as_deref();
+                if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
+                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                }
+                let name =
+                    who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
+                self.meter.add(name.as_deref(), &model, usage, cost);
                 self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
                 }
             }
-            EventBody::PermissionRequested { request_id, call, access, reason, suggested_rule, .. } => {
-                let agent = event.agent_id;
+            EventBody::PermissionRequested {
+                request_id,
+                call,
+                access,
+                reason,
+                suggested_rule,
+                destructive,
+            } => {
+                let agent = self.asker(event.agent_id);
+                self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
                     agent,
@@ -145,14 +292,78 @@ impl App {
                     access,
                     reason,
                     rule: suggested_rule,
+                    destructive,
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
-            EventBody::PermissionResolved { request_id, .. } => self.questions.withdraw(&request_id),
-            EventBody::AgentStarted { .. } => self.agents_running += 1,
-            EventBody::AgentFinished { .. } => self.agents_running = self.agents_running.saturating_sub(1),
+            EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
+                let agent = self.asker(event.agent_id);
+                self.notify("There is a question for you".to_owned());
+                self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::PermissionResolved { request_id, .. }
+            | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
+            EventBody::AgentStarted { id, name, model, task } => {
+                self.agents.add(Agent::new(id, name, model, task, self.now));
+            }
+            EventBody::AgentFinished { id, ok, summary } => {
+                let now = self.now;
+                if let Some(agent) = self.agents.get(&id) {
+                    agent.ended = Some((now, ok, summary));
+                }
+            }
+            EventBody::Rewound { to_event, files, conversation } => {
+                self.rewound(event.seq, to_event, files.len() as u64, conversation);
+            }
             body if is_main => self.main_event(body),
+            body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
+        }
+    }
+
+    fn asker(&mut self, id: Option<String>) -> Option<Asker> {
+        let id = id?;
+        let name = self.agents.get(&id).map_or(&id, |agent| &agent.name).clone();
+        Some(Asker { id, name })
+    }
+
+    /// The conversation of the main agent, or of another one, wherever it is kept.
+    fn transcript_of(&mut self, agent: Option<&str>) -> &mut Transcript {
+        if self.shown_agent.as_deref() == agent {
+            return &mut self.transcript;
+        }
+        let Some(id) = agent else { return &mut self.parked.0 };
+        if self.agents.get(id).is_none() {
+            // Heard of before it was introduced.
+            self.agents.add(Agent::new(id.to_owned(), id.to_owned(), String::new(), String::new(), self.now));
+        }
+        match self.agents.get(id) {
+            Some(agent) => &mut agent.transcript,
+            None => &mut self.parked.0,
+        }
+    }
+
+    /// What an agent beside the main one does goes into its own conversation.
+    fn agent_event(&mut self, id: &str, body: EventBody) {
+        let now = self.now;
+        let transcript = self.transcript_of(Some(id));
+        match body {
+            EventBody::MessageAdded { message } => transcript.message(&message, now),
+            EventBody::TextDelta { text } => transcript.text_delta(&text, now),
+            EventBody::ReasoningDelta { text } => transcript.reasoning_delta(&text, now),
+            EventBody::ToolCallDelta { call_id, name, .. } => transcript.tool_delta(&call_id, &name, now),
+            EventBody::ToolStarted { call, access, title } => {
+                transcript.tool_started(&call, &access, &title, now);
+            }
+            EventBody::ToolOutputDelta { call_id, text } => transcript.tool_output(&call_id, &text),
+            EventBody::ToolFinished { call_id, result, duration_ms, display } => {
+                transcript.tool_finished(&call_id, &result, duration_ms, display.as_ref());
+            }
+            EventBody::PermissionDenied { call, reason, .. } => transcript.refused(&call, &reason),
+            EventBody::Retrying { .. } => transcript.void_live(),
+            EventBody::TodosChanged { todos } => transcript.todos(&todos),
+            EventBody::Notice { text } => transcript.note(&text, SOFT),
+            EventBody::Error { message, .. } => transcript.note(&message, BAD),
             _ => {}
         }
     }
@@ -171,73 +382,139 @@ impl App {
                 self.mode = permission_mode;
             }
             EventBody::TurnStarted { .. } => {
-                self.turn = Some(Turn { since: now, heard: now, retry: None });
+                self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
-            EventBody::MessageAdded { message } => self.transcript.message(&message, now),
+            EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {
                 for text in prompts.iter().flatten().filter_map(|part| match part {
                     Part::Text { text } => Some(text),
                     _ => None,
                 }) {
-                    self.draft.push_str(if self.draft.is_empty() { "" } else { "\n" });
-                    self.draft.push_str(text);
+                    let gap = if self.draft.is_empty() { "" } else { "\n" };
+                    self.draft.paste(&format!("{gap}{text}"));
                 }
             }
-            EventBody::TextDelta { text } => self.transcript.text_delta(&text, now),
-            EventBody::ReasoningDelta { text } => self.transcript.reasoning_delta(&text, now),
+            EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
+            EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
-                self.transcript.tool_delta(&call_id, &name, now)
+                self.transcript_of(None).tool_delta(&call_id, &name, now)
             }
             EventBody::ToolStarted { call, access, title } => {
-                self.transcript.tool_started(&call, &access, &title, now);
+                self.transcript_of(None).tool_started(&call, &access, &title, now);
             }
-            EventBody::ToolOutputDelta { call_id, text } => self.transcript.tool_output(&call_id, &text),
+            EventBody::ToolOutputDelta { call_id, text } => {
+                self.transcript_of(None).tool_output(&call_id, &text)
+            }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
-                self.transcript.tool_finished(&call_id, &result, duration_ms, display.as_ref());
+                self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
-                self.transcript.void_live();
+                self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
                 }
             }
+            EventBody::TodosChanged { todos } => self.transcript_of(None).todos(&todos),
             EventBody::Compacted { before_tokens, after_tokens, .. } => {
                 self.meter.context = after_tokens;
                 let (before, after) = (format::count(before_tokens), format::count(after_tokens));
                 self.transcript
                     .note(&format!("Summarised the conversation: {before} → {after} tokens"), SOFT);
             }
+            EventBody::CompactionFailed { reason } => {
+                let why = format!("The conversation could not be made smaller: {reason}");
+                self.transcript_of(None).note(&why, WARN);
+            }
             EventBody::ModelChanged { model } => self.model = model,
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => self.mode = mode,
-            EventBody::Notice { text } => self.transcript.note(&text, SOFT),
-            EventBody::PermissionDenied { call, reason, .. } => self.transcript.refused(&call, &reason),
-            EventBody::BackgroundFinished { note, .. } => self.transcript.note(&note, SOFT),
+            EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::PermissionDenied { call, reason, .. } => {
+                self.transcript_of(None).refused(&call, &reason)
+            }
+            EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
             EventBody::Error { message, url, .. } => {
-                self.transcript.note(&message, BAD);
+                self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
-                    self.transcript.note(&url, TEXT.underline());
+                    self.transcript_of(None).note(&url, TEXT.underline());
                 }
             }
             _ => {}
         }
     }
 
+    fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
+        self.redo = Some(seq);
+        if conversation && let Some(prompt) = self.transcript_of(None).rewind(to_event) {
+            // The words that led there can be changed and sent again.
+            if self.draft.is_empty() {
+                self.draft.set(&prompt);
+            }
+        }
+        let now = self.now;
+        self.transcript_of(None).files_are_back(files, now);
+    }
+
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
+        self.notify_about_turn(outcome, ms);
         self.turn = None;
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
-            self.transcript.receipt(receipt, ms);
+            {
+                let now = self.now;
+                self.transcript_of(None).receipt(receipt, ms, now)
+            };
         }
         match outcome {
             TurnOutcome::Done => {}
-            TurnOutcome::Interrupted => self.transcript.note(&format!("Stopped after {took}"), WARN),
-            TurnOutcome::Failed => self.transcript.note(&format!("Failed after {took}"), BAD),
-            TurnOutcome::TurnLimit => self.transcript.note("Stopped at the turn limit", WARN),
-            TurnOutcome::BudgetLimit => self.transcript.note("Stopped at the budget", WARN),
+            TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
+            TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
+            TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
+            TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
+        }
+    }
+
+    /// Only for somebody who looks elsewhere, and once for each thing.
+    fn notify(&mut self, text: String) {
+        if self.is_away {
+            self.effects.push(Effect::Notify(text));
+        }
+    }
+
+    fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
+        if outcome == TurnOutcome::Done && self.queue.is_empty() {
+            self.notify(format!("Done after {}", format::took(ms)));
+        } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
+            self.notify("Stopped before the work was done".to_owned());
+        }
+        // After a stop nothing goes out by itself: the person had a reason.
+        if outcome == TurnOutcome::Done && !self.queue.is_empty() {
+            let mut next = self.queue.remove(0);
+            self.commands.push(Command::Prompt { parts: next.take() });
+        }
+    }
+
+    /// For the title of the window: what it is about, and whether somebody is needed.
+    pub fn title(&self) -> String {
+        let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
+        let state = if !self.questions.is_empty() {
+            "needs you: "
+        } else if self.turn.is_some() {
+            "working: "
+        } else {
+            ""
+        };
+        format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder })
+    }
+
+    /// The text for the editor outside, and what came back from it.
+    pub fn edited(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => self.draft.take_from_editor(&text),
+            Err(why) => self.say(&why),
         }
     }
 
@@ -254,409 +531,72 @@ impl App {
         std::mem::take(&mut self.commands)
     }
 
-    pub fn input(&mut self, input: Input) {
-        match input {
-            Input::Key(key) if self.questions.is_empty() && self.panel.is_some() => self.panel_key(key),
-            Input::Key(key) if self.questions.is_empty() => self.prompt_key(key),
-            Input::Key(key) => self.question_key(key),
-            Input::Paste(text) => {
-                self.questions.key_pressed(self.now);
-                self.draft.push_str(&text);
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    pub fn folder(&self) -> &str {
+        &self.options.folder
+    }
+
+    /// What became of a copy. Claims only what is known.
+    pub fn copied(&mut self, what: &str, how: &Copied) {
+        match how {
+            Copied::Yes => self.say(&format!("Copied {what}")),
+            Copied::Sent => self.say(&format!("Sent {what} to the terminal's clipboard")),
+            Copied::File(path) => {
+                self.say(&format!("Too long for the terminal's clipboard. It is in {path}"))
             }
-            Input::Focus(_) => self.questions.key_pressed(self.now),
+            Copied::No(why) => self.say(&format!("Not copied: {why}")),
         }
     }
 
-    fn open(&mut self, what: What) {
-        self.panel = Some(Panel { what, selected: 0, quiet_since: None });
-    }
-
-    fn panel_is_armed(&self) -> bool {
-        self.panel
-            .as_ref()
-            .and_then(|panel| panel.quiet_since)
-            .is_some_and(|since| self.now.saturating_sub(since) >= question::QUIET_MS)
-    }
-
-    /// Keys of a panel. Whoever goes on typing wants the prompt, so letters go there.
-    fn panel_key(&mut self, key: Key) {
-        let counts = self.panel_is_armed() && !key.repeat && !key.burst && self.draft.is_empty();
-        let Some(panel) = &mut self.panel else { return };
-        let count = match &panel.what {
-            What::Takeover(_) => 3,
-            What::Undo(plan) => undo::choices(plan).len(),
-        };
-        match key.code {
-            Code::Up => panel.selected = panel.selected.saturating_sub(1),
-            Code::Down => panel.selected = (panel.selected + 1).min(count - 1),
-            Code::Enter if counts => self.take_panel(None),
-            Code::Escape if counts => self.take_panel(Some(count - 1)),
-            Code::Char(digit @ '1'..='9') if counts && (digit as usize - '1' as usize) < count => {
-                self.take_panel(Some(digit as usize - '1' as usize));
-            }
-            _ => {
-                panel.quiet_since = panel.quiet_since.map(|_| self.now);
-                self.prompt_key(key);
-            }
-        }
-    }
-
-    fn take_panel(&mut self, choice: Option<usize>) {
-        let Some(Panel { what, selected, .. }) = self.panel.take() else { return };
-        match (what, choice.unwrap_or(selected)) {
-            (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
-            // The full view of what would be sent comes with the transcript of the other agent.
-            (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
-            (What::Takeover(_), _) => {}
-            (What::Undo(plan), choice) => {
-                let has_conflicts = !plan.conflicts.is_empty();
-                let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };
-                if choice < 2 || !overwrite.is_empty() {
-                    self.commands.push(Command::Rewind {
-                        to_event: plan.to_event,
-                        files: true,
-                        conversation: choice != 1,
-                        overwrite,
-                    });
+    /// What the dropped files turned out to be. `None` when they don't exist, so it was text.
+    pub fn dropped(&mut self, text: &str, files: Option<Vec<Dropped>>) {
+        let Some(files) = files else { return self.draft.paste(text) };
+        for file in files {
+            match file {
+                Dropped::Image(chip) => {
+                    self.draft.attach(chip);
+                    self.draft.type_text(" ");
                 }
+                Dropped::File(path) if path.contains(char::is_whitespace) => {
+                    self.draft.paste(&format!("@\"{path}\" "));
+                }
+                Dropped::File(path) => self.draft.paste(&format!("@{path} ")),
+                Dropped::Refused(why) => self.say(&why),
             }
         }
     }
 
-    fn prompt_key(&mut self, key: Key) {
-        match key.code {
-            Code::Enter if key.shift || key.alt => self.draft.push('\n'),
-            Code::Enter if !self.draft.trim().is_empty() => {
-                let text = std::mem::take(&mut self.draft);
-                self.commands.push(Command::Prompt { parts: vec![Part::Text { text }] });
-            }
-            Code::Escape if self.turn.is_some() => self.commands.push(Command::Interrupt),
-            _ => self.edit_draft(key),
-        }
+    /// Say something that goes away by itself.
+    pub fn say(&mut self, text: &str) {
+        // Long enough to be read.
+        self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
     }
 
-    fn edit_draft(&mut self, key: Key) {
-        match key.code {
-            Code::Char(letter) if !key.ctrl && !key.alt => self.draft.push(letter),
-            Code::Backspace => {
-                self.draft.pop();
-            }
-            _ => {}
+    /// When the screen changes although nothing arrives. `None` lets the program sleep.
+    pub fn wakes_at(&self) -> Option<u64> {
+        let after = |at: u64| Some(at).filter(|at| *at > self.now);
+        let mut times = vec![self.questions.arms_at().and_then(after)];
+        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
+        times.push(
+            self.panel
+                .as_ref()
+                .and_then(|panel| panel.quiet_since)
+                .and_then(|since| after(since + question::QUIET_MS)),
+        );
+        if let Some(turn) = &self.turn {
+            times.push(after(turn.heard + BEAT_MS));
+            // Clocks tick with the turn, all at once.
+            times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
         }
-    }
-
-    /// Letters always belong to the draft. Only a key that stands alone, after a quiet moment
-    /// with the whole question on screen, answers.
-    fn question_key(&mut self, key: Key) {
-        let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
-        let answer = match key.code {
-            Code::Up | Code::Down if counts || key.repeat => {
-                self.questions.select(if key.code == Code::Up { -1 } else { 1 });
-                None
-            }
-            Code::PageUp | Code::PageDown => {
-                self.questions.scroll(if key.code == Code::PageUp { -5 } else { 5 });
-                None
-            }
-            Code::Enter if counts => self.questions.choose(),
-            Code::Escape if counts => self.questions.step_back(),
-            Code::Char(digit @ '1'..='9') if counts && self.draft.is_empty() => {
-                let index = digit as usize - '1' as usize;
-                if self.questions.mark(index) { self.questions.choose() } else { None }
-            }
-            _ => {
-                self.questions.key_pressed(self.now);
-                self.edit_draft(key);
-                None
-            }
-        };
-        if let Some((request_id, decision)) = answer {
-            self.commands.push(Command::Permission { request_id, decision });
+        if self.is_searching() {
+            times.push(Some(self.now));
         }
-    }
-
-    /// Draw the state a moment later, when an open question takes answers.
-    pub fn settle_for_picture(&mut self, screen: &mut Screen) {
-        self.draw(screen);
-        self.questions.drawn(self.now.saturating_sub(question::QUIET_MS));
-        if let Some(panel) = &mut self.panel {
-            panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
+        if !self.options.still && self.transcript.has_moment(self.now) {
+            times.push(after(self.now + 16));
         }
-        self.draw(screen);
-    }
-
-    /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
-    pub fn draw(&mut self, screen: &mut Screen) {
-        screen.clear();
-        let place = Place::new(screen.cols(), screen.rows());
-        if place.width == 0 || screen.rows() == 0 {
-            return;
-        }
-        let mut bottom = screen.rows();
-        bottom = self.draw_meter(screen, &place, bottom);
-        bottom = match &self.panel {
-            _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
-            Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let height = bottom.saturating_sub(5);
-                let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
-                draw_rows(screen, &place, bottom, rows)
-            }
-            _ => self.draw_prompt(screen, &place, bottom),
-        };
-        bottom = self.draw_rule(screen, &place, bottom);
-        bottom = self.draw_now(screen, &place, bottom);
-        self.draw_transcript(screen, &place, bottom);
-    }
-
-    fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
-        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
-        left.push("   ", TEXT);
-        left.push(&text::exact(model), TEXT);
-        if let Some(effort) = self.effort {
-            left.push(&format!(" {}", effort_name(effort)), SOFT);
-        }
-        if self.agents_running > 0 {
-            left.push("   ", TEXT);
-            left.push(&format::plural(self.agents_running, "agent", "agents"), TEXT);
-        }
-        let room = place.width.saturating_sub(left.width() + 3);
-        let right = self.meter.line(room);
-        let end = screen.put_line(place.left, row, place.right, &left);
-        let start = (place.right.saturating_sub(right.width())).max(end + 1);
-        screen.put_line(start, row, place.right, &right);
-        row
-    }
-
-    fn draw_prompt(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        let mut rows = Vec::new();
-        for line in self.draft.split('\n') {
-            wrap(&Line::new(line, TEXT), place.width, &Line::default(), &Line::default(), &mut rows);
-        }
-        let limit = (screen.rows() / 3).max(1);
-        let skipped = rows.len().saturating_sub(limit);
-        let count = rows.len() - skipped;
-        let top = bottom.saturating_sub(count + 1);
-        for (at, line) in rows.iter().skip(skipped).enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
-        if self.draft.is_empty() {
-            let hint = if self.panel.is_some() {
-                "Or ask for something else"
-            } else if self.turn.is_some() {
-                "Say more while it works"
-            } else {
-                "Ask for anything, / for commands, ? for help"
-            };
-            screen.put(place.left, top, place.right, hint, SOFT);
-        }
-        // Only the place that has the keyboard carries the accent.
-        let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
-        screen.put(place.mark, top, place.left, "›", if has_keyboard { ACCENT } else { FAINT });
-        let last = rows.last().map_or(0, Line::width);
-        screen.cursor = Some(((place.left + last).min(screen.cols() - 1), top + count - 1));
-        top
-    }
-
-    fn draw_question(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        // The rule, the line above it and at least a little of the conversation stay.
-        let height = bottom.saturating_sub(if screen.rows() > 24 { 6 } else { 3 });
-        let mut panel = self.questions.rows(place.width, height.saturating_sub(2), self.now);
-        if !self.draft.is_empty() {
-            // What was typed meanwhile isn't lost, and isn't an answer.
-            let draft = text::prose(&self.draft).replace('\n', " ");
-            let mut line = Line::new(&format!("{:<VERBS$}", "Draft"), SOFT);
-            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS)), TEXT);
-            panel.rows.extend([Line::default(), line]);
-        }
-        let top = bottom.saturating_sub(panel.rows.len() + 1);
-        for (at, line) in panel.rows.iter().enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
-        if let Some(mark) = panel.mark {
-            screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
-        }
-        top
-    }
-
-    fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
-        let width = place.right - place.mark;
-        screen.put_line(place.mark, row, place.right, &self.meter.rule(width));
-        row
-    }
-
-    /// What is happening, for how long, and how to stop it. The mark beats when the model
-    /// sends something, and only then.
-    fn draw_now(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
-        let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
-        let Some(turn) = &self.turn else {
-            // A row less than while it works: nothing is said here when nothing goes on.
-            return row;
-        };
-        let asks = !self.questions.is_empty();
-        let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { self.doing(turn) };
-        let alive = asks || self.options.still || self.now.saturating_sub(turn.heard) < BEAT_MS;
-        screen.put(place.mark, row, place.left, "▍", if alive { ACCENT } else { FAINT });
-
-        let mut line = Line::new(&text::shorten(&what, place.width), TEXT);
-        if let Some(since) = since {
-            line.push(&format!("  {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
-            if self.tokens_this_turn > 0 {
-                line.push(&format!("  {} tokens written", format::count(self.tokens_this_turn)), SOFT);
-            }
-        }
-        let end = screen.put_line(place.left, row, place.right, &line);
-        let hint = "esc to stop";
-        let hint_at = place.right.saturating_sub(hint.len());
-        if !asks && hint_at > end + 2 {
-            screen.put(hint_at, row, place.right, hint, SOFT);
-        }
-        row
-    }
-
-    fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
-        if let Some(retry) = &turn.retry {
-            let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
-            let reason = text::exact(&retry.reason);
-            return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
-        }
-        let silent = self.now.saturating_sub(turn.heard) >= SILENCE_MS;
-        match self.transcript.doing() {
-            Doing::Working => ("Working".to_owned(), Some(turn.since)),
-            _ if silent => ("Nothing from the model for".to_owned(), Some(turn.heard)),
-            Doing::Writing => ("Writing".to_owned(), Some(turn.since)),
-            Doing::Thinking => ("Thinking".to_owned(), Some(turn.since)),
-        }
-    }
-
-    fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
-        let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
-        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
-            let armed = self.panel_is_armed() && self.draft.is_empty();
-            let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
-            let top = height.saturating_sub(rows.len());
-            screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);
-            draw_rows(screen, place, height + 1, (rows, mark));
-            return;
-        }
-        if self.transcript.is_empty() {
-            return self.draw_welcome(screen, place, height);
-        }
-        let now = self.now;
-        let rows = self.transcript.tail(place.width, height);
-        // The newest text is always next to the prompt, where the eyes are.
-        let top = height - rows.len();
-        for (at, row) in rows.iter().enumerate() {
-            if row.is_prompt {
-                screen.put(place.mark, top + at, place.left, "›", ACCENT);
-            }
-            screen.put_line(place.left, top + at, place.right, row.line);
-            if let Some(since) = row.since {
-                let clock = format::elapsed(now.saturating_sub(since));
-                let col = place.right.saturating_sub(clock.len());
-                screen.put(col, top + at, place.right, &clock, SOFT);
-            }
-        }
-    }
-
-    /// The first thing a person sees: what this is, where it is, and what it may do.
-    fn draw_welcome(&self, screen: &mut Screen, place: &Place, height: usize) {
-        let mut title = Line::new("Blink Code", TEXT.bold());
-        title.push(&format!("   {}", env!("CARGO_PKG_VERSION")), SOFT);
-        let mut rows = vec![title];
-        let mut place_line = Line::new(&text::exact(&self.options.folder), TEXT);
-        if let Some(branch) = &self.options.branch {
-            place_line.push("   ", TEXT);
-            place_line.push(&text::exact(branch), SOFT);
-        }
-        rows.push(place_line);
-        rows.push(Line::default());
-        let mut fact = |name: &str, value: &str, note: Option<&str>| {
-            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
-            let mut line = Line::new(&text::exact(value), TEXT);
-            if let Some(note) = note {
-                line.push("   ", TEXT);
-                line.push(&text::exact(note), SOFT);
-            }
-            wrap(&line, place.width, &label, &Line::new(&" ".repeat(VERBS), SOFT), &mut rows);
-        };
-        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
-        fact("Model", model, self.options.price.as_deref());
-        if let Some(safety) = &self.options.safety {
-            fact("Sandbox", safety, None);
-        }
-        fact("Undo", "/undo takes back every change, also what commands did", None);
-        for (index, idea) in self.options.ideas.iter().enumerate() {
-            fact(if index == 0 { "Try" } else { "" }, idea, None);
-        }
-        rows.push(Line::default());
-        rows.push(Line::new("Screen reader? Start with --plain", SOFT));
-        let top = height.saturating_sub(rows.len());
-        for (at, line) in rows.iter().take(height).enumerate() {
-            screen.put_line(place.left, top + at, place.right, line);
-        }
-        screen.put(place.mark, top, place.left, "▍", ACCENT);
-    }
-}
-
-/// Draw rows that end one row above `bottom`, with the mark beside one of them.
-fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (Vec<Line>, usize)) -> usize {
-    let top = bottom.saturating_sub(rows.len() + 1);
-    let skipped = (rows.len() + 1).saturating_sub(bottom);
-    for (at, line) in rows.iter().skip(skipped).enumerate() {
-        screen.put_line(place.left, top + at, place.right, line);
-    }
-    if let Some(mark) = mark.checked_sub(skipped) {
-        screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
-    }
-    top
-}
-
-/// The columns everything keeps to: marks, then one left edge and one right edge for all.
-struct Place {
-    mark: usize,
-    left: usize,
-    right: usize,
-    width: usize,
-}
-
-impl Place {
-    fn new(cols: usize, _rows: usize) -> Self {
-        let margin = if cols < 60 { 2 } else { MARGIN };
-        let width = cols.saturating_sub(margin * 2).min(MAX_TEXT);
-        let left = (cols - width) / 2;
-        Self { mark: left.saturating_sub(2), left, right: left + width, width }
-    }
-}
-
-fn mode_name(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "Asks first",
-        PermissionMode::AcceptEdits => "Edits freely",
-        PermissionMode::Plan => "Plans only",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
-    }
-}
-
-fn mode_style(mode: PermissionMode) -> Style {
-    match mode {
-        PermissionMode::Bypass => BAD.bold(),
-        _ => SOFT,
-    }
-}
-
-fn effort_name(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Off => "no thinking",
-        Effort::Minimal => "minimal",
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-        Effort::Xhigh => "extra high",
-        Effort::Max => "max",
+        times.into_iter().flatten().min()
     }
 }

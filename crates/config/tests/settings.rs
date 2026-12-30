@@ -494,3 +494,59 @@ fn the_committed_schema_is_current() {
     let schema: Value = serde_json::from_str(&new).unwrap();
     assert_eq!(schema["properties"]["permissions"]["properties"]["deny"]["items"]["type"], "string");
 }
+
+/// AGENT-454: a path that only one person has is named, and the other settings still count.
+#[test]
+fn a_program_that_is_not_here_is_named() {
+    let world = World::new();
+    world.user(
+        r#"{"language": "german", "statusLine": {"command": "C:\\tools\\x.exe --a"}, "mcpServers": {"m": {"command": "npx"}},
+        "hooks": {"Stop": [{"hooks": [{"command": "/Users/anna/bin/hook.sh now"}]}]}}"#,
+    );
+    let config = world.load();
+    let told: Vec<_> = config.missing_programs().iter().map(|problem| problem.message.clone()).collect();
+    assert_eq!(
+        told,
+        [
+            "`hooks.Stop` starts /Users/anna/bin/hook.sh, which isn't on this computer.",
+            "`statusLine` starts C:\\tools\\x.exe, which isn't on this computer.",
+        ]
+    );
+    assert_eq!(config.settings().language.as_deref(), Some("german"));
+}
+
+/// A guard under a misspelled event would guard nothing in silence.
+#[test]
+fn a_misspelled_event_is_reported() {
+    let world = World::new();
+    world.user("{\"hooks\": {\n\"PreTooluse\": [{\"hooks\": [{\"command\": \"guard\"}]}]}}");
+    let told = messages(&world.load());
+    assert!(
+        told.contains("settings.json:2: There is no event `PreTooluse`") && told.contains("`PreToolUse`?"),
+        "{told}"
+    );
+}
+
+/// STATE-122, STATE-123: there is no migration. A newer file is read as far as it is known, and
+/// opening it changes nothing.
+#[test]
+fn a_newer_file_is_read_and_left_alone() {
+    let world = World::new();
+    let text = r#"{"version": 5, "model": "a", "future": {"x": 1}}"#;
+    world.user(text);
+    assert_eq!(world.load().settings().model.as_deref(), Some("a"));
+    assert_eq!(world.read("config/settings.json"), text);
+}
+
+/// STATE-128.
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_into_itself_ends() {
+    let world = World::new();
+    world.user(r#"{"model": "a"}"#);
+    common::link(".", world.at("config/skills"));
+    common::link("..", world.at("config/agents/up"));
+    let config = world.load();
+    assert_eq!(config.settings().model.as_deref(), Some("a"));
+    assert!(config.find_extensions(&[]).skills().is_empty());
+}

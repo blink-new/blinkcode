@@ -23,31 +23,39 @@ mod check;
 mod config;
 mod extension;
 mod files;
+mod fill;
 mod front;
 mod instructions;
 mod jsonc;
+mod load_extensions;
 mod memory;
 mod merge;
 mod origin;
 mod paths;
+mod plugins;
 mod policy;
 mod project;
+mod runs;
 mod secrets;
 mod settings;
 mod shape;
+mod start;
 mod text;
 mod trust;
 
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
+pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
 pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
     render as render_instructions,
 };
 pub use jsonc::Edit;
+pub use load_extensions::{Extensions, unknown_tools};
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 pub use origin::{Level, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
+pub use plugins::{Fetched, MarketplaceInfo, Offer, PluginError, Plugins};
 pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };
@@ -55,4 +63,5 @@ pub use project::Project;
 pub use secrets::{has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
+pub use start::{Cleared, RunFile, Start};
 pub use trust::Trust;

@@ -45,6 +45,16 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 **Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
 
+**Skills, commands, agents and output styles** are found in the folders `skills`, `commands`, `agents` and `output-styles` of the company, of `~/.config/blinkcode`, `~/.agents` and `~/.claude`, of `.blinkcode`, `.agents` and `.claude` in the project, and of plugins.
+- One rule for two with the same name: company, then project (the nearest folder first), then yours; in one folder `.blinkcode` before `.agents` before `.claude`, and a skill before a command. The list shows which one counts and which it hides. What a plugin brings is called `plugin:name`, and a command of the program can't be replaced.
+- A file with a mistake is listed with its line and not loaded. It never loads with other rights than were written.
+- A project's skill or agent gets the rights, hooks and servers it gives itself only once you said yes to them.
+- `$1` is the first argument, or `$0` in a text that uses it; `$ARGUMENTS` is all of them as typed. In a shell line an argument is passed as a variable, so it is never run.
+
+**Plugins** use the public format of Claude Code: `.claude-plugin/plugin.json` and `marketplace.json`. They come from a folder, a Git repository or a marketplace of either. Installing copies files and runs nothing. The question before it shows every hook, server and right. The commit and a hash of all files are kept, and changed files are not loaded. At project level both are written into the shared settings, so everybody gets the same files. An update gets a folder of its own, and a running session keeps the version it has.
+
+**On and off:** each skill, command, agent, output style, MCP server and plugin has a switch under `enabled` in the settings of the level you pick. `*` stands for all others.
+
 ## Parts
 
 ```
@@ -98,7 +108,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool output, then summarises. It begins at 90% of the context window or a size the person sets, is prepared before it is needed, keeps the person's own messages word for word, and shows its summary. The full history stays in the session file.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context fills up three times within ten calls, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -111,18 +121,22 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Read` | `file_path`, `offset`, `limit`, `pages` |
 | `Write` | `file_path`, `content` |
 | `Edit` | `file_path`, `old_string`, `new_string`, `replace_all`, or `edits: [{old_string, new_string, replace_all}]` |
+| `NotebookEdit` | `file_path`, `cell_id`, `new_source`, `cell_type`, `edit_mode` |
 | `Glob` | `pattern`, `path` |
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
-| `Bash` | `command`, `timeout`, `description`, `run_in_background`, `unconfined_reason` |
-| `BashOutput`, `KillShell` | `shell_id`, `filter` |
+| `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason` |
+| `BashOutput`, `KillShell` | `shell_id`, `filter`, `input`, `timeout`; `shell_id` |
 | `WebFetch`, `WebSearch` | `url`, `prompt`; `query`, `allowed_domains`, `blocked_domains` |
 | `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
-| `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation` |
+| `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation`, `resume` |
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
+- **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
+- **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
 - After an edit the model gets a short diff, and the errors a language server reports, when one is there.
 
 ## Permissions
@@ -137,6 +151,8 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
+
+**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
 
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits.
 

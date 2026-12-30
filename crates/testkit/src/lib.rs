@@ -8,4 +8,4 @@ mod fake_model;
 mod terminal;
 
 pub use fake_model::{FakeModel, RecordedRequest, Reply};
-pub use terminal::{Key, Terminal, TerminalOptions};
+pub use terminal::{Answers, Key, Terminal, TerminalOptions};

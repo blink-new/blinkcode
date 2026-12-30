@@ -8,17 +8,36 @@
 //! can mean only one thing (see [`args`]); otherwise the error says how to do it right.
 
 pub mod args;
+mod files;
 mod options;
+mod paths;
+mod search;
 mod session_tools;
+mod shell;
 mod tool;
+mod walk;
 
 use std::sync::Arc;
 
 use blinkcode_api::Tool;
+use tool::Shared;
 
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};
 
 /// Every built-in tool, for one session.
-pub fn builtin(_options: ToolOptions) -> Vec<Arc<dyn Tool>> {
-    session_tools::all()
+pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
+    let shared = Arc::new(Shared::new(options));
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(files::Read::new(Arc::clone(&shared))),
+        Arc::new(files::Edit::new(Arc::clone(&shared))),
+        Arc::new(files::Write::new(Arc::clone(&shared))),
+        Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
+        Arc::new(search::Grep::new(Arc::clone(&shared))),
+        Arc::new(search::Glob::new(Arc::clone(&shared))),
+        Arc::new(shell::Bash::new(Arc::clone(&shared))),
+        Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
+        Arc::new(shell::KillShell::new(shared)),
+    ];
+    tools.extend(session_tools::all());
+    tools
 }

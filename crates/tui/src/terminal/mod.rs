@@ -1,0 +1,578 @@
+//! The real terminal: its modes, its keys, and the loop between it and the screen.
+
+mod clipboard;
+mod editor;
+mod finder;
+mod inbox;
+mod modes;
+mod notify;
+mod open;
+mod parser;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, PoisonError},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use blinkcode_protocol::Command;
+
+pub use clipboard::{Copied, base64};
+use finder::Finder;
+pub use finder::Host;
+use inbox::{Batch, Message};
+pub use inbox::{Inbox, keep_end};
+use modes::Kind;
+use parser::{Answer, Parser, Report};
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
+
+use crate::{Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input};
+
+/// At most 60 frames a second.
+const FRAME: Duration = Duration::from_millis(16);
+/// How long the first frame waits for the terminal to say its colors.
+const PATIENCE: Duration = Duration::from_millis(30);
+/// Events are handled in pieces of this length, so that a key never waits for long.
+const SLICE: Duration = Duration::from_millis(6);
+
+/// Where the screen runs.
+#[derive(Clone)]
+pub struct Setup {
+    /// `TERM`.
+    pub term: String,
+    pub depth: Depth,
+    /// Can show OSC 8 links.
+    pub links: bool,
+    /// Where text goes that something prints to standard error meanwhile.
+    pub log: Option<PathBuf>,
+    /// The file of earlier prompts.
+    pub history: Option<PathBuf>,
+    pub host: Arc<dyn Host>,
+}
+
+/// Nothing to ask.
+struct Nobody;
+
+impl Host for Nobody {}
+
+impl Setup {
+    /// Read the environment.
+    pub fn from_environment() -> Self {
+        let variable = |name: &str| std::env::var(name).unwrap_or_default();
+        Self::new(&variable)
+    }
+
+    fn new(variable: &dyn Fn(&str) -> String) -> Self {
+        let term = variable("TERM");
+        let program = variable("TERM_PROGRAM");
+        let is_old = matches!(term.as_str(), "" | "dumb" | "linux" | "vt100" | "screen");
+        let known = ["kitty", "ghostty", "alacritty", "foot", "wezterm"];
+        let depth = if !variable("NO_COLOR").is_empty() || term == "dumb" {
+            Depth::None
+        } else if matches!(variable("COLORTERM").as_str(), "truecolor" | "24bit")
+            || !variable("WT_SESSION").is_empty()
+            || known.iter().any(|name| term.contains(name))
+        {
+            Depth::True
+        } else if term.contains("256color") {
+            Depth::Many
+        } else {
+            Depth::Sixteen
+        };
+        // Old versions of the terminal in GNOME print the codes of a link.
+        let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
+        let links = !is_old && !old_vte && program != "Apple_Terminal";
+        Self { term, depth, links, log: None, history: None, host: Arc::new(Nobody) }
+    }
+}
+
+/// Why the screen closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The person left, or the engine closed the inbox.
+    Left,
+    /// The program was told to end. Save, then call [`end_by`].
+    Signal(i32),
+    /// The window is gone.
+    Gone,
+}
+
+/// End the program the way this signal would have.
+pub fn end_by(signal: i32) -> ! {
+    system::end_by(signal)
+}
+
+/// Runs the screen until the person leaves. The terminal is as it was when this returns, and
+/// also after a panic or a signal.
+pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
+    if setup.term == "dumb" {
+        return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen. --plain works in it"));
+    }
+    restore_after_a_panic();
+    let kind = Kind::of(&setup.term);
+    let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
+    let (cols, rows) = system.size();
+    let mut window = Window {
+        system: &system,
+        writer: Writer::start(inbox)?,
+        inbox,
+        parser: Parser::default(),
+        screen: Screen::new(cols, rows),
+        kind,
+        depth: setup.depth,
+        ground: (None, None),
+        theme: Theme::new(setup.depth, None),
+        abilities: Abilities { whole_frames: false, links: setup.links },
+        clock: Clock::start(),
+        drawn_at: None,
+        is_dirty: true,
+        wakes_at: None,
+        is_first_read: true,
+        finder: Finder::new(Arc::clone(&setup.host), inbox),
+        history: setup.history.clone(),
+        title: String::new(),
+        codes: Vec::new(),
+    };
+    window.read_history(&app);
+    let result = window.run(&mut app, &mut send);
+    window.writer.stop();
+    system.close(inbox);
+    result
+}
+
+fn restore_after_a_panic() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // The release build aborts right after this, so no destructor will ever run.
+            let was_active = system::is_active();
+            system::restore();
+            before(info);
+            if was_active {
+                std::process::exit(101);
+            }
+        }));
+    });
+}
+
+struct Window<'a> {
+    system: &'a system::System,
+    writer: Writer,
+    inbox: &'a Inbox,
+    parser: Parser,
+    screen: Screen,
+    kind: Kind,
+    depth: Depth,
+    /// Text and background, as the terminal says them.
+    ground: (Option<Rgb>, Option<Rgb>),
+    theme: Theme,
+    abilities: Abilities,
+    clock: Clock,
+    drawn_at: Option<Instant>,
+    is_dirty: bool,
+    /// When the screen changes by itself, as the app said before the last wait.
+    wakes_at: Option<u64>,
+    /// Nothing has been read yet.
+    is_first_read: bool,
+    finder: Finder,
+    history: Option<PathBuf>,
+    title: String,
+    /// Codes that aren't part of the picture. They go out in front of the next frame: written
+    /// beside it they could land in the middle of one.
+    codes: Vec<u8>,
+}
+
+impl Window<'_> {
+    fn run(&mut self, app: &mut App, send: &mut dyn FnMut(Command)) -> io::Result<Ended> {
+        let started = Instant::now();
+        if self.kind == Kind::Modern {
+            self.parser.expects_answers = true;
+            system::write_all(modes::QUESTIONS)?;
+        }
+        loop {
+            self.wakes_at = app.wakes_at();
+            let batch = self.inbox.take(self.wait(started));
+            app.set_time(self.clock.now());
+            if let Some(ended) = self.handle(app, batch)? {
+                return Ok(ended);
+            }
+            app.take_commands().into_iter().for_each(&mut *send);
+            for effect in app.take_effects() {
+                match effect {
+                    Effect::Quit => return Ok(Ended::Left),
+                    Effect::Suspend => self.suspend(app)?,
+                    Effect::Redraw => self.screen.forget(),
+                    Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
+                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
+                    Effect::Remember(text) => self.remember(app, text),
+                    Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Open(address) => self.open(address),
+                    Effect::Edit(text) => self.edit(app, &text)?,
+                    Effect::Notify(text) => {
+                        let variable = |name: &str| std::env::var(name).unwrap_or_default();
+                        self.codes.extend(notify::notice(&text, &variable));
+                        self.is_dirty = true;
+                    }
+                }
+            }
+            if self.is_dirty && self.may_draw(started) {
+                self.show_title(app);
+                self.draw(app);
+            }
+        }
+    }
+
+    /// How long nothing needs to happen, if nothing arrives.
+    fn wait(&self, started: Instant) -> Option<Duration> {
+        let now = self.clock.now();
+        let from_now = |at: u64| Duration::from_millis(at.saturating_sub(now));
+        let frame = (self.is_dirty && self.writer.is_free()).then(|| match self.drawn_at {
+            Some(at) => FRAME.saturating_sub(at.elapsed()),
+            None => PATIENCE.saturating_sub(started.elapsed()),
+        });
+        [self.parser.deadline().map(from_now), self.wakes_at.map(from_now), frame].into_iter().flatten().min()
+    }
+
+    fn may_draw(&self, started: Instant) -> bool {
+        self.writer.is_free()
+            && match self.drawn_at {
+                Some(at) => at.elapsed() >= FRAME,
+                None => !self.parser.expects_answers || started.elapsed() >= PATIENCE,
+            }
+    }
+
+    fn handle(&mut self, app: &mut App, batch: Batch) -> io::Result<Option<Ended>> {
+        let Batch { bytes, system, mut events, closed, .. } = batch;
+        // Time alone changes clocks and lets questions take answers.
+        self.is_dirty |= !events.is_empty() || self.wakes_at.is_some_and(|at| at <= self.clock.now());
+        for mut bytes in bytes {
+            // Typed before the keyboard was ours: Enter came as a line feed. It is kept as
+            // text, because nobody saw a prompt when it was pressed.
+            if std::mem::take(&mut self.is_first_read) && bytes.len() > 1 && bytes.ends_with(b"\n") {
+                bytes.pop();
+            }
+            let reports = self.parser.feed(&bytes, self.clock.now());
+            self.reports(app, reports);
+        }
+        let late = self.parser.tick(self.clock.now());
+        self.reports(app, late);
+        for message in system {
+            match message {
+                Message::Written => app.shown(),
+                Message::Resized => self.is_dirty = true,
+                Message::Continued => {
+                    self.screen.forget();
+                    self.refresh();
+                }
+                Message::Suspend => self.suspend(app)?,
+                Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
+                Message::Gone => return Ok(Some(Ended::Gone)),
+                Message::Found { asked, files, is_first } => {
+                    app.found(asked, files, is_first);
+                    self.is_dirty = true;
+                }
+                Message::History(prompts) => app.set_history(prompts),
+                Message::Codes(codes) => {
+                    self.codes.extend(codes);
+                    self.is_dirty = true;
+                }
+                Message::Said(text) => {
+                    app.say(&text);
+                    self.is_dirty = true;
+                }
+                Message::Dropped { text, files } => {
+                    app.dropped(&text, files);
+                    self.is_dirty = true;
+                }
+                Message::Copied { what, how } => {
+                    app.copied(&what, &how);
+                    self.is_dirty = true;
+                }
+            }
+        }
+        let begun = Instant::now();
+        while let Some(event) = events.pop_front() {
+            app.event(event);
+            if begun.elapsed() > SLICE {
+                self.inbox.give_back(events);
+                return Ok(None);
+            }
+        }
+        Ok((closed && self.writer.is_free() && !self.is_dirty).then_some(Ended::Left))
+    }
+
+    fn reports(&mut self, app: &mut App, reports: Vec<Report>) {
+        for report in reports {
+            self.is_dirty = true;
+            match report {
+                Report::Input(input) => {
+                    if input == Input::Focus(true) {
+                        // While we were in the back the theme may have changed, or another
+                        // terminal been attached.
+                        self.refresh();
+                    }
+                    app.input(input);
+                }
+                Report::Answer(answer) => self.answer(answer),
+            }
+        }
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        match answer {
+            Answer::Text(color) => self.ground.0 = Some(color),
+            Answer::Paper(color) => self.ground.1 = Some(color),
+            Answer::Keyboard => self.parser.has_keyboard_protocol = true,
+            Answer::WholeFrames => self.abilities.whole_frames = true,
+            Answer::SchemeChanged => self.codes.extend_from_slice(modes::COLOR_QUESTIONS),
+            Answer::Attributes => self.parser.expects_answers = false,
+            Answer::Name(_) => {}
+        }
+        if let (Some(text), Some(paper)) = self.ground {
+            let theme = Theme::new(self.depth, Some(Ground { text, paper }));
+            if theme != self.theme {
+                self.theme = theme;
+                self.screen.forget();
+            }
+        }
+    }
+
+    /// Ask for the colors again, and set the modes again that others may have reset.
+    fn refresh(&mut self) {
+        if self.kind == Kind::Modern {
+            self.codes.extend_from_slice(modes::REFRESH);
+            self.codes.extend_from_slice(modes::COLOR_QUESTIONS);
+            self.is_dirty = true;
+        }
+    }
+
+    /// The first frame doesn't wait for a file.
+    fn read_history(&self, app: &App) {
+        let Some(path) = self.history.clone() else { return };
+        let (folder, inbox) = (app.folder().to_owned(), self.inbox.clone());
+        thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
+    }
+
+    fn remember(&self, app: &App, text: String) {
+        let Some(path) = self.history.clone() else { return };
+        let folder = app.folder().to_owned();
+        // A full disk costs the history, not the work.
+        thread::spawn(move || history::add(&path, &folder, &text));
+    }
+
+    fn read_dropped(&self, text: String, paths: Vec<String>) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let files = attach::read(&paths);
+            inbox.system(Message::Dropped { text, files });
+        });
+    }
+
+    /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
+    /// arrives is shown afterwards.
+    fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        self.system.pause();
+        system::restore();
+        let result = editor::edit(text);
+        self.system.resume()?;
+        self.parser.forget();
+        self.screen.forget();
+        self.is_dirty = true;
+        self.refresh();
+        app.edited(result);
+        Ok(())
+    }
+
+    /// The window's title, when it changed.
+    fn show_title(&mut self, app: &App) {
+        let title = app.title();
+        if title != self.title && self.kind == Kind::Modern {
+            self.codes.extend(notify::title(&title));
+            self.title = title;
+        }
+    }
+
+    fn open(&self, address: String) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let said = open::open(&address);
+            inbox.system(Message::Said(said));
+        });
+    }
+
+    fn copy(&self, text: String, what: String) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let write = |bytes: &[u8]| {
+                inbox.system(Message::Codes(bytes.to_vec()));
+                Ok(())
+            };
+            let how = clipboard::copy(&text, write);
+            inbox.system(Message::Copied { what, how });
+        });
+    }
+
+    fn suspend(&mut self, app: &mut App) -> io::Result<()> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        if self.system.suspend()? {
+            self.parser.forget();
+            self.screen.forget();
+            self.is_dirty = true;
+            self.refresh();
+        } else {
+            app.say("Nothing could wake it up again from here, so it goes on");
+        }
+        Ok(())
+    }
+
+    fn draw(&mut self, app: &mut App) {
+        let (cols, rows) = self.system.size();
+        self.screen.resize(cols, rows);
+        app.draw(&mut self.screen);
+        let mut frame = std::mem::take(&mut self.codes);
+        self.screen.flush(&self.theme, self.abilities, &mut frame);
+        self.is_dirty = false;
+        self.drawn_at = Some(Instant::now());
+        if frame.is_empty() {
+            app.shown();
+        } else {
+            self.writer.write(frame);
+        }
+    }
+}
+
+/// Milliseconds since 1970 that never go back.
+struct Clock {
+    started: Instant,
+    base: u64,
+}
+
+impl Clock {
+    fn start() -> Self {
+        let base = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        Self { started: Instant::now(), base: u64::try_from(base).unwrap_or(0) }
+    }
+
+    fn now(&self) -> u64 {
+        self.base + u64::try_from(self.started.elapsed().as_millis()).unwrap_or(0)
+    }
+}
+
+/// Writes one frame at a time on a thread of its own, so that a slow terminal stops nothing.
+/// A new frame is only made when the last one is out, and then shows the newest state.
+struct Writer {
+    shared: Arc<(Mutex<Slot>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Slot {
+    frame: Option<Vec<u8>>,
+    is_busy: bool,
+    stop: bool,
+}
+
+impl Writer {
+    fn start(inbox: &Inbox) -> io::Result<Self> {
+        let shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
+        let (mine, inbox) = (Arc::clone(&shared), inbox.clone());
+        thread::Builder::new().name("writer".into()).spawn(move || {
+            let (slot, changed) = &*mine;
+            loop {
+                let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+                let frame = loop {
+                    if guard.stop {
+                        return;
+                    }
+                    if let Some(frame) = guard.frame.take() {
+                        break frame;
+                    }
+                    guard = changed.wait(guard).unwrap_or_else(PoisonError::into_inner);
+                };
+                drop(guard);
+                if system::is_active() && system::write_all(&frame).is_err() {
+                    return inbox.system(Message::Gone);
+                }
+                // Said once, right after the frame: a new one may be here a moment later.
+                slot.lock().unwrap_or_else(PoisonError::into_inner).is_busy = false;
+                changed.notify_all();
+                inbox.system(Message::Written);
+            }
+        })?;
+        Ok(Self { shared })
+    }
+
+    fn is_free(&self) -> bool {
+        !self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).is_busy
+    }
+
+    fn write(&self, frame: Vec<u8>) {
+        let mut slot = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (slot.frame, slot.is_busy) = (Some(frame), true);
+        self.shared.1.notify_all();
+    }
+
+    fn wait_until_free(&self, most: Duration) {
+        let slot = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.shared.1.wait_timeout_while(slot, most, |slot| slot.is_busy));
+    }
+
+    fn stop(&self) {
+        self.wait_until_free(Duration::from_millis(100));
+        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
+        self.shared.1.notify_all();
+    }
+}
+
+/// A serial line or a container may not know its size.
+fn or_default_size(size: Option<(usize, usize)>) -> (usize, usize) {
+    let from = |name: &str| std::env::var(name).ok()?.parse().ok().filter(|count| *count > 0);
+    let (cols, rows) = size.unwrap_or((0, 0));
+    (
+        if cols > 0 { cols } else { from("COLUMNS").unwrap_or(80) },
+        if rows > 0 { rows } else { from("LINES").unwrap_or(24) },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(variables: &[(&str, &str)]) -> Setup {
+        Setup::new(&|name| {
+            variables
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+                .unwrap_or_default()
+        })
+    }
+
+    /// TUI-160, TUI-163, TUI-147, TUI-286
+    #[test]
+    fn the_environment_says_what_is_possible() {
+        assert_eq!(setup(&[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]).depth, Depth::True);
+        assert_eq!(
+            setup(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "Apple_Terminal")]).depth,
+            Depth::Many
+        );
+        assert_eq!(setup(&[("TERM", "xterm-ghostty")]).depth, Depth::True);
+        assert_eq!(setup(&[("TERM", "linux")]).depth, Depth::Sixteen);
+        for (value, depth) in [("1", Depth::None), ("", Depth::True), ("0", Depth::None)] {
+            assert_eq!(setup(&[("TERM", "foot"), ("NO_COLOR", value)]).depth, depth, "NO_COLOR={value}");
+        }
+        assert!(!setup(&[("TERM", "linux")]).links && !setup(&[]).links);
+        assert!(!setup(&[("TERM", "xterm-256color"), ("VTE_VERSION", "4600")]).links);
+        assert!(setup(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7600")]).links);
+    }
+}

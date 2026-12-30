@@ -6,3 +6,5 @@
 /rig.json
 /.harness
 /bench/results/raw
+__pycache__/
+.venv/

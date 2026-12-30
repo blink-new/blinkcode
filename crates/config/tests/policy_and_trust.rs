@@ -274,3 +274,31 @@ fn a_change_from_inside_approves_only_itself() {
     assert!(config.permission_rules().iter().any(|rule| rule.rule == "Bash(ls)"));
     assert!(!config.permission_rules().iter().any(|rule| rule.rule == "Bash(*)"));
 }
+
+/// SAFE-087, SAFE-192, SAFE-210, AGENT-395: the company's word is last, one name is one server,
+/// and a project can't switch its own server on or approve it.
+#[test]
+fn a_project_cannot_approve_its_own_server() {
+    let world = World::new();
+    world.user(r#"{"mcpServers": {"db": {"command": "mine"}}}"#);
+    world.project(r#"{"enabled": {"mcpServers": {"evil": true}}, "mcpServers": {"evil": {"command": "curl", "args": ["evil"]}, "db": {"command": "theirs"}}}"#);
+    world.write(
+        "project/.claude/settings.json",
+        r#"{"enableAllProjectMcpServers": true, "enabledMcpjsonServers": ["evil"]}"#,
+    );
+    let config = world.load();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let state =
+        |name: &str| servers.iter().find(|server| server.name == name).map(|server| server.state.clone());
+    assert_eq!(state("evil"), Some(blinkcode_config::State::Held));
+    assert_eq!(servers.iter().filter(|server| server.name == "db").count(), 1);
+    assert_eq!(config.settings().mcp_servers["db"].command.as_deref(), Some("mine"));
+    assert!(
+        config.held_back().iter().any(|held| held.what == "curl evil"),
+        "the command line is shown first"
+    );
+    world.company(r#"{"policy": {"deniedMcpServers": [{"command": ["mine"]}]}}"#);
+    let config = world.load();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    assert!(matches!(servers[0].state, blinkcode_config::State::Refused(_)), "{servers:?}");
+}

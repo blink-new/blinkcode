@@ -2,28 +2,43 @@
 //!
 //! [`App`] is all of its state: give it [`Event`](blinkcode_protocol::Event)s, draw it on a
 //! [`Screen`], and turn that into bytes with a [`Theme`]. Nothing in it blocks or reads a
-//! clock, so every screen can be tested as text.
+//! clock, so every screen can be tested as text. [`run`] connects it to the real terminal:
+//! put events into an [`Inbox`], and get the person's commands back.
 
+mod agents;
 mod app;
+mod ask;
+mod attach;
 mod choices;
 mod code;
+mod commands;
+mod composer;
 mod diff;
 mod format;
+mod fuzzy;
+mod history;
 mod input;
 mod markdown;
+mod menu;
 mod meter;
 pub mod picture;
+mod plain;
 mod question;
 mod receipt;
 mod screen;
+mod search;
 mod style;
 mod takeover;
+mod terminal;
 mod text;
 mod theme;
 mod transcript;
 mod undo;
 
-pub use app::{App, Options};
-pub use input::{Code, Input, Key};
+pub use app::{App, Effect, Options};
+pub use commands::CustomCommand;
+pub use input::{Code, Input, Key, Mouse, MouseKind};
+pub use plain::run_plain;
 pub use screen::{Abilities, Screen};
+pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};

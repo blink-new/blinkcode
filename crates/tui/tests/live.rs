@@ -1,0 +1,538 @@
+//! The real program in a real terminal.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+use std::{fs, path::PathBuf, time::Duration};
+
+use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
+
+const SESSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+
+/// The program under test. CI points this at the release build, which aborts on a panic.
+fn program() -> PathBuf {
+    std::env::var_os("BLINKCODE_PLAY").map_or(env!("CARGO_BIN_EXE_blinkcode-play").into(), PathBuf::from)
+}
+
+struct Played {
+    terminal: Terminal,
+    home: tempfile::TempDir,
+}
+
+impl Played {
+    /// What the person asked the engine for, once there are `count` commands.
+    fn commands(&self, count: usize) -> Vec<serde_json::Value> {
+        let path = self.home.path().join("commands");
+        let read = || {
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect::<Vec<_>>()
+        };
+        self.terminal.wait_until(&format!("{count} commands"), |_| read().len() >= count).unwrap();
+        read()
+    }
+}
+
+fn environment() -> Vec<(String, String)> {
+    let mut env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned())];
+    if cfg!(windows) {
+        // Without these a Windows program doesn't start.
+        env = ["SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "PATH", "ComSpec"]
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+            .collect();
+    }
+    env
+}
+
+fn play(session: &str, extra: &[&str], answers: Answers) -> Played {
+    let home = tempfile::tempdir().unwrap();
+    let commands = home.path().join("commands").display().to_string();
+    let mut args =
+        vec![format!("{SESSIONS}/{session}.jsonl"), "--options".into(), format!("{SESSIONS}/options.json")];
+    args.extend(["--commands".into(), commands, "--speed".into(), "0".into()]);
+    args.extend(extra.iter().map(|argument| (*argument).to_owned()));
+    let options = TerminalOptions {
+        program: program(),
+        args,
+        cwd: home.path().into(),
+        env: environment(),
+        rows: 40,
+        cols: 100,
+    };
+    Played { terminal: Terminal::start_with(options, answers).unwrap(), home }
+}
+
+fn light() -> Answers {
+    Answers::modern("rgb:1f1f/2323/2b2b", "rgb:ffff/ffff/ffff")
+}
+
+fn raw(terminal: &Terminal) -> String {
+    String::from_utf8_lossy(&terminal.raw_output()).into_owned()
+}
+
+#[test]
+fn a_prompt_goes_to_the_engine() {
+    let played = play("first-start", &[], light());
+    played.terminal.wait_for("Ask for anything").unwrap();
+    played.terminal.type_text("fix the bug").unwrap();
+    played.terminal.wait_for("fix the bug").unwrap();
+    played.terminal.press(Key::Enter).unwrap();
+    let commands = played.commands(1);
+    assert_eq!(commands[0]["type"], "prompt");
+    assert_eq!(commands[0]["parts"][0]["text"], "fix the bug");
+}
+
+/// TUI-157, TUI-162, TUI-087
+#[test]
+#[cfg(unix)]
+fn the_colors_come_from_the_terminal() {
+    let played = play("working-turn", &[], light());
+    played.terminal.wait_for("cargo test retry").unwrap();
+    // Green on white is darker than green on black; the background of an added line is nearly white.
+    played.terminal.wait_until("the colors", |_| raw(&played.terminal).contains(";48;2;230;2")).unwrap();
+    assert!(raw(&played.terminal).contains("\x1b[?2026h"), "it was told that whole frames work");
+}
+
+/// TUI-279, TUI-281: no answer, a late one, and one in pieces.
+#[test]
+#[cfg(unix)]
+fn the_first_frame_waits_for_nobody_and_answers_are_not_typed() {
+    let ms = Duration::from_millis;
+    for answers in [Answers::none(), light().after(ms(400)), light().after(ms(60)).byte_by_byte(ms(3))] {
+        let played = play("first-start", &[], answers);
+        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.type_text("abc").unwrap();
+        played.terminal.wait_for("› abc").unwrap();
+        // Longer than any answer above needs.
+        std::thread::sleep(ms(700));
+        played.terminal.type_text("def").unwrap();
+        played.terminal.wait_for("› abcdef").unwrap();
+    }
+}
+
+/// TUI-282, TUI-238: typed before the program was ready. It is kept, and sent only once
+/// there was a prompt to send it from.
+#[test]
+fn keys_typed_too_early_are_kept() {
+    let played = play("first-start", &[], light());
+    played.terminal.type_text("fix the bug\r").unwrap();
+    let sent = || fs::read_to_string(played.home.path().join("commands")).is_ok_and(|text| !text.is_empty());
+    played.terminal.wait_until("the text", |screen| screen.contains("› fix the bug") || sent()).unwrap();
+    if !sent() {
+        played.terminal.press(Key::Enter).unwrap();
+    }
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix the bug");
+}
+
+/// TUI-189, TUI-190, TUI-239, TUI-240, TUI-271
+#[test]
+fn commands_are_typed_and_never_pasted() {
+    let played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/und").unwrap();
+    terminal.wait_for("› /undo").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(1)[0]["type"], "plan_rewind");
+
+    terminal.paste("/exit").unwrap();
+    terminal.wait_for("› /exit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(2)[1]["parts"][0]["text"], "/exit");
+
+    terminal.type_text("/etc/hosts is wrong").unwrap();
+    terminal.wait_for("/etc/hosts is wrong").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(3)[2]["parts"][0]["text"], "/etc/hosts is wrong");
+
+    terminal.type_text("/nonsense now").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("There is no command /nonsense").unwrap();
+    assert_eq!(played.commands(3).len(), 3, "not a paid message by accident");
+}
+
+#[test]
+fn files_are_found_by_a_few_letters() {
+    let played = play("first-start", &[], light());
+    let folder = played.home.path().join("src/deep");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("retry_policy.rs"), "x").unwrap();
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("fix @retpol").unwrap();
+    terminal.wait_for("› src/deep/retry_policy.rs").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› fix @src/deep/retry_policy.rs").unwrap();
+    terminal.type_text("now").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix @src/deep/retry_policy.rs now");
+}
+
+/// TUI-186, TUI-194, TUI-199, TUI-230
+#[test]
+fn a_draft_with_an_image_and_a_paste_survives_the_history() {
+    let history = tempfile::tempdir().unwrap();
+    let file = history.path().join("history.jsonl").display().to_string();
+    let first = play("first-start", &["--history", &file], light());
+    first.terminal.wait_for("Ask for anything").unwrap();
+    first.terminal.type_text("an earlier prompt").unwrap();
+    first.terminal.press(Key::Enter).unwrap();
+    first.commands(1);
+    first.terminal.wait_until("the file", |_| fs::metadata(&file).is_ok_and(|data| data.len() > 0)).unwrap();
+    drop(first);
+
+    let played = play("first-start", &["--history", &file], light());
+    let terminal = &played.terminal;
+    let image = played.home.path().join("a picture.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n....IEND\xaeB`\x82").unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.paste(&format!("'{}'", image.display())).unwrap();
+    terminal.wait_for("[image a picture.png]").unwrap();
+    let pasted = "def f():\n\treturn 1\n".repeat(20);
+    terminal.paste(&pasted).unwrap();
+    terminal.wait_for("[pasted 40 lines]").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› an earlier prompt").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("[pasted 40 lines]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let parts = played.commands(1)[0]["parts"].clone();
+    assert_eq!(parts[0]["media_type"], "image/png");
+    assert_eq!(parts[1]["text"], format!(" {pasted}"));
+}
+
+/// TUI-112, TUI-113
+#[test]
+fn scrolling_up_stays_where_it_is() {
+    let played = play("receipt", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Unproved").unwrap();
+    terminal.press(Key::PageUp).unwrap();
+    terminal.wait_for("The client ignores Retry-After").unwrap();
+    terminal.press(Key::PageDown).unwrap();
+    terminal.wait_for("Unproved").unwrap();
+}
+
+/// TUI-259, TUI-276, TUI-260
+#[test]
+fn a_question_is_answered_only_after_a_quiet_moment() {
+    let played = play("permission", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    terminal.type_text("yes 1").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Draft    yes 1").unwrap();
+    // The word `enter` appears on the marked row once a key counts. This one asks to leave the
+    // sandbox, so Enter says no.
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let commands = played.commands(1);
+    assert_eq!(commands[0]["request_id"], "p1");
+    assert_eq!(commands[0]["decision"]["decision"], "deny");
+    terminal.wait_for("npm ci").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("the second question to take answers", |screen| screen.contains("enter")).unwrap();
+    assert_eq!(played.commands(1).len(), 1, "the second question took no early key");
+}
+
+/// TUI-100, TUI-101, TUI-108
+#[test]
+fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
+    let played = play("working-turn", &["--speed", "0"], light());
+    played.terminal.wait_for("cargo test retry").unwrap();
+    for (rows, cols) in [(1, 1), (5, 20), (100, 300), (1, 200), (200, 1), (24, 80), (60, 130), (30, 100)] {
+        played.terminal.resize(rows, cols).unwrap();
+    }
+    let fresh = |screen: &str| {
+        screen.contains("esc to stop") && screen.contains("38k of 1M") | screen.contains("39k of 1M")
+    };
+    played.terminal.wait_until("the last size", fresh).unwrap();
+    let rows = played.terminal.screen().lines().count();
+    assert!(rows <= 30, "{rows}");
+}
+
+/// TUI-092
+#[test]
+#[cfg(unix)]
+fn a_terminal_that_stops_reading_stops_nothing() {
+    let played = play("first-start", &[], light());
+    played.terminal.wait_for("Ask for anything").unwrap();
+    {
+        let _stalled = played.terminal.stop_reading();
+        for _ in 0..200 {
+            played.terminal.type_text("word ").unwrap();
+        }
+        played.terminal.press(Key::Enter).unwrap();
+        let sent = played.commands(1);
+        assert_eq!(sent[0]["parts"][0]["text"].as_str().unwrap().len(), 1_000);
+    }
+    played.terminal.wait_for("Ask for anything").unwrap();
+}
+
+/// TUI-245, TUI-246, TUI-247, TUI-248, TUI-249, TUI-252
+#[test]
+#[cfg(unix)]
+fn the_prompt_can_be_written_in_an_editor() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let editor = home.path().join("my editor");
+    let start = |script: &str| {
+        fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+        let options = TerminalOptions {
+            program: program(),
+            args: vec![format!("{SESSIONS}/first-start.jsonl")],
+            cwd: home.path().into(),
+            env: [environment(), vec![("EDITOR".into(), format!("'{}' --wait", editor.display()))]].concat(),
+            rows: 30,
+            cols: 100,
+        };
+        let terminal = Terminal::start_with(options, light()).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("my draft").unwrap();
+        terminal.paste(&"line\n".repeat(30)).unwrap();
+        terminal.wait_for("[pasted 30 lines]").unwrap();
+        terminal.press(Key::Ctrl('g')).unwrap();
+        terminal
+    };
+    // It has the keyboard to itself, and sees the paste by its name.
+    let good = start(
+        "[ \"$1\" = --wait ] || exit 9; cp \"$2\" seen; echo editing; read word; printf '%s and\\nmore\\n' \"$word\" >> \"$2\"",
+    );
+    good.wait_for("editing").unwrap();
+    good.type_text("typed\r").unwrap();
+    good.wait_for("typed and").unwrap();
+    good.wait_for("[pasted 30 lines]").unwrap();
+    good.type_text("!").unwrap();
+    good.wait_for("more!").unwrap();
+    assert_eq!(fs::read_to_string(home.path().join("seen")).unwrap(), "my draft[pasted 30 lines]");
+
+    let gives_up = start("echo ruined > \"$2\"; exit 1");
+    gives_up.wait_for("The editor gave up").unwrap();
+    gives_up.wait_for("my draft[pasted 30 lines]").unwrap();
+
+    let window = start("exit 0");
+    window.wait_for("closed at once").unwrap();
+    window.wait_for("--wait").unwrap();
+}
+
+/// TUI-171, TUI-172, TUI-286: nothing but lines, also in a terminal that can do nothing.
+#[test]
+#[cfg(unix)]
+fn plain_mode_only_adds_lines() {
+    let played = play("receipt", &["--plain"], Answers::none());
+    played.terminal.wait_for("Your turn.").unwrap();
+    played.terminal.type_text("thank you\r").unwrap();
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "thank you");
+    assert!(!raw(&played.terminal).contains('\x1b'), "no code at all: {:?}", raw(&played.terminal));
+    played.terminal.type_text("/exit\r").unwrap();
+    assert_eq!(played.commands(2)[1]["type"], "shutdown");
+}
+
+/// TUI-337, TUI-336
+#[test]
+#[cfg(unix)]
+fn a_notice_comes_only_when_nobody_looks() {
+    let away = play("permission", &["--speed", "20"], light());
+    away.terminal.send(b"\x1b[O").unwrap();
+    away.terminal.wait_for("Run this outside the sandbox?").unwrap();
+    away.terminal.wait_until("a bell", |_| raw(&away.terminal).contains('\x07')).unwrap();
+    assert!(raw(&away.terminal).contains("\x1b]2;needs you: orders\x1b\\"));
+
+    let here = play("permission", &["--speed", "20"], light());
+    here.terminal.wait_for("Run this outside the sandbox?").unwrap();
+    here.terminal.wait_for("enter").unwrap();
+    assert!(!raw(&here.terminal).contains('\x07'));
+}
+
+#[cfg(unix)]
+mod leaving {
+    use super::*;
+
+    /// Runs the program from a shell that compares the terminal's settings before and after.
+    /// `pendin` is no setting: the kernel of macOS turns it on when keys are waiting.
+    fn from_shell(arguments: &str) -> Played {
+        let home = tempfile::tempdir().unwrap();
+        let script = format!(
+            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; echo shell-line; \
+             /bin/sh -c 'echo $$ > pid; exec \"$0\" \"$@\"' {} {SESSIONS}/{arguments}; \
+             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
+            program().display()
+        );
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        Played { terminal: Terminal::start_with(options, light()).unwrap(), home }
+    }
+
+    fn assert_restored(played: &Played, code: &str) {
+        let terminal = &played.terminal;
+        terminal.wait_for(code).unwrap();
+        terminal.wait_for("same settings").unwrap();
+        assert!(
+            terminal.screen().contains("shell-line"),
+            "the shell's screen is back\n{}",
+            terminal.screen()
+        );
+        let raw = raw(terminal);
+        let end =
+            &raw[raw.rfind("\x1b[?2026l\x1b]8;;").expect("the way back begins with a finished frame")..];
+        for code in [
+            "?1049l", "?25h", "?2004l", "?1000l", "?1002l", "?1003l", "?1006l", "?1004l", "?2026l", "<u",
+            ">4;0m", "?7h", "0 q", "0m",
+        ] {
+            assert!(end.contains(&format!("\x1b[{code}")), "{code} is missing in {end:?}");
+        }
+        terminal.type_text("ls\r").unwrap();
+        terminal.wait_for("line=[ls]").unwrap();
+    }
+
+    fn signal(played: &Played, signal: &str) {
+        let pid = fs::read_to_string(played.home.path().join("pid")).unwrap();
+        assert!(std::process::Command::new("kill").args([signal, pid.trim()]).status().unwrap().success());
+    }
+
+    /// TUI-124, TUI-272
+    #[test]
+    fn by_the_person() {
+        let played = from_shell("first-start.jsonl");
+        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.type_text("a draft").unwrap();
+        played.terminal.wait_for("a draft").unwrap();
+        played.terminal.press(Key::Ctrl('c')).unwrap();
+        played.terminal.wait_for("Cleared").unwrap();
+        played.terminal.press(Key::Ctrl('c')).unwrap();
+        played.terminal.wait_for("ctrl+c again leaves").unwrap();
+        played.terminal.press(Key::Ctrl('c')).unwrap();
+        assert_restored(&played, "code=0");
+    }
+
+    /// TUI-306
+    #[test]
+    fn by_a_signal() {
+        for (name, code) in
+            [("-TERM", "code=143"), ("-HUP", "code=129"), ("-INT", "code=130"), ("-QUIT", "code=131")]
+        {
+            let played = from_shell("working-turn.jsonl --speed 0");
+            played.terminal.wait_for("cargo test retry").unwrap();
+            signal(&played, name);
+            assert_restored(&played, code);
+        }
+    }
+
+    /// TUI-305, TUI-088: also in the release build, where a panic runs no destructor.
+    #[test]
+    fn by_a_panic_on_any_thread() {
+        for thread in ["drawing", "other-thread"] {
+            let played = from_shell(&format!("first-start.jsonl --panic {thread}"));
+            played.terminal.wait_for("Ask for anything").unwrap();
+            played.terminal.type_text("go").unwrap();
+            played.terminal.press(Key::Enter).unwrap();
+            assert_restored(&played, "code=101");
+            assert!(played.terminal.screen().contains("broken on purpose"), "{thread}");
+        }
+    }
+
+    /// TUI-307: after SIGKILL nothing can clean up, so the next start does.
+    #[test]
+    fn a_start_after_a_kill_ends_clean() {
+        let played = from_shell(&format!(
+            "first-start.jsonl & while ! [ -s pid ]; do sleep 0.05; done; sleep 0.3; kill -9 $(cat pid); wait; {} {SESSIONS}/first-start.jsonl",
+            program().display()
+        ));
+        played
+            .terminal
+            .wait_until("the second start", |_| raw(&played.terminal).matches("?1049h").count() >= 2)
+            .ok();
+        played.terminal.wait_for("Ask for anything").unwrap();
+        played.terminal.press(Key::Ctrl('d')).unwrap();
+        played.terminal.wait_for("ctrl+d again leaves").unwrap();
+        played.terminal.press(Key::Ctrl('d')).unwrap();
+        played.terminal.wait_for("code=0").unwrap();
+        assert!(raw(&played.terminal).contains("\x1b[<99u\x1b[>7u"));
+    }
+
+    /// TUI-082, TUI-116, TUI-124: what the shell printed before is still there, and nobody
+    /// ever asks for the scrollback to be wiped.
+    #[test]
+    fn the_shells_own_text_survives() {
+        let played = from_shell("receipt.jsonl --speed 0");
+        let terminal = &played.terminal;
+        terminal.wait_for("Unproved").unwrap();
+        terminal.resize(20, 60).unwrap();
+        terminal.press(Key::Ctrl('l')).unwrap();
+        terminal.resize(30, 100).unwrap();
+        terminal.type_text("/exit").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.press(Key::Enter).ok();
+        terminal.wait_for("same settings").unwrap();
+        terminal.wait_for("shell-line").unwrap();
+        let raw = raw(terminal);
+        assert!(!raw.contains("\x1b[3J"));
+        assert!(raw.contains("\x1b[?1007l"), "the wheel isn't turned into arrow keys");
+    }
+
+    /// TUI-284
+    #[test]
+    fn the_keyboard_works_when_the_input_is_a_pipe() {
+        let home = tempfile::tempdir().unwrap();
+        let script =
+            format!("echo piped | {} {SESSIONS}/first-start.jsonl; echo \"code=$?\"", program().display());
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        let terminal = Terminal::start_with(options, light()).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("still typing").unwrap();
+        terminal.wait_for("› still typing").unwrap();
+        for _ in 0..3 {
+            terminal.press(Key::Ctrl('c')).unwrap();
+        }
+        terminal.wait_for("code=0").unwrap();
+    }
+
+    /// TUI-283
+    #[test]
+    fn without_a_terminal_it_says_so() {
+        let played = from_shell("first-start.jsonl | cat");
+        played.terminal.wait_for("the output is not a terminal").unwrap();
+    }
+
+    /// TUI-310, TUI-103
+    #[test]
+    fn and_coming_back_after_ctrl_z() {
+        let home = tempfile::tempdir().unwrap();
+        let options = TerminalOptions {
+            program: "/bin/bash".into(),
+            args: vec!["--norc".into(), "--noprofile".into(), "-i".into()],
+            cwd: home.path().into(),
+            env: [environment(), vec![("PS1".into(), "shell> ".into())]].concat(),
+            rows: 24,
+            cols: 80,
+        };
+        let terminal = Terminal::start_with(options, light()).unwrap();
+        terminal.wait_for("shell>").unwrap();
+        let command = format!("{} {SESSIONS}/working-turn.jsonl --speed 0\r", program().display());
+        terminal.type_text(&command).unwrap();
+        terminal.wait_for("esc to stop").unwrap();
+        terminal.press(Key::Ctrl('z')).unwrap();
+        terminal.wait_for("Stopped").unwrap();
+        terminal.type_text("echo $((6*7))\r").unwrap();
+        terminal.wait_for("42").unwrap();
+        terminal.resize(40, 120).unwrap();
+        terminal.type_text("fg\r").unwrap();
+        terminal.wait_for("esc to stop").unwrap();
+        terminal.wait_until("the new size", |screen| screen.lines().any(|line| line.len() > 100)).unwrap();
+        terminal.type_text("still here").unwrap();
+        terminal.wait_for("› still here").unwrap();
+    }
+}

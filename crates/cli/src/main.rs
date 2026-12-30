@@ -1,9 +1,16 @@
 //! The program `blinkcode`. This file reads the command line and hands over: each command lives
 //! in a file or folder of its own, and starts what it needs itself.
 
+mod account;
+mod auth;
 mod exit;
 mod interactive;
+mod login;
+mod logout;
 mod out;
+mod provider_key;
+mod secret_field;
+mod update;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -23,12 +30,25 @@ struct Arguments {
 
 /// One line for each command. Its arguments are defined in its own file.
 #[derive(Subcommand)]
-enum Command {}
+enum Command {
+    /// Sign in with your browser, or with a key
+    Login(login::Arguments),
+    /// Forget a sign-in on this computer
+    Logout(logout::Arguments),
+    /// Show, list and switch sign-ins
+    Auth(auth::Arguments),
+    /// Look for a new version, install it, or go back to the one before
+    #[command(alias = "upgrade")]
+    Update(update::Arguments),
+}
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     match Arguments::parse().command {
         None => interactive::run(),
-        Some(command) => match command {},
+        Some(Command::Login(arguments)) => login::run(arguments),
+        Some(Command::Logout(arguments)) => logout::run(arguments),
+        Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Update(arguments)) => update::run(arguments),
     }
 }

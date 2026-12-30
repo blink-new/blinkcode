@@ -1,7 +1,7 @@
 {
  "folder": "~/code/orders",
  "branch": "main, 3 files changed",
- "price": "$0.14 in, $0.28 out per million tokens",
+ "price": "$0.25 in, $1.00 out per million tokens",
  "safety": "Commands write only inside this folder and have no network",
  "budget_usd": 2.0,
  "ideas": [
