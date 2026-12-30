@@ -26,6 +26,8 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
 
+`bench/` is Python and measures the finished program and its rivals from outside: [bench/README.md](bench/README.md).
+
 Add a row when you add a crate. Dependencies point one way: front ends → engine → `api` → `protocol`; models, tools and sandboxes implement `api` and never see the engine. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.
 
 ## Rules
