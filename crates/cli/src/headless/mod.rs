@@ -2,8 +2,8 @@
 //! ended.
 
 use std::{
-    collections::BTreeMap,
-    io::{BufRead, Read, Write},
+    collections::{BTreeMap, BTreeSet},
+    io::{Read, Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -11,7 +11,8 @@ use std::{
 
 use blinkcode_engine::Session;
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Receipt, Role, ToolCall, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
+    TurnOutcome, Usage, When,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -24,24 +25,40 @@ use crate::{
 };
 
 pub mod args;
+mod context;
+mod lines;
 mod schema;
 pub mod stdin;
-mod words;
 
 use args::{InputFormat, OutputFormat, RunArgs};
+use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
+/// A prompt that came once, as planned, is no news.
+const ON_TIME: &str = "its time has come";
 /// How long a run waits for background commands that say nothing.
 const BACKGROUND: Duration = Duration::from_secs(10 * 60);
 
 /// Runs the task of the command line on a runtime of its own and says how it ended.
 pub fn main(args: RunArgs) -> Exit {
+    start(args, false)
+}
+
+/// The same for a review, which has an exit code of its own when it finds something.
+pub fn review(args: RunArgs) -> Exit {
+    start(args, true)
+}
+
+fn start(args: RunArgs, is_review: bool) -> Exit {
     let format = args.output_format;
     if args.input_format == InputFormat::StreamJson && args.prompt.is_some() {
         return fail(format, Exit::Usage, "With --input-format stream-json the task comes through stdin.");
     }
-    if args.include_partial_messages && format != OutputFormat::StreamJson {
-        return fail(format, Exit::Usage, "--include-partial-messages needs --output-format stream-json.");
+    if let Some(option) = needs_events(&args).filter(|_| format != OutputFormat::StreamJson) {
+        return fail(format, Exit::Usage, &format!("{option} needs --output-format stream-json."));
+    }
+    if args.attended && args.input_format != InputFormat::StreamJson {
+        return fail(format, Exit::Usage, "--attended needs --input-format stream-json for the answers.");
     }
     let workers = thread::available_parallelism().map_or(2, |cores| cores.get().clamp(2, 8));
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(workers).enable_all().build();
@@ -50,7 +67,7 @@ pub fn main(args: RunArgs) -> Exit {
         Err(error) => return fail(format, Exit::Failed, &format!("Could not start: {error}")),
     };
     let exit = runtime.block_on(async {
-        match prepare(args).await {
+        match prepare(args, is_review).await {
             Ok((session, input, options)) => run(session, input, options).await,
             Err(Failure { exit, message }) => fail(format, exit, &message),
         }
@@ -60,8 +77,20 @@ pub fn main(args: RunArgs) -> Exit {
     exit
 }
 
+/// An option that only makes sense for somebody who reads events.
+fn needs_events(args: &RunArgs) -> Option<&'static str> {
+    [
+        (args.include_partial_messages, "--include-partial-messages"),
+        (args.include_hook_events, "--include-hook-events"),
+        (args.replay_user_messages, "--replay-user-messages"),
+        (args.attended, "--attended"),
+    ]
+    .into_iter()
+    .find_map(|(is_given, option)| is_given.then_some(option))
+}
+
 /// What is wrong with the request itself comes first, before anything is read or paid.
-async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
+async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run), Failure> {
     let schema = args.output_schema.as_deref().map(Schema::read).transpose().map_err(Failure::usage)?;
     let input = match args.input_format {
         InputFormat::Text => {
@@ -71,11 +100,15 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, start, scratch, .. } =
-        session::assemble(Request { args: &args, attended: false }).await?;
+        session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
     let run = Run {
         _scratch: scratch,
         format: args.output_format,
+        is_review,
         partial_messages: args.include_partial_messages,
+        hook_events: args.include_hook_events,
+        takes_lines: args.input_format == InputFormat::StreamJson,
+        echo: args.replay_user_messages,
         schema,
         output_file: args.output_last_message,
         verbose: args.verbose,
@@ -91,7 +124,13 @@ struct Run {
     /// Temporary files, deleted when the run is over.
     _scratch: Option<TempDir>,
     format: OutputFormat,
+    is_review: bool,
     partial_messages: bool,
+    hook_events: bool,
+    /// The prompts come as lines, as many as somebody wants to send.
+    takes_lines: bool,
+    /// Print each prompt of stdin back when it is sent.
+    echo: bool,
     schema: Option<Schema>,
     output_file: Option<PathBuf>,
     verbose: bool,
@@ -101,6 +140,13 @@ struct Run {
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
+}
+
+impl Run {
+    /// Whether each prompt gets a result of its own.
+    fn has_many_prompts(&self) -> bool {
+        self.takes_lines && self.format == OutputFormat::StreamJson
+    }
 }
 
 enum Input {
@@ -129,12 +175,15 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
     if run.format == OutputFormat::StreamJson {
         printer.line(run.start.to_string()).await;
     }
-    let forced = drive(&session, input, &run, &mut report, &mut printer, signals).await;
+    let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
     }
-    let exit = forced.unwrap_or_else(|| report.exit());
+    let mut exit = forced.unwrap_or_else(|| report.exit());
+    if run.is_review && exit == Exit::Done && report.has_findings() {
+        exit = Exit::Findings;
+    }
     finish(&session, &run, &report, exit, began.elapsed(), &mut printer).await;
     if printer.close().await { exit } else { Exit::ReaderGone }
 }
@@ -147,14 +196,14 @@ async fn drive(
     run: &Run,
     report: &mut Report,
     printer: &mut Printer,
-    signals: &mut Signals,
+    (signals, began): (&mut Signals, Instant),
 ) -> Option<Exit> {
-    let mut lines = None;
+    let mut lines = Lines::default();
     match input {
         Input::Task(task, attached) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            let command = match compact(&task) {
-                Some(instructions) => Command::Compact { instructions },
+            let command = match own_command(&task) {
+                Some(command) => command,
                 None => Command::Prompt {
                     parts: std::iter::once(task + &schema.unwrap_or_default())
                         .chain(attached)
@@ -164,7 +213,7 @@ async fn drive(
             };
             session.send(command).await;
         }
-        Input::Lines => lines = Some(read_lines()),
+        Input::Lines => lines = Lines::read(),
     }
     let mut forced: Option<Exit> = None;
     let out_of_time = tokio::time::sleep(run.max_time.unwrap_or(Duration::from_secs(u32::MAX.into())));
@@ -172,7 +221,13 @@ async fn drive(
     let quiet = tokio::time::sleep(BACKGROUND);
     tokio::pin!(quiet);
     loop {
-        let waits_for_background = report.agents > 0 || report.background > 0 && !run.keep_running;
+        if forced.is_none() && report.questions > 0 && !lines.is_open() {
+            report.error = Some((ErrorKind::BadRequest, "Nobody is left on stdin to answer.".into(), None));
+            forced = Some(Exit::Failed);
+            session.send(Command::Interrupt).await;
+        }
+        let waits_for_background =
+            report.agents > 0 || !report.schedules.is_empty() || report.background > 0 && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -190,27 +245,34 @@ async fn drive(
                 Some(event) => Some(event),
                 None => return forced,
             },
-            line = next_line(&mut lines), if lines.is_some() && forced.is_none() => {
-                match line.map(|line| read_command(&line)) {
-                    None => lines = None,
-                    Some(Ok(command)) => {
-                        session.send(command).await;
-                    }
-                    Some(Err(problem)) => {
+            heard = lines.next(), if lines.is_open() && forced.is_none() => {
+                match heard {
+                    Heard::Order(order) => send(session, *order, run, printer).await,
+                    Heard::Kept | Heard::End => {}
+                    Heard::Wrong(problem) => {
                         report.error = Some((ErrorKind::BadRequest, problem, None));
                         return Some(Exit::Usage);
                     }
                 }
                 None
             }
-            () = session.idle(), if forced.is_some() || (lines.is_none() && !waits_for_background) => {
+            () = session.idle(),
+                if forced.is_some() || lines.has_waiting() || (!lines.is_open() && !waits_for_background) =>
+            {
                 // The last events may have come while we asked.
-                match session.try_next_event() {
-                    Some(event) => Some(event),
-                    None => return forced,
+                match (session.try_next_event(), lines.next_waiting().filter(|_| forced.is_none())) {
+                    (Some(event), waiting) => {
+                        lines.wait_again(waiting);
+                        Some(event)
+                    }
+                    (None, Some(order)) => {
+                        send(session, order, run, printer).await;
+                        None
+                    }
+                    (None, None) => return forced,
                 }
             }
-            () = &mut quiet, if lines.is_none() && report.background > 0 && report.agents == 0 && !report.in_turn => {
+            () = &mut quiet, if !lines.is_open() && report.background > 0 && report.agents == 0 && !report.in_turn => {
                 let count = report.background;
                 note(&format!("{count} background commands said nothing for 10 minutes and are ended."));
                 return None;
@@ -220,19 +282,33 @@ async fn drive(
         quiet.as_mut().reset(tokio::time::Instant::now() + BACKGROUND);
         show(&event, run, report, printer).await;
         let ended = event.agent_id.is_none() && matches!(event.body, EventBody::TurnFinished { .. });
-        if ended
-            && forced.is_none()
-            && let Some(schema) = &run.schema
-        {
-            match report.hold_to(schema) {
-                Fit::Settled => {}
-                Fit::Correct(problem) => {
-                    session.send(prompt(problem)).await;
-                }
-                Fit::GivenUp => return Some(Exit::Schema),
+        if !ended || forced.is_some() {
+            continue;
+        }
+        match run.schema.as_ref().map_or(Fit::Settled, |schema| report.hold_to(schema)) {
+            Fit::Settled if run.has_many_prompts() => {
+                let answer = report.words();
+                let line = result(session, run, report, report.exit(), began.elapsed(), &answer);
+                printer.line(line.to_string()).await;
+                report.is_told = true;
             }
+            Fit::Settled => {}
+            Fit::Correct(problem) => {
+                session.send(prompt(problem)).await;
+            }
+            Fit::GivenUp => return Some(Exit::Schema),
         }
     }
+}
+
+async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer) {
+    if run.echo && order.line["type"] == "user" {
+        let mut line = order.line;
+        line["session_id"] = json!(run.session_id);
+        line["isReplay"] = json!(true);
+        printer.line(line.to_string()).await;
+    }
+    session.send(order.command).await;
 }
 
 /// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.
@@ -269,65 +345,44 @@ fn check(file: &Path, as_picture: bool) -> Result<(), String> {
     }
 }
 
-/// `/compact` makes room, and what stands behind it says what matters.
-fn compact(task: &str) -> Option<Option<String>> {
-    let rest = task.trim().strip_prefix("/compact")?;
-    let wishes = rest.trim();
-    (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        .then(|| (!wishes.is_empty()).then(|| wishes.to_owned()))
+/// A time by the clock of this computer.
+fn clock(millis: u64) -> String {
+    let stamp = i64::try_from(millis).ok().and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok());
+    let time = stamp.unwrap_or_default().to_zoned_datetime(jiff::tz::TimeZone::system());
+    time.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// What the person has to know before the first round: how often, until when, and for how much.
+fn planned(schedule: &Schedule) -> String {
+    let when = match &schedule.when {
+        When::Every { seconds } => format!("comes every {seconds} s"),
+        When::OwnPace => "comes when the agent says".into(),
+        When::Once => format!("comes at {}", schedule.next.map(clock).unwrap_or_default()),
+        When::Daily { hour, minute, zone } => format!("comes every day at {hour}:{minute:02} ({zone})"),
+    };
+    let until = schedule.until.map(|until| format!(", until {} at most", clock(until))).unwrap_or_default();
+    format!("{} {when}{until}, for ${:.2} at most.", schedule.id, schedule.budget_usd)
+}
+
+/// Commands that are no prompt.
+fn own_command(task: &str) -> Option<Command> {
+    let task = task.trim();
+    let (name, rest) = task.split_once(char::is_whitespace).unwrap_or((task, ""));
+    match (name, rest.trim()) {
+        ("/compact", "") => Some(Command::Compact { instructions: None }),
+        ("/compact", wishes) => Some(Command::Compact { instructions: Some(wishes.to_owned()) }),
+        ("/context", "") => Some(Command::Context),
+        ("/usage" | "/cost", "") => Some(Command::Usage),
+        ("/btw", question) if !question.is_empty() => Some(Command::Beside { question: question.to_owned() }),
+        ("/goal", words) => Some(Command::Goal { words: words.to_owned() }),
+        ("/loop", words) => Some(Command::Loop { words: words.to_owned() }),
+        ("/schedule", words) => Some(Command::Schedule { words: words.to_owned() }),
+        _ => None,
+    }
 }
 
 fn prompt(text: String) -> Command {
     Command::Prompt { parts: vec![Part::Text { text }] }
-}
-
-/// Takes our own commands, and the messages scripts for Claude Code send.
-fn read_command(line: &str) -> Result<Command, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|error| format!("A line on stdin is not valid JSON: {error}"))?;
-    if value["type"] == "user" {
-        return match &value["message"]["content"] {
-            Value::String(text) => Ok(prompt(text.clone())),
-            Value::Array(blocks) => {
-                let parts = blocks.iter().map(read_block).collect::<Result<_, _>>()?;
-                Ok(Command::Prompt { parts })
-            }
-            _ => Err("A user message on stdin has no content.".into()),
-        };
-    }
-    serde_json::from_value(value).map_err(|error| format!("A line on stdin is no command: {error}"))
-}
-
-fn read_block(block: &Value) -> Result<Part, String> {
-    let text = |value: &Value| value.as_str().map(str::to_owned);
-    let part = match block["type"].as_str() {
-        Some("text") => text(&block["text"]).map(|text| Part::Text { text }),
-        Some("image") => text(&block["source"]["media_type"])
-            .zip(text(&block["source"]["data"]))
-            .map(|(media_type, data)| Part::Image { media_type, data }),
-        _ => None,
-    };
-    part.ok_or_else(|| "A user message on stdin has a part that is neither text nor a picture.".into())
-}
-
-fn read_lines() -> mpsc::Receiver<String> {
-    let (lines, received) = mpsc::channel(16);
-    thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { return };
-            if !line.trim().is_empty() && lines.blocking_send(line).is_err() {
-                return;
-            }
-        }
-    });
-    received
-}
-
-async fn next_line(lines: &mut Option<mpsc::Receiver<String>>) -> Option<String> {
-    match lines {
-        Some(lines) => lines.recv().await,
-        None => None,
-    }
 }
 
 /// What is known about the run so far.
@@ -348,6 +403,12 @@ struct Report {
     /// Agents at work.
     agents: usize,
     in_turn: bool,
+    /// Prompts that will come by themselves.
+    schedules: BTreeSet<String>,
+    /// Questions that wait for an answer.
+    questions: usize,
+    /// The result of the last turn was printed already.
+    is_told: bool,
 }
 
 enum Fit {
@@ -378,8 +439,22 @@ impl Report {
         }
     }
 
+    /// The answer, in the form that was asked for.
+    fn words(&self) -> String {
+        match &self.structured {
+            Some(value) => value.to_string(),
+            None => self.answer.clone(),
+        }
+    }
+
     fn take(&mut self, event: &Event) {
         match &event.body {
+            EventBody::PermissionRequested { .. }
+            | EventBody::QuestionAsked { .. }
+            | EventBody::PlanProposed { .. } => self.questions += 1,
+            EventBody::PermissionResolved { .. }
+            | EventBody::QuestionAnswered { .. }
+            | EventBody::PlanAnswered { .. } => self.questions = self.questions.saturating_sub(1),
             EventBody::BackgroundStarted { .. } => self.background += 1,
             EventBody::BackgroundFinished { .. } => self.background = self.background.saturating_sub(1),
             EventBody::AgentStarted { .. } => self.agents += 1,
@@ -389,6 +464,7 @@ impl Report {
             _ if event.agent_id.is_some() => {}
             EventBody::TurnStarted { .. } => {
                 (self.in_turn, self.error, self.structured) = (true, None, None);
+                self.is_told = false;
             }
             EventBody::MessageAdded { message: message @ Message { role: Role::Assistant, .. } } => {
                 self.answer = message.plain_text();
@@ -397,6 +473,25 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
+            EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Usage { report } => self.answer = context::costs(report),
+            EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
+            EventBody::Beside { answer, .. } => {
+                self.error = Some((ErrorKind::Unavailable, answer.clone(), None));
+                self.outcome = Some(TurnOutcome::Failed);
+            }
+            EventBody::GoalEnded { end, reason, .. } if *end != GoalEnd::Reached => {
+                let is_limit = *end == GoalEnd::Limit;
+                self.outcome = Some(if is_limit { TurnOutcome::BudgetLimit } else { TurnOutcome::Failed });
+                let words = format!("The goal is not reached: {reason}");
+                self.error = Some((ErrorKind::BadRequest, words, None));
+            }
+            EventBody::Scheduled { schedule } => {
+                self.schedules.insert(schedule.id.clone());
+            }
+            EventBody::Unscheduled { id, .. } => {
+                self.schedules.remove(id);
+            }
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
@@ -411,6 +506,10 @@ impl Report {
             let before = paid.unwrap_or(Cost { usd: 0.0, reported: true });
             *paid = Some(Cost { usd: before.usd + cost.usd, reported: before.reported && cost.reported });
         }
+    }
+
+    fn has_findings(&self) -> bool {
+        self.receipt.as_ref().and_then(|receipt| receipt.review.as_ref()).is_some_and(|review| !review.passed)
     }
 
     fn exit(&self) -> Exit {
@@ -438,16 +537,28 @@ fn is_piece(body: &EventBody) -> bool {
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
     if run.format == OutputFormat::StreamJson {
-        if (!is_piece(&event.body) || run.partial_messages)
-            && let Ok(line) = serde_json::to_string(event)
-        {
+        let is_wanted = match &event.body {
+            EventBody::HookStarted { .. } | EventBody::HookFinished { .. } => run.hook_events,
+            body => run.partial_messages || !is_piece(body),
+        };
+        if is_wanted && let Ok(line) = serde_json::to_string(event) {
             printer.line(line).await;
         }
         return;
     }
     match &event.body {
         EventBody::Notice { text } => note(text),
-        EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
+        EventBody::Goal { goal } if goal.rounds == 0 => {
+            note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
+        }
+        EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {
+            note(&format!("The goal is reached: {reason}."))
+        }
+        EventBody::Scheduled { schedule } if schedule.rounds == 0 => note(&planned(schedule)),
+        EventBody::Unscheduled { id, reason, .. } if reason != ON_TIME => {
+            note(&format!("{id} comes no more: {reason}."))
+        }
+        EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
             note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));
         }
@@ -467,21 +578,21 @@ async fn finish(
     took: Duration,
     printer: &mut Printer,
 ) {
-    let answer = match &report.structured {
-        Some(value) => value.to_string(),
-        None => report.answer.clone(),
-    };
-    if let Some(path) = run.output_file.as_ref().filter(|_| exit == Exit::Done)
+    let answer = report.words();
+    if let Some(path) = run.output_file.as_ref().filter(|_| exit.is_done())
         && let Err(error) = std::fs::write(path, &answer)
     {
         note(&format!("The answer could not be written to {}: {error}", path.display()));
     }
+    if report.is_told && exit == report.exit() {
+        return;
+    }
     if run.format != OutputFormat::Text {
         printer.line(result(session, run, report, exit, took, &answer).to_string()).await;
-    } else if exit == Exit::Done {
+    } else if exit.is_done() {
         printer.line(answer).await;
     }
-    if exit != Exit::Done && run.format == OutputFormat::Text {
+    if !exit.is_done() && run.format == OutputFormat::Text {
         error(&reason(report, exit));
         if let Some((_, _, Some(url))) = &report.error {
             note(url);
@@ -493,7 +604,7 @@ async fn finish(
 fn reason(report: &Report, exit: Exit) -> String {
     match (exit, &report.error) {
         (Exit::TurnLimit, _) => "Stopped at the limit of --max-turns.".into(),
-        (Exit::BudgetLimit, _) => "Stopped at the spending limit.".into(),
+        (Exit::BudgetLimit, None) => "Stopped at the spending limit.".into(),
         (Exit::OutOfTime, _) => "Stopped at the limit of --max-time.".into(),
         (Exit::Interrupted | Exit::Terminated, _) => "Interrupted.".into(),
         (_, Some((_, message, _))) => message.clone(),
@@ -512,7 +623,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
     let mut result = json!({
         "type": "result",
         "subtype": exit.subtype(),
-        "is_error": exit != Exit::Done,
+        "is_error": !exit.is_done(),
         "reason": exit.reason(),
         "exit_code": exit as u8,
         "result": answer,
@@ -531,7 +642,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();
     }
-    if exit != Exit::Done {
+    if !exit.is_done() {
         let kind = report.error.as_ref().map(|(kind, ..)| *kind);
         let url = report.error.as_ref().and_then(|(_, _, url)| url.clone());
         result["error"] = json!({"kind": kind, "message": reason(report, exit), "url": url});
@@ -679,24 +790,4 @@ enum Never {}
 #[cfg(not(unix))]
 async fn next_signal(_: &mut Option<Never>) -> Option<Exit> {
     tokio::signal::ctrl_c().await.ok().map(|()| Exit::Interrupted)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// CC-043
-    #[test]
-    fn lines_can_be_ours_or_those_of_claude_code() {
-        let ours = r#"{"type":"prompt","parts":[{"type":"text","text":"hi"}]}"#;
-        let theirs = r#"{"type":"user","message":{"role":"user","content":"hi"}}"#;
-        let blocks = r#"{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}"#;
-        for line in [ours, theirs, blocks] {
-            assert_eq!(read_command(line), Ok(prompt("hi".into())), "{line}");
-        }
-        assert_eq!(read_command(r#"{"type":"interrupt"}"#), Ok(Command::Interrupt));
-        for wrong in ["{", r#"{"type":"dance"}"#, r#"{"type":"user"}"#, "7"] {
-            assert!(read_command(wrong).is_err(), "{wrong}");
-        }
-    }
 }

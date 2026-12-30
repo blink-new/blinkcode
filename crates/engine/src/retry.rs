@@ -208,7 +208,7 @@ mod tests {
     use super::*;
 
     fn busy(retry_after: Option<Duration>) -> ModelError {
-        ModelError::Unavailable { message: "busy".into(), retry_after }
+        ModelError::Unavailable { message: "busy".into(), retry_after, status: None }
     }
 
     fn wait_after(failures: &mut Failures, retry_after: Option<Duration>) -> Duration {

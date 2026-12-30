@@ -39,7 +39,7 @@ async fn a_prompt_is_answered_and_recorded() {
 /// MODEL-131: results go back in the order of the calls, whatever finishes first.
 #[tokio::test]
 async fn reading_calls_run_side_by_side_and_answer_in_order() {
-    let slow = FakeTool::echo("Read").reads().takes(std::time::Duration::from_millis(30));
+    let slow = FakeTool::echo("Read").reads().ends_only_together(3);
     let stage = Stage::new([
         call(&[("a", "Read", r#"{"n":1}"#), ("b", "Read", r#"{"n":2}"#), ("c", "Read", r#"{"n":3}"#)]),
         say("done"),
@@ -59,8 +59,8 @@ async fn reading_calls_run_side_by_side_and_answer_in_order() {
 async fn five_hundred_calls_run_ten_at_a_time_and_all_have_a_result() {
     let ids: Vec<(String, String)> = (0..500).map(|n| (format!("c{n}"), format!("{{\"n\":{n}}}"))).collect();
     let calls: Vec<_> = ids.iter().map(|(id, arguments)| (id.as_str(), "Read", arguments.as_str())).collect();
-    let stage = Stage::new([call(&calls), say("done")])
-        .with(FakeTool::echo("Read").reads().takes(std::time::Duration::from_millis(1)));
+    let stage =
+        Stage::new([call(&calls), say("done")]).with(FakeTool::echo("Read").reads().ends_only_together(10));
     stage.play("read").await;
     assert_eq!(stage.tools[0].most_together.load(std::sync::atomic::Ordering::SeqCst), 10);
     let sent = results(&stage.requests()[1]);
@@ -405,6 +405,20 @@ async fn an_empty_balance_keeps_the_work() {
     assert_eq!(stage.tools[0].count(), 1);
     let requests = stage.requests();
     assert_eq!(requests[1].messages, requests[2].messages);
+}
+
+/// The same after a new sign-in.
+#[tokio::test]
+async fn an_empty_prompt_repeats_what_a_refused_key_stopped() {
+    let refused = refuse(ModelError::SignIn { message: "The key is not good.".into() });
+    let stage = Stage::new([call(&[("a", "Read", "{}")]), refused, say("done")]).with(FakeTool::echo("Read"));
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Failed);
+    session.send(Command::Prompt { parts: Vec::new() }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let requests = stage.requests();
+    assert_eq!((stage.tools[0].count(), &requests[1].messages), (1, &requests[2].messages));
 }
 
 /// MODEL-301, MODEL-052

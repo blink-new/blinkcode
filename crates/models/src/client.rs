@@ -321,7 +321,7 @@ impl Client {
             Err(CatalogError::NotSaved(_)) => Ok(self.0.catalog.list().len()),
             Err(error) => {
                 let message = format!("{}: {error}.", self.0.endpoint.title());
-                Err(ModelError::Unavailable { message, retry_after: None })
+                Err(ModelError::Unavailable { message, retry_after: None, status: None })
             }
         }
     }
@@ -643,9 +643,12 @@ impl Client {
                     patience.as_secs(),
                     place.url
                 );
-                return Err(
-                    ModelError::Unavailable { message: place.clean(&message), retry_after: None }.into()
-                );
+                return Err(ModelError::Unavailable {
+                    message: place.clean(&message),
+                    retry_after: None,
+                    status: None,
+                }
+                .into());
             }
         };
         let status = response.status().as_u16();

@@ -117,9 +117,7 @@ async fn a_killed_program_loses_nothing_that_was_finished() {
     talk.say(&said("Read the file")).await;
     talk.until("tool_finished").await;
     // The next request is on its way when the end comes.
-    while stage.asked().len() < 3 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    stage.until_asked(3).await;
     child.kill().await.unwrap();
 
     let sessions = stage.home.path().join("blinkcode");
@@ -261,4 +259,64 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(look.contains("Count the days between two dates"));
     assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
     assert!(!look.contains("days() works."));
+}
+
+/// F-0225: nothing is asked of a model for it, and the parts add up.
+#[tokio::test]
+async fn the_person_sees_what_fills_the_context() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 60_000)]);
+    stage.write("AGENTS.md", &"Name every function after what it gives back. ".repeat(900));
+    stage.write("long.txt", &"one more line of the log that nobody reads twice\n".repeat(1_500));
+    stage.model.push(read_call(&stage, "c1", "long.txt"));
+    stage.model.push(Reply::text("Read."));
+    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await;
+    let id = first.result()["session_id"].as_str().unwrap().to_owned();
+    let ended = stage.run(&["-p", "/context", "--resume", &id, "--output-format", "stream-json"]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2), "{}", ended.stderr);
+    let shown = ended.lines().into_iter().find(|line| line["type"] == "context").unwrap();
+    let report = &shown["report"];
+    let parts = report["parts"].as_array().unwrap();
+    let sum: u64 = parts.iter().map(|part| part["tokens"].as_u64().unwrap()).sum();
+    assert_eq!((sum, &report["window"]), (report["used"].as_u64().unwrap(), &json!(60_000)));
+    let has = |kind: &str, name: &str| {
+        parts.iter().any(|part| part["kind"] == kind && part["name"].as_str().unwrap().contains(name))
+    };
+    assert!(has("instructions", "AGENTS.md") && has("tool", "Read") && has("program", ""), "{report}");
+    assert!(has("result", "long.txt") && has("prompts", ""), "{report}");
+    let advice = report["advice"].to_string();
+    assert!(advice.contains("AGENTS.md") && advice.contains("long.txt"), "{advice}");
+    let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
+    assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
+}
+
+/// F-0239: the work goes on meanwhile, and its next request knows nothing of the question.
+#[tokio::test]
+async fn a_question_beside_the_work_leaves_no_trace_in_it() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    stage.model.push(Reply::text("It is a shop."));
+    talk.say(&said("What is this project?")).await;
+    talk.until("result").await;
+    stage.model.answer_to("What did I ask first?", Reply::text("What this project is."));
+    // The work doesn't end before the question was answered.
+    stage.model.push(Reply::text("working ").with_pause(std::time::Duration::from_secs(600)));
+    talk.say(&said("Work on it")).await;
+    stage.until_asked(2).await;
+    talk.say(r#"{"type":"beside","question":"What did I ask first?"}"#).await;
+    let beside = talk.until("beside").await;
+    assert_eq!(beside["answer"], "What this project is.");
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("result").await;
+    stage.model.push(Reply::text("Done."));
+    talk.say(&said("Go on")).await;
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+    let asked = stage.asked();
+    assert!(asked[2]["messages"].to_string().contains("It is a shop."), "it knows the conversation");
+    assert!(!asked[3]["messages"].to_string().contains("ask first"), "{}", asked[3]["messages"]);
 }
