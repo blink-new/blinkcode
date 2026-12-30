@@ -18,7 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Depth, Ended, Ground, Host, Inbox, Options, Screen, Setup, Theme, end_by, picture, run, run_plain,
+    App, Code, Depth, Ended, Ground, Host, Inbox, Input, Key, Options, Screen, Setup, Theme, end_by, picture,
+    run, run_plain,
 };
 
 struct Arguments {
@@ -32,6 +33,8 @@ struct Arguments {
     speed: f64,
     /// Where to write what the person asked the engine for, one command a line.
     commands: Option<String>,
+    /// Open the list of agents before drawing the picture.
+    agents: bool,
     /// Lines in words instead of a screen.
     plain: bool,
     /// The file of earlier prompts.
@@ -66,6 +69,7 @@ fn arguments() -> Result<Arguments, String> {
         ground: Ground::DARK,
         speed: 1.0,
         commands: None,
+        agents: false,
         plain: false,
         history: None,
         panic: None,
@@ -78,6 +82,7 @@ fn arguments() -> Result<Arguments, String> {
             "--svg" => out.svg = Some(value()?),
             "--text" => out.text = true,
             "--plain" => out.plain = true,
+            "--agents" => out.agents = true,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
             "--history" => out.history = Some(value()?),
@@ -120,6 +125,9 @@ fn read_events(path: &str) -> Result<Vec<Event>, String> {
 
 fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), String> {
     events.into_iter().for_each(|event| app.event(event));
+    if arguments.agents {
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
+    }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
     let theme = Theme::new(Depth::True, Some(arguments.ground));

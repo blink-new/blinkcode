@@ -5,7 +5,7 @@ use blinkcode_protocol::event::Question;
 use crate::{
     composer::Composer,
     input::{Code, Key},
-    question::Panel,
+    question::{Asker, Panel},
     style::{GOOD, SOFT, TEXT},
     text::{self, Line, wrap},
 };
@@ -13,7 +13,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Ask {
     pub request_id: String,
-    pub agent: Option<String>,
+    pub agent: Option<Asker>,
     questions: Vec<Question>,
     /// Which question is on screen.
     at: usize,
@@ -25,7 +25,7 @@ pub struct Ask {
 }
 
 impl Ask {
-    pub fn new(request_id: String, agent: Option<String>, questions: Vec<Question>) -> Self {
+    pub fn new(request_id: String, agent: Option<Asker>, questions: Vec<Question>) -> Self {
         let count = questions.len();
         Self {
             request_id,
@@ -146,7 +146,7 @@ impl Ask {
         let mut head = Vec::new();
         let mut title = text::prose(&question.question).into_owned();
         if let Some(agent) = &self.agent {
-            title = format!("{}: {title}", text::exact(agent));
+            title = format!("{}: {title}", text::exact(&agent.name));
         }
         let none = Line::default();
         for line in title.trim().split('\n') {

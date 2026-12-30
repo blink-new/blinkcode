@@ -18,7 +18,7 @@ use blinkcode_protocol::{
 use crate::{
     commands::{self, Asked, BUILTINS},
     format,
-    question::Permission,
+    question::{Asker, Permission},
     terminal::{Ended, Inbox},
     text,
     transcript::{describe, one_line},
@@ -82,7 +82,7 @@ impl Plain {
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),
-                    agent: event.agent_id.clone(),
+                    agent: event.agent_id.clone().map(|id| Asker { name: id.clone(), id }),
                     call: call.clone(),
                     access: access.clone(),
                     reason: reason.clone(),

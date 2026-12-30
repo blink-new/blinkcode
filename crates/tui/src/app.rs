@@ -25,7 +25,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
-    question::{self, Pending, Permission, Questions},
+    question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
@@ -283,7 +283,7 @@ impl App {
                 suggested_rule,
                 destructive,
             } => {
-                let agent = event.agent_id;
+                let agent = self.asker(event.agent_id);
                 self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
@@ -298,7 +298,7 @@ impl App {
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
-                let agent = event.agent_id;
+                let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
             }
@@ -319,6 +319,12 @@ impl App {
             body if is_main => self.main_event(body),
             body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
         }
+    }
+
+    fn asker(&mut self, id: Option<String>) -> Option<Asker> {
+        let id = id?;
+        let name = self.agents.get(&id).map_or(&id, |agent| &agent.name).clone();
+        Some(Asker { id, name })
     }
 
     /// The conversation of the main agent, or of another one, wherever it is kept.

@@ -228,6 +228,10 @@ impl Screen {
             let start = row * self.cols;
             for cell in &mut self.next[start + left.min(right)..start + right] {
                 cell.style.paper = paper;
+                // Grey on a colored row is hard to read.
+                if paper == Paper::Selected && cell.style.ink == Ink::Soft {
+                    cell.style.ink = Ink::Text;
+                }
             }
         }
     }

@@ -136,6 +136,16 @@ mod several_agents {
     }
 
     #[test]
+    fn the_list_says_who_asks_while_the_question_waits() {
+        let mut app = app();
+        let ask = r#"{"seq":50,"at":50000,"agent_id":"a2","type":"permission_requested","request_id":"p","call":{"id":"c","name":"Bash","arguments":"{}"},"access":{"kind":"execute","command":"npm install zod","cwd":"/w"},"reason":"no rule"}"#;
+        app.event(serde_json::from_str::<Event>(ask).unwrap());
+        let shown = press(&mut app, Code::Char('t'), true);
+        assert!(shown.contains("invoices: Run this command?"), "{shown}");
+        assert!(shown.contains("Needs you") && shown.contains("! invoices"), "{shown}");
+    }
+
+    #[test]
     fn stopping_an_agent_takes_two_keys() {
         let mut app = app();
         press(&mut app, Code::Char('t'), true);

@@ -25,11 +25,18 @@ pub const QUIET_MS: u64 = 500;
 /// The end of a long command is always shown: that's where a second command hides.
 const TAIL: usize = 3;
 
+/// An agent that asks: how the engine calls it, and how the person knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asker {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Permission {
     pub request_id: String,
     /// The agent that asks, when it isn't the main one.
-    pub agent: Option<String>,
+    pub agent: Option<Asker>,
     pub call: ToolCall,
     pub access: Access,
     pub reason: String,
@@ -100,11 +107,13 @@ impl Questions {
 
     /// The agents that wait for an answer.
     pub fn agents(&self) -> Vec<String> {
-        let agent = |pending: &Pending| match pending {
-            Pending::Permission(permission) => permission.agent.clone(),
-            Pending::Ask(ask) => ask.agent.clone(),
-        };
-        self.waiting.iter().filter_map(agent).collect()
+        fn agent(pending: &Pending) -> Option<&Asker> {
+            match pending {
+                Pending::Permission(permission) => permission.agent.as_ref(),
+                Pending::Ask(ask) => ask.agent.as_ref(),
+            }
+        }
+        self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -415,7 +424,7 @@ impl Permission {
             }
         };
         if let Some(agent) = &self.agent {
-            what = format!("{}: {what}", text::exact(agent));
+            what = format!("{}: {what}", text::exact(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         if more > 0 {

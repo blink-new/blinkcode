@@ -17,15 +17,12 @@ impl App {
         let Some(list) = &mut self.agent_list else { return };
         let stopping = list.stopping.take();
         match key.code {
-            Code::Escape | Code::Char('t') if key.code == Code::Escape || key.ctrl => {
-                // First the filter, then the list.
-                if key.code == Code::Escape && !list.filter.is_empty() {
-                    list.filter.clear();
-                    self.agents.step(list, &waiting, 0);
-                } else {
-                    self.agent_list = None;
-                }
+            // First the filter goes, then the list.
+            Code::Escape if !list.filter.is_empty() => {
+                list.filter.clear();
+                self.agents.step(list, &waiting, 0);
             }
+            Code::Escape => self.agent_list = None,
             Code::Up => self.agents.step(list, &waiting, -1),
             Code::Down => self.agents.step(list, &waiting, 1),
             Code::PageUp => self.agents.step(list, &waiting, -10),

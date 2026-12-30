@@ -75,6 +75,9 @@ impl App {
             Code::Char('d') if self.draft.is_empty() => self.leave("ctrl+d"),
             Code::Char('z') => self.effects.push(Effect::Suspend),
             Code::Char('l') => self.effects.push(Effect::Redraw),
+            // Also while a question waits: to see who asks, and what the others do.
+            Code::Char('t') if self.agent_list.take().is_none() => self.open_agents(),
+            Code::Char('t') => {}
             _ => return false,
         }
         true
@@ -162,7 +165,6 @@ impl App {
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.turn.is_some() => self.stop(),
             Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => self.queue_draft(),
-            Code::Char('t') if key.ctrl => self.open_agents(),
             Code::Char('g') if key.ctrl => self.effects.push(Effect::Edit(self.draft.for_editor())),
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
