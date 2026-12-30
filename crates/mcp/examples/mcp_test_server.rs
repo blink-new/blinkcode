@@ -11,17 +11,29 @@
     reason = "a test program"
 )]
 
+#[path = "../tests/support/nothing.rs"]
+mod nothing;
+
 use std::{
     io::{BufRead, Write},
     time::Duration,
 };
 
+use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_protocol::{Access, ToolSpec};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     note(&format!("start {}", std::process::id()));
     match mode.as_str() {
+        "ourselves" => {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(blinkcode_mcp::serve_stdio(std::sync::Arc::new(Ours))).unwrap();
+            note("ended");
+            return;
+        }
         // Holds its place in a process group until somebody ends it.
         "sleeper" => loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -48,7 +60,8 @@ fn main() {
         }
         _ => {}
     }
-    let mut server = Server { mode, changed: false, extra: false, waiting: Vec::new(), next_id: 100 };
+    let mut server =
+        Server { mode, changed: false, extra: false, waiting: Vec::new(), next_id: 100, job: None };
     while let Some(message) = server.next() {
         server.handle(&message);
     }
@@ -79,6 +92,8 @@ struct Server {
     /// Came in while we waited for an answer of the client.
     waiting: Vec<Value>,
     next_id: u64,
+    /// How often the running job was asked about, and how it is to end.
+    job: Option<(u32, String)>,
 }
 
 impl Server {
@@ -150,9 +165,55 @@ impl Server {
             "prompts/get" => json!({"messages": [
                 {"role": "user", "content": {"type": "text", "text": format!("Greet {}", params["arguments"]["who"].as_str().unwrap())}}
             ]}),
+            "tools/call" if modern && params["name"] == "job" => {
+                let known = &params["_meta"]["io.modelcontextprotocol/clientCapabilities"]["extensions"];
+                assert!(known["io.modelcontextprotocol/tasks"].is_object(), "the client must know jobs");
+                self.job = Some((0, params["arguments"]["end"].as_str().unwrap_or("done").to_owned()));
+                let mut task = self.task("working");
+                task["resultType"] = json!("task");
+                task
+            }
+            "tasks/get" => self.task_now(),
+            "tasks/update" => {
+                note(&format!("told {}", params["inputResponses"]));
+                self.job.as_mut().unwrap().0 = 3;
+                json!({})
+            }
+            "tasks/cancel" => json!({}),
             "tools/call" => return self.call(params, id).map(Ok),
             _ => return Some(Err((-32601, format!("no method {method}")))),
         }))
+    }
+
+    fn task(&self, status: &str) -> Value {
+        json!({"taskId": "t1", "status": status, "createdAt": "2026-01-01T00:00:00Z",
+               "lastUpdatedAt": "2026-01-01T00:00:00Z", "ttlMs": null, "pollIntervalMs": 1, "statusMessage": "half way"})
+    }
+
+    fn task_now(&mut self) -> Value {
+        let job = self.job.as_mut().unwrap();
+        job.0 += 1;
+        let (asked, end) = job.clone();
+        let form = json!({"type": "object", "properties": {"name": {"type": "string"}}});
+        match (asked, end.as_str()) {
+            (1, _) | (_, "never") => self.task("working"),
+            (2 | 3, "ask") => {
+                let mut task = self.task("input_required");
+                let question = json!({"mode": "form", "message": "Who?", "requestedSchema": form});
+                task["inputRequests"] = json!({"q": {"method": "elicitation/create", "params": question}});
+                task
+            }
+            (_, "fail") => {
+                let mut task = self.task("failed");
+                task["error"] = json!({"code": -1, "message": "no disk"});
+                task
+            }
+            _ => {
+                let mut task = self.task("completed");
+                task["result"] = json!({"content": [{"type": "text", "text": "job done"}]});
+                task
+            }
+        }
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -193,6 +254,8 @@ impl Server {
             "child",
             "progress_flood",
             "broken_text",
+            "job",
+            "confused",
         ] {
             tools.push(json!({"name": name, "inputSchema": none}));
         }
@@ -302,6 +365,16 @@ impl Server {
                 }
                 said("flooded")
             }
+            // Answers nobody asked for, and one hidden in a notification, before the real one.
+            "confused" => {
+                let wrong = said("wrong");
+                send(&json!({"jsonrpc": "2.0", "id": null, "result": wrong}));
+                send(&json!({"jsonrpc": "2.0", "id": 99_999, "result": wrong}));
+                send(
+                    &json!({"jsonrpc": "2.0", "method": "notifications/progress", "id": id, "result": wrong}),
+                );
+                said("right")
+            }
             "added" => said("the new tool"),
             other => said(&format!("no tool {other}")),
         })
@@ -342,4 +415,72 @@ fn read() -> Option<Value> {
     let message: Value = serde_json::from_str(&line).unwrap();
     note(&format!("{} {}", message["method"].as_str().unwrap_or("answer"), message["params"]));
     Some(message)
+}
+
+/// Stands for the tools of Blink Code behind `mcp serve`, and for rules that allow only `Look`
+/// and `Wait`.
+struct Ours;
+
+struct Named(ToolSpec);
+
+#[async_trait::async_trait]
+impl blinkcode_mcp::Toolbox for Ours {
+    fn tools(&self) -> Vec<std::sync::Arc<dyn Tool>> {
+        let schema =
+            json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]});
+        let tool = |name: &str| {
+            let spec =
+                ToolSpec { name: name.into(), description: format!("{name}s"), input_schema: schema.clone() };
+            std::sync::Arc::new(Named(spec)) as std::sync::Arc<dyn Tool>
+        };
+        ["Look", "Change", "Wait"].map(tool).into()
+    }
+
+    fn context(&self, _call_id: &str, cancel: CancellationToken) -> ToolContext {
+        nothing::context(cancel, tokio::sync::mpsc::unbounded_channel().0)
+    }
+
+    async fn admit(&self, tool: &str, access: &Access, _context: &mut ToolContext) -> Result<(), String> {
+        note(&format!("admit {tool} {access:?}"));
+        if tool == "Change" { Err("no rule allows it".into()) } else { Ok(()) }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for Named {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        // Our tools take known other names of an argument, and so must they here.
+        match input.get("path").or(input.get("file_path")) {
+            Some(path) => Ok(json!({"path": path})),
+            None => Err(ToolError::Failed("missing: path".into())),
+        }
+    }
+
+    fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
+        let paths = vec![input["path"].as_str().unwrap().into()];
+        Ok(if self.0.name == "Look" { Access::Read { paths } } else { Access::Write { paths } })
+    }
+
+    fn title(&self, _input: &Value) -> String {
+        String::new()
+    }
+
+    fn runs_in_parallel(&self, _input: &Value) -> bool {
+        self.0.name == "Look"
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        note(&format!("run {}", self.0.name));
+        if self.0.name == "Wait" {
+            context.cancel.cancelled().await;
+            note("stopped");
+            return Err(ToolError::Interrupted("stopped".into()));
+        }
+        let path = input["path"].as_str().unwrap();
+        Ok(ToolOutput { is_error: path == "missing", ..ToolOutput::text(format!("looked at {path}")) })
+    }
 }
