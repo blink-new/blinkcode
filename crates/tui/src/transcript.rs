@@ -172,18 +172,38 @@ impl Transcript {
         self.items.is_empty()
     }
 
+    /// Nothing was said yet. What the program has to say about the start doesn't count.
+    pub fn has_not_begun(&self) -> bool {
+        self.items.iter().all(|item| matches!(item.body, Body::Note { .. }))
+    }
+
     fn push(&mut self, body: Body) {
         self.items.push(Item { seq: self.seq, body, rows: None });
     }
 
-    pub fn note(&mut self, text: &str, style: Style) {
-        self.push(Body::Note { text: text.to_owned(), style });
+    /// Something that is complete. An answer that is still being written stays the last thing,
+    /// because its message will take the place of all its pieces.
+    fn add(&mut self, body: Body) {
+        let at = self.live_from.min(self.items.len());
+        self.items.insert(at, Item { seq: self.seq, body, rows: None });
+        self.live_from = at + 1;
+        if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
+            anchor.item += 1;
+        }
+    }
+
+    /// Nothing more will be written to what is live.
+    pub fn end_live(&mut self, now: u64) {
+        self.end_thinking(now);
         self.live_from = self.items.len();
     }
 
+    pub fn note(&mut self, text: &str, style: Style) {
+        self.add(Body::Note { text: text.to_owned(), style });
+    }
+
     pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
-        self.push(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
-        self.live_from = self.items.len();
+        self.add(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
     }
 
     /// A model call begins: what comes now is live until its message arrives.
@@ -230,10 +250,7 @@ impl Transcript {
         match known {
             Some(item) => (item.body, item.rows) = (Body::Todos(todos.to_vec()), None),
             None if todos.is_empty() => {}
-            None => {
-                self.push(Body::Todos(todos.to_vec()));
-                self.live_from = self.items.len();
-            }
+            None => self.add(Body::Todos(todos.to_vec())),
         }
     }
 
@@ -251,8 +268,7 @@ impl Transcript {
 
     /// Files came back. Many of them are counted up in front of the person's eyes.
     pub fn files_are_back(&mut self, count: u64, now: u64) {
-        self.push(Body::Counted { count, since: now });
-        self.live_from = self.items.len();
+        self.add(Body::Counted { count, since: now });
     }
 
     /// The answer that was streaming broke off, and will be written again from the start.
@@ -320,11 +336,12 @@ impl Transcript {
                     })
                     .collect();
                 if let Some(told) = told(&message.parts) {
-                    self.push(Body::Note { text: told, style: SOFT });
+                    self.note(&told, SOFT);
                 }
                 if !parts.is_empty() {
-                    self.push(Body::Prompt { text: words.join("\n"), images });
+                    self.add(Body::Prompt { text: words.join("\n"), images });
                 }
+                return;
             }
             Role::Assistant => {
                 self.settle(message, now);
@@ -603,6 +620,14 @@ impl Transcript {
         }
     }
 
+    /// The prompts of the session, each with its number, the newest first.
+    pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.items.iter().rev().filter_map(|item| match &item.body {
+            Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
+            _ => None,
+        })
+    }
+
     /// Move the view as little as possible so that the item can be seen.
     pub fn show(&mut self, item: usize) {
         self.show_row(item, 0);
@@ -780,9 +805,13 @@ impl Transcript {
 
     /// A page of our own, such as the help.
     pub fn page(&mut self, markdown: &str) {
-        self.push(Body::Answer(Document::new(markdown)));
-        self.live_from = self.items.len();
+        self.add(Body::Answer(Document::new(markdown)));
         self.go_to_end();
+        // A page that is higher than the window is read from its beginning.
+        let item = self.live_from - 1;
+        if self.size.0 > 0 && self.height(item) > self.size.1 {
+            self.anchor = Some(Anchor { item, row: 0 });
+        }
     }
 
     /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
@@ -1130,6 +1159,24 @@ mod tests {
     }
 
     /// TUI-069
+    /// An answer that is still being written isn't doubled by what arrives meanwhile.
+    #[test]
+    fn what_comes_during_an_answer_stands_before_it() {
+        let mut transcript = Transcript::default();
+        transcript.text_delta("I read", 1);
+        transcript.note("The model read only a part", SOFT);
+        let mine = Message::user("and be brief");
+        transcript.message(&mine, 2);
+        transcript.text_delta(" it.", 3);
+        let parts = vec![Part::Text { text: "I read it.".into() }];
+        transcript.message(&Message { role: Role::Assistant, parts }, 4);
+        let rows = transcript.view(60, 40);
+        let shown: String = rows.iter().map(|row| format!("{}\n", row.line.text)).collect();
+        assert_eq!(shown.matches("I read").count(), 1, "{shown}");
+        assert!(shown.find("only a part") < shown.find("and be brief"), "{shown}");
+        assert!(shown.find("and be brief") < shown.find("I read it."), "{shown}");
+    }
+
     #[test]
     fn an_empty_answer_says_so() {
         for answer in ["", "\n\n\n", "   "] {

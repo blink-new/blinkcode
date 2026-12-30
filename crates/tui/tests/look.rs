@@ -99,6 +99,17 @@ fn trust_shows_what_would_run() {
     assert!(text(&mut app).contains("Trust this? 2 of 2"));
 }
 
+/// What the program has to say about the start stands under the first screen, not in its place.
+#[test]
+fn a_notice_leaves_the_first_screen_there() {
+    let mut app = App::new(blinkcode_tui::Options { folder: "~/code".into(), ..Default::default() });
+    let notice = r#"{"seq":1,"at":1,"type":"notice","text":"settings.json:3: `colour` isn't a setting"}"#;
+    app.event(serde_json::from_str::<Event>(notice).unwrap());
+    let mut screen = Screen::new(80, 24);
+    app.settle_for_picture(&mut screen);
+    insta::assert_snapshot!(screen.text());
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

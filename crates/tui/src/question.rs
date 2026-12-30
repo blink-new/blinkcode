@@ -43,14 +43,29 @@ pub struct Permission {
     pub rule: Option<String>,
     /// The permission engine says that this can destroy something.
     pub destructive: bool,
+    /// The mode asks about every edit, and another one wouldn't.
+    pub may_free_edits: bool,
+    /// The whole change with its place in the file, when somebody could work it out.
+    pub preview: Option<Diff>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Yes,
+    /// Yes, and to the edits after it too: the mode changes for this session.
+    FreeEdits,
     /// Shows what would be allowed from now on, and asks once more.
     Always,
     No,
+}
+
+/// What the person decided.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answered {
+    pub request_id: String,
+    pub decision: Decision,
+    /// Edits need no question from now on.
+    pub frees_edits: bool,
 }
 
 /// Somebody waits for the person.
@@ -79,6 +94,8 @@ pub struct Questions {
     scroll: usize,
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
+    /// Changes of questions that haven't come yet.
+    previews: Vec<(String, Diff)>,
     /// When the question was first drawn in full, or the last key was pressed.
     quiet_since: Option<u64>,
 }
@@ -124,7 +141,27 @@ impl Questions {
         self.waiting.is_empty()
     }
 
-    pub fn ask(&mut self, question: Permission) {
+    /// The change that a waiting question is about. It may come before the question.
+    pub fn preview(&mut self, request_id: String, diff: Diff) {
+        let is_first = self.permission().is_some_and(|first| first.request_id == request_id);
+        let waiting = self.waiting.iter_mut().find_map(|question| match question {
+            Pending::Permission(permission) if permission.request_id == request_id => Some(permission),
+            _ => None,
+        });
+        match waiting {
+            Some(permission) => permission.preview = Some(diff),
+            None => self.previews.push((request_id, diff)),
+        }
+        if is_first {
+            // It looks different now, so it has to be read again.
+            self.quiet_since = None;
+        }
+    }
+
+    pub fn ask(&mut self, mut question: Permission) {
+        if let Some(at) = self.previews.iter().position(|(id, _)| *id == question.request_id) {
+            question.preview = Some(self.previews.swap_remove(at).1);
+        }
         self.add(Pending::Permission(question));
     }
 
@@ -197,13 +234,17 @@ impl Questions {
     }
 
     pub fn choices(&self) -> Vec<Choice> {
-        match self.permission() {
-            Some(question) if question.lasting_rule().is_some() => {
-                vec![Choice::Yes, Choice::Always, Choice::No]
-            }
-            Some(_) => vec![Choice::Yes, Choice::No],
-            None => Vec::new(),
+        let Some(question) = self.permission() else { return Vec::new() };
+        let mut out = vec![Choice::Yes];
+        if question.may_free_edits && !question.is_risky() && matches!(question.access, Access::Write { .. })
+        {
+            out.push(Choice::FreeEdits);
         }
+        if question.lasting_rule().is_some() {
+            out.push(Choice::Always);
+        }
+        out.push(Choice::No);
+        out
     }
 
     pub fn select(&mut self, by: isize) {
@@ -216,10 +257,10 @@ impl Questions {
     }
 
     /// Take the marked choice. `None` when it opened a second step instead of answering.
-    pub fn choose(&mut self) -> Option<(String, Decision)> {
+    pub fn choose(&mut self) -> Option<Answered> {
         let decision = if self.confirming {
             if self.selected == 1 {
-                (self.confirming, self.selected) = (false, 1);
+                self.leave_confirming();
                 return None;
             }
             let rule = self.permission()?.lasting_rule()?.to_owned();
@@ -227,6 +268,10 @@ impl Questions {
         } else {
             match self.choices().get(self.selected)? {
                 Choice::Yes => Decision::Allow,
+                Choice::FreeEdits => {
+                    let answered = self.answer(Decision::Allow)?;
+                    return Some(Answered { frees_edits: true, ..answered });
+                }
                 Choice::Always => {
                     (self.confirming, self.selected) = (true, 1);
                     return None;
@@ -238,19 +283,24 @@ impl Questions {
     }
 
     /// Esc: one step back, and from the question itself a no.
-    pub fn step_back(&mut self) -> Option<(String, Decision)> {
+    pub fn step_back(&mut self) -> Option<Answered> {
         if self.confirming {
-            (self.confirming, self.selected) = (false, 1);
+            self.leave_confirming();
             return None;
         }
         self.answer(Decision::Deny { feedback: None })
     }
 
-    pub fn answer(&mut self, decision: Decision) -> Option<(String, Decision)> {
+    fn leave_confirming(&mut self) {
+        self.confirming = false;
+        self.selected = self.choices().iter().position(|choice| *choice == Choice::Always).unwrap_or(0);
+    }
+
+    pub fn answer(&mut self, decision: Decision) -> Option<Answered> {
         self.permission()?;
         let question = self.waiting.pop_front()?;
         self.reset();
-        Some((question.request_id().to_owned(), decision))
+        Some(Answered { request_id: question.request_id().to_owned(), decision, frees_edits: false })
     }
 
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
@@ -300,6 +350,9 @@ impl Questions {
             let label = |choice: &Choice| match choice {
                 Choice::Yes => {
                     choices::Choice::new("Yes, this once", if question.is_risky() { "y" } else { "" })
+                }
+                Choice::FreeEdits => {
+                    choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
                     choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
@@ -473,6 +526,9 @@ impl Permission {
 
     /// The change an edit or a new file would make, from its arguments.
     fn change(&self) -> Option<Diff> {
+        if self.preview.is_some() {
+            return self.preview.clone();
+        }
         let arguments: Value = serde_json::from_str(&self.call.arguments).ok()?;
         let field = |value: &Value, name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
         let mut diff = Diff { path: field(&arguments, "file_path")?, ..Diff::default() };
@@ -540,7 +596,13 @@ mod tests {
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
             destructive: false,
+            may_free_edits: false,
+            preview: None,
         }
+    }
+
+    fn answered(id: &str, decision: Decision) -> Option<Answered> {
+        Some(Answered { request_id: id.into(), decision, frees_edits: false })
     }
 
     fn text(panel: &Panel) -> String {
@@ -572,7 +634,7 @@ mod tests {
         questions.ask(run("2", "rm -rf build"));
         assert_eq!(questions.permission().unwrap().request_id, "1");
         assert!(text(&questions.rows(60, 30, 600)).contains("1 more waiting"));
-        assert_eq!(questions.choose(), Some(("1".into(), Decision::Allow)));
+        assert_eq!(questions.choose(), answered("1", Decision::Allow));
         assert_eq!(questions.permission().unwrap().request_id, "2");
         assert!(!questions.is_armed(100_000), "the second one hasn't been drawn yet");
     }
@@ -612,6 +674,52 @@ mod tests {
         assert!(shown.contains("    − let a = 1;\n    + let a = 2;\n"), "{shown}");
     }
 
+    /// One yes for all edits of the session, and only where the mode is what asks.
+    #[test]
+    fn edits_can_be_allowed_for_the_session() {
+        let edit = Permission {
+            access: Access::Write { paths: vec!["/work/a.rs".into()] },
+            may_free_edits: true,
+            rule: None,
+            ..run("1", "")
+        };
+        let mut questions = Questions::default();
+        questions.ask(edit.clone());
+        assert_eq!(questions.choices(), [Choice::Yes, Choice::FreeEdits, Choice::No]);
+        questions.select(1);
+        let answer = Answered { request_id: "1".into(), decision: Decision::Allow, frees_edits: true };
+        assert_eq!(questions.choose(), Some(answer));
+        for other in
+            [Permission { may_free_edits: false, ..edit.clone() }, Permission { destructive: true, ..edit }]
+        {
+            let mut questions = Questions::default();
+            questions.ask(other);
+            assert_eq!(questions.choices(), [Choice::Yes, Choice::No]);
+        }
+    }
+
+    /// A question whose text changes under the eyes of the person starts afresh.
+    #[test]
+    fn a_change_that_comes_later_has_to_be_read_again() {
+        let mut questions = Questions::default();
+        let diff = Diff::parse("a.rs", "@@ -7,3 +7,3 @@\n before\n-old\n+new\n after\n");
+        questions.preview("2".into(), diff.clone());
+        for id in ["1", "2"] {
+            let access = Access::Write { paths: vec!["/work/a.rs".into()] };
+            questions.ask(Permission { access, ..run(id, "") });
+        }
+        questions.draw();
+        questions.drawn(0);
+        assert!(questions.is_armed(1_000));
+        questions.preview("1".into(), diff);
+        assert!(!questions.is_armed(1_000));
+        for _ in 0..2 {
+            let shown = text(&questions.rows(60, 30, 1_000));
+            assert!(shown.contains("8 + new") && shown.contains("7   before"), "{shown}");
+            questions.answer(Decision::Allow);
+        }
+    }
+
     /// TUI-276
     #[test]
     fn a_lasting_yes_takes_two_steps() {
@@ -623,7 +731,7 @@ mod tests {
         assert_eq!(questions.choose(), None, "back is marked first");
         assert_eq!(questions.choose(), None);
         questions.select(-1);
-        let (_, decision) = questions.choose().unwrap();
+        let decision = questions.choose().unwrap().decision;
         assert_eq!(
             decision,
             Decision::AllowAlways { rule: "Bash(make:*)".into(), scope: RuleScope::ProjectLocal }
@@ -649,14 +757,14 @@ mod tests {
             assert!(!shown.contains("don't ask again"), "{shown}");
             assert!(shown.lines().any(|line| line.contains("1  Yes") && line.ends_with(" y")), "{shown}");
             let denied = Decision::Deny { feedback: None };
-            assert_eq!(questions.choose(), Some((risky.request_id, denied)));
+            assert_eq!(questions.choose(), answered(&risky.request_id, denied));
         }
         // Also when it only comes to the front later.
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
         questions.ask(Permission { destructive: true, ..run("2", "make clean") });
         questions.choose();
-        assert_eq!(questions.choose(), Some(("2".into(), Decision::Deny { feedback: None })));
+        assert_eq!(questions.choose(), answered("2", Decision::Deny { feedback: None }));
     }
 
     #[test]
