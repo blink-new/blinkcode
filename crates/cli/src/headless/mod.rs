@@ -66,7 +66,7 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         InputFormat::Text => Input::Task(stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?),
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch } =
+    let Assembled { session, session_id, start, scratch, .. } =
         session::assemble(Request { args: &args, attended: false }).await?;
     let run = Run {
         _scratch: scratch,

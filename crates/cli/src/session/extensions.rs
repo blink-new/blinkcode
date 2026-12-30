@@ -9,7 +9,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, PermissionMode};
 use serde::Deserialize;
 
-use crate::out::note;
+use super::Notes;
 
 type Variables = Vec<(String, String)>;
 
@@ -34,7 +34,7 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-pub fn hooks(config: &Config, extensions: &Extensions, net: Net) -> Hooks {
+pub fn hooks(config: &Config, extensions: &Extensions, net: Net, notes: &Notes) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
     let project = config.project().root.display().to_string();
@@ -45,7 +45,7 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net) -> Hooks {
     let mut list = Vec::new();
     for found in config.hooks(extensions) {
         if !EVENTS.contains(&found.event.as_str()) {
-            note(&format!("Hooks for {} never run in this version.", found.event));
+            notes.add(format!("Hooks for {} never run in this version.", found.event));
             continue;
         }
         let mut own = Variables::new();
@@ -58,7 +58,7 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net) -> Hooks {
             own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
         match action(&found.handler, &places, &everything) {
             Ok(action) => list.push(hook(found.event, found.matcher, found.handler, action, own)),
-            Err(problem) => note(&format!("A hook for {} is left out: {problem}", found.event)),
+            Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
     Hooks { list, env, net: Some(net), ..Hooks::default() }

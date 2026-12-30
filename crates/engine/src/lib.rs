@@ -13,6 +13,7 @@ mod agent;
 mod answer;
 mod arguments;
 mod calls;
+mod checks;
 mod compaction;
 mod crew;
 mod history;

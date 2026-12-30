@@ -7,7 +7,11 @@ mod facts;
 mod parts;
 mod plain_files;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use blinkcode_account::{
     ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
@@ -30,7 +34,7 @@ use tempfile::TempDir;
 use crate::{
     exit::Exit,
     headless::args::{RunArgs, split_rules},
-    out::note,
+    out,
 };
 use careful::{CarefulPermissions, NoCommands};
 use parts::{Log, Models};
@@ -54,6 +58,28 @@ impl Failure {
     }
 }
 
+/// Things the person should know. A screen shows them itself; without one they go to standard
+/// error at once.
+struct Notes {
+    attended: bool,
+    kept: Mutex<Vec<String>>,
+}
+
+impl Notes {
+    fn add(&self, text: impl Into<String>) {
+        let text = text.into();
+        if self.attended {
+            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+        } else {
+            out::note(&text);
+        }
+    }
+
+    fn into_kept(self) -> Vec<String> {
+        self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 fn usage(message: impl ToString) -> Failure {
     Failure::usage(message)
 }
@@ -69,6 +95,8 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// What the person should know before they start. Without a screen it was printed already.
+    pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
 }
@@ -76,16 +104,17 @@ pub struct Assembled {
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+    let notes = Notes { attended, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
     let Loaded { config, found, instructions } =
-        load(load_config(cli, paths, cwd.clone())?, cli.trust, attended)?;
+        load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
     let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, &config, &named).await?;
+    let provider = connect(cli, &config, &named, &notes).await?;
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
@@ -101,7 +130,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &store, cwd.clone())?;
     let session_id = saved.id.clone();
     let mut tools = blinkcode_tools::builtin(ToolOptions::new(&saved.outputs));
-    choose_tools(cli, &config, &mut tools);
+    choose_tools(cli, &config, &mut tools, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
         roots.push(config.paths().resolve(&cwd, folder));
@@ -114,10 +143,10 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let facts = opening.text();
     opening.more = vec![instructions.prompt(), config.memory_prompt()];
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        note(&format!("{}: {}", problem.origin, problem.message));
+        notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks = extensions::hooks(&config, &found, net);
+    let mut hooks = extensions::hooks(&config, &found, net, &notes);
     hooks.transcript = saved.path.clone();
     hooks.scratch = saved.outputs.clone();
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
@@ -141,9 +170,14 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "permission_mode": mode,
         "tools": tools.iter().map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
+        "budget_usd": budget,
+        "price": client.model(&model).prices.as_ref().map(|prices| json!({
+            "input": prices.base.input, "cached_input": prices.base.cache_read, "output": prices.base.output,
+        })),
     });
 
-    let permissions = CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config) };
+    let permissions =
+        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
@@ -185,7 +219,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             agents,
         },
     );
-    Ok(Assembled { session, session_id, start, scratch: saved.scratch })
+    Ok(Assembled { session, session_id, start, notes: notes.into_kept(), scratch: saved.scratch })
 }
 
 fn failed(error: StoreError) -> Failure {
@@ -196,7 +230,7 @@ fn failed(error: StoreError) -> Failure {
 }
 
 /// The command line counts as the strongest settings, so that one place decides what holds.
-fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf) -> Result<Config, Failure> {
+fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     for given in &cli.settings {
         let (name, text) = if given.trim_start().starts_with('{') {
@@ -232,7 +266,7 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf) -> Result<Config, Fail
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        note(&format!("{}: {}", problem.origin, problem.message));
+        notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     Ok(config)
 }
@@ -244,7 +278,7 @@ struct Loaded {
     instructions: Instructions,
 }
 
-fn load(config: Config, trust: bool, attended: bool) -> Result<Loaded, Failure> {
+fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Loaded, Failure> {
     let read = |config: Config| {
         let found = config.find_extensions(&[]);
         // Until rules can be asked, no file is refused here; imports of keys and logins are
@@ -264,7 +298,7 @@ fn load(config: Config, trust: bool, attended: bool) -> Result<Loaded, Failure> 
             waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
         names.truncate(5);
         let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
-        note(&format!(
+        notes.add(format!(
             "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
             names.join(", ")
         ));
@@ -289,7 +323,7 @@ struct Provider {
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
 /// model of the Blink gateway, whose names have a slash before any colon.
-async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Failure> {
+async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
     let options =
@@ -298,7 +332,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-        let (key, key_source) = provider_key(config, &environment, &endpoint).await?;
+        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
@@ -314,7 +348,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider
         Failure { exit, message: error.to_string() }
     })?;
     if !chosen.passed_over.is_empty() {
-        note(&chosen.explain());
+        notes.add(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
@@ -334,6 +368,7 @@ async fn provider_key(
     config: &Config,
     environment: &Environment,
     endpoint: &Endpoint,
+    notes: &Notes,
 ) -> Result<(Option<Secret>, String), Failure> {
     let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
     for name in variables {
@@ -351,7 +386,7 @@ async fn provider_key(
         .await
         .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
     if let Some(text) = &key.note {
-        note(text);
+        notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
 }
@@ -466,14 +501,14 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
 }
 
 /// A bare name in a deny rule takes the tool away; `--tools` names the only ones to offer.
-fn choose_tools(cli: &RunArgs, config: &Config, tools: &mut Vec<Arc<dyn Tool>>) {
+fn choose_tools(cli: &RunArgs, config: &Config, tools: &mut Vec<Arc<dyn Tool>>, notes: &Notes) {
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| !denied.iter().any(|rule| rule == &tool.spec().name));
     if let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") {
         let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
         for name in &wanted {
             if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
-                note(&format!("--tools: there is no tool {name}."));
+                notes.add(format!("--tools: there is no tool {name}."));
             }
         }
         tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
@@ -499,7 +534,7 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
 
 /// Rules that forbid or ask need the permission engine, which is not part of this version yet.
 /// Until it is, one such rule makes every call a question, and none is passed over in silence.
-fn rules_are_ignored(config: &Config) -> bool {
+fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
     let tool_only = |rule: &str| !rule.contains('(');
     let ignored: Vec<String> = config
         .permission_rules()
@@ -512,7 +547,7 @@ fn rules_are_ignored(config: &Config) -> bool {
         .map(|rule| rule.rule)
         .collect();
     if !ignored.is_empty() {
-        note(&format!(
+        notes.add(format!(
             "This version can't apply these rules yet, so it asks about every call: {}",
             ignored.join(", ")
         ));

@@ -625,12 +625,19 @@ impl AgentHost {
     /// The person speaks to one agent. One that rests starts again, and reports to whoever
     /// started it.
     pub(crate) fn message_agent(self: &Arc<Self>, id: &str, text: String) {
+        let words = text.clone();
         match self.shared.crew.say(id, text) {
             None => self.emit(EventBody::Notice { text: format!("There is no agent {id}.") }),
             Some(None) => {}
             Some(Some(host)) => {
                 let parent = host.parent.clone().unwrap_or_else(|| Arc::clone(self));
                 let id = id.to_owned();
+                parent.emit(EventBody::AgentStarted {
+                    id: id.clone(),
+                    name: format!("{id}, continued"),
+                    model: lock(&host.wanted).model.clone(),
+                    task: words,
+                });
                 lock(&parent.background).insert(id.clone(), format!("agent {id}"));
                 tokio::spawn(async move {
                     let report = parent.run_member(&id, None).await;
