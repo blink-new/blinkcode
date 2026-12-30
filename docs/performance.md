@@ -11,7 +11,12 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Memory, session of 10,000 messages | 150 MB |
 | CPU, idle | 0.1% of one core |
 | Binary, compressed download | 20 MB |
-| Time our own code adds to each model call | 5 ms |
+| Time our own code adds to each model call | 5 ms; the engine's part, with 4 MB of history, in [speed.rs](../crates/engine/tests/speed.rs) |
+
+| Open a session of 100,000 events and 1 GB of tool output | 200 ms ([load.rs](../crates/store/tests/load.rs)) |
+| Read one screen of it, anywhere | 8 ms (same) |
+| Read a piece of a single result of 1 GB | 8 ms (same) |
+| Save one event | 200 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
