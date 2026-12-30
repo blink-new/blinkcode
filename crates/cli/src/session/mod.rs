@@ -10,6 +10,7 @@ mod init;
 mod live;
 mod notes;
 mod parts;
+mod voice;
 
 use std::{
     path::{Path, PathBuf},
@@ -48,6 +49,7 @@ pub use live::Live;
 use live::LivePermissions;
 use notes::Notes as NotesTool;
 use parts::{Log, Models};
+use voice::Voice;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -208,7 +210,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         .filter(|_| cli.effort.is_none())
         .or(settings.effort)
         .or(client.profile(&model).effort.default);
-    let prompt = system_prompt(cli, client.profile(&model).prompt)?;
+    let voice = Voice::of(&config, &found);
+    if let Some(problem) = &voice.problem {
+        notes.add(problem.clone());
+    }
+    let prompt = system_prompt(cli, client.profile(&model).prompt, &voice)?;
     let start = json!({
         "type": "init",
         "session_id": session_id,
@@ -238,6 +244,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         usual: Arc::new(CarefulPermissions { roots: roots.clone(), cautious: false }),
         careful: Arc::new(CarefulPermissions { roots, cautious: true }),
     };
+    let compaction_voice = voice.clone();
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
@@ -246,13 +253,25 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
-        surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
+        surroundings: Arc::new(Around::new(
+            Arc::clone(&live),
+            found,
+            instructions,
+            session_id.clone(),
+            voice,
+        )),
         log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
         auto: settings.compaction.auto.unwrap_or(true),
         at_percent: settings.compaction.at_percent,
-        instructions: settings.compaction.instructions.clone(),
+        instructions: {
+            let wishes = [
+                settings.compaction.instructions.clone().unwrap_or_default(),
+                compaction_voice.language().into(),
+            ];
+            Some(wishes.join("\n").trim().to_owned()).filter(|wishes| !wishes.is_empty())
+        },
     };
     let limits = Limits {
         turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
@@ -598,7 +617,7 @@ fn choose_tools(
     (tools, Vec::new())
 }
 
-fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPrompt, Failure> {
+fn system_prompt(cli: &RunArgs, for_model: Option<String>, voice: &Voice) -> Result<SystemPrompt, Failure> {
     let read = |path: &PathBuf| {
         std::fs::read_to_string(path)
             .map_err(|error| usage(format!("The file {} can't be read: {error}", path.display())))
@@ -607,7 +626,9 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
         Some(path) => Some(read(path)?),
         None => cli.system_prompt.clone(),
     };
-    let mut append = Vec::new();
+    // The words of such a style are in `append`, and an empty text here leaves ours out.
+    let replace = replace.or_else(|| voice.replaces.then(String::new));
+    let mut append = vec![voice.text()];
     if let Some(path) = &cli.append_system_prompt_file {
         append.push(read(path)?);
     }
