@@ -82,6 +82,8 @@ pub enum Verdict {
         reason: String,
         /// The rule "always allow" would add.
         suggested_rule: Option<String>,
+        /// It can destroy something, so a yes should take more than one careless key.
+        destructive: bool,
         /// What applies when the person says yes.
         confinement: Confinement,
     },

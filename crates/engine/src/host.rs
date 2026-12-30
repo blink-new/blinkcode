@@ -77,6 +77,7 @@ impl Shared {
                 access: question.access.clone(),
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
+                destructive: question.destructive,
             },
         );
         let answered = tokio::select! {
@@ -167,6 +168,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub access: &'a Access,
     pub reason: String,
     pub suggested_rule: Option<String>,
+    pub destructive: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
