@@ -24,7 +24,8 @@ impl Office {
     }
 
     fn at(&self, name: &str) -> PathBuf {
-        self.stage.home.path().join(name)
+        // Part by part, so that it reads like the names in messages on every system.
+        name.split('/').fold(self.stage.home.path().to_owned(), |path, part| path.join(part))
     }
 
     fn put(&self, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
