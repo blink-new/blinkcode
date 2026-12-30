@@ -84,7 +84,7 @@ struct Known {
 
 impl Default for Known {
     fn default() -> Self {
-        Self { whole: Vec::new(), grams: Vec::new(), shortest_part: SHORTEST_PART }
+        Self::hiding_parts_of(SHORTEST_PART)
     }
 }
 
@@ -95,6 +95,10 @@ impl Drop for Known {
 }
 
 impl Known {
+    fn hiding_parts_of(shortest_part: usize) -> Self {
+        Self { whole: Vec::new(), grams: Vec::new(), shortest_part }
+    }
+
     fn add(&mut self, forms: Vec<Secret>, in_parts: bool) {
         if in_parts {
             self.grams.extend(forms.iter().flat_map(|form| form.0.as_bytes().windows(GRAM).map(gram)));
@@ -170,7 +174,7 @@ impl Masker {
     /// them whatever their length, and parts of them too: text that is garbled there hurts less than
     /// a password that is seen.
     pub fn of_command<'a>(known: impl IntoIterator<Item = &'a Secret>) -> Self {
-        let mut all = Known { shortest_part: SHORTEST_KNOWN, ..Known::default() };
+        let mut all = Known::hiding_parts_of(SHORTEST_KNOWN);
         for secret in known {
             let Forms { like_text, in_code } = Forms::of(secret.expose());
             let mut forms = [like_text, in_code].concat();
