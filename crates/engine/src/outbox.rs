@@ -65,6 +65,17 @@ impl Outbox {
         number
     }
 
+    /// An event the session file has already.
+    pub fn pass_on(&self, event: Event) {
+        let mut state = lock(&self.state);
+        state.last = (event.seq, event.at);
+        if !state.reader_gone {
+            state.queue.push_back(event);
+            drop(state);
+            self.arrived.notify_one();
+        }
+    }
+
     /// The next event, or `None` once the session has ended and everything was read.
     pub async fn next(&self) -> Option<Event> {
         loop {

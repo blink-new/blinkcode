@@ -21,6 +21,8 @@ use tracing::{
     span,
 };
 
+use crate::{headless::args::RunArgs, out};
+
 /// What `--debug` can name. A line with any other target, such as one of a library, is not
 /// written: nobody here has looked at what is in it.
 const PARTS: [&str; 4] = ["start", "engine", "hooks", "model"];
@@ -47,8 +49,17 @@ impl Default for Wanted {
     }
 }
 
+/// Does nothing without one of the two options.
+pub fn start_if_asked(args: &RunArgs) -> Result<(), String> {
+    if args.debug.is_some() || args.debug_file.is_some() {
+        let file = start(args.debug.clone().unwrap_or_default(), args.debug_file.as_deref())?;
+        out::note(&format!("What happens is written to {}", file.display()));
+    }
+    Ok(())
+}
+
 /// Begins to write, into `file` or a new one among the program's own, and says which.
-pub fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
+fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
     let path = match file {
         Some(path) => path.to_owned(),
         None => {

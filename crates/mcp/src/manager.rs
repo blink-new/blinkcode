@@ -118,8 +118,10 @@ impl Mcp {
     /// Reads nothing and starts nothing.
     pub fn new(settings: Arc<dyn Settings>, host: Arc<dyn Host>, options: Options) -> Self {
         let place = options.data_dir.join("mcp");
+        let vault = options.vault.unwrap_or_else(|| Arc::new(NoVault));
         let context = Context {
             client: options.client,
+            tokens: TokenPlace::new(vault, place.join("tokens"), Arc::clone(&host)),
             host,
             variables: Arc::new(Variables {
                 environment: options.environment,
@@ -129,7 +131,6 @@ impl Mcp {
             sampling: options.sampling,
             silence_timeout: options.silence_timeout,
             net: options.net,
-            tokens: TokenPlace::new(options.vault.unwrap_or_else(|| Arc::new(NoVault)), place.join("tokens")),
         };
         let shared = Shared {
             settings,

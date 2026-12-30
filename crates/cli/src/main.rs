@@ -17,6 +17,8 @@ mod session;
 mod uninstall;
 mod update;
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
@@ -35,6 +37,9 @@ struct Arguments {
     run: RunArgs,
     #[command(flatten)]
     screen: interactive::ScreenArgs,
+    /// Work in this folder instead of the one you are in
+    #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
+    folder: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -60,15 +65,15 @@ enum Command {
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let arguments = Arguments::parse();
-    if arguments.run.debug.is_some() || arguments.run.debug_file.is_some() {
-        let wanted = arguments.run.debug.clone().unwrap_or_default();
-        match debug_log::start(wanted, arguments.run.debug_file.as_deref()) {
-            Ok(file) => out::note(&format!("What happens is written to {}", file.display())),
-            Err(problem) => {
-                out::error(&format!("--debug: {problem}"));
-                return Exit::Usage;
-            }
-        }
+    if let Some(folder) = &arguments.folder
+        && let Err(error) = std::env::set_current_dir(folder)
+    {
+        out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
+    if let Err(problem) = debug_log::start_if_asked(&arguments.run) {
+        out::error(&format!("--debug: {problem}"));
+        return Exit::Usage;
     }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
