@@ -10,7 +10,9 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo};
+use blinkcode_models::{
+    Client, ClientOptions, DecisionRequest, Endpoint, Fallback, Format, Key, ModelInfo, Question,
+};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -985,4 +987,31 @@ async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
     let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);
     assert!(matches!(fallback.stream(next).await, Err(ModelError::Payment { .. })));
     assert_eq!(other.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn yes_or_no_questions_are_answered_with_probabilities() {
+    let answers = json!({"answers": [{"type": "predicate", "name": "red", "probability": 0.75}]});
+    let busy = Reply::error(429, json!({"error": {"message": "slow down"}}));
+    let server = FakeModel::start([Reply::json(answers), busy]).await.unwrap();
+    let request = DecisionRequest {
+        model: "acme/yes".into(),
+        input: "a rose".into(),
+        questions: vec![Question { name: "red".into(), instructions: "Is it red?".into() }],
+        keep_nothing: false,
+    };
+    let client = client(preset("vercel", server.url()));
+    let patience = Duration::from_secs(20);
+    assert_eq!(client.decide(&request, patience).await.unwrap().answers[0].yes, Some(0.75));
+    assert!(matches!(client.decide(&request, patience).await, Err(ModelError::RateLimited { .. })));
+    let sent = &server.requests()[0];
+    assert_eq!(sent.path, "/v1/decisions");
+    assert_eq!(sent.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+    assert_eq!(sent.body["questions"][0]["instructions"], "Is it red?");
+
+    // One that has no such models isn't sent anything.
+    let other = FakeModel::start([]).await.unwrap();
+    let client = self::client(preset("deepseek", other.url()));
+    assert!(matches!(client.decide(&request, patience).await, Err(ModelError::BadRequest { .. })));
+    assert!(other.requests().is_empty());
 }
