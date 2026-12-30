@@ -324,6 +324,14 @@ def stream(job: dict, result: dict) -> None:
     time.sleep(2)
 
 
+def ask(job: dict, result: dict) -> None:
+    """One question, for the server to record what comes with it."""
+    terminal = _open(job, result)
+    result["asked_at"] = time.monotonic_ns()
+    _ask(job, terminal)
+    wait_for_turn(job, terminal, 60, "answered_at")
+
+
 def version(job: dict, result: dict) -> None:
     """`--version`, from start to exit, several times. The first run only fills the disk cache."""
     times = []
@@ -350,7 +358,7 @@ def main() -> None:
     sys.setswitchinterval(0.0005)
     result: dict = {}
     try:
-        {"session": session, "stream": stream, "version": version}[job["kind"]](job, result)
+        {"session": session, "stream": stream, "ask": ask, "version": version}[job["kind"]](job, result)
     except Failed as error:
         result["failed"] = str(error)
     terminal = result.pop("terminal", None)

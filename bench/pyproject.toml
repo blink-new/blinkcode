@@ -33,6 +33,8 @@ packages = ["src/blinkcode_bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not real'"
+markers = ["real: starts the real programs; needs npm and Rust"]
 
 [tool.ruff]
 line-length = 110

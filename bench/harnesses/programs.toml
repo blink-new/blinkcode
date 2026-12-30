@@ -35,7 +35,7 @@ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
 [claude-code.files]
 ".claude.json" = '''
 {"hasCompletedOnboarding": true, "theme": "dark",
- "projects": {"/work": {"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}}
+ "projects": {"{folder}": {"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}}
 '''
 ".claude/settings.json" = '{"permissions": {"allow": ["Bash"]}}'
 
@@ -59,7 +59,7 @@ name = "bench"
 base_url = "{url}/v1"
 wire_api = "responses"
 env_key = "BENCH_KEY"
-[projects."/work"]
+[projects."{folder}"]
 trust_level = "trusted"
 '''
 

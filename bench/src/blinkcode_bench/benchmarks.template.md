@@ -19,7 +19,7 @@ Every run: {source}.
 - **Start until the prompt takes a key:** from the start of the program in a pseudo-terminal of 120 by 40 until a typed letter shows on the screen. A letter is typed every 10 ms. The terminal answers questions as xterm does. The program has run before on this machine, so its file is in the disk cache; its home folder is new.
 - **Memory** is that of every process the program started, 5 seconds after the prompt is ready, and again 2 seconds after the 24th scripted tool call was answered. Pages that processes share are counted once.
 - **CPU** comes from the kernel's clock of each process, ended ones included. The stream sends 1,000 short pieces of Markdown a second, about a token each, for 13 seconds; ten seconds in the middle count. Idle is a window of {idle} seconds with an empty prompt.
-- **Tokens before your first word** are those of the first request with the prompt in it: instructions, tool list and context, without the prompt. They are counted with the tokenizer of the model asked for ({tokenizer}).
+- **Tokens before your first word** are those of the first request with the prompt in it: instructions, tool list and context, without the prompt. The small project has 24 text files, a README and one commit. They are counted with the tokenizer of the model asked for ({tokenizer}).
 - **Download** is the size of the published package files, compressed.
 - **A cell counts** only if the program did the work for it: every command ran and gave its output back, the last answer showed on the screen, and so did every heading of the stream. What was measured before a command failed still counts. The reason for an empty cell is printed above.
 

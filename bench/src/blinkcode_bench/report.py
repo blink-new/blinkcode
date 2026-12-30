@@ -33,7 +33,8 @@ SPEED_ROWS = (
     ("idle_cpu_percent", "CPU while idle", "% of a core", 1),
     ("idle_bytes_per_minute", "Written to the terminal while idle", "bytes a minute", 0),
     ("step_ms", "From a tool call to the next request, `cat` included", "ms", 0),
-    ("tokens_before_first_word", "Tokens sent before your first word", "", 0),
+    ("tokens_in_an_empty_folder", "Tokens sent before your first word, in an empty folder", "", 0),
+    ("tokens_before_first_word", "The same in a small project", "", 0),
 )
 
 
