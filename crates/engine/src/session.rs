@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
 };
@@ -26,7 +26,7 @@ use crate::{
     RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
-    hooks::HookSet,
+    hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
