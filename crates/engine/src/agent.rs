@@ -2,7 +2,7 @@
 //! stops calling.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, atomic::Ordering},
     time::{Instant, SystemTime},
 };
@@ -11,7 +11,8 @@ use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, report::Review,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    report::{ContextKind, Review},
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -20,8 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
-    compaction::{Compaction, Room, Why, words_in},
-    crew::PLAN,
+    compaction::{Compaction, Room, Why},
+    crew::{Order, PLAN},
+    filling::estimate_spec,
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -29,8 +31,11 @@ use crate::{
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
+    record::{server_of, words_in},
     retry::{Failures, Next, random, wait},
+    review::{self, REVIEW},
     secrets::hide_in,
+    unseen,
 };
 
 /// How often an answer without a word or a call is asked for again.
@@ -65,6 +70,8 @@ pub(crate) struct Agent {
     pub using: Wanted,
     pub turn: u64,
     specs: Vec<ToolSpec>,
+    /// Tokens of the tools of each server.
+    of_servers: BTreeMap<(ContextKind, String), u64>,
     /// Tokens of the prompt and the tools.
     pub fixed_tokens: u64,
     pub compaction: Compaction,
@@ -78,9 +85,9 @@ pub(crate) struct Agent {
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
     /// Told to the model with the next message.
-    notes: Vec<String>,
+    pub notes: Vec<String>,
     /// Whether the model was told that plan mode is on.
-    is_planning: bool,
+    pub is_planning: bool,
     /// Whether a turn has run since the program started.
     has_begun: bool,
     /// Where this turn began, and what a reviewer said about it at which moment.
@@ -141,6 +148,7 @@ impl Agent {
             using,
             turn: 0,
             specs: Vec::new(),
+            of_servers: BTreeMap::new(),
             fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
@@ -153,6 +161,15 @@ impl Agent {
         }
     }
 
+    /// Takes a conversation over as it was sent, so that the next request begins with the same
+    /// bytes.
+    pub fn go_on_from(&mut self, request: ModelRequest) {
+        self.conversation = request.conversation;
+        for message in request.messages {
+            self.history.push(Message::clone(&message), None);
+        }
+    }
+
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
         let specs = self.host.tools.specs();
@@ -160,12 +177,13 @@ impl Agent {
             return;
         }
         self.specs = specs;
-        let tools = self.specs.iter().map(|spec| {
-            estimate_tokens(&spec.name)
-                + estimate_tokens(&spec.description)
-                + estimate_tokens(&spec.input_schema.to_string())
-        });
+        let tools = self.specs.iter().map(estimate_spec);
         self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
+        self.of_servers.clear();
+        for (spec, server) in self.specs.iter().filter_map(|spec| Some((spec, server_of(&spec.name)?))) {
+            let key = (ContextKind::Server, server.to_owned());
+            *self.of_servers.entry(key).or_default() += estimate_spec(spec);
+        }
     }
 
     /// Takes over an earlier conversation.
@@ -272,12 +290,20 @@ impl Agent {
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
+        self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
+        if self.host.id.is_none() && self.history.is_empty() {
+            self.tell_setup().await;
+        }
         loop {
+            if self.host.has_look() {
+                self.show_filling();
+            }
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
+            let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
-            let inbox = self.bring_skills(inbox).await;
+            let inbox = self.bring_skills(inbox, cancel).await?;
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
@@ -359,6 +385,25 @@ impl Agent {
         self.start_hooks = None;
         self.notes.extend(said.context.into_iter().map(from_hook));
         said.stop.map_or(Ok(()), |text| Err(Stop::Hook(text)))
+    }
+
+    /// The model reads what the person has read, and nothing that came along unseen.
+    fn take_out_unseen(&self, mut inputs: Vec<Input>) -> Vec<Input> {
+        let mut taken = 0;
+        for input in &mut inputs {
+            let Input::Prompt(parts) = input else { continue };
+            for part in parts {
+                if let Part::Text { text } = part {
+                    let (clean, count) = unseen::take_out(text);
+                    (*text, taken) = (clean, taken + count);
+                }
+            }
+        }
+        if taken > 0 && self.host.id.is_none() {
+            let text = format!("{taken} characters that nobody can see were taken out of your prompt.");
+            self.host.emit(EventBody::Notice { text });
+        }
+        inputs
     }
 
     /// A hook can refuse a prompt, which then goes back to the person, or add to it.
@@ -443,7 +488,14 @@ impl Agent {
 
     /// `/name and more` starts a skill or a command of the person's own. Anything else that
     /// begins with a slash is just text.
-    async fn bring_skills(&self, inputs: Vec<Input>) -> Vec<Input> {
+    ///
+    /// One that wants an agent of its own gets it, and its report is the answer. The words of
+    /// the person never go to the model alone when what they named can't be done.
+    async fn bring_skills(
+        &mut self,
+        inputs: Vec<Input>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
             if let Input::Prompt(parts) = &mut input
@@ -451,14 +503,45 @@ impl Agent {
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                match skill {
-                    Ok(skill) => parts.insert(1, Part::Text { text: skill.text }),
-                    Err(problem) => self.host.emit(EventBody::Notice { text: problem }),
+                let skill = skill.map_err(cant_be_done)?;
+                if let Some(kind) = skill.fork {
+                    let order =
+                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                    self.add(Message { role: Role::User, parts: std::mem::take(parts) });
+                    self.answer_through(order, cancel).await?;
+                    continue;
                 }
+                parts.insert(1, Part::Text { text: skill.text });
             }
             ready.push(input);
         }
-        ready
+        Ok(ready)
+    }
+
+    /// Lets an agent do what the person asked for, and makes its report our answer.
+    async fn answer_through(&mut self, order: Order, cancel: &CancellationToken) -> Result<(), Stop> {
+        let is_review = order.kind.name == REVIEW;
+        let (_, work) = self.host.start_order(order).map_err(cant_be_done)?;
+        let done = work.await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        let mut words = done.words;
+        if is_review && done.outcome == TurnOutcome::Done {
+            let (review, _) = review::read(&words);
+            self.review = Some((review, self.host.shared.evidence.now()));
+            words = review::without_verdict(&words);
+        }
+        let text = match (done.outcome, done.error) {
+            (TurnOutcome::Done, _) => words,
+            (_, Some(error)) => return Err(cant_be_done(error)),
+            (_, None) => {
+                format!("{words}\n\nIt was stopped here, before it was done.").trim_start().to_owned()
+            }
+        };
+        self.host.emit(EventBody::TextDelta { text: text.clone() });
+        self.add(Message::assistant(text));
+        Ok(())
     }
 
     /// What the model may do changed, and it has to know before it plans its next step.
@@ -510,6 +593,7 @@ impl Agent {
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
+        *lock(&self.host.shared.plan) = now.plan;
         self.resume(now.messages, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
     }
@@ -572,6 +656,7 @@ impl Agent {
                     parts.extend(prompt);
                 }
                 Input::Compact(wishes) => compact.push(wishes),
+                Input::Look => {}
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -629,6 +714,7 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
@@ -649,6 +735,13 @@ impl Agent {
                     overflows += 1;
                     self.shrink(Why::Refused, cancel).await?;
                 }
+                Heard::Failed { error: ModelError::BadRequest { message }, .. }
+                    if speaks_of_pictures(&message) && self.history.drop_new_pictures() =>
+                {
+                    let message = shared.masker.mask(&message);
+                    let text = format!("The provider refused a picture, so it was left out: {message}");
+                    self.host.emit(EventBody::Notice { text });
+                }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
@@ -658,6 +751,7 @@ impl Agent {
                                 max_attempts: shared.retry.attempts,
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
+                                status: error.status(),
                             });
                             if !wait(delay, &shared.retry_now, cancel).await {
                                 return Err(Stop::Interrupted);
@@ -709,6 +803,11 @@ impl Agent {
     }
 
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+        let mut extras = self.of_servers.clone();
+        for (part, tokens) in self.history.extras() {
+            *extras.entry(part.clone()).or_default() += tokens;
+        }
+        *lock(&self.host.extras) = extras;
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: self.using.model.clone(),
@@ -860,6 +959,7 @@ impl Agent {
             max_attempts: EMPTY_AGAIN,
             delay_ms: 0,
             reason: "The model gave no answer.".into(),
+            status: None,
         });
         if limit || answer.has_reasoning() {
             self.notes.push(
@@ -918,6 +1018,11 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
 }
 
 /// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+/// What the person asked for by its name can't be done, and nothing was sent.
+fn cant_be_done(message: String) -> Stop {
+    Stop::Failed { kind: ErrorKind::BadRequest, message, url: None }
+}
+
 fn skill_call(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -957,6 +1062,11 @@ fn writes_a_call(text: &str) -> bool {
 
 /// What to say when the last words announce work that was not done. A question always waits
 /// for the person.
+fn speaks_of_pictures(refusal: &str) -> bool {
+    let refusal = refusal.to_lowercase();
+    ["image", "picture", "media_type", "media type"].iter().any(|word| refusal.contains(word))
+}
+
 fn unfinished(text: &str, todos: &[Todo]) -> Option<String> {
     let last = text.trim_end().lines().last().unwrap_or_default().trim();
     if last.contains('?') {

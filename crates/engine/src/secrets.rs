@@ -362,6 +362,11 @@ impl Secrets {
                  --secret-env {name}."
             ));
         }
+        if !host.shared.is_attended() {
+            return failed(
+                "Nobody is here to give it now. Go on without it, and say what is left to do.".into(),
+            );
+        }
         if lock(&self.declined).contains(name) {
             return failed(format!(
                 "The person said no to {name} already, and nothing has changed since. Go on without it, or say \

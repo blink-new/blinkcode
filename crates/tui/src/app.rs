@@ -483,7 +483,7 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });

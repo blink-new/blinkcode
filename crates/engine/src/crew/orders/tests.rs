@@ -119,7 +119,7 @@ async fn an_agent_works_in_a_place_of_its_own() {
 #[tokio::test]
 async fn the_id_is_there_before_the_work_and_the_report_is_data() {
     let mut stage = Stage::new([say("first").costs(0.02), say("second").costs(0.03)]);
-    stage.agents.limits = CrewLimits { parallel: 1, depth: 2, total: 0 };
+    stage.agents.limits = CrewLimits { parallel: 1, depth: 2, total: 0, ask_above: None };
     stage.opening = Some("Working folder: /p".into());
     let (_session, host) = start(&stage);
     let heard = Arc::new(Notify::new());
@@ -313,7 +313,7 @@ async fn an_agent_ends_when_it_is_stopped_or_let_go() {
 #[tokio::test]
 async fn many_work_at_once_without_a_place_of_the_session() {
     let mut stage = Stage::new([]);
-    stage.agents.limits = CrewLimits { parallel: 1, depth: 1, total: 1 };
+    stage.agents.limits = CrewLimits { parallel: 1, depth: 1, total: 1, ask_above: None };
     stage.mode = PermissionMode::Plan;
     let gate = Arc::new(Notify::new());
     stage = stage.with(FakeTool::echo("Wait").reads().waits_for(&gate));
@@ -334,4 +334,49 @@ async fn many_work_at_once_without_a_place_of_the_session() {
     }
     soon(host.shared.crew.end(Duration::from_secs(5))).await;
     assert!(!host.shared.crew.is_busy());
+}
+
+/// An agent in the project's own folder knows only the files it has read itself, and one whose
+/// conversation begins with nothing gets no empty part, which some providers refuse.
+#[tokio::test]
+async fn an_order_in_the_project_has_a_journal_of_its_own() {
+    let stage = Stage::new([say("ok")]);
+    let (_session, host) = start(&stage);
+    let same = Place { purse: Some(Meter::new(Limits::default(), Spent::default())), ..host.place.clone() };
+    let own = Order { place: Some(same), opening: Some(String::new()), ..order("look around") };
+    let (id, work) = host.start_order(own).unwrap();
+    soon(work).await;
+    assert!(stage.files.agents.lock().unwrap().contains(&Some(id)));
+    let first = stage.requests()[0].messages[0].clone();
+    assert_eq!((first.parts.len(), first.plain_text().as_str()), (1, "look around"));
+}
+
+/// What the program runs by itself is asked about like a call of a model.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_can_stop_a_command_of_the_program() {
+    let mut stage = Stage::new([]);
+    let guard = r#"grep -q '"command":"make deploy"' && { echo 'Not on a Friday.' >&2; exit 2; }; exit 0"#;
+    stage.hooks.env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    stage.hooks.list = vec![crate::Hook {
+        event: "PreToolUse".into(),
+        matcher: Some("Bash".into()),
+        condition: None,
+        action: crate::HookAction::Command(Arc::new(support::Line(guard.into()))),
+        timeout: None,
+        in_background: false,
+        wakes: false,
+        must_work: false,
+        once: false,
+        status: None,
+        env: Vec::new(),
+        is_own: true,
+    }];
+    let folder = tempfile::tempdir().unwrap();
+    stage.cwd = folder.path().to_owned();
+    let (_session, host) = start(&stage);
+    let ask =
+        async |command: &str| host.guard_command(command, folder.path(), &CancellationToken::new()).await;
+    assert_eq!(ask("make test").await, Ok(()));
+    assert_eq!(ask("make deploy").await, Err("A hook of the person said no. Not on a Friday.".into()));
 }

@@ -4,6 +4,8 @@ use blinkcode_engine::{GivenSecret, SecretOptions};
 use blinkcode_protocol::{Keep, Secret};
 use blinkcode_tools::secret_name_problem;
 
+use super::{Draft, Ground};
+
 /// The screen has no hidden field yet. Until it does, the agent doesn't get the tool there, so
 /// that nothing waits for a card that never comes.
 const SCREEN_ASKS: bool = false;
@@ -39,9 +41,11 @@ pub unsafe fn take_from_environment(names: &[String]) -> Result<Vec<(String, Sec
     Ok(taken)
 }
 
-pub fn options(given: &[(String, Secret)], attended: bool) -> SecretOptions {
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     leave_no_memory_behind();
-    SecretOptions { can_ask: attended && SCREEN_ASKS, given: given.to_vec(), safe: None }
+    let can_ask = ground.attended && SCREEN_ASKS;
+    draft.options.secrets = SecretOptions { can_ask, given: ground.cli.secrets.clone(), safe: None };
+    crate::debug_log::hide_too(&draft.options.masker);
 }
 
 /// The system can write the memory of a program that crashes to the disk, with every key in it.

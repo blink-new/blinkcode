@@ -1,0 +1,83 @@
+//! What the model can do: our tools with their options, and which of them it is offered.
+
+use std::sync::Arc;
+
+use blinkcode_api::Tool;
+use blinkcode_config::Config;
+use blinkcode_tools::{EditForm, searches_of_this_person};
+
+use super::{Draft, Ground, Notes, extensions, outputs, secrets};
+use crate::headless::args::RunArgs;
+
+/// Seldom wanted, so their descriptions are sent only once the model asks for them.
+const LATER: [&str; 7] =
+    ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode", "RequestSecret"];
+/// Finds the tools that are only named.
+const SEARCH: &str = "ToolSearch";
+
+/// Makes them of `draft.tools`, which the parts before this one have filled in.
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    let (config, provider) = (&ground.config, &ground.provider);
+    let mut search = provider.search.clone();
+    // Another service answers when the first one is at its limit, or without a Blink account.
+    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+        search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
+    }
+    draft.tools.room = outputs::room(&config.paths().data);
+    draft.tools.variables = extensions::variables(config, &ground.notes);
+    let mut options = draft.tools.clone();
+    options.edit_form = match ground.profile().edit {
+        blinkcode_models::EditForm::Replace => EditForm::Replace,
+        blinkcode_models::EditForm::Patch => EditForm::Patch,
+    };
+    options.net = provider.net.clone();
+    options.search = search;
+    let tools = blinkcode_tools::builtin(options);
+    let has_skills = !ground.found.skill_list(0).0.is_empty();
+    let has_servers = draft.parts.servers.is_some();
+    (draft.parts.tools, draft.parts.later_tools) =
+        choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);
+}
+
+type Tools = Vec<Arc<dyn Tool>>;
+
+/// What a session offers its model: tools sent with every request, and tools that are only
+/// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
+/// and those are all sent.
+fn choose_tools(
+    cli: &RunArgs,
+    config: &Config,
+    mut tools: Tools,
+    attended: bool,
+    has_skills: bool,
+    has_servers: bool,
+    notes: &Notes,
+) -> (Tools, Tools) {
+    let denied = &config.settings().permissions.deny;
+    tools.retain(|tool| {
+        let name = tool.spec().name.as_str();
+        (attended || name != "AskUserQuestion")
+            // The screen can't show a plan yet, and the session would wait for an answer that never
+            // comes. This line goes when the screen has that view.
+            && (!attended || name != "ExitPlanMode")
+            && (has_skills || name != "Skill")
+            && (secrets::may_ask(&cli.secrets, attended) || name != "RequestSecret")
+            && !denied.iter().any(|rule| rule == name)
+    });
+    let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
+        let (later, now): (Vec<_>, Vec<_>) =
+            tools.into_iter().partition(|tool| LATER.contains(&tool.spec().name.as_str()));
+        // Without anything to find, the tool that finds is only a cost.
+        let now =
+            now.into_iter().filter(|tool| has_servers || !later.is_empty() || tool.spec().name != SEARCH);
+        return (now.collect(), later);
+    };
+    let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
+    for name in &wanted {
+        if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
+            notes.add(format!("--tools: there is no tool {name}."));
+        }
+    }
+    tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
+    (tools, Vec::new())
+}

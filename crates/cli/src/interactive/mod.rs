@@ -127,7 +127,7 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
-    held_by: Box<dyn FnOnce() -> Held + Send>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// What the person's own status line is told, and the settings that name its command.
@@ -138,8 +138,8 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, held_by, notes, scratch, config, held } =
-        assemble(Request { args: &args, attended: true }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, held, handles } =
+        assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -161,6 +161,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
+    let held_by = handles.held_by;
     Ok(Started { session, id, before, held_by, held, facts, config, _scratch: scratch })
 }
 
@@ -246,13 +247,15 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
-    let unheld = inbox.clone();
-    tokio::task::spawn_blocking(move || {
-        // Whatever the mode is now: another one is one key away.
-        if held_by() != Held::Sandbox {
-            unheld.without_sandbox();
-        }
-    });
+    if let Some(held_by) = held_by {
+        let unheld = inbox.clone();
+        tokio::task::spawn_blocking(move || {
+            // Whatever the mode is now: another one is one key away.
+            if held_by() != Held::Sandbox {
+                unheld.without_sandbox();
+            }
+        });
+    }
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;

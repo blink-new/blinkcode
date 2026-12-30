@@ -9,7 +9,9 @@ use std::{
     io::{Read, Write},
 };
 
-use blinkcode_protocol::{ErrorKind, EventBody, HookOutcome, Message, Part, Role, ToolResult};
+use blinkcode_protocol::{
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+};
 use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
 
@@ -142,6 +144,44 @@ fn an_open_permission_question_survives() {
     );
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(state.open_permissions, [ask("p2")]);
+}
+
+/// The list and the plan hold on after a summary, and go back with the conversation.
+#[test]
+fn the_list_and_the_plan_outlive_a_summary() {
+    let place = Place::new();
+    let session = place.start();
+    let list = |text: &str| vec![Todo { text: text.into(), status: TodoStatus::Pending }];
+    let propose = |id: &str, plan: &str, approved| {
+        add(&session, EventBody::PlanProposed { request_id: id.into(), plan: plan.into() });
+        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved });
+    };
+    add(&session, user("first"));
+    add(&session, EventBody::TodosChanged { todos: list("one") });
+    propose("1", "1. Test.", true);
+    propose("2", "1. Delete all.", false);
+    let second = add(&session, user("second"));
+    add(&session, EventBody::TodosChanged { todos: list("two") });
+    propose("3", "1. Test more.", true);
+    let (summary, start) = ("Done.".to_owned(), None);
+    add(
+        &session,
+        EventBody::Compacted {
+            before_tokens: 9,
+            after_tokens: 1,
+            summary,
+            start,
+            kept_from: None,
+            cleared_before: None,
+        },
+    );
+    let now = || {
+        let state = session.reader().unwrap().replay(None).unwrap();
+        (state.todos[0].text.clone(), state.plan.unwrap())
+    };
+    assert_eq!(now(), ("two".into(), "1. Test more.".into()));
+    add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true });
+    assert_eq!(now(), ("one".into(), "1. Test.".into()));
 }
 
 /// STATE-175, CC-738: only what follows the summary goes to the model; the file keeps all.

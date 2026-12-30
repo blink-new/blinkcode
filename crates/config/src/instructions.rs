@@ -118,6 +118,7 @@ pub enum InstructionChange {
 }
 
 /// The instruction files of one session.
+#[derive(Clone)]
 pub struct Instructions {
     files: Vec<InstructionFile>,
     held: Vec<HeldBack>,
@@ -394,6 +395,7 @@ pub(crate) fn is_dependency(name: &str) -> bool {
     DEPENDENCIES.contains(&name)
 }
 
+#[derive(Clone)]
 struct Reader {
     /// The base branch, when that is read in place of the checkout.
     view: Option<Arc<View>>,
@@ -422,6 +424,7 @@ struct Reader {
 }
 
 /// A rule that waits for files.
+#[derive(Clone)]
 struct Rule {
     file: PathBuf,
     base: PathBuf,

@@ -43,7 +43,7 @@ pub(crate) struct CallsDone {
     pub all_unreadable: bool,
 }
 
-enum Plan {
+pub(crate) enum Plan {
     Run(Ready),
     /// The same writing call as an earlier one of this answer.
     SameAs(usize),
@@ -53,10 +53,10 @@ enum Plan {
 
 /// A call that was understood. What is shown, asked, recorded and run is this one input.
 #[derive(Clone)]
-struct Ready {
-    call: ToolCall,
+pub(crate) struct Ready {
+    pub call: ToolCall,
     tool: Arc<dyn Tool>,
-    input: Value,
+    pub input: Value,
     only_reads: bool,
 }
 
@@ -67,8 +67,10 @@ impl AgentHost {
         guard: &mut LoopGuard,
         cancel: &CancellationToken,
     ) -> CallsDone {
-        let plans = self.plan(&calls);
+        self.hear_of_hooks().await;
+        let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
+        self.ask_about_many(&mut plans).await;
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
         let mut at = 0;
         while at < plans.len() {
@@ -495,7 +497,7 @@ impl AgentHost {
                 return Ok(confinement);
             }
         }
-        if !self.shared.attended {
+        if !self.shared.is_attended() {
             let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
             return Err(self.deny(ready, access, reason));
         }
