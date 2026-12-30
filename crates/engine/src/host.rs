@@ -49,7 +49,6 @@ pub(crate) struct Shared {
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// The instruction files alone.
-    #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,

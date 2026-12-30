@@ -32,6 +32,8 @@ use crate::{
 
 mod orders;
 
+pub(crate) use orders::Working;
+
 const NOTE: &str = include_str!("agent-note.md");
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";

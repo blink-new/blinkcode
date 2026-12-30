@@ -258,6 +258,12 @@ impl Run {
         if job.trim().is_empty() {
             return self.say("Say what the swarm should do: /swarm <the job>.");
         }
+        // Every part is proved by a command. Without one there is nothing to plan or to pay for.
+        if let Some(why) = self.crew.forbids("true") {
+            return self.crew.say(format!(
+                "A swarm proves each part with a command, and this session can't run any: {why}"
+            ));
+        }
         let wanted = |name: Option<String>, usual: &str| match name {
             Some(name) => self.crew.model(&name),
             None => Ok(usual.to_owned()),
@@ -268,6 +274,11 @@ impl Run {
             Ok(models) => models,
             Err(why) => return self.crew.say(why),
         };
+        if let Some(name) = [&lead, &worker].into_iter().find(|name| self.crew.price(name).is_none()) {
+            return self.crew.say(format!(
+                "The price of {name} isn't known, so the limit of a swarm can't be kept. Choose a model with a price."
+            ));
+        }
         let frame = SwarmPlan {
             job: job.trim().to_owned(),
             check: options.check,

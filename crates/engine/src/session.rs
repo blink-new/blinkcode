@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Swarm, Todo, TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -29,6 +29,7 @@ use crate::{
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    swarm::{SwarmDesk, SwarmSetup},
     toolbox::Toolbox,
 };
 
@@ -68,6 +69,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Without it the session can't have a swarm.
+    pub swarm: Option<SwarmSetup>,
 }
 
 /// Agents this session may start.
@@ -96,6 +99,8 @@ pub struct Resume {
     pub spent: Spent,
     /// How many agents it had started.
     pub agents: u64,
+    /// Its last swarm, which can go on.
+    pub swarm: Option<Swarm>,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -119,7 +124,9 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
-        let resume = options.resume;
+        let mut resume = options.resume;
+        let session_id = options.session_id.clone();
+        let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
@@ -166,13 +173,24 @@ impl Session {
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
+        let mut swarm = SwarmDesk::new(options.swarm, session_id, earlier_swarm);
+        if swarm.is_open() {
+            swarm.open(&host);
+        }
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             agent.resume(resume.messages, resume.turn);
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
-        let desk =
-            Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
+        let desk = Desk {
+            host,
+            received,
+            running: None,
+            resting: Some(agent),
+            idle: Vec::new(),
+            held: false,
+            swarm,
+        };
         Self { orders, shared, task: tokio::spawn(desk.run()) }
     }
 
@@ -254,6 +272,7 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    swarm: SwarmDesk,
 }
 
 struct Running {
@@ -298,6 +317,9 @@ impl Desk {
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             Command::Prompt { parts } => {
+                if let Some(text) = self.swarm.about() {
+                    self.host.deliver(Input::Aside(text));
+                }
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
@@ -331,7 +353,8 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
-            Command::TakeOver { .. } | Command::Swarm(_) => {
+            Command::Swarm(order) => self.swarm.order(&self.host, order),
+            Command::TakeOver { .. } => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }

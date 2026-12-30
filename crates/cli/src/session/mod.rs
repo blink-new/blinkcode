@@ -21,7 +21,7 @@ use blinkcode_account::{
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SwarmSetup, SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
@@ -234,6 +234,10 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         tokens: cli.max_tokens,
     };
     let folder = cwd.clone();
+    let homes = swarm_homes(&config.paths().data, saved.scratch.as_ref());
+    let worker =
+        agents.model.clone().or_else(|| (provider.name == "blink").then(|| DEFAULT_MODEL.to_owned()));
+    let swarm = SwarmSetup { homes, worker };
     let mut held = config.held_back().to_vec();
     held.extend([held_by_files, held_by_words].concat());
     let session = Session::start(
@@ -259,6 +263,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             resume: saved.resume,
             hooks,
             agents,
+            swarm: Some(swarm),
         },
     );
     Ok(Assembled {
@@ -270,6 +275,16 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         config,
         held,
     })
+}
+
+/// Beside our data and not in it: the sandbox hides our data from every command, and the checks of
+/// a swarm run in its copies.
+fn swarm_homes(data: &Path, scratch: Option<&TempDir>) -> PathBuf {
+    let name = data.file_name().unwrap_or_default().to_string_lossy();
+    scratch.map_or_else(
+        || data.with_file_name(format!("{name}-swarms")),
+        |scratch| scratch.path().join("swarms"),
+    )
 }
 
 fn failed(error: StoreError) -> Failure {
@@ -532,7 +547,14 @@ fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
+    Ok(Resume {
+        messages,
+        todos: replay.todos,
+        turn: replay.turn,
+        spent,
+        agents: replay.agents,
+        swarm: replay.swarm,
+    })
 }
 
 type Tools = Vec<Arc<dyn Tool>>;

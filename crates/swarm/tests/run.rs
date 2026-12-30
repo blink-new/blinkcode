@@ -197,28 +197,18 @@ async fn what_one_finds_out_reaches_the_others() {
         "b",
         [act(|scene| async move {
             // It waits until the note of the other one has come.
-            loop {
-                if scene
-                    .crew
-                    .told
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(who, text)| who == "b" && text.contains("REDIS_URL"))
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
+            let has_come = |crew: &support::Inner| {
+                let told = crew.told.lock().unwrap();
+                told.iter().any(|(who, text)| who == "b" && text.contains("REDIS_URL"))
+            };
+            scene.crew.until(has_come).await;
             scene.write("b.txt", "ok\n");
         })],
     );
     stage.does(
         "a",
         [act(|scene| async move {
-            while scene.crew.busy.load(Ordering::SeqCst) < 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
+            scene.crew.until(|crew| crew.busy.load(Ordering::SeqCst) >= 2).await;
             assert!(scene.call("Note", json!({"kind": "fact", "text": "x".repeat(601)})).await.is_err());
             for _ in 0..2 {
                 scene
@@ -327,12 +317,22 @@ async fn one_or_all_can_be_stopped_and_go_on() {
 async fn a_killed_program_repeats_nothing_that_landed() {
     for lost in [0, 1] {
         let mut stage = Stage::new(&[("x", "")]);
-        stage.does("a", [writes("a.txt", "ok\n")]);
+        let half = std::sync::Arc::new(tokio::sync::Notify::new());
+        let written = std::sync::Arc::clone(&half);
+        stage.does(
+            "a",
+            [act(|scene| async move {
+                // It lands after the other one has begun, so that this is the last step.
+                scene.crew.until(|crew| crew.busy.load(Ordering::SeqCst) >= 2).await;
+                scene.write("a.txt", "ok\n");
+            })],
+        );
         stage.does(
             "b",
             [
-                act(|scene| async move {
+                act(move |scene| async move {
                     scene.write("b.txt", "half\n");
+                    written.notify_one();
                     std::future::pending::<()>().await;
                 }),
                 act(|scene| async move {
@@ -344,17 +344,10 @@ async fn a_killed_program_repeats_nothing_that_landed() {
         );
         stage.does("review", [finds(&[])]);
         stage.start(parts(&[("a", &[]), ("b", &[])])).await;
-        stage
-            .until("a landed and b at work", |swarm| {
-                swarm.count(TaskState::Landed) == 1 && swarm.count(TaskState::Working) == 1
-            })
-            .await;
-        while stage.crew.busy.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let landed_last = matches!(stage.steps().last(), Some(SwarmStep::TaskLanded { .. }));
-        stage.kill(if landed_last { lost } else { 0 }).await;
+        half.notified().await;
+        stage.until("a landed", |swarm| swarm.count(TaskState::Landed) == 1).await;
+        assert!(matches!(stage.steps().last(), Some(SwarmStep::TaskLanded { .. })));
+        stage.kill(lost).await;
         stage.open();
         let state = stage.until("a pause", |swarm| swarm.phase == SwarmPhase::Paused).await;
         assert!(state.paused.unwrap().1.contains("Nothing is lost"));
@@ -486,13 +479,12 @@ async fn no_more_work_at_once_than_the_plan_says() {
     let names = ["a", "b", "c", "d", "e", "f", "g"];
     let all: Vec<(&str, &[&str])> = names.iter().map(|name| (*name, [].as_slice())).collect();
     for name in names {
-        stage.does(
-            name,
-            [act(move |scene| async move {
-                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-                scene.write(&format!("{name}.txt"), "ok\n");
-            })],
-        );
+        let work = move |scene: support::Scene| async move {
+            // Nobody ends before three have worked at the same time.
+            scene.crew.until(|crew| crew.busiest.load(Ordering::SeqCst) >= 3).await;
+            scene.write(&format!("{name}.txt"), "ok\n");
+        };
+        stage.does(name, [act(work)]);
     }
     stage.does("review", [finds(&[])]);
     stage.plan(parts(&all)).await;
@@ -536,9 +528,7 @@ async fn the_person_speaks_to_one_worker() {
     stage.does(
         "b",
         [act(|scene| async move {
-            while scene.crew.told.lock().unwrap().is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
+            scene.crew.until(|crew| !crew.told.lock().unwrap().is_empty()).await;
             scene.write("b.txt", "ok\n");
         })],
     );
@@ -580,4 +570,17 @@ async fn a_second_swarm_waits_for_the_first() {
     stage.order(SwarmOrder::Plan { job: "more".into(), options: SwarmOptions::default() });
     let next = stage.until("a new plan", |swarm| swarm.phase == SwarmPhase::Proposed).await;
     assert_eq!((next.id.as_str(), next.progress.len()), ("s2", 0));
+}
+
+/// Nobody is paid for a plan that could never be proved or kept inside its limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_commands_or_a_price_no_lead_is_hired() {
+    let stage = Stage::new(&[("x", "")]);
+    let options = SwarmOptions { worker: Some("free".into()), ..SwarmOptions::default() };
+    stage.order(SwarmOrder::Plan { job: "j".into(), options });
+    stage.until_said("The price of free isn't known").await;
+    stage.crew.runs_nothing.store(true, Ordering::SeqCst);
+    stage.order(SwarmOrder::Plan { job: "j".into(), options: SwarmOptions::default() });
+    stage.until_said("can't run any: there is no sandbox").await;
+    assert!(stage.state().is_none() && stage.crew.hired.lock().unwrap().is_empty());
 }

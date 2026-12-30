@@ -139,7 +139,6 @@ impl Meter {
     }
 
     /// The person gives more, or less. Calls that wait look again.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the swarm is its first user"))]
     pub fn set_usd(&self, limit: Option<f64>) {
         lock(&self.state).limits.usd = limit;
         self.settled.notify_waiters();

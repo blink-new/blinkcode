@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -128,6 +128,7 @@ pub struct Inner {
     pub spent: Mutex<f64>,
     pub limit: Mutex<f64>,
     changed: Notify,
+    pub runs_nothing: AtomicBool,
     project: PathBuf,
 }
 
@@ -135,6 +136,13 @@ pub struct Inner {
 struct Fake(Arc<Inner>);
 
 impl Inner {
+    /// Waits for something that others of the crew do.
+    pub async fn until(&self, fits: impl Fn(&Self) -> bool) {
+        while !fits(self) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     fn work(self: &Arc<Self>, title: &str, scene: Scene) -> Working {
         let act = self.acts.lock().unwrap().get_mut(title).and_then(VecDeque::pop_front);
         let act = act.unwrap_or_else(|| panic!("nobody said what {title} does now"));
@@ -231,6 +239,9 @@ impl Crew for Fake {
     }
 
     fn forbids(&self, command: &str) -> Option<String> {
+        if self.0.runs_nothing.load(Ordering::SeqCst) {
+            return Some("there is no sandbox".into());
+        }
         command.contains("rm -rf").then(|| "a rule of yours says no".into())
     }
 
@@ -255,8 +266,8 @@ impl Crew for Fake {
         if name == "unknown" { Err("There is no model unknown.".into()) } else { Ok(name.to_owned()) }
     }
 
-    fn price(&self, _: &str) -> Option<Price> {
-        Some(Price { input: 1.0, cached_input: 0.1, output: 2.0 })
+    fn price(&self, model: &str) -> Option<Price> {
+        (model != "free").then_some(Price { input: 1.0, cached_input: 0.1, output: 2.0 })
     }
 
     fn open_purse(&self, limit_usd: f64, spent_usd: f64) {
@@ -317,6 +328,7 @@ impl Stage {
             spent: Mutex::new(0.0),
             limit: Mutex::new(0.0),
             changed: Notify::new(),
+            runs_nothing: AtomicBool::new(false),
             project: project.clone(),
         });
         let mut stage = Self { all, project, crew, orders: None, task: None };

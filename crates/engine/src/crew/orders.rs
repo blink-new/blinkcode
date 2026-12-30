@@ -1,5 +1,4 @@
 //! Agents the program itself starts, in place of a model: it gives an order and gets data back.
-#![cfg_attr(not(test), expect(dead_code, reason = "the swarm is its first user"))]
 
 use std::{pin::Pin, sync::Arc};
 

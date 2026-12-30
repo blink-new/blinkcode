@@ -128,7 +128,8 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "permission_mode_changed"
         | "todos_changed"
         | "permission_requested"
-        | "permission_resolved" => EventKind::State,
+        | "permission_resolved"
+        | "swarm" => EventKind::State,
         _ => EventKind::Other,
     }
 }
@@ -150,7 +151,8 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::PermissionModeChanged { .. }
         | EventBody::TodosChanged { .. }
         | EventBody::PermissionRequested { .. }
-        | EventBody::PermissionResolved { .. } => EventKind::State,
+        | EventBody::PermissionResolved { .. }
+        | EventBody::Swarm(_) => EventKind::State,
         _ => EventKind::Other,
     }
 }

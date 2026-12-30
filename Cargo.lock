@@ -354,6 +354,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-swarm",
  "blinkcode-testkit",
  "futures-core",
  "regex",
