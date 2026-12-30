@@ -10,8 +10,8 @@ use std::{
 use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
-    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
-    ToolResult, ToolSpec, TurnOutcome, Usage,
+    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -21,6 +21,7 @@ use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
     compaction::{Compaction, Room, Why, words_in},
+    crew::PLAN,
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -41,6 +42,8 @@ const TEXT_CALL_AGAIN: u32 = 2;
 const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer.
 const OVERFLOWS: u32 = 2;
+const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
+const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
 /// Room for counting errors between our guess and the provider's count.
@@ -73,6 +76,10 @@ pub(crate) struct Agent {
     pub last_error: Option<String>,
     /// Told to the model with the next message.
     notes: Vec<String>,
+    /// Whether the model was told that plan mode is on.
+    is_planning: bool,
+    /// Whether a turn has run since the program started.
+    has_begun: bool,
 }
 
 /// Why a turn ends before the model is done.
@@ -132,15 +139,18 @@ impl Agent {
             answered_by: None,
             last_error: None,
             notes: Vec::new(),
+            is_planning: false,
+            has_begun: false,
         }
     }
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        if self.fixed_tokens > 0 && self.specs.len() == self.host.tools.count() {
+        let specs = self.host.tools.specs();
+        if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
-        self.specs = self.host.tools.specs();
+        self.specs = specs;
         let tools = self.specs.iter().map(|spec| {
             estimate_tokens(&spec.name)
                 + estimate_tokens(&spec.description)
@@ -244,8 +254,8 @@ impl Agent {
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
+        self.notes.extend(self.host.tools.update());
         loop {
-            self.take_over_tools();
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
@@ -253,6 +263,7 @@ impl Agent {
             if tries.calls == 0 {
                 self.hear_changes().await;
             }
+            self.hear_of_plan_mode();
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
@@ -290,6 +301,15 @@ impl Agent {
 
     /// Waits for what the first message needs: facts about the folder, and hooks.
     async fn get_ready(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        let shared = Arc::clone(&self.host.shared);
+        if let Some(servers) = shared.parts.servers.as_ref().filter(|_| !self.has_begun) {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = servers.ready() => {}
+            }
+        }
+        self.has_begun = true;
         if let Some(rest) = &mut self.opening_rest {
             let rest = tokio::select! {
                 biased;
@@ -373,6 +393,23 @@ impl Agent {
             ready.push(input);
         }
         ready
+    }
+
+    /// What the model may do changed, and it has to know before it plans its next step.
+    fn hear_of_plan_mode(&mut self) {
+        let is_planning = self.host.mode() == PermissionMode::Plan;
+        if is_planning && !self.is_planning {
+            self.host.tools.find(&format!("select:{PLAN}"));
+            self.notes.push(if self.host.id.is_none() {
+                PLAN_MODE.into()
+            } else {
+                PLAN_MODE_OF_AGENT.into()
+            });
+        } else if self.is_planning && !is_planning {
+            self.notes.push("Plan mode is off. You may change files now.".into());
+        }
+        self.is_planning = is_planning;
+        self.take_over_tools();
     }
 
     /// Instruction files that are different now. At the start of a turn, because one look
@@ -659,6 +696,8 @@ impl Agent {
         let calls = answer.message.tool_calls().cloned().collect();
         let host = Arc::clone(&self.host);
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        // A plan that was approved is told of in its own result.
+        self.hear_of_plan_mode();
         self.add_results(done.results);
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);

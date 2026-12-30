@@ -207,3 +207,24 @@ async fn a_long_conversation_makes_room_by_itself() {
     let file = find(&stage.home.path().join("blinkcode"), &format!("{id}.jsonl")).unwrap();
     assert!(std::fs::read_to_string(file).unwrap().contains("Step 0."), "the file keeps everything");
 }
+
+/// CC-549, CC-568: a run in plan mode changes no file and gives the plan as its answer.
+#[tokio::test]
+async fn plan_mode_changes_nothing_and_answers_with_the_plan() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one");
+    let new = stage.project.path().join("b.txt");
+    let plan = "1. Change a.txt.\n2. Add b.txt.";
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    let write = json!({"file_path": new, "content": "x"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit), ("c3", "Write", write)]));
+    stage.model.push(Reply::tool_calls(&[("c4", "ExitPlanMode", json!({"plan": plan}))]));
+    stage.model.push(Reply::text(plan));
+    let ended = stage.run(&["-p", "change both", "--permission-mode", "plan"]).await;
+    assert_eq!((ended.code, ended.stdout.trim_end()), (Some(0), plan), "{}", ended.stderr);
+    assert_eq!((stage.read("a.txt").as_str(), new.exists()), ("one", false));
+    let asked = stage.asked();
+    assert!(asked[0]["tools"].to_string().contains("ExitPlanMode"));
+    assert!(last_text(&asked[2]).contains("Plan mode changes no file"));
+}

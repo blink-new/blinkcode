@@ -49,8 +49,6 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
-/// What these need is not part of the engine yet, so they are not offered.
-const NOT_YET: [&str; 1] = ["ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -206,6 +204,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
+        servers: None,
         surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
         log: Arc::new(Log(saved.writer)),
     };
@@ -529,8 +528,7 @@ fn choose_tools(
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
-        !NOT_YET.contains(&name)
-            && (attended || name != "AskUserQuestion")
+        (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });

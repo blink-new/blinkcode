@@ -32,6 +32,8 @@ use crate::{
 const NOTE: &str = include_str!("agent-note.md");
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
+/// The tool that shows a plan.
+pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
 /// What a report may add to the conversation of the one who asked, in characters.
@@ -352,7 +354,7 @@ impl AgentHost {
         let effort = kind.effort.or(using.effort);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
-            host.tools = self.tools_for(kind);
+            host.tools = self.tools_for(kind, &model);
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
@@ -426,19 +428,30 @@ impl AgentHost {
         }
     }
 
-    fn tools_for(&self, kind: &AgentDefinition) -> Toolbox {
+    fn tools_for(&self, kind: &AgentDefinition, model: &str) -> Toolbox {
         let deepest = self.depth + 1 >= self.shared.crew.limits.depth;
-        let listed =
-            |list: &[String], name: &str| list.iter().any(|rule| rule.split('(').next() == Some(name));
-        let wanted = |name: &str| kind.tools.as_ref().is_some_and(|list| listed(list, name));
-        let may_use = |name: &str| {
-            // Only the main agent talks with the person about plans.
-            name != "ExitPlanMode"
-                && !(deepest && name == TASK)
-                && (kind.tools.is_none() || wanted(name))
-                && !listed(&kind.without_tools, name)
+        let names = |list: &[String]| -> Vec<String> {
+            list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
-        self.tools.part(may_use, wanted)
+        let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
+        let wanted = only.clone().unwrap_or_default();
+        let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
+        let may_use = move |name: &str| {
+            // `mcp__server` stands for all of its tools.
+            let fits = |listed: &String| {
+                name.strip_prefix(listed.as_str()).is_some_and(|rest| {
+                    rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__")
+                })
+            };
+            // Only the main agent talks with the person about plans.
+            name != PLAN
+                && !(deepest && name == TASK)
+                && only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && !without.iter().any(fits)
+        };
+        let window = self.shared.parts.catalog.info(model).context_window;
+        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        self.tools.part(servers, may_use, at_once)
     }
 
     fn wake_agent(self: &Arc<Self>, id: &str, words: &str) -> Result<String, String> {

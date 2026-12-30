@@ -248,6 +248,7 @@ impl Agent {
             opening: self.opening.as_deref().unwrap_or_default(),
             words: &words,
             summary: &summary,
+            plan: lock(&self.host.shared.plan).clone().filter(|_| self.host.id.is_none()),
             todos: &lock(&self.host.todos).clone(),
             background: background.iter().map(|(id, title)| format!("{id}: {title}")).collect(),
             in_the_middle,
@@ -394,6 +395,8 @@ struct StartText<'a> {
     opening: &'a str,
     words: &'a [String],
     summary: &'a str,
+    /// What the person approved.
+    plan: Option<String>,
     todos: &'a [Todo],
     background: Vec<String>,
     /// The model was working, not waiting for the person.
@@ -422,6 +425,10 @@ impl StartText<'_> {
         }
         text.push_str("\nYour summary:\n");
         text.push_str(self.summary);
+        if let Some(plan) = &self.plan {
+            text.push_str("\n\nThe plan the person approved:\n");
+            text.push_str(plan);
+        }
         if !self.todos.is_empty() {
             text.push_str("\n\nYour to-do list:\n");
             for todo in self.todos {
@@ -510,6 +517,7 @@ mod tests {
             words: &words,
             summary: "Half done.",
             todos: &todos,
+            plan: Some("1. Test first.".into()),
             background: vec!["b1: make serve".into()],
             in_the_middle: false,
         };

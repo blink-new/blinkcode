@@ -37,8 +37,8 @@ pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use ports::{
-    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish,
-    SessionLog, SkillText, Surroundings, Unrecorded, Verdict, Watch, WentBack,
+    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish, Servers,
+    SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
