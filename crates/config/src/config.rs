@@ -213,6 +213,13 @@ impl Config {
         self.say_yes(self.held_back(), true, keep)
     }
 
+    /// The same, and to more that waits: [`crate::Extensions::held_back`] and
+    /// [`crate::Instructions::held_back`]. Show everything in one question.
+    pub fn trust_project_with(&self, more: &[HeldBack], keep: bool) -> Result<Self, WriteError> {
+        let all: Vec<HeldBack> = self.held_back().iter().chain(more).cloned().collect();
+        self.say_yes(&all, true, keep)
+    }
+
     /// Says yes to some things only: one server, or a file outside the project that an
     /// instruction file imports.
     pub fn approve(&self, held: &[HeldBack], keep: bool) -> Result<Self, WriteError> {
@@ -441,6 +448,10 @@ impl Config {
         let mut options = self.options.clone();
         options.session_edits.extend(edits.iter().cloned());
         Ok(Loader::new(options, Some(self)).load()?)
+    }
+
+    pub(crate) fn options(&self) -> &Options {
+        &self.options
     }
 
     /// Changes when the settings or what the person approved change.

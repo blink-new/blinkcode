@@ -371,6 +371,11 @@ pub(crate) fn holds_login(path: &Path) -> bool {
             && (name != "hosts.yml" || folder(&["gh"]))
 }
 
+/// Whether a folder by this name holds other people's code.
+pub(crate) fn is_dependency(name: &str) -> bool {
+    DEPENDENCIES.contains(&name)
+}
+
 struct Reader {
     cwd: PathBuf,
     root: PathBuf,
@@ -1042,6 +1047,15 @@ fn imports_in(text: &str) -> Vec<Import> {
         }
     }
     found
+}
+
+/// The files a text names with `@`, as written.
+pub(crate) fn names_in(text: &str) -> Vec<String> {
+    let bare = |name: &str| name.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']).to_owned();
+    let found = imports_in(text)
+        .into_iter()
+        .map(|import| if import.quoted { import.name } else { bare(&import.name) });
+    found.filter(|name| !name.contains("://") && (is_file_name(name) || name.contains('/'))).collect()
 }
 
 fn name_has_space(text: &str, at: usize, end: usize) -> bool {
