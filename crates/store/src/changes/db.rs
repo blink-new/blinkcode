@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS changes(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, event INTEGER NOT NULL,
   call TEXT NOT NULL, agent TEXT, source TEXT NOT NULL, at INTEGER NOT NULL,
   done INTEGER NOT NULL,
-  owed INTEGER NOT NULL DEFAULT 0, -- done, but not yet forced to the disk
+  owed TEXT, -- done, but not yet forced to the disk; the run of the machine it was done in
   rewound TEXT -- the event a rewind still has to add to its session
 );
 CREATE INDEX IF NOT EXISTS changes_session ON changes(session, event);
@@ -268,11 +268,18 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Changes a power cut may have undone in part.
-    pub fn owed(&self) -> Result<Vec<i64>> {
-        let mut query = self.db.prepare("SELECT id FROM changes WHERE owed = 1 ORDER BY id")?;
-        let rows = query.query_map([], |row| row.get(0))?;
+    /// Changes that were not forced to the disk, and the run of the machine they were made in.
+    pub fn owed(&self) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare("SELECT id, owed FROM changes WHERE owed IS NOT NULL ORDER BY id")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether a later change touched the same path.
+    pub fn is_last(&self, change: i64, path: &str) -> Result<bool> {
+        let last: i64 =
+            self.db.query_row("SELECT MAX(change) FROM files WHERE path = ?1", [path], |row| row.get(0))?;
+        Ok(last == change)
     }
 
     /// Bytes on the disk that are only there for undo.

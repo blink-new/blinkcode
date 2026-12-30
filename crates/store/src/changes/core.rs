@@ -52,6 +52,17 @@ pub(crate) struct Core {
     /// One change of files at a time in this program. Between programs, a file lock.
     changing: Mutex<()>,
     no_clones: AtomicBool,
+    /// Forces the files of the last undo to the disk.
+    syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // The program may end now, and with it the thread.
+        if let Some(thread) = locked(&self.syncing).take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 struct Catalog {
@@ -101,6 +112,7 @@ impl Core {
             looked_at: AtomicUsize::new(0),
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
+            syncing: Mutex::new(None),
         };
         core.recover()?;
         Ok(Arc::new(core))
@@ -280,6 +292,8 @@ impl Core {
         let mut differences: Vec<Difference> = Vec::new();
         let mut uncovered: Vec<Uncovered> = Vec::new();
         let mut known: Vec<(String, KnownFile)> = Vec::new();
+        // Clones of files that turned out to be the same as before.
+        let mut spare: Vec<String> = Vec::new();
         let mut now_left_out = left_out;
         let mut made: HashSet<String> = HashSet::new();
         for one in looked {
@@ -301,6 +315,13 @@ impl Core {
                 uncovered.push(Uncovered { path: one.path, reason: *reason, changed: true });
             } else if let (false, Some(before)) = (first, &before) {
                 if same_state(before, &file.kept, &contents)? {
+                    let ids = (db::content_of(&before.state), db::content_of(&file.kept.state));
+                    if let (Some(old), Some(new)) = ids
+                        && old != new
+                        && new.starts_with("clone-")
+                    {
+                        spare.push(new.to_owned());
+                    }
                     file.kept = before.clone();
                 } else {
                     differences.push((one.name.clone(), before.clone(), file.kept.clone()));
@@ -366,6 +387,9 @@ impl Core {
             for (name, file) in &known {
                 db::put_known(db, name, file)?;
             }
+            for id in &spare {
+                db.execute("DELETE FROM contents WHERE id = ?1", [id])?;
+            }
             if now_left_out != catalog.left_out {
                 db.execute("DELETE FROM left_out", [])?;
                 let mut insert = db.prepare_cached("INSERT INTO left_out VALUES (?1, ?2, ?3)")?;
@@ -381,6 +405,11 @@ impl Core {
             db::set_fact(db, "ready", 1)?;
             Ok(absorbed)
         })?;
+        let clones = locked(&self.db).clones();
+        for id in spare {
+            // One that stays is found when the history is cleaned.
+            let _ = fs::remove_file(clones.join(id));
+        }
         for name in dropped {
             catalog.files.remove(&name);
         }
@@ -1110,19 +1139,22 @@ impl Core {
             self.forget(change)?;
             return Err(StoreError::Changes(format!("{e}. Everything is as it was before")));
         }
-        locked(&self.db).db.execute("UPDATE changes SET done = 1, owed = 1 WHERE id = ?1", [change])?;
+        let run = fsio::this_run().unwrap_or_default();
+        let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
+        locked(&self.db).db.execute(done, params![run, change])?;
         let event = self.append_rewound(change, body)?;
         drop(alone);
         // Forcing 50,000 files to the disk takes longer than writing them. The person needn't
-        // wait: until it is done, the next start looks after them.
+        // wait: should the power go before it is done, the next start makes it good.
         let (dir, project) = (self.dir.clone(), self.project.clone());
         let sync = move || {
             place::sync_all(&project);
             if let Ok(db) = Db::open(&dir) {
-                let _ = db.db.execute("UPDATE changes SET owed = 0 WHERE id = ?1", [change]);
+                let _ = db.db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change]);
             }
         };
-        let _ = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
+        let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
+        *locked(&self.syncing) = thread.ok();
         Ok(RewindReport { restored: targets.into_iter().map(|t| t.0).collect(), kept, event: Some(event) })
     }
 
@@ -1266,11 +1298,17 @@ impl Core {
             }
         }
         let owed = locked(&self.db).owed()?;
-        for change in owed {
+        for (change, run) in owed {
             let contents = self.contents()?;
             let mut lost = Vec::new();
-            let rows = locked(&self.db).rows_of(change)?;
+            // As long as the machine runs, what was written is there, on the disk or not. A
+            // file that is missing then was deleted by somebody.
+            let power_cut = fsio::this_run().is_some_and(|now| now != run);
+            let rows = if power_cut { locked(&self.db).rows_of(change)? } else { Vec::new() };
             for row in rows {
+                if !locked(&self.db).is_last(change, &row.path)? {
+                    continue;
+                }
                 let path = self.path(&row.path);
                 // What a power cut leaves of a file that was not on the disk yet. Anything
                 // else was done by somebody since.
@@ -1284,7 +1322,7 @@ impl Core {
             }
             self.restore(&lost)?;
             place::sync_all(&self.project);
-            locked(&self.db).db.execute("UPDATE changes SET owed = 0 WHERE id = ?1", [change])?;
+            locked(&self.db).db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change])?;
         }
         // A rewind of files whose event did not make it into the session.
         let session = self.session.id().to_string();
@@ -1620,7 +1658,19 @@ mod tests {
         let change = locked(&core.db)
             .transaction(|db| db::put_change(db, &core.origin("", None), ChangeSource::Rewind, &rows, true))
             .unwrap();
-        locked(&core.db).db.execute("UPDATE changes SET owed = 1 WHERE id = ?1", [change]).unwrap();
+        let owe = |core: &Core, run: &str| {
+            locked(&core.db)
+                .db
+                .execute("UPDATE changes SET owed = ?1 WHERE id = ?2", params![run, change])
+                .unwrap();
+        };
+        let Some(now) = fsio::this_run() else { return };
+        // The program ended early, but the machine went on: a missing file was deleted.
+        owe(&core, &now);
+        drop(core);
+        let core = journal(&store, &session, &root);
+        assert!(!root.join("gone").exists());
+        owe(&core, "an earlier run");
         drop(core);
         let core = journal(&store, &session, &root);
         let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
