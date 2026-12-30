@@ -103,6 +103,11 @@ impl Agents {
         self.all.iter().rev().find(|agent| agent.id == id)
     }
 
+    /// Who looks at the change while the main agent waits. The engine gives it this name.
+    pub fn reviewer(&self) -> Option<&Agent> {
+        self.all.iter().rev().find(|agent| agent.ended.is_none() && agent.called == "review")
+    }
+
     pub fn running(&self) -> usize {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }

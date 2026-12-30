@@ -43,11 +43,20 @@ pub fn bytes(number: u64) -> String {
 
 /// Dollars. Small amounts keep the digits that still say something.
 pub fn dollars(amount: f64) -> String {
-    match amount {
-        _ if amount < 0.0005 => "$0.00".to_owned(),
-        _ if amount < 0.1 => format!("${amount:.3}"),
-        _ if amount < 100.0 => format!("${amount:.2}"),
-        _ => format!("${amount:.0}"),
+    // In millionths first: sums that were added up in another order differ far behind the point,
+    // and $0.225 must not be $0.22 in one place and $0.23 in another.
+    let millionths = (amount.max(0.0) * 1e6).round() as u64;
+    let rounded = |digits: u32| {
+        let unit = 10_u64.pow(6 - digits);
+        let count = (millionths + unit / 2) / unit;
+        let whole = 10_u64.pow(digits);
+        format!("${}.{:0width$}", count / whole, count % whole, width = digits as usize)
+    };
+    match millionths {
+        0..500 => "$0.00".to_owned(),
+        500..100_000 => rounded(3),
+        100_000..100_000_000 => rounded(2),
+        _ => format!("${}", (millionths + 500_000) / 1_000_000),
     }
 }
 

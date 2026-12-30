@@ -320,7 +320,10 @@ impl App {
             (Some(agent), ..) if agent.ended.is_none() => {
                 (self.state(agent.started, agent.heard), agent.heard)
             }
-            (None, None, Some(turn)) => (self.doing(turn), turn.heard),
+            (None, None, Some(turn)) => {
+                let heard = self.reviewer().map_or(turn.heard, |reviewer| reviewer.heard.max(turn.heard));
+                (self.doing(turn), heard)
+            }
             // A row less than while it works: nothing is said here when nothing goes on.
             _ if !asks => return row,
             _ => ((String::new(), None), 0),
@@ -364,7 +367,15 @@ impl App {
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));
         }
+        if let Some(reviewer) = self.reviewer() {
+            return ("The change is being reviewed, and you can type on".to_owned(), Some(reviewer.started));
+        }
         self.state(turn.since, turn.heard)
+    }
+
+    /// Somebody else looks at the change, and the main agent has nothing to say meanwhile.
+    fn reviewer(&self) -> Option<&Agent> {
+        self.agents.reviewer().filter(|_| self.transcript.doing() == Doing::Thinking)
     }
 
     /// The agent whose conversation is on screen.

@@ -631,7 +631,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     terminal.wait_for("An answer.").unwrap();
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
-        (b"?", "Search earlier prompts"),
+        (b"?", "Run a command yourself"),
         (b"\x10", "› /help"),
         (b"\x12", "› hello"),
         (b"\x14", "agents"),
@@ -793,6 +793,10 @@ async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_t
     stage.model.push(Reply::text("All of them are at work."));
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
+    // So many at once are asked about first.
+    terminal.wait_for("Let 200 agents work at the same time?").unwrap();
+    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.press(Key::Enter).unwrap();
     terminal.wait_for("15 more waiting").unwrap();
 
     let asks = |screen: &str| {
@@ -833,7 +837,7 @@ async fn colors_are_readable_on_a_light_screen_and_a_theme_is_kept() {
     stage.model.push(Reply::tool_calls(&[("c3", "Edit", edit)]));
     stage.model.push(Reply::text("## Done\n\n`one` is *changed*, see [the page](https://example.com).\n\n```rust\n// new\nlet a: u32 = 1;\n```"));
     let light = || Answers::modern("rgb:20/24/2c", "rgb:ff/ff/ff");
-    let terminal = open_in(light(), &stage, &[], &[]);
+    let terminal = open_in(light(), &stage, ASKS, &[]);
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "go");
     terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();

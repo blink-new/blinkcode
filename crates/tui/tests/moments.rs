@@ -423,3 +423,17 @@ fn a_form_can_be_changed_from_its_last_page() {
     let answers = vec!["SQLite".to_owned(), "Square".to_owned()];
     assert_eq!(person.sent(), [Command::Answer { request_id: "q".into(), answers }]);
 }
+
+/// The answer is there and somebody else looks at the change: that is no silence of the model.
+#[test]
+fn a_review_is_named_and_nobody_waits_for_it() {
+    let mut person = Person::with_agents(0);
+    person.sees(None, support::message("assistant", "It is done."));
+    person.starts("a1", "review", "<task>…</task>");
+    person.waits(30_000);
+    let screen = person.screen();
+    assert!(screen.contains("The change is being reviewed, and you can type on  30s"), "{screen}");
+    assert!(!screen.contains("Nothing from the model"), "{screen}");
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "PASS"}));
+    assert!(!person.screen().contains("being reviewed"));
+}

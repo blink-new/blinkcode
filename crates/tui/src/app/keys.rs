@@ -1194,11 +1194,8 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+v", "Put in what is in the clipboard, a picture too"),
     ("@", "Name a file or folder"),
     ("/", "Commands"),
-    (
-        "!",
-        "Run a command yourself, outside the sandbox. tab completes it, backspace on an empty one goes back",
-    ),
-    ("ctrl+b", "Leave what runs to itself, and go on. In tmux press it twice"),
+    ("!", "Run a command yourself, outside the sandbox"),
+    ("ctrl+b", "Leave what runs to itself, and go on (in tmux: twice)"),
     ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
     ("tab", "While several questions wait: look at the next one first"),
