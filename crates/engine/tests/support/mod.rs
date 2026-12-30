@@ -636,6 +636,7 @@ impl Stage {
                 hooks: self.hooks.clone(),
                 agents: self.agents.clone(),
                 review: self.review.clone(),
+                reviewer: None,
             },
         )
     }

@@ -11,6 +11,7 @@ mod login;
 mod logout;
 mod out;
 mod provider_key;
+mod review;
 mod secret_field;
 mod servers;
 mod session;
@@ -56,6 +57,8 @@ enum Command {
     Auth(auth::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
+    Review(Box<review::Arguments>),
     /// Print a script with which your shell completes our commands and options
     Completion(completion::Arguments),
     /// Look for a new version, install it, or go back to the one before
@@ -96,6 +99,7 @@ fn main() -> Exit {
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),

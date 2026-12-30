@@ -46,6 +46,8 @@ pub(crate) struct Shared {
     pub evidence: Evidence,
     /// How changes are reviewed. `None` when they are not.
     pub review: Option<ReviewOptions>,
+    /// The model that reviews. `None` is the one that does the work.
+    pub reviewer: Option<String>,
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,

@@ -70,6 +70,8 @@ pub struct SessionOptions {
     pub agents: Agents,
     /// Let an agent that hasn't seen the work check every change once. `None` is no.
     pub review: Option<ReviewOptions>,
+    /// The model for reviews the person asks for. Absent, it is the one of the session.
+    pub reviewer: Option<String>,
 }
 
 /// Agents this session may start.
@@ -139,6 +141,7 @@ impl Session {
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
+            reviewer: options.reviewer,
             refused: Mutex::default(),
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),

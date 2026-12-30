@@ -38,6 +38,15 @@ const BACKGROUND: Duration = Duration::from_secs(10 * 60);
 
 /// Runs the task of the command line on a runtime of its own and says how it ended.
 pub fn main(args: RunArgs) -> Exit {
+    start(args, false)
+}
+
+/// The same for a review, which has an exit code of its own when it finds something.
+pub fn review(args: RunArgs) -> Exit {
+    start(args, true)
+}
+
+fn start(args: RunArgs, is_review: bool) -> Exit {
     let format = args.output_format;
     if args.input_format == InputFormat::StreamJson && args.prompt.is_some() {
         return fail(format, Exit::Usage, "With --input-format stream-json the task comes through stdin.");
@@ -55,7 +64,7 @@ pub fn main(args: RunArgs) -> Exit {
         Err(error) => return fail(format, Exit::Failed, &format!("Could not start: {error}")),
     };
     let exit = runtime.block_on(async {
-        match prepare(args).await {
+        match prepare(args, is_review).await {
             Ok((session, input, options)) => run(session, input, options).await,
             Err(Failure { exit, message }) => fail(format, exit, &message),
         }
@@ -78,7 +87,7 @@ fn needs_events(args: &RunArgs) -> Option<&'static str> {
 }
 
 /// What is wrong with the request itself comes first, before anything is read or paid.
-async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
+async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run), Failure> {
     let schema = args.output_schema.as_deref().map(Schema::read).transpose().map_err(Failure::usage)?;
     let input = match args.input_format {
         InputFormat::Text => {
@@ -92,6 +101,7 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
     let run = Run {
         _scratch: scratch,
         format: args.output_format,
+        is_review,
         partial_messages: args.include_partial_messages,
         hook_events: args.include_hook_events,
         takes_lines: args.input_format == InputFormat::StreamJson,
@@ -111,6 +121,7 @@ struct Run {
     /// Temporary files, deleted when the run is over.
     _scratch: Option<TempDir>,
     format: OutputFormat,
+    is_review: bool,
     partial_messages: bool,
     hook_events: bool,
     /// The prompts come as lines, as many as somebody wants to send.
@@ -166,7 +177,10 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
     }
-    let exit = forced.unwrap_or_else(|| report.exit());
+    let mut exit = forced.unwrap_or_else(|| report.exit());
+    if run.is_review && exit == Exit::Done && report.has_findings() {
+        exit = Exit::Findings;
+    }
     finish(&session, &run, &report, exit, began.elapsed(), &mut printer).await;
     if printer.close().await { exit } else { Exit::ReaderGone }
 }
@@ -447,6 +461,10 @@ impl Report {
         }
     }
 
+    fn has_findings(&self) -> bool {
+        self.receipt.as_ref().and_then(|receipt| receipt.review.as_ref()).is_some_and(|review| !review.passed)
+    }
+
     fn exit(&self) -> Exit {
         let kind = self.error.as_ref().map(|(kind, ..)| *kind);
         self.outcome.map_or(Exit::Done, |outcome| Exit::of_turn(outcome, kind))
@@ -504,7 +522,7 @@ async fn finish(
     printer: &mut Printer,
 ) {
     let answer = report.words();
-    if let Some(path) = run.output_file.as_ref().filter(|_| exit == Exit::Done)
+    if let Some(path) = run.output_file.as_ref().filter(|_| exit.is_done())
         && let Err(error) = std::fs::write(path, &answer)
     {
         note(&format!("The answer could not be written to {}: {error}", path.display()));
@@ -514,10 +532,10 @@ async fn finish(
     }
     if run.format != OutputFormat::Text {
         printer.line(result(session, run, report, exit, took, &answer).to_string()).await;
-    } else if exit == Exit::Done {
+    } else if exit.is_done() {
         printer.line(answer).await;
     }
-    if exit != Exit::Done && run.format == OutputFormat::Text {
+    if !exit.is_done() && run.format == OutputFormat::Text {
         error(&reason(report, exit));
         if let Some((_, _, Some(url))) = &report.error {
             note(url);
@@ -548,7 +566,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
     let mut result = json!({
         "type": "result",
         "subtype": exit.subtype(),
-        "is_error": exit != Exit::Done,
+        "is_error": !exit.is_done(),
         "reason": exit.reason(),
         "exit_code": exit as u8,
         "result": answer,
@@ -566,7 +584,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();
     }
-    if exit != Exit::Done {
+    if !exit.is_done() {
         let kind = report.error.as_ref().map(|(kind, ..)| *kind);
         let url = report.error.as_ref().and_then(|(_, _, url)| url.clone());
         result["error"] = json!({"kind": kind, "message": reason(report, exit), "url": url});

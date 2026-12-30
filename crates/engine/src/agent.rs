@@ -21,7 +21,7 @@ use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
     compaction::{Compaction, Room, Why, words_in},
-    crew::PLAN,
+    crew::{Order, PLAN},
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -30,6 +30,7 @@ use crate::{
     loop_guard::LoopGuard,
     receipt::Mark,
     retry::{Failures, Next, random, wait},
+    review::{self, REVIEW},
     unseen,
 };
 
@@ -278,7 +279,7 @@ impl Agent {
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
-            let inbox = self.bring_skills(inbox).await;
+            let inbox = self.bring_skills(inbox, cancel).await?;
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
@@ -463,7 +464,14 @@ impl Agent {
 
     /// `/name and more` starts a skill or a command of the person's own. Anything else that
     /// begins with a slash is just text.
-    async fn bring_skills(&self, inputs: Vec<Input>) -> Vec<Input> {
+    ///
+    /// One that wants an agent of its own gets it, and its report is the answer. The words of
+    /// the person never go to the model alone when what they named can't be done.
+    async fn bring_skills(
+        &mut self,
+        inputs: Vec<Input>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
             if let Input::Prompt(parts) = &mut input
@@ -471,14 +479,45 @@ impl Agent {
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                match skill {
-                    Ok(skill) => parts.insert(1, Part::Text { text: skill.text }),
-                    Err(problem) => self.host.emit(EventBody::Notice { text: problem }),
+                let skill = skill.map_err(cant_be_done)?;
+                if let Some(kind) = skill.fork {
+                    let order =
+                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                    self.add(Message { role: Role::User, parts: std::mem::take(parts) });
+                    self.answer_through(order, cancel).await?;
+                    continue;
                 }
+                parts.insert(1, Part::Text { text: skill.text });
             }
             ready.push(input);
         }
-        ready
+        Ok(ready)
+    }
+
+    /// Lets an agent do what the person asked for, and makes its report our answer.
+    async fn answer_through(&mut self, order: Order, cancel: &CancellationToken) -> Result<(), Stop> {
+        let is_review = order.kind.name == REVIEW;
+        let (_, work) = self.host.start_order(order).map_err(cant_be_done)?;
+        let done = work.await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        let mut words = done.words;
+        if is_review && done.outcome == TurnOutcome::Done {
+            let (review, _) = review::read(&words);
+            self.review = Some((review, self.host.shared.evidence.now()));
+            words = review::without_verdict(&words);
+        }
+        let text = match (done.outcome, done.error) {
+            (TurnOutcome::Done, _) => words,
+            (_, Some(error)) => return Err(cant_be_done(error)),
+            (_, None) => {
+                format!("{words}\n\nIt was stopped here, before it was done.").trim_start().to_owned()
+            }
+        };
+        self.host.emit(EventBody::TextDelta { text: text.clone() });
+        self.add(Message::assistant(text));
+        Ok(())
     }
 
     /// What the model may do changed, and it has to know before it plans its next step.
@@ -930,6 +969,11 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
 }
 
 /// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+/// What the person asked for by its name can't be done, and nothing was sent.
+fn cant_be_done(message: String) -> Stop {
+    Stop::Failed { kind: ErrorKind::BadRequest, message, url: None }
+}
+
 fn skill_call(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());

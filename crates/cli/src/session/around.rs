@@ -13,22 +13,41 @@ use blinkcode_config::{
 };
 use blinkcode_engine::{SkillText, Surroundings};
 
+use super::changes;
+
+const REVIEW: &str = "review";
+
 pub struct Around {
     config: Config,
     found: Extensions,
     session_id: String,
+    cwd: PathBuf,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
 }
 
 impl Around {
     /// `instructions` are those the session begins with.
-    pub fn new(config: Config, found: Extensions, instructions: Instructions, session_id: String) -> Self {
-        Self { config, found, session_id, told: Mutex::new([(None, instructions)].into()) }
+    pub fn new(
+        config: Config,
+        found: Extensions,
+        instructions: Instructions,
+        session_id: String,
+        cwd: PathBuf,
+    ) -> Self {
+        Self { config, found, session_id, cwd, told: Mutex::new([(None, instructions)].into()) }
     }
 
     fn told(&self) -> MutexGuard<'_, HashMap<Option<String>, Instructions>> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `/review` is a skill of our own, unless the person has one with this name.
+    fn review(&self, asked: &str) -> Result<SkillText, String> {
+        let find = changes::to_review(&self.cwd, asked, self.config.trust().trusted);
+        // The engine asks on a thread that may wait.
+        let text = tokio::runtime::Handle::current().block_on(find)?;
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
     }
 
     fn fill(&self, skill: &Skill, arguments: &str) -> Result<SkillText, String> {
@@ -58,7 +77,9 @@ impl Around {
 
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
-        let skill = self.found.skill(name)?;
+        let Some(skill) = self.found.skill(name) else {
+            return (by_person && name == REVIEW).then(|| self.review(arguments));
+        };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {
             return Some(Err(format!("{name} is only for the model to use.")));

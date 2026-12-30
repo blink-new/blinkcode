@@ -27,6 +27,7 @@ use crate::{
     host::{AgentHost, Input, Wanted},
     lock,
     place::Place,
+    review::{self, REVIEW},
     toolbox::Toolbox,
 };
 
@@ -368,6 +369,28 @@ impl AgentHost {
         let report = self.run_member(&id, Some(turn)).await;
         self.tell_finished(&id, &report);
         if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
+    }
+
+    /// The order for a skill or command that wants an agent of its own.
+    pub(crate) fn order_for(&self, title: &str, kind: Option<&str>, prompt: String) -> Result<Order, String> {
+        let crew = &self.shared.crew;
+        let kind = match crew.definition(kind) {
+            Ok(kind) => kind.clone(),
+            Err(_) if kind == Some(REVIEW) => review::kind(self.shared.reviewer.clone()),
+            Err(problem) => return Err(problem),
+        };
+        Ok(Order {
+            kind,
+            prompt,
+            title: title.to_owned(),
+            model: None,
+            place: None,
+            opening: None,
+            tools: Vec::new(),
+            heard: None,
+            counted: true,
+            stop: lock(&self.turn).clone(),
+        })
     }
 
     pub(crate) fn too_deep(&self) -> String {

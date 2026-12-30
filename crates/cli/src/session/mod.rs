@@ -3,6 +3,7 @@
 
 mod around;
 mod careful;
+mod changes;
 mod extensions;
 mod facts;
 mod files;
@@ -236,7 +237,7 @@ pub async fn assemble(
         surroundings: if cli.bare {
             Arc::new(blinkcode_engine::Nothing)
         } else {
-            Arc::new(Around::new(config.clone(), found, instructions, session_id.clone()))
+            Arc::new(Around::new(config.clone(), found, instructions, session_id.clone(), cwd.clone()))
         },
         log: Arc::new(Log(saved.writer)),
     };
@@ -279,6 +280,7 @@ pub async fn assemble(
             hooks,
             agents,
             review,
+            reviewer: settings.review.model.clone(),
         },
     );
     Ok(Assembled {
