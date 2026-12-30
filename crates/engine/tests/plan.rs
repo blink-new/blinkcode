@@ -66,6 +66,23 @@ async fn a_plan_is_shown_changed_and_approved() {
     assert_eq!(stage.rules.modes.lock().unwrap().last(), Some(&PermissionMode::AcceptEdits));
 }
 
+/// Words that follow an interrupt at once are a new prompt, and no answer to a plan that is gone.
+#[tokio::test]
+async fn words_right_after_an_interrupt_are_not_lost() {
+    let stage = stage([propose("p1"), say("In two steps.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    wait_for(&session, "the plan", is_proposed).await;
+    session.send(Command::Interrupt).await;
+    session.send(prompt_of("in two steps please")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let last = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(last.ends_with("in two steps please"), "{last}");
+}
+
 /// F-0620: what the person wrote into the plan is what the model gets, and what is kept.
 #[tokio::test]
 async fn a_plan_the_person_changed_is_the_one_that_counts() {
