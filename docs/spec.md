@@ -110,6 +110,9 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
+The implementation details and edge-case test map live in [docs/sandbox.md](sandbox.md) and
+[docs/parity.md](parity.md).
+
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings.
 
 ## Files on disk
