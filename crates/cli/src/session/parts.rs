@@ -14,11 +14,16 @@ use crate::debug_log;
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Names of the person's own, and what the provider calls those models.
+    pub names: BTreeMap<String, String>,
 }
 
 impl ModelCatalog for Models {
     fn find(&self, name: &str) -> Result<String, String> {
-        Ok(self.client.full_name(name))
+        // `/model work:quick` in a session with `work`.
+        let here = name.strip_prefix(&self.client.endpoint().id).and_then(|rest| rest.strip_prefix(':'));
+        let name = here.unwrap_or(name);
+        Ok(self.names.get(name).cloned().unwrap_or_else(|| self.client.full_name(name)))
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {

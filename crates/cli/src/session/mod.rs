@@ -8,6 +8,7 @@ mod facts;
 mod files;
 pub mod offered;
 mod own_models;
+mod own_providers;
 mod parts;
 mod stand_ins;
 
@@ -45,6 +46,7 @@ use crate::{
 use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
+use own_providers::other_provider;
 use parts::{Log, Models};
 use stand_ins::StandIns;
 
@@ -218,7 +220,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client: client.clone(), settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client: client.clone(),
+            settings: own_models::settings(&config, &provider.name),
+            names: own_providers::names(&config, &provider.name),
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
@@ -400,17 +406,23 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options = own_models::options(cli, config);
+    if let Some((name, _)) = named.split_once(':')
+        && let Some(why) = own_providers::complaint(config, name)
+    {
+        return Err(usage(why));
+    }
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
+        let options = own_models::options(cli, config, name);
+        let model = own_providers::at_provider(config, name, model);
         config.policy().provider(name).map_err(usage)?;
         let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
         let client = Client::new(endpoint, net.clone(), options);
-        let (name, model) = (name.into(), model.into());
+        let name = name.into();
         return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
@@ -430,7 +442,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
-    let client = Client::new(endpoint, net.clone(), options);
+    let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
     Ok(Provider {
         name: "blink".into(),
         model: client.full_name(named),
@@ -468,35 +480,6 @@ async fn provider_key(
         notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
-}
-
-fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
-    use blinkcode_config::Protocol;
-    use blinkcode_models::Format;
-    let own = config.settings().providers.get(name);
-    let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
-        (Some(preset), None) => preset,
-        (Some(preset), Some(url)) => preset.moved_to(url),
-        (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
-            Endpoint::anthropic_compatible(name, url)
-        }
-        (None, Some(url)) => Endpoint::openai_compatible(name, url),
-        (None, None) => return None,
-    };
-    if let Some(own) = own {
-        if let Some(protocol) = own.protocol {
-            endpoint.formats = vec![match protocol {
-                Protocol::Chat => Format::Chat,
-                Protocol::Responses => Format::Responses,
-                Protocol::Messages => Format::Messages,
-            }];
-        }
-        if let Some(variable) = &own.api_key_env {
-            endpoint.key = Key::Env(vec![variable.clone()]);
-        }
-        endpoint.headers.extend(own.headers.clone());
-    }
-    Some(endpoint)
 }
 
 struct Saved {

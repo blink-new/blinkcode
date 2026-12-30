@@ -10,7 +10,10 @@ use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
 
-use super::{Notes, connect};
+use super::{
+    Notes, connect,
+    own_providers::{at_provider, names},
+};
 use crate::{exit::Exit, headless::args::RunArgs};
 
 const BLINK: &str = "blink";
@@ -75,9 +78,10 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
-    for id in own.iter().flat_map(|own| &own.models) {
-        if !refused && !known.iter().any(|model| model.id == *id) {
-            known.push((*client.model(id)).clone());
+    for name in own.iter().flat_map(|own| own.models.keys()) {
+        let id = at_provider(config, &provider, name);
+        if !refused && !known.iter().any(|model| model.id == id) {
+            known.push((*client.model(&id)).clone());
         }
     }
     let now = SystemTime::now();
@@ -87,14 +91,16 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
             && !model.is_retired(now)
             && config.policy().model(&provider, &model.id).is_ok()
     });
-    for model in &mut known {
-        let own = config.settings().models.get(&model.id);
-        model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
-    }
     let problem = problem.map(|error| error.to_string());
     if known.is_empty() && problem.is_none() {
         return None;
     }
-    let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
+    // A model goes by the name the person gave it.
+    let given = names(config, &provider);
+    let name = |model: &ModelInfo| {
+        let given = given.iter().find(|(_, id)| **id == model.id).map(|(name, _)| name);
+        format!("{prefix}{}", given.unwrap_or(&model.id))
+    };
+    let models = known.into_iter().map(|model| (name(&model), model)).collect();
     Some(Offered { provider, models, problem })
 }

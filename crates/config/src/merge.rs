@@ -35,7 +35,7 @@ fn merge_field(below: &mut Node, above: &Node, how: Merge, shape: &'static Shape
                 merge(below, above, fields);
                 false
             }
-            (Kind::Object(members), Kind::Object(more), Shape::Map(item)) => {
+            (Kind::Object(members), Kind::Object(more), Shape::Map(item) | Shape::Names(item)) => {
                 for member in more {
                     match members.iter_mut().find(|there| there.key == member.key) {
                         Some(there) => {
