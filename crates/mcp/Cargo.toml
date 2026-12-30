@@ -17,19 +17,21 @@ blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 http = "1"
 process-wrap = { version = "11", features = ["tokio1"] }
-rmcp = { version = "3.17.1", default-features = false, features = ["client", "auth", "elicitation", "transport-streamable-http-client-reqwest"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "auth", "elicitation", "server", "transport-streamable-http-client-reqwest"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
 tokio-util = { workspace = true, features = ["rt"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 which = "8"
 
 [dev-dependencies]
+blinkcode-config.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 
