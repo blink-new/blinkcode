@@ -78,6 +78,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         shown: confined.shown,
         ours: confined.ours,
         homes: confined.homes,
+        kept: &[crate::folders::cache()],
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
@@ -86,8 +87,10 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     if let Some(terminal) = confined.terminal {
         let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
         let name = policy.path(&name);
-        let _ =
-            writeln!(policy.rules, "(allow file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))");
+        let _ = writeln!(
+            policy.rules,
+            "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
+        );
     }
     policy.servers(confined.session)?;
     // Two commands to the disk that change a file which is only open for reading.
@@ -135,12 +138,13 @@ impl Policy {
             self.hide(&std::mem::take(&mut hidden));
             let name = self.path(path);
             let _ = match rule {
-                // Reading is opened again, in case this lies in a hidden folder.
-                Rule::Writable => writeln!(self.rules, "(allow file-read* file-write* (subpath {name}))"),
-                // Moving a folder counts as removing its name.
-                Rule::Pinned => writeln!(
+                // Reading is opened again, in case this lies in a hidden folder. The folder itself
+                // stays where it is, or something else could be put in its place for the next
+                // command. Moving it counts as removing its name.
+                Rule::Writable | Rule::Pinned => writeln!(
                     self.rules,
-                    "(allow file-read* file-write* (subpath {name}))\n(deny file-write-unlink (literal {name}))"
+                    "(allow file-read* file-write* (subpath {name}))\n\
+                     (deny file-write-unlink (require-all (literal {name}) (vnode-type DIRECTORY)))"
                 ),
                 Rule::ReadOnly | Rule::Hidden => writeln!(
                     self.rules,

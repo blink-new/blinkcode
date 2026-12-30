@@ -11,7 +11,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 | **Connect** | To servers it started itself, on `localhost` and on Unix sockets |
 | **See** | The person's variables without those that look like keys, and on Linux only its own processes |
 
-**Places that make other programs run something stay as they are**, also inside the project: `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, and in `.git` everything that holds or leads to settings and hooks: `config`, `config.worktree`, `commondir`, `hooks`, `modules` and `worktrees`. They can be read. They can't be changed, moved away, or made where there are none. So `git init` in the project, `git worktree add` and commits in a submodule ask to run outside. Start-up files such as `.zshrc` and `~/.config/fish` are protected in the same way when they lie in a writable folder.
+**Places that make other programs run something stay as they are**, also inside the project: `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, and in `.git` everything that holds or leads to settings and hooks: `config`, `config.worktree`, `commondir`, `hooks`, `modules` and `worktrees`. They can be read. They can't be changed, moved away, or made where there are none, and folders around something protected or hidden stay where they are. So `git init` in the project, `git worktree add` and commits in a submodule ask to run outside. Start-up files such as `.zshrc` and `~/.config/fish` are protected in the same way when they lie in a writable folder.
 
 **Of two rules the more exact path counts.** For the same path, hidden beats protected beats writable. Something protected in a hidden folder stays hidden with it; only a writable folder that the caller names opens one.
 
@@ -52,8 +52,9 @@ What follows can run something outside, without a question, when a command that 
 
 What can be reached or seen:
 
-- **Sockets and ports that open later.** A program outside that starts to listen while a command runs can be reached: on Linux by a Unix socket in a folder the command sees, except `/run`; on macOS by a port on `localhost`.
+- **Sockets and ports that open later.** A program outside that starts to listen while a command runs can be reached: on Linux by a Unix socket in a folder the command sees, except `/run`; on macOS by a port on `localhost`. On Linux that also goes for a socket that a program in a container has put in such a folder, because the system's list has only those of its own network.
 - **On macOS, the arguments and variables of the person's other programs.** The system gives them to every program of the same user, and no policy covers that call. Programs of the system itself are left out.
+- **On Linux, what a command writes into an empty folder that stands for a missing place** goes nowhere, if it changes the folder's rights first. It may believe that it worked.
 - **On Linux, a protected file that is replaced from outside** while a command runs, as `git config` does, loses its protection for that command.
 
 What works differently:

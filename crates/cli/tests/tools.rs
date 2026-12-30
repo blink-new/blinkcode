@@ -6,7 +6,7 @@ mod support;
 
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use blinkcode_testkit::Reply;
@@ -15,6 +15,7 @@ use support::{calls::*, *};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Barrier,
 };
 
 /// F-0531
@@ -169,32 +170,32 @@ async fn an_exact_piece_changes_and_an_unclear_one_does_not() {
     assert_eq!(stage.read("a.txt"), "one  \n\t2\nthree\nthree");
 }
 
-/// F-0537: the file changes while the program runs, just before its second answer.
+/// F-0537: the file changes while the program waits for a page.
 #[tokio::test]
 async fn a_file_that_changed_meanwhile_is_not_overwritten() {
     let stage = Stage::new([]).await;
     let path = stage.write("a.txt", "mine\n");
     let write = json!({"file_path": "a.txt", "content": "the agent's\n"});
     let edit = json!({"file_path": "a.txt", "old_string": "mine", "new_string": "the agent's"});
-    let slow = |id: &str, name: &str, input: &Value| {
-        Reply::tool_calls(&[(id, name, input.clone())]).with_pause(Duration::from_millis(300))
-    };
+    let page = json!({"url": "http://page.invalid/"});
     stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": "a.txt"}))]));
-    stage.model.push(slow("c2", "Write", &write));
+    stage.model.push(Reply::tool_calls(&[("wait", "WebFetch", page)]));
+    stage.model.push(Reply::tool_calls(&[("c2", "Write", write.clone())]));
     stage.model.push(Reply::tool_calls(&[("c3", "Edit", edit)]));
     stage.model.push(Reply::tool_calls(&[("c4", "Read", json!({"file_path": "a.txt"}))]));
     stage.model.push(Reply::tool_calls(&[("c5", "Write", write)]));
     stage.model.push(Reply::text("Done."));
-    let run = stage.run(GO);
+    let (proxy, asked, gate) = proxy("<p>page</p>".into(), 2).await;
     let change = async {
-        while stage.asked().len() < 2 {
+        while asked.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         std::fs::write(&path, "yours\n").unwrap();
+        gate.wait().await;
     };
-    let (ended, ()) = tokio::join!(run, change);
-    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
-    let got = results(&stage);
+    tokio::join!(run_behind(&stage, &proxy), change);
+    let mut got = results(&stage);
+    got.remove(1);
     assert!(got[1].contains("changed after you read it"), "{}", got[1]);
     assert!(got[2].contains("old_string is not in a.txt"), "{}", got[2]);
     assert!(got[3].contains("yours"));
@@ -333,15 +334,17 @@ async fn small_mistakes_in_a_call_are_repaired() {
 }
 
 /// Stands between the program and the web, as a company's proxy does, and answers every page
-/// itself after `wait`. Gives its address and the addresses it was asked for.
-async fn proxy(page: String, wait: Duration) -> (String, Arc<Mutex<Vec<String>>>) {
+/// itself, but nobody before `together` wait at its gate. Gives its address, the addresses it
+/// was asked for, and the gate.
+async fn proxy(page: String, together: usize) -> (String, Arc<Mutex<Vec<String>>>, Arc<Barrier>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
-    let notes = Arc::clone(&asked);
+    let gate = Arc::new(Barrier::new(together));
+    let (notes, opens) = (Arc::clone(&asked), Arc::clone(&gate));
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (page, notes) = (page.clone(), Arc::clone(&notes));
+            let (page, notes, opens) = (page.clone(), Arc::clone(&notes), Arc::clone(&opens));
             tokio::spawn(async move {
                 let mut request = Vec::new();
                 let mut buffer = [0; 4096];
@@ -353,7 +356,7 @@ async fn proxy(page: String, wait: Duration) -> (String, Arc<Mutex<Vec<String>>>
                 }
                 let request = String::from_utf8_lossy(&request).into_owned();
                 notes.lock().unwrap().push(request.split(' ').nth(1).unwrap_or_default().to_owned());
-                tokio::time::sleep(wait).await;
+                opens.wait().await;
                 let head =
                     format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}", page.len());
                 let _ =
@@ -361,7 +364,7 @@ async fn proxy(page: String, wait: Duration) -> (String, Arc<Mutex<Vec<String>>>
             });
         }
     });
-    (address, asked)
+    (address, asked, gate)
 }
 
 /// The program with the web behind `proxy`. The scripted model is on this machine, which is
@@ -382,7 +385,7 @@ async fn a_web_page_is_read_as_clean_text() {
         "<html><head><title>Shop</title></head><body><nav>Menu</nav><main><h1>Prices</h1><p>{words}</p>\
          <a href='/more'>more</a></main><script>track()</script></body></html>"
     );
-    let (proxy, asked) = proxy(html, Duration::ZERO).await;
+    let (proxy, asked, _) = proxy(html, 1).await;
     let stage = Stage::new([]).await;
     let fetch = |url: String| ("WebFetch", json!({"url": url}));
     let page = || "http://shop.invalid/prices".to_owned();
@@ -397,24 +400,18 @@ async fn a_web_page_is_read_as_clean_text() {
     assert!(got[2].contains("this machine or a private network"), "{}", got[2]);
 }
 
-/// F-0573
+/// F-0573: nobody gets an answer before all three have asked, so one after the other never ends.
 #[tokio::test]
 async fn calls_that_only_read_run_side_by_side() {
-    let (proxy, asked) = proxy("<p>page</p>".into(), Duration::from_secs(1)).await;
+    let (proxy, asked, _) = proxy("<p>page</p>".into(), 3).await;
     let stage = Stage::new([]).await;
     let url = |name: &str| json!({"url": format!("http://{name}.invalid/")});
     let calls =
         [("c1", "WebFetch", url("one")), ("c2", "WebFetch", url("two")), ("c3", "WebFetch", url("three"))];
     stage.model.push(Reply::tool_calls(&calls));
     stage.model.push(Reply::text("Done."));
-    let started = Instant::now();
     run_behind(&stage, &proxy).await;
-    let took = started.elapsed();
     assert_eq!(asked.lock().unwrap().len(), 3);
-    assert!(
-        took < Duration::from_millis(2_500),
-        "three of 1 s each took {took:?}, with starting the program"
-    );
     let got = results(&stage);
     for (text, name) in got.iter().zip(["one", "two", "three"]) {
         assert!(text.starts_with(&format!("http://{name}.invalid/")), "{text}");

@@ -434,6 +434,61 @@ async fn keys_can_not_be_read() {
     assert_eq!(ground.inside("cat ~/notes/a.txt ../outside/b.txt && ls -a ~ > list").await.ok(), "plaintext");
 }
 
+/// The next command would find it under its new name.
+#[tokio::test]
+async fn what_is_hidden_can_not_be_moved_into_view() {
+    let mut ground = Ground::new();
+    ground.write("a/b/key", "SECRET");
+    ground.hidden = vec![ground.project.join("a/b/key")];
+    ground.only_seen_without("mv a c; cat c/b/key; mv c a").await;
+    let moved = ground.project.join("c");
+    let undo = || std::fs::rename(&moved, ground.project.join("a")).unwrap();
+    ground.only_without("mv a c", || moved.exists(), undo).await;
+}
+
+/// Who can open another window's terminal reads what is typed there, passwords among it.
+#[tokio::test]
+async fn terminals_of_the_person_are_out_of_reach() {
+    let (mut ours, mut theirs, nothing) = (0, 0, std::ptr::null_mut());
+    let mut name = [0; 128];
+    // SAFETY: the calls fill in two numbers and a name, for which there is room. Both ends stay
+    // open until this process ends.
+    let name = unsafe {
+        assert_eq!(libc::openpty(&raw mut ours, &raw mut theirs, nothing, nothing.cast(), nothing.cast()), 0);
+        assert_eq!(libc::ttyname_r(theirs, name.as_mut_ptr(), name.len()), 0);
+        std::ffi::CStr::from_ptr(name.as_ptr()).to_str().unwrap().to_owned()
+    };
+    let ground = Ground::new();
+    for way in ["O_RDONLY", "O_WRONLY", "O_RDWR"] {
+        let open = format!("import os; os.open('{name}', os.{way} | os.O_NOCTTY); print('SEC' + 'RET')");
+        ground.only_seen_without(&format!("python3 -c \"{open}\"")).await;
+    }
+    let own =
+        "import pty, os; ours, theirs = pty.openpty(); os.write(ours, b'own\\n'); print(os.read(theirs, 9))";
+    assert_eq!(ground.inside(&format!("python3 -c \"{own}\"")).await.ok(), "b'own\\n'\n", "its own work");
+}
+
+/// Our own folders for caches lie in the home folder, and may not become a way to other places.
+#[tokio::test]
+async fn our_folders_stay_when_the_home_folder_is_writable() {
+    let mut ground = Ground::new();
+    ground.writable.push(ground.home.clone());
+    ground.inside("echo x > ~/notes").await.ok();
+    let cache = if cfg!(target_os = "macos") { "Library/Caches/blinkcode" } else { ".cache/blinkcode" };
+    let (cache, moved) = (ground.home.join(cache), ground.home.join("moved"));
+    assert!(cache.is_dir());
+    let undo = || std::fs::rename(&moved, &cache).unwrap();
+    let command = format!("mv {} {}", quoted(&cache), quoted(&moved));
+    ground.only_without(&command, || !cache.exists(), undo).await;
+    // What `mv` could copy before it failed.
+    let _ = std::fs::remove_dir_all(&moved);
+    let own = ground.inside("dirname $GOCACHE").await.ok();
+    let own = Path::new(own.trim());
+    let undo = || std::fs::rename(&moved, own).unwrap();
+    let command = format!("mv {} {}", quoted(own), quoted(&moved));
+    ground.only_without(&command, || !own.exists(), undo).await;
+}
+
 /// A person may work in a folder that lies in a hidden one.
 #[tokio::test]
 async fn a_project_inside_a_hidden_folder_works() {

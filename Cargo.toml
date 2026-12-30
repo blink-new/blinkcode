@@ -15,6 +15,7 @@ blinkcode-account = { path = "crates/account" }
 blinkcode-api = { path = "crates/api" }
 blinkcode-config = { path = "crates/config" }
 blinkcode-engine = { path = "crates/engine" }
+blinkcode-mcp = { path = "crates/mcp" }
 blinkcode-models = { path = "crates/models" }
 blinkcode-lsp = { path = "crates/lsp" }
 blinkcode-net = { path = "crates/net" }

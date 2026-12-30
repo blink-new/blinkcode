@@ -38,6 +38,22 @@ async fn the_clipboard_is_out_of_reach() {
     assert_eq!(ground.without("pbpaste").await.ok(), "SECRET", "nor can it be changed");
 }
 
+/// Preferences say what a program runs when it starts, and a service of the system writes them.
+#[tokio::test]
+async fn preferences_can_be_read_and_not_changed() {
+    if !is_nobodys_computer() {
+        return;
+    }
+    let ground = Ground::new();
+    let read = || {
+        let ask = Command::new("defaults").args(["read", "new.blink.test", "own"]).output().unwrap();
+        String::from_utf8_lossy(&ask.stdout).trim() == "changed"
+    };
+    let undo =
+        || assert!(Command::new("defaults").args(["delete", "new.blink.test"]).status().unwrap().success());
+    ground.only_without("defaults write new.blink.test own changed", read, undo).await;
+}
+
 /// Programs that the system starts for a command run outside the sandbox.
 #[tokio::test]
 async fn nothing_is_started_outside() {
