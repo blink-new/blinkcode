@@ -28,6 +28,8 @@ struct State {
     now: u64,
     last_change: u64,
     checks: Vec<Checked>,
+    /// The last check that a change made worthless, and when it began.
+    outdated: Option<(String, u64)>,
 }
 
 struct Checked {
@@ -44,6 +46,15 @@ impl Checked {
     fn is_proof(&self) -> bool {
         self.found.iter().any(|found| found.shown) && self.summary != Some(None)
     }
+}
+
+/// Commands that checked the work after its last change, by how they ended.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Standing {
+    pub passed: Vec<String>,
+    pub failed: Vec<String>,
+    /// Grows with every check and every change.
+    pub noted: u64,
 }
 
 /// Where a turn began.
@@ -83,6 +94,9 @@ impl Evidence {
         state.now += 1;
         state.last_change = state.now;
         let last = state.last_change;
+        if let Some(check) = state.checks.iter().rfind(|check| check.is_proof()) {
+            state.outdated = Some((short(&check.command), check.began));
+        }
         state.checks.retain(|check| check.began > last);
     }
 
@@ -103,6 +117,17 @@ impl Evidence {
         state.checks.retain(|check| check.command != command);
         let summary = found.iter().any(|found| found.kind == Kind::Tests).then(|| summary(output)).flatten();
         state.checks.push(Checked { command: command.into(), exit_code, found, summary, began });
+    }
+
+    /// What the checks say about the work as it is now.
+    pub fn standing(&self) -> Standing {
+        let state = lock(&self.0);
+        let of = |passed: bool| {
+            let checks =
+                state.checks.iter().filter(|check| check.is_proof() && (check.exit_code == 0) == passed);
+            checks.map(|check| short(&check.command)).collect()
+        };
+        Standing { passed: of(true), failed: of(false), noted: state.now }
     }
 
     /// What to tell a model whose last words claim something that nothing showed.
@@ -135,8 +160,19 @@ impl Evidence {
         reading: Reading,
     ) -> Receipt {
         let claims = self.unproved(answer).into_iter();
-        let unproved = claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
+        let mut unproved: Vec<String> =
+            claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
         let state = lock(&self.0);
+        // A change nobody looked at is no smaller a thing than a claim nobody can prove.
+        let is_checked = state.checks.iter().any(Checked::is_proof);
+        if unproved.is_empty() && state.last_change > from.now && !is_checked {
+            unproved.push(match &state.outdated {
+                Some((command, began)) if *began > from.now => {
+                    format!("`{command}` ran before the last change, and nothing after it")
+                }
+                _ => "Nothing was run to check the changes".into(),
+            });
+        }
         let ours = state.checks.iter().filter(|check| check.began > from.now && check.is_proof());
         let mut checks: Vec<Check> = ours
             .map(|check| Check {
@@ -261,7 +297,7 @@ mod tests {
             Receipt { cost: Some(Cost { usd: 0.0, reported: true }), ..Receipt::default() }
         );
         evidence.changed();
-        assert_eq!(receipt("Done.").unproved, Vec::<String>::new());
+        assert_eq!(receipt("Done.").unproved, ["Nothing was run to check the changes"]);
         assert_eq!(receipt("Done. All tests pass.").unproved, ["All tests pass"]);
         evidence.ran("pytest -k nothing", 0, "no tests ran in 0.01s", evidence.now(), false);
         assert!(receipt("Done.").checks.is_empty());

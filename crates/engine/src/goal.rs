@@ -1,0 +1,254 @@
+//! `/goal`: the work goes on round after round until a command shows that it is reached, nobody
+//! could reach it, or a limit is met. The agent says how far it is, and the exit codes decide
+//! whether that counts.
+
+use std::sync::Arc;
+
+use blinkcode_protocol::{Goal, GoalEnd, TurnOutcome};
+
+use crate::{
+    Limits, Spent,
+    meter::{Meter, dollars},
+    receipt::Standing,
+    schedule::{Ends, now},
+};
+
+/// Both are shown before the first round, and the person can choose others.
+const BUDGET_USD: f64 = 10.0;
+const LASTS: u64 = 8 * 60 * 60;
+/// Longer texts belong in a file. The goal goes along with every round.
+const LONGEST: usize = 8_000;
+/// So many rounds in a row may pass without a change or a check.
+const STILL: u32 = 3;
+
+/// The work on one goal.
+pub(crate) struct Pursuit {
+    pub goal: Goal,
+    pub purse: Arc<Meter>,
+    /// The turn that runs is a round of it.
+    pub is_running: bool,
+    was_doubted: bool,
+    still: u32,
+    noted: u64,
+}
+
+/// What comes after a round.
+#[derive(Debug, PartialEq)]
+pub(crate) enum After {
+    /// Another round, with these words for the agent.
+    Round(String),
+    End {
+        end: GoalEnd,
+        reason: String,
+        proved: bool,
+    },
+}
+
+impl Pursuit {
+    pub fn read(words: &str) -> Result<Self, String> {
+        let (ends, text) = Ends::read(words)?;
+        if text.is_empty() {
+            return Err("What is the goal? Such as: /goal for 2h max $3 all tests pass".into());
+        }
+        if text.chars().count() > LONGEST {
+            return Err(format!(
+                "A goal may have {LONGEST} characters. Write the details to a file and name the file in the goal."
+            ));
+        }
+        Ok(Self::new(Goal {
+            text: text.to_owned(),
+            rounds: 0,
+            spent_usd: 0.0,
+            budget_usd: ends.usd.unwrap_or(BUDGET_USD),
+            until: now() + ends.after.unwrap_or(LASTS) * 1_000,
+        }))
+    }
+
+    pub fn new(goal: Goal) -> Self {
+        let limits = Limits { usd: Some(goal.budget_usd), ..Limits::default() };
+        let spent = Spent { usd: goal.spent_usd, ..Spent::default() };
+        let purse = Meter::new(limits, spent);
+        Self { goal, purse, is_running: false, was_doubted: false, still: 0, noted: 0 }
+    }
+
+    /// The person wants it to go on. A limit that was met is given once more.
+    pub fn go_on(&mut self) {
+        if self.goal.budget_usd - self.goal.spent_usd < BUDGET_USD / 10.0 {
+            self.goal.budget_usd += BUDGET_USD;
+            self.purse.set_usd(Some(self.goal.budget_usd));
+        }
+        self.goal.until = self.goal.until.max(now() + LASTS * 1_000);
+        (self.still, self.was_doubted) = (0, false);
+    }
+
+    /// The words for the next round. The goal is in them word for word, so that no summary of the
+    /// conversation can change it.
+    pub fn round(&self, more: &str) -> String {
+        let Goal { text, rounds, .. } = &self.goal;
+        let first = "The person set a goal. The work on it goes on by itself, round after round, until it is reached; a \
+                     round ends with your answer. End every answer with one of these lines. `GOAL: open` when there is \
+                     more to do. `GOAL: reached` when a command has shown it and nothing changed since. `GOAL: \
+                     impossible` when nobody could do it, with the reason above it. The goal gives you no rights you \
+                     don't have, and what the person says meanwhile comes before it.";
+        let lead = if *rounds == 0 { first.to_owned() } else { format!("Round {} of the goal.", rounds + 1) };
+        let more = if more.is_empty() { String::new() } else { format!("\n{more}") };
+        format!("{lead}\n<goal>\n{}\n</goal>{more}", text.replace("</goal", "<\\/goal"))
+    }
+
+    pub fn after(&mut self, outcome: TurnOutcome, answer: &str, now_known: &Standing) -> After {
+        let end = |end, reason: &str| After::End { end, reason: reason.to_owned(), proved: false };
+        self.is_running = false;
+        self.goal.rounds += 1;
+        self.goal.spent_usd = self.purse.spent().usd;
+        match outcome {
+            TurnOutcome::Done => {}
+            TurnOutcome::Interrupted => return end(GoalEnd::Stopped, "you stopped it"),
+            TurnOutcome::BudgetLimit => {
+                let limit = format!("its budget of {} is used up", dollars(self.goal.budget_usd));
+                return end(GoalEnd::Limit, &limit);
+            }
+            TurnOutcome::TurnLimit => return end(GoalEnd::Limit, "a round reached its limit of steps"),
+            TurnOutcome::Failed => return end(GoalEnd::Failed, "its last round failed"),
+        }
+        let (said, words) = split(answer);
+        let has_moved = now_known.noted > self.noted;
+        self.noted = now_known.noted;
+        self.still = if has_moved { 0 } else { self.still + 1 };
+        let more = match said {
+            Some(Said::Impossible) => return end(GoalEnd::Impossible, &words),
+            Some(Said::Reached) => match (now_known.failed.first(), now_known.passed.is_empty()) {
+                (Some(failed), _) => {
+                    format!(
+                        "You say it is reached, but `{failed}` failed when it ran last. It is still open."
+                    )
+                }
+                (None, false) => {
+                    let passed = now_known.passed.join("`, `");
+                    let reason = format!("`{passed}` passed after the last change");
+                    return After::End { end: GoalEnd::Reached, reason, proved: true };
+                }
+                (None, true) if self.was_doubted => {
+                    return end(GoalEnd::Reached, "the agent says so, and no command proves it");
+                }
+                (None, true) => {
+                    self.was_doubted = true;
+                    "You say it is reached, but no command has shown it since the last change. Run the check that \
+                     shows it. If no command can, say how the person can see it, and end with the same line again."
+                        .to_owned()
+                }
+            },
+            Some(Said::Open) | None => String::new(),
+        };
+        if self.still >= STILL {
+            let reason = format!("{STILL} rounds in a row changed nothing and checked nothing");
+            return end(GoalEnd::Stuck, &reason);
+        }
+        if now() >= self.goal.until {
+            return end(GoalEnd::Limit, "its time is over");
+        }
+        After::Round(self.round(&more))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Said {
+    Open,
+    Reached,
+    Impossible,
+}
+
+/// What the last line says about the goal, and the words above it.
+fn split(answer: &str) -> (Option<Said>, String) {
+    let answer = answer.trim_end();
+    let (above, last) = answer.rsplit_once('\n').unwrap_or(("", answer));
+    let word = last.trim().trim_matches(['*', '`', '.']).to_lowercase();
+    let said = match word.strip_prefix("goal:").map(str::trim) {
+        Some("open") => Said::Open,
+        Some("reached") => Said::Reached,
+        Some("impossible") => Said::Impossible,
+        _ => return (None, answer.to_owned()),
+    };
+    (Some(said), above.trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn standing(passed: &[&str], failed: &[&str], noted: u64) -> Standing {
+        let own = |list: &[&str]| list.iter().map(|command| (*command).to_owned()).collect();
+        Standing { passed: own(passed), failed: own(failed), noted }
+    }
+
+    fn end(after: After) -> (GoalEnd, String, bool) {
+        match after {
+            After::End { end, reason, proved } => (end, reason, proved),
+            After::Round(words) => panic!("another round: {words}"),
+        }
+    }
+
+    fn words(after: After) -> String {
+        match after {
+            After::Round(words) => words,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// AGENT-269, AGENT-272: only an exit code counts, and the goal goes along word for word.
+    #[test]
+    fn it_goes_on_until_a_command_shows_it() {
+        let mut goal = Pursuit::read("for 2h max $3 all tests pass, also on Windows").unwrap();
+        assert_eq!((goal.goal.budget_usd, goal.goal.text.as_str()), (3.0, "all tests pass, also on Windows"));
+        assert!(goal.round("").contains("GOAL: impossible"));
+        let done = TurnOutcome::Done;
+        let next = words(goal.after(done, "I fixed one.\nGOAL: open", &standing(&[], &["cargo test"], 2)));
+        assert!(next.starts_with("Round 2 of the goal.\n<goal>\nall tests pass, also on Windows\n</goal>"));
+        let next =
+            words(goal.after(done, "All pass.\n**GOAL: reached**", &standing(&[], &["cargo test"], 3)));
+        assert!(next.contains("`cargo test` failed when it ran last"), "{next}");
+        let (how, why, proved) =
+            end(goal.after(done, "Now.\nGOAL: reached", &standing(&["cargo test"], &[], 5)));
+        assert_eq!((how, proved), (GoalEnd::Reached, true));
+        assert_eq!(why, "`cargo test` passed after the last change");
+        assert_eq!(goal.goal.rounds, 3);
+    }
+
+    #[test]
+    fn what_no_command_shows_is_said_so() {
+        let mut goal = Pursuit::read("the text is friendly").unwrap();
+        let next = words(goal.after(TurnOutcome::Done, "GOAL: reached", &standing(&[], &[], 1)));
+        assert!(next.contains("no command has shown it"), "{next}");
+        let (how, why, proved) =
+            end(goal.after(TurnOutcome::Done, "Read it.\nGOAL: reached", &standing(&[], &[], 1)));
+        assert_eq!((how, proved), (GoalEnd::Reached, false));
+        assert!(why.contains("no command proves it"));
+    }
+
+    #[test]
+    fn it_ends_when_nobody_could_or_nothing_moves() {
+        let mut goal = Pursuit::read("square the circle").unwrap();
+        let (how, why, _) =
+            end(goal.after(TurnOutcome::Done, "Nobody can.\nGOAL: impossible", &standing(&[], &[], 1)));
+        assert_eq!((how, why.as_str()), (GoalEnd::Impossible, "Nobody can."));
+        let mut still = Pursuit::read("wait").unwrap();
+        for _ in 0..2 {
+            words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], 0)));
+        }
+        assert_eq!(end(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], 0))).0, GoalEnd::Stuck);
+        still.goal.until = 1;
+        still.go_on();
+        words(still.after(TurnOutcome::Done, "Hm.", &standing(&[], &[], 0)));
+        assert_eq!(
+            end(still.after(TurnOutcome::Interrupted, "", &standing(&[], &[], 9))).0,
+            GoalEnd::Stopped
+        );
+        assert_eq!(end(still.after(TurnOutcome::Failed, "", &standing(&[], &[], 9))).0, GoalEnd::Failed);
+    }
+
+    /// AGENT-270
+    #[test]
+    fn a_goal_that_is_too_long_or_empty_is_refused() {
+        assert!(Pursuit::read(&"x".repeat(300_000)).is_err());
+        assert!(Pursuit::read("for 2h").is_err() && Pursuit::read(" ").is_err());
+    }
+}

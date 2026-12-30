@@ -542,3 +542,44 @@ async fn the_web_is_searched_and_a_second_service_steps_in() {
     assert_eq!(service("/tavily").body["exclude_domains"], json!(["spam.example"]));
     assert!(service("/api/v1/search").header("authorization").unwrap().contains(KEY));
 }
+
+/// F-0315: a session with tools, an agent, a summary and a page from the web talks to the model
+/// and to the page that was asked for, and to nobody else.
+#[tokio::test]
+async fn nothing_is_sent_that_nobody_asked_for() {
+    let stage = Stage::new([]).await;
+    let (proxy, asked, _) = proxy("<p>page</p>".into(), 1).await;
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("http_proxy", &proxy).env("https_proxy", &proxy);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        ended
+    };
+    let file = stage.write("a.txt", "one");
+    let task = json!({"description": "look", "prompt": "Look around.", "subagent_type": "explore"});
+    stage.model.push(Reply::tool_calls(&[
+        ("c1", "Read", json!({"file_path": file})),
+        ("c2", "WebFetch", json!({"url": "http://shop.example/prices"})),
+        ("c3", "Task", task),
+    ]));
+    stage.model.answer_to("Look around.", Reply::text("Nothing here."));
+    stage.model.push(Reply::text("Done."));
+    let ended = run(&["-p", "go", "--permission-mode", "bypass", "--output-format", "json"]).await;
+    let id = ended.result()["session_id"].as_str().unwrap().to_owned();
+    stage.model.push(Reply::text("A file and a page were read."));
+    run(&["-p", "/compact", "--resume", &id]).await;
+    // Something that failed is where a report home would be sent.
+    stage.model.push(Reply::error(400, json!({"error": {"message": "no"}})));
+    let mut command = stage.command(&["-p", "again", "--resume", &id]);
+    command.env("http_proxy", &proxy).env("https_proxy", &proxy);
+    assert_ne!(stage.end(command, None).await.code, Some(0));
+    assert_eq!(*asked.lock().unwrap(), ["http://shop.example/prices"]);
+    let mut paths: Vec<String> = stage.model.requests().into_iter().map(|request| request.path).collect();
+    paths.sort();
+    paths.dedup();
+    assert!(
+        paths.iter().all(|path| path.ends_with("/chat/completions") || path.ends_with("/ai/models")),
+        "{paths:?}"
+    );
+}
