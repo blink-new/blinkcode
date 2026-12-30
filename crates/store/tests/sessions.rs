@@ -169,6 +169,85 @@ fn compaction_starts_the_conversation_anew() {
     assert_eq!(state.summary, None);
 }
 
+/// What the engine kept, cleared and put in front is the same after a restart.
+#[test]
+fn a_compaction_is_replayed_as_it_was_done() {
+    let place = Place::new();
+    let session = place.start();
+    let long = "x".repeat(5_000);
+    let work = |id: &str| {
+        add(&session, calls(&[call(id, "ls")]));
+        add(&session, results(vec![ToolResult::ok(id, long.clone())]));
+    };
+    let compact = |start: Option<&str>, kept_from, cleared_before| {
+        let summary = start.map_or("", |_| "for the person").to_owned();
+        let start = start.map(str::to_owned);
+        add(
+            &session,
+            EventBody::Compacted {
+                before_tokens: 9,
+                after_tokens: 1,
+                summary,
+                start,
+                kept_from,
+                cleared_before,
+            },
+        )
+    };
+    let now = || {
+        let state = session.reader().unwrap().replay(None).unwrap();
+        let sizes: Vec<String> = said(&state.messages)
+            .iter()
+            .map(|line| {
+                if line.contains("cleared") {
+                    "cleared".into()
+                } else if line.len() > 999 {
+                    "long".into()
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        (state.summary, sizes)
+    };
+    add(&session, user("one"));
+    work("a");
+    let two = add(&session, user("two"));
+    work("b");
+    compact(None, None, Some(two));
+    assert_eq!(
+        now(),
+        (
+            None,
+            ["User: one", "Assistant: call a", "cleared", "User: two", "Assistant: call b", "long"]
+                .map(String::from)
+                .into()
+        )
+    );
+    let first = compact(Some("start 1"), Some(two), None);
+    assert_eq!(
+        now(),
+        (Some("start 1".into()), ["User: two", "Assistant: call b", "long"].map(String::from).into())
+    );
+    let three = add(&session, user("three"));
+    work("c");
+    compact(None, None, Some(three));
+    let after = ["User: two", "Assistant: call b", "cleared", "User: three", "Assistant: call c", "long"]
+        .map(String::from);
+    assert_eq!(now(), (Some("start 1".into()), after.into()));
+    // A result that was cleared once is still cleared when a later compaction keeps it.
+    let last = compact(Some("start 2"), Some(two), None);
+    let after = ["User: two", "Assistant: call b", "cleared", "User: three", "Assistant: call c", "long"]
+        .map(String::from);
+    assert_eq!(now(), (Some("start 2".into()), after.into()));
+    compact(Some("start 3"), None, None);
+    assert_eq!(now(), (Some("start 3".into()), vec![]));
+    add(&session, EventBody::Rewound { to_event: last, files: vec![], conversation: true });
+    assert_eq!(now().0.as_deref(), Some("start 1"));
+    add(&session, EventBody::Rewound { to_event: first, files: vec![], conversation: true });
+    assert_eq!((now().0, now().1.len()), (None, 6));
+}
+
 /// STATE-003, STATE-055, STATE-056, STATE-058, OC-052: undo, redo, and undo again.
 #[test]
 fn the_conversation_goes_back_and_forward() {

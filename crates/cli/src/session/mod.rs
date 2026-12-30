@@ -2,40 +2,53 @@
 //! The screen and a run without it both start here.
 
 mod careful;
+mod extensions;
 mod facts;
+mod files;
 mod parts;
-mod plain_files;
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use blinkcode_account::{
     ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
     choose_key,
 };
 use blinkcode_api::Tool;
-use blinkcode_config::{Behavior, Config, Instructions, Options, Paths, Severity};
+use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
-    Unrecorded,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
-use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
-use blinkcode_tools::ToolOptions;
+use blinkcode_store::{
+    ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+};
+use blinkcode_tools::{BlinkSearch, EditForm, SearchProvider, ToolOptions, searches_of_this_person};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
     headless::args::{RunArgs, split_rules},
-    out::note,
+    out,
 };
 use careful::{CarefulPermissions, NoCommands};
+use files::ProjectFiles;
 use parts::{Log, Models};
-use plain_files::PlainFiles;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+/// Seldom wanted, so their descriptions are sent only once the model asks for them.
+const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+/// Finds the tools that are only named.
+const SEARCH: &str = "ToolSearch";
+/// What these need is not part of the engine yet, so they are not offered.
+const NOT_YET: [&str; 2] = ["Skill", "ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -49,6 +62,28 @@ pub struct Failure {
 impl Failure {
     pub fn usage(message: impl ToString) -> Self {
         Self { exit: Exit::Usage, message: message.to_string() }
+    }
+}
+
+/// Things the person should know. A screen shows them itself; without one they go to standard
+/// error at once.
+struct Notes {
+    attended: bool,
+    kept: Mutex<Vec<String>>,
+}
+
+impl Notes {
+    fn add(&self, text: impl Into<String>) {
+        let text = text.into();
+        if self.attended {
+            self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(text);
+        } else {
+            out::note(&text);
+        }
+    }
+
+    fn into_kept(self) -> Vec<String> {
+        self.kept.into_inner().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -67,20 +102,29 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// What the person should know before they start. Without a screen it was printed already.
+    pub notes: Vec<String>,
+    /// Temporary files. They are deleted when this is dropped.
+    pub scratch: Option<TempDir>,
+    pub config: Config,
+    /// What the project brings and the person has not said yes to. It is off.
+    pub held: Vec<HeldBack>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+    let notes = Notes { attended, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
-    let config = load_config(cli, paths, cwd.clone())?;
+    let Loaded { config, found, instructions } =
+        load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
     let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, &config, &named).await?;
+    let provider = connect(cli, &config, &named, &notes).await?;
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
@@ -92,23 +136,47 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         client.keep_models_fresh(MODELS_FRESH);
     }
 
-    let store = Store::open(&config.paths().data).map_err(failed)?;
-    let saved = open_session(cli, &store, cwd.clone())?;
-    let session_id = saved.id.clone();
-    let mut tools =
-        blinkcode_tools::builtin(ToolOptions::new(config.paths().data.join("outputs").join(&session_id)));
-    choose_tools(cli, &config, &mut tools);
+    let saved = open_session(cli, &config.paths().data, cwd.clone())?;
+    let session_id = saved.writer.id().to_string();
+    let outputs = saved.writer.output_folder();
+    let mut search = provider.search;
+    // Another service answers when the first one is at its limit, or without a Blink account.
+    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+        search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
+    }
+    let tools = blinkcode_tools::builtin(ToolOptions {
+        edit_form: match client.profile(&model).edit {
+            blinkcode_models::EditForm::Replace => EditForm::Replace,
+            blinkcode_models::EditForm::Patch => EditForm::Patch,
+        },
+        net: provider.net,
+        search,
+        ..ToolOptions::new(&outputs)
+    });
+    let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
         roots.push(config.paths().resolve(&cwd, folder));
     }
 
-    let mut opening = facts::opening(&cwd, attended).await;
-    // Until rules can be asked, no file is refused here; imports of keys and logins are
-    // refused by the reader itself.
-    let instructions = Instructions::load(&config, &|_| false);
-    opening.more = vec![instructions.prompt(), config.memory_prompt()];
+    let mut opening = facts::opening(&cwd, attended);
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
+    let journal =
+        saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
+    // The model reads there what was too long for the conversation.
+    roots.push(outputs.clone());
+    let facts = opening.text();
+    opening.more = vec![instructions.prompt(), config.memory_prompt()];
+    let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
+    for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
+        notes.add(format!("{}: {}", problem.origin, problem.message));
+    }
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, &notes);
+    hooks.transcript = Some(saved.writer.path());
+    hooks.scratch = outputs;
+    let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
+    agents.facts = Some(facts);
     let effort = settings
         .models
         .get(&model)
@@ -126,19 +194,25 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "key_source": provider.key_source,
         "effort": effort,
         "permission_mode": mode,
-        "tools": tools.iter().map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
+        "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
+        "budget_usd": budget,
+        "price": client.model(&model).prices.as_ref().map(|prices| json!({
+            "input": prices.base.input, "cached_input": prices.base.cache_read, "output": prices.base.output,
+        })),
     });
 
-    let permissions = CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config) };
+    let permissions =
+        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
+        later_tools,
         commands: Arc::new(NoCommands),
-        files: Arc::new(PlainFiles::default()),
+        files: Arc::new(ProjectFiles(journal)),
         permissions: Arc::new(permissions),
-        log: saved.log,
+        log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
         auto: settings.compaction.auto.unwrap_or(true),
@@ -150,6 +224,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         usd: budget,
         tokens: cli.max_tokens,
     };
+    let folder = cwd.clone();
+    let mut held = config.held_back().to_vec();
+    held.extend([held_by_files, held_by_words].concat());
     let session = Session::start(
         parts,
         SessionOptions {
@@ -161,6 +238,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             permission_mode: mode,
             system_prompt: prompt.text(),
             opening: Some(opening.text()),
+            opening_rest: Some(Box::pin(async move {
+                facts::git(&folder).await.map(|state| format!("Git: {state}"))
+            })),
             limits,
             compaction,
             attended,
@@ -168,9 +248,19 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             masker: Masker::new(provider.key),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
+            hooks,
+            agents,
         },
     );
-    Ok(Assembled { session, session_id, start })
+    Ok(Assembled {
+        session,
+        session_id,
+        start,
+        notes: notes.into_kept(),
+        scratch: saved.scratch,
+        config,
+        held,
+    })
 }
 
 fn failed(error: StoreError) -> Failure {
@@ -181,7 +271,7 @@ fn failed(error: StoreError) -> Failure {
 }
 
 /// The command line counts as the strongest settings, so that one place decides what holds.
-fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf) -> Result<Config, Failure> {
+fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     for given in &cli.settings {
         let (name, text) = if given.trim_start().starts_with('{') {
@@ -217,9 +307,44 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf) -> Result<Config, Fail
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        note(&format!("{}: {}", problem.origin, problem.message));
+        notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     Ok(config)
+}
+
+/// The settings and everything they and the folder bring.
+struct Loaded {
+    config: Config,
+    found: Extensions,
+    instructions: Instructions,
+}
+
+fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Loaded, Failure> {
+    let read = |config: Config| {
+        let found = config.find_extensions(&[]);
+        // Until rules can be asked, no file is refused here; imports of keys and logins are
+        // refused by the reader itself.
+        let instructions = Instructions::load(&config, &|_| false);
+        Loaded { config, found, instructions }
+    };
+    let loaded = read(config);
+    let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
+    if trust {
+        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+    }
+    // With a person there, the screen asks.
+    let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();
+    if !attended && !waiting.is_empty() {
+        let mut names: Vec<String> =
+            waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
+        names.truncate(5);
+        let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
+        notes.add(format!(
+            "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
+            names.join(", ")
+        ));
+    }
+    Ok(loaded)
 }
 
 fn permission_mode(cli: &RunArgs, config: &Config) -> Result<PermissionMode, Failure> {
@@ -235,11 +360,14 @@ struct Provider {
     client: Client,
     key: Option<Secret>,
     key_source: String,
+    net: Net,
+    /// The search that belongs to the account.
+    search: Vec<Arc<dyn SearchProvider>>,
 }
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
 /// model of the Blink gateway, whose names have a slash before any colon.
-async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Failure> {
+async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
     let options =
@@ -248,12 +376,13 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-        let (key, key_source) = provider_key(config, &environment, &endpoint).await?;
+        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
-        let client = Client::new(endpoint, net, options);
-        return Ok(Provider { name: name.into(), model: model.into(), client, key, key_source });
+        let client = Client::new(endpoint, net.clone(), options);
+        let (name, model) = (name.into(), model.into());
+        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
@@ -264,18 +393,22 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider
         Failure { exit, message: error.to_string() }
     })?;
     if !chosen.passed_over.is_empty() {
-        note(&chosen.explain());
+        notes.add(chosen.explain());
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
+    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
     Ok(Provider {
         name: "blink".into(),
         model: named.into(),
-        client: Client::new(endpoint, net, options),
+        client: Client::new(endpoint, net.clone(), options),
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
+        net,
+        search: vec![Arc::new(search)],
     })
 }
 
@@ -284,6 +417,7 @@ async fn provider_key(
     config: &Config,
     environment: &Environment,
     endpoint: &Endpoint,
+    notes: &Notes,
 ) -> Result<(Option<Secret>, String), Failure> {
     let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
     for name in variables {
@@ -301,7 +435,7 @@ async fn provider_key(
         .await
         .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
     if let Some(text) = &key.note {
-        note(text);
+        notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
 }
@@ -339,18 +473,24 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
 }
 
 struct Saved {
-    id: String,
-    log: Arc<dyn SessionLog>,
+    store: Store,
+    writer: SessionWriter,
+    /// Holds the whole store when the person wants no session file.
+    scratch: Option<TempDir>,
     resume: Option<Resume>,
 }
 
-fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Failure> {
+fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let id = new.id.map_or_else(random_id, String::from);
-        return Ok(Saved { id, log: Arc::new(Unrecorded::default()), resume: None });
+        let scratch = tempfile::tempdir()
+            .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
+        let store = Store::open(scratch.path()).map_err(failed)?;
+        let writer = store.create(new).map_err(failed)?;
+        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
     }
+    let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
         // A whole id needs no search.
@@ -369,13 +509,7 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     }
     .map_err(failed)?;
     let resume = earlier.map(|_| replay(&writer)).transpose()?;
-    Ok(Saved { id: writer.id().to_string(), log: Arc::new(Log(writer)), resume })
-}
-
-/// For a session that leaves no file. It names the conversation to the provider and nothing else.
-fn random_id() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    format!("{:016x}{:016x}", RandomState::new().hash_one(1u8), RandomState::new().hash_one(2u8))
+    Ok(Saved { store, writer, scratch: None, resume })
 }
 
 fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
@@ -389,22 +523,43 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent })
+    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
 }
 
-/// A bare name in a deny rule takes the tool away; `--tools` names the only ones to offer.
-fn choose_tools(cli: &RunArgs, config: &Config, tools: &mut Vec<Arc<dyn Tool>>) {
+type Tools = Vec<Arc<dyn Tool>>;
+
+/// What a session offers its model: tools sent with every request, and tools that are only
+/// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
+/// and those are all sent.
+fn choose_tools(
+    cli: &RunArgs,
+    config: &Config,
+    mut tools: Tools,
+    attended: bool,
+    notes: &Notes,
+) -> (Tools, Tools) {
     let denied = &config.settings().permissions.deny;
-    tools.retain(|tool| !denied.iter().any(|rule| rule == &tool.spec().name));
-    if let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") {
-        let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
-        for name in &wanted {
-            if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
-                note(&format!("--tools: there is no tool {name}."));
-            }
+    tools.retain(|tool| {
+        let name = tool.spec().name.as_str();
+        !NOT_YET.contains(&name)
+            && (attended || name != "AskUserQuestion")
+            && !denied.iter().any(|rule| rule == name)
+    });
+    let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
+        let (later, now): (Vec<_>, Vec<_>) =
+            tools.into_iter().partition(|tool| LATER.contains(&tool.spec().name.as_str()));
+        // Without anything to find, the tool that finds is only a cost.
+        let now = now.into_iter().filter(|tool| !later.is_empty() || tool.spec().name != SEARCH);
+        return (now.collect(), later);
+    };
+    let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
+    for name in &wanted {
+        if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
+            notes.add(format!("--tools: there is no tool {name}."));
         }
-        tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
     }
+    tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
+    (tools, Vec::new())
 }
 
 fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPrompt, Failure> {
@@ -426,7 +581,7 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
 
 /// Rules that forbid or ask need the permission engine, which is not part of this version yet.
 /// Until it is, one such rule makes every call a question, and none is passed over in silence.
-fn rules_are_ignored(config: &Config) -> bool {
+fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
     let tool_only = |rule: &str| !rule.contains('(');
     let ignored: Vec<String> = config
         .permission_rules()
@@ -439,7 +594,7 @@ fn rules_are_ignored(config: &Config) -> bool {
         .map(|rule| rule.rule)
         .collect();
     if !ignored.is_empty() {
-        note(&format!(
+        notes.add(format!(
             "This version can't apply these rules yet, so it asks about every call: {}",
             ignored.join(", ")
         ));

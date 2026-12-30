@@ -131,9 +131,14 @@ fn mark(call: &Call) -> Value {
     }
 }
 
-/// Marks the end of the last two user messages: the newest one to write the cache, the one
-/// before it to read what the last call wrote. With the system prompt that makes three of the
-/// four marks a request may have.
+/// Marks the end of the last two user messages: the newest one to write the cache, and the one
+/// before it, because that is where the last request wrote. From a mark the provider looks back
+/// over 20 blocks only. A step with many results can be longer: a run of them counts as one
+/// block on Claude's own API, and nobody promises that for other hosts.
+///
+/// A mark can move on. Blocks marked on an earlier turn need no mark to be read again, says
+/// <https://platform.claude.com/docs/en/build-with-claude/prompt-caching> (2026-12-30).
+/// With the system prompt that makes three of the four marks a request may have.
 fn mark_messages(messages: &mut [Value], mark: &Value) {
     let users = messages.iter_mut().rev().filter(|message| message.text("role") == Some("user"));
     for message in users.take(2) {

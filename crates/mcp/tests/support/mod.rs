@@ -1,10 +1,11 @@
 //! Settings in memory, a person who answers as told, and what the engine does with a tool.
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
+pub mod nothing;
 pub mod web;
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -12,16 +13,14 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{
-    AgentRequest, CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal,
-    RunningCommand, SessionHost, Tool, ToolContext, ToolError, ToolOutput,
-};
+use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
-    ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Refusal, Sample, SampleRequest,
+    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
-use blinkcode_protocol::{Access, Question, Todo, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, ToolContent};
+use nothing::context;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -71,6 +70,7 @@ impl Settings for Memory {
             scope,
             definition: definition.clone(),
             file: None,
+            approved: false,
         }));
         Ok(PathBuf::from("settings"))
     }
@@ -83,7 +83,7 @@ impl Settings for Memory {
     }
 
     /// The real check, with the entry as the person's own setting.
-    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String> {
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal> {
         let paths = Paths {
             config: self.folder.join("config"),
             data: self.folder.join("config-data"),
@@ -100,8 +100,7 @@ impl Settings for Memory {
         let servers = config.mcp_servers(&config.find_extensions(&[]));
         let found = servers.iter().find(|found| found.name == server.name);
         let found = found.ok_or_else(|| format!("{:?}", config.problems()))?;
-        let cleared = config.clear_to_start(Start::Server(found), &self.folder.join("project"));
-        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
+        config.clear_to_start(Start::Server(found), &self.folder.join("project"))
     }
 }
 
@@ -338,71 +337,4 @@ pub fn is_running(pid: &str) -> bool {
 
 pub fn access(tool: &Arc<dyn Tool>, input: &Value) -> Access {
     tool.access(input, &context(CancellationToken::new(), mpsc::unbounded_channel().0)).unwrap()
-}
-
-fn context(cancel: CancellationToken, live: mpsc::UnboundedSender<String>) -> ToolContext {
-    ToolContext {
-        call_id: "call_1".into(),
-        agent_id: None,
-        cwd: std::env::temp_dir(),
-        cancel,
-        live,
-        commands: Arc::new(Nothing),
-        confinement: Confinement::None,
-        files: Arc::new(Nothing),
-        session: Arc::new(Nothing),
-    }
-}
-
-/// An MCP tool uses none of these.
-struct Nothing;
-
-#[async_trait::async_trait]
-impl CommandRunner for Nothing {
-    async fn start(&self, _request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        Err(CommandError::Start("not here".into()))
-    }
-
-    fn can_confine(&self) -> bool {
-        false
-    }
-}
-
-impl FileJournal for Nothing {
-    fn read(&self, _path: &Path) -> Result<Vec<u8>, ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-
-    fn apply(&self, _call_id: &str, _changes: Vec<FileChange>) -> Result<(), ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-}
-
-#[async_trait::async_trait]
-impl SessionHost for Nothing {
-    async fn ask(&self, _questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-
-    fn set_todos(&self, _todos: Vec<Todo>) {}
-
-    async fn propose_plan(&self, _plan: String) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-
-    async fn run_agent(&self, _request: AgentRequest) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-
-    async fn load_skill(&self, _name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed("not here".into()))
-    }
-
-    fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
-        Vec::new()
-    }
-
-    fn background_started(&self, _id: &str, _title: &str) {}
-
-    fn background_event(&self, _id: &str, _note: String, _ended: bool) {}
 }
