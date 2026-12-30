@@ -1,0 +1,1462 @@
+//! The decision.
+
+use std::path::{Path, PathBuf};
+
+use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
+use blinkcode_protocol::{Access, PermissionMode};
+use serde_json::Value;
+
+use crate::{
+    Places, RuleSet, ShellParser,
+    facts::Word,
+    glob::Pattern,
+    judge::{Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word},
+    paths::{self, Device, Guard, Spot},
+    rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    syntax::Unreadable,
+    table::table,
+    windows,
+};
+
+/// A tool call, before it runs.
+#[derive(Debug, Clone, Copy)]
+pub struct Call<'a> {
+    pub tool: &'a str,
+    pub input: &'a Value,
+    /// What the tool says it needs.
+    pub access: &'a Access,
+    pub mode: PermissionMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Action {
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// The answer, with everything a question on the screen needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evaluation {
+    pub action: Action,
+    /// For a person: why. A refusal is told to the model too.
+    pub reason: String,
+    /// The rule that decided. Its `origin` is the file and line.
+    pub rule: Option<Rule>,
+    /// Where a command runs, now or after a yes. Nothing else has one.
+    pub hold: Option<Hold>,
+    /// What "don't ask again" would add. It allows exactly this call, or it isn't offered.
+    pub offer: Option<Offer>,
+    /// It can destroy a lot, so a yes should take more than one careless key.
+    pub destructive: bool,
+}
+
+/// What holds a command when it runs. The program makes the `Confinement` from it, together with
+/// the mode, the folders and [`PermissionEngine::refused_files`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Hold {
+    Sandbox {
+        /// Files it may write besides, because they are what the question was about. One that is
+        /// a protected place opens that place alone.
+        also_writable: Vec<PathBuf>,
+    },
+    /// Nothing holds it: a person, a rule of theirs or `bypass` said yes to that, or there is no
+    /// sandbox on this computer.
+    Outside,
+}
+
+/// A rule for "don't ask again".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// As it is written to the settings.
+    pub rule: String,
+    /// What it allows, to go on after "Yes, and don't ask again for": `commands that start with
+    /// cargo test`.
+    pub covers: String,
+}
+
+/// Which language commands are written in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Shell {
+    /// Bash, Zsh or `sh`.
+    #[default]
+    Posix,
+    PowerShell,
+    Cmd,
+}
+
+/// What the sandbox of this computer can hold, and what the person wants of it.
+#[derive(Debug, Clone)]
+pub struct Sandbox {
+    /// It is switched on, and this computer can enforce it.
+    pub works: bool,
+    /// Run nothing when it doesn't work, and nothing outside it.
+    pub required: bool,
+    /// What it holds needs no question. Off, only `auto` relies on it.
+    pub auto_allow: bool,
+    /// A command may run outside it, after a yes.
+    pub may_leave: bool,
+    /// Commands always run outside it, as in rules: `docker` or `npm run dev:*`.
+    pub excluded: Vec<String>,
+    /// More folders to write to.
+    pub writable: Vec<PathBuf>,
+    /// It can open the network for a command. While it can't, one that needs the network runs
+    /// outside after a yes.
+    pub online: bool,
+}
+
+impl Default for Sandbox {
+    fn default() -> Self {
+        Self {
+            works: false,
+            required: false,
+            auto_allow: true,
+            may_leave: true,
+            excluded: Vec::new(),
+            writable: Vec::new(),
+            online: false,
+        }
+    }
+}
+
+impl Sandbox {
+    /// `can_confine`: whether this computer can enforce it.
+    pub fn from_config(config: &Config, can_confine: bool) -> Self {
+        let settings = &config.settings().sandbox;
+        let root = &config.project().root;
+        Self {
+            works: can_confine && settings.enabled.unwrap_or(true),
+            required: settings.required,
+            auto_allow: settings.auto_allow.unwrap_or(true),
+            may_leave: settings.allow_unconfined.unwrap_or(true) && !settings.required,
+            excluded: settings.excluded_commands.clone(),
+            writable: settings.writable.iter().map(|text| config.paths().resolve(root, text)).collect(),
+            online: false,
+        }
+    }
+}
+
+/// Rules, folders and the sandbox, ready to decide.
+#[derive(Debug, Clone)]
+pub struct PermissionEngine {
+    rules: Vec<Ready>,
+    careful: bool,
+    places: Places,
+    sandbox: Sandbox,
+    excluded: Vec<CommandRule>,
+
+    shell: Shell,
+}
+
+/// A rule with the folders it speaks of.
+#[derive(Debug, Clone)]
+struct Ready {
+    rule: Rule,
+    path: Option<ReadyPath>,
+}
+
+impl Ready {
+    fn new(rule: Rule, places: &Places) -> Self {
+        let path = match &rule.covers {
+            Covers::File { path, .. } => Some(path.ready(rule.behavior, &rule.origin, places)),
+            _ => None,
+        };
+        Self { rule, path }
+    }
+}
+
+/// What came out for one part of a call.
+#[derive(Debug, Clone)]
+struct Finding {
+    level: Answer,
+    why: String,
+    rule: Option<Rule>,
+    destructive: bool,
+    /// The file it is about, for the rule that is offered.
+    file: Option<FileUse>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Answer {
+    Fine,
+    Ask,
+    Deny,
+}
+
+impl Finding {
+    fn new(level: Answer, why: impl Into<String>) -> Self {
+        Self { level, why: why.into(), rule: None, destructive: false, file: None }
+    }
+
+    fn by(level: Answer, why: impl Into<String>, rule: &Rule) -> Self {
+        Self { rule: Some(rule.clone()), ..Self::new(level, why) }
+    }
+
+    fn about(self, file: &FileUse) -> Self {
+        Self { file: Some(file.clone()), ..self }
+    }
+}
+
+impl PermissionEngine {
+    pub fn new(rules: RuleSet, places: Places) -> Self {
+        let careful = rules.careful();
+        let mut ready: Vec<Ready> = rules.rules.into_iter().map(|rule| Ready::new(rule, &places)).collect();
+        // The company's rule is named first when several decide the same.
+        ready.sort_by_key(|ready| ready.rule.origin.level != Level::Company);
+        Self {
+            rules: ready,
+            careful,
+            places,
+            sandbox: Sandbox::default(),
+            excluded: Vec::new(),
+            shell: Shell::default(),
+        }
+    }
+
+    /// Rules and the wishes about the sandbox from the settings. `can_confine`: whether this
+    /// computer can enforce one.
+    pub fn from_config(config: &Config, places: Places, can_confine: bool) -> Self {
+        Self::new(RuleSet::from_config(config), places)
+            .with_sandbox(Sandbox::from_config(config, can_confine))
+    }
+
+    #[must_use]
+    pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
+        let bare = |text: &String| RuleSet::new().with(Behavior::Allow, &format!("Bash({text})")).rules;
+        self.excluded = sandbox
+            .excluded
+            .iter()
+            .flat_map(bare)
+            .filter_map(|rule| match rule.covers {
+                Covers::Command(rule) => Some(CommandRule { more: true, ..rule }),
+                _ => None,
+            })
+            .collect();
+        self.sandbox = sandbox;
+        self
+    }
+
+    #[must_use]
+    pub fn with_shell(mut self, shell: Shell) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    /// The same rules for an agent that works in a folder of its own, such as a worktree.
+    #[must_use]
+    pub fn in_folder(&self, folder: impl Into<PathBuf>) -> Self {
+        let places = self.places.clone().with_folder(folder);
+        let rules = self.rules.iter().map(|ready| Ready::new(ready.rule.clone(), &places)).collect();
+        Self { rules, places, ..self.clone() }
+    }
+
+    /// Adds a permission the person has just given, for this session. The text comes from
+    /// [`Offer::rule`].
+    pub fn allow(&mut self, text: &str, origin: Origin) -> Result<(), String> {
+        let mut set = RuleSet::new();
+        set.add(Behavior::Allow, text, origin);
+        if let Some(problem) = set.problems().first() {
+            return Err(problem.message.clone());
+        }
+        self.rules.extend(set.rules.into_iter().map(|rule| Ready::new(rule, &self.places)));
+        Ok(())
+    }
+
+    pub fn places(&self) -> &Places {
+        &self.places
+    }
+
+    /// The rule that keeps a file from being read, for whoever reads files without a call:
+    /// instructions, `@` names, and searches that go through a folder.
+    pub fn refuses_reading(&self, path: &Path) -> Option<&Rule> {
+        self.refusal(&Spot::new(path), false)
+    }
+
+    /// What may happen with this call. The same call can get another answer later: the mode,
+    /// a rule or a link in the file system may have changed.
+    pub fn decide(&self, call: &Call<'_>) -> Evaluation {
+        self.view(None).decide(call)
+    }
+
+    fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
+        View { engine: self, extra }
+    }
+
+    fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
+        self.view(None).file_rule(Behavior::Deny, spot, writes, false)
+    }
+
+    /// Files that rules refuse to read and that are there now, for the sandbox to hide. Where a
+    /// rule has a pattern, those at the top of the project.
+    pub fn refused_files(&self) -> Vec<PathBuf> {
+        let refusals = self.rules.iter().filter(|ready| ready.rule.behavior == Behavior::Deny);
+        let mut files: Vec<PathBuf> = refusals
+            .filter(|ready| matches!(ready.rule.covers, Covers::File { changes: false, .. }))
+            .filter_map(|ready| ready.path.as_ref())
+            .flat_map(|path| refused_places(path, &self.places.roots))
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+    }
+}
+
+/// The files and folders a refusal names that are there now, as far as its text says where.
+fn refused_places(path: &ReadyPath, folders: &[PathBuf]) -> Vec<PathBuf> {
+    if path.except {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for pattern in &path.patterns {
+        let fixed = &pattern.fixed.exact;
+        let start = |names: &[String]| {
+            let mut path = if cfg!(windows) { PathBuf::new() } else { PathBuf::from("/") };
+            for (index, name) in names.iter().enumerate() {
+                if cfg!(windows) && index == 0 { path.push(format!("{name}\\")) } else { path.push(name) }
+            }
+            path
+        };
+        match pattern.rest.0.as_slice() {
+            // `/work/secrets/**` or a single file.
+            [] | [None] if fixed.len() > 1 => found.push(start(fixed)),
+            // `.env` in any folder: the ones at the top.
+            [None, Some(name)] => {
+                if let Some(name) = name.text() {
+                    found.extend(folders.iter().map(|folder| folder.join(&name)));
+                }
+            }
+            _ => {}
+        }
+    }
+    found.retain(|path| {
+        path.symlink_metadata().is_ok() && !folders.iter().any(|folder| folder.starts_with(path))
+    });
+    found
+}
+
+/// The engine with one more permission, to try a rule before it is offered.
+#[derive(Clone, Copy)]
+struct View<'e> {
+    engine: &'e PermissionEngine,
+    extra: Option<&'e Ready>,
+}
+
+impl<'e> View<'e> {
+    fn rules(self, behavior: Behavior) -> impl Iterator<Item = &'e Ready> {
+        self.engine.rules.iter().chain(self.extra).filter(move |ready| ready.rule.behavior == behavior)
+    }
+
+    fn decide(self, call: &Call<'_>) -> Evaluation {
+        let evaluation = self.answer(call);
+        if evaluation.action != Action::Ask || call.mode != PermissionMode::DontAsk {
+            return evaluation;
+        }
+        Evaluation {
+            action: Action::Deny,
+            reason: format!("{} No rule allows it, and in this mode nobody is asked.", evaluation.reason),
+            offer: None,
+            ..evaluation
+        }
+    }
+
+    fn answer(self, call: &Call<'_>) -> Evaluation {
+        if let Access::Execute { command, cwd, unconfined_reason } = call.access {
+            return self.command(call, command, cwd, unconfined_reason.as_deref());
+        }
+        let for_tool = self.for_tool(call);
+        let rest = match call.access {
+            Access::Read { paths } => self.files(call, paths, false),
+            Access::Write { paths } => self.files(call, paths, true),
+            Access::Network { url } => self.page(call, url),
+            Access::Mcp { server, .. } => {
+                self.mode_or_ask(call, format!("what {server} offers needs your yes in this mode"))
+            }
+            Access::None | Access::Execute { .. } if self.engine.careful => {
+                Finding::new(Answer::Ask, CAREFUL)
+            }
+            Access::None | Access::Execute { .. } => {
+                Finding::new(Answer::Fine, "it touches nothing outside this conversation")
+            }
+        };
+        let finding = stricter(for_tool, rest);
+        let offer =
+            (finding.level == Answer::Ask && call.mode != PermissionMode::DontAsk && self.extra.is_none())
+                .then(|| self.offer(call, &finding))
+                .flatten();
+        evaluation(finding, None, offer)
+    }
+
+    /// A refusal or a question for the tool as a whole, or for its arguments.
+    fn for_tool(self, call: &Call<'_>) -> Option<Finding> {
+        let covers = |ready: &Ready| self.is_for_tool(ready, call);
+        if let Some(ready) = self.rules(Behavior::Deny).find(|ready| covers(ready)) {
+            return Some(refused(&ready.rule));
+        }
+        self.rules(Behavior::Ask).find(|ready| covers(ready)).map(|ready| asked(&ready.rule))
+    }
+
+    /// Whether a rule is about this tool, and not about files, pages or commands.
+    fn is_for_tool(self, ready: &Ready, call: &Call<'_>) -> bool {
+        let mcp = match call.access {
+            Access::Mcp { server, tool } => Some(format!("mcp__{server}__{tool}")),
+            _ => None,
+        };
+        match &ready.rule.covers {
+            Covers::Tool(name) => {
+                name.matches(call.tool, false) || mcp.as_ref().is_some_and(|mcp| name.matches(mcp, false))
+            }
+            Covers::Named { tool, name } => {
+                let same = tool == call.tool || tool == "Task" && call.tool == "Agent";
+                same && name_in(call.tool, call.input)
+                    .is_some_and(|given| name.matches(&given, ready.rule.behavior != Behavior::Allow))
+            }
+            Covers::Input { tool, key, value } => {
+                tool == call.tool
+                    && call.input.get(key).is_some_and(|given| {
+                        let given = given.as_str().map_or_else(|| given.to_string(), str::to_owned);
+                        value.matches(&given, false)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// The permission for this tool as a whole, such as `Write` or `mcp__server`.
+    fn tool_allowed(self, call: &Call<'_>) -> Option<&'e Rule> {
+        self.rules(Behavior::Allow).find(|ready| self.is_for_tool(ready, call)).map(|ready| &ready.rule)
+    }
+
+    fn mode_or_ask(self, call: &Call<'_>, why: String) -> Finding {
+        if call.mode == PermissionMode::Bypass && !self.engine.careful {
+            return Finding::new(Answer::Fine, "nothing is asked in this mode");
+        }
+        if self.engine.careful {
+            return Finding::new(Answer::Ask, CAREFUL);
+        }
+        self.tool_allowed(call).map_or_else(|| Finding::new(Answer::Ask, why), allowed)
+    }
+
+    // ---- Files
+
+    /// The first rule of this kind that covers a file. `!` rules of the same settings file
+    /// take files out again.
+    fn file_rule(self, behavior: Behavior, spot: &Spot, writes: bool, named: bool) -> Option<&'e Rule> {
+        // A permission must fit where the file really is; a refusal fits either way.
+        let names = match behavior {
+            Behavior::Allow => &spot.names()[1..],
+            _ => &spot.names()[..],
+        };
+        let fold = behavior != Behavior::Allow || cfg!(windows);
+        let mut found: Option<&Ready> = None;
+        for ready in self.rules(behavior) {
+            let (Covers::File { changes, .. }, Some(path)) = (&ready.rule.covers, &ready.path) else {
+                continue;
+            };
+            let counts = match behavior {
+                // Who may change a file may read it. Who may not read it may not change it.
+                Behavior::Allow => *changes || !writes,
+                _ => writes || !*changes,
+            };
+            if !counts || !names.iter().any(|names| path.covers(names, fold)) || named && !path.names_a_file {
+                continue;
+            }
+            match (path.except, found) {
+                (false, None) => found = Some(ready),
+                (true, Some(before)) if before.rule.origin.file == ready.rule.origin.file => found = None,
+                _ => {}
+            }
+        }
+        found.map(|ready| &ready.rule)
+    }
+
+    fn files(self, call: &Call<'_>, paths: &[PathBuf], writes: bool) -> Finding {
+        let mut worst: Option<Finding> = None;
+        for path in paths {
+            let place = Where::At(vec![Spot::new(path)]);
+            let file = FileUse {
+                shown: path.display().to_string(),
+                place,
+                writes,
+                via: Via::Argument,
+                names: matches!(call.tool, "Glob" | "LS"),
+                // The tools leave hidden and ignored files out of a search.
+                partly: true,
+                finds_keys: false,
+            };
+            let finding = self.file(call.mode, &file, self.tool_allowed(call));
+            if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
+                worst = Some(finding);
+            }
+        }
+        match worst {
+            // The question shows the change itself.
+            Some(finding) if finding.why.ends_with("which needs your yes in this mode") => {
+                Finding { why: "changing files needs your yes in this mode".into(), ..finding }
+            }
+            Some(finding) => finding,
+            None => self.mode_or_ask(call, "it doesn't say which files it touches".into()),
+        }
+    }
+
+    /// What holds for one file, whoever touches it.
+    fn file(self, mode: PermissionMode, file: &FileUse, allowed_by: Option<&Rule>) -> Finding {
+        if let Some(finding) = self.never(file).or_else(|| self.private(mode, file)) {
+            return finding;
+        }
+        let question = if self.engine.careful {
+            Some(Finding::new(Answer::Ask, CAREFUL))
+        } else {
+            self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
+                .map(|rule| asked(rule).about(file))
+        };
+        stricter(question, self.file_by_mode(mode, file, allowed_by))
+    }
+
+    fn file_by_mode(self, mode: PermissionMode, file: &FileUse, allowed_by: Option<&Rule>) -> Finding {
+        if mode == PermissionMode::Bypass {
+            return Finding::new(Answer::Fine, "nothing is asked in this mode");
+        }
+        if mode == PermissionMode::Plan && file.writes {
+            return Finding::new(
+                Answer::Deny,
+                format!("it changes {}, and nothing is changed while a plan is made", file.shown),
+            );
+        }
+        if let Some(finding) = self.guarded(file) {
+            return finding;
+        }
+        let by_rule = allowed_by.or_else(|| {
+            self.all_spots(file, |spot| self.file_rule(Behavior::Allow, spot, file.writes, false))
+        });
+        match by_rule {
+            Some(rule) => allowed(rule),
+            None => self.by_mode(mode, file),
+        }
+    }
+
+    /// Refusals: they hold in every mode.
+    fn never(self, file: &FileUse) -> Option<Finding> {
+        if file.names && !file.writes {
+            return None;
+        }
+        if file.writes
+            && let Some(spot) = self.any_spot(file, |spot| {
+                spot.both()
+                    .any(|path| matches!(paths::device(path), Some(Device::Disk)))
+                    .then(|| spot.clone())
+            })
+        {
+            return Some(Finding::new(
+                Answer::Deny,
+                format!("it writes to the disk {} itself, which destroys what is on it", spot.real.display()),
+            ));
+        }
+        let listed = match &file.place {
+            Where::Listed(files) => files
+                .folders
+                .iter()
+                .find_map(|folder| self.file_rule(Behavior::Deny, &Spot::new(folder), file.writes, false)),
+            _ => None,
+        };
+        let refusal = listed
+            .or_else(|| self.any_spot(file, |spot| self.file_rule(Behavior::Deny, spot, file.writes, false)));
+        refusal.map(|rule| Finding {
+            why: format!("your rule `{}` refuses {}", rule.text, file.shown),
+            ..refused(rule)
+        })
+    }
+
+    /// Keys and logins, which the sandbox hides too. Only a rule that names the file opens one.
+    fn private(self, mode: PermissionMode, file: &FileUse) -> Option<Finding> {
+        if mode == PermissionMode::Bypass {
+            return None;
+        }
+        let private = &self.engine.places.private;
+        self.any_spot(file, |spot| {
+            let inside = spot.both().any(|path| private.iter().any(|place| path.starts_with(place)));
+            (inside && self.file_rule(Behavior::Allow, spot, file.writes, true).is_none()).then_some(())
+        })?;
+        let why = format!(
+            "it uses {}, where keys and logins are kept, and no rule of yours names that file",
+            file.shown
+        );
+        Some(Finding::new(Answer::Deny, why))
+    }
+
+    /// Places where a question is asked whatever the rules allow.
+    fn guarded(self, file: &FileUse) -> Option<Finding> {
+        if self.any_spot(file, |spot| spot.both().any(paths::is_elsewhere).then_some(())).is_some() {
+            return Some(Finding::new(
+                Answer::Ask,
+                format!("it uses {}, which is on another computer", file.shown),
+            ));
+        }
+        let named = |spot: &Spot| self.file_rule(Behavior::Allow, spot, file.writes, true);
+        if file.writes {
+            let guard = self.any_spot(file, |spot| {
+                let guard = paths::guarded(spot, &self.engine.places)?;
+                (guard == Guard::Always || named(spot).is_none()).then_some(guard)
+            })?;
+            let why = match guard {
+                Guard::Always => {
+                    format!("it changes {}, which can start programs or decide what is allowed", file.shown)
+                }
+                Guard::UnlessNamed => {
+                    format!("it changes {}, which tells the agent what to do", file.shown)
+                }
+            };
+            let finding = Finding::new(Answer::Ask, why);
+            return Some(if guard == Guard::Always { finding } else { finding.about(file) });
+        }
+        if file.names {
+            return None;
+        }
+        self.any_spot(file, |spot| (spot.both().any(paths::is_secret) && named(spot).is_none()).then_some(()))
+            .map(|()| {
+                Finding::new(
+                    Answer::Ask,
+                    format!("it reads {}, which can hold keys or passwords", file.shown),
+                )
+                .about(file)
+            })
+            .or_else(|| self.keys_inside(file))
+    }
+
+    fn by_mode(self, mode: PermissionMode, file: &FileUse) -> Finding {
+        let places = &self.engine.places;
+        let fine = |inside: fn(&Places, &Path) -> bool| match &file.place {
+            Where::At(spots) => spots.iter().all(|spot| inside(places, &spot.real)),
+            Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(places, &spot.real)),
+            Where::Listed(files) => !file.writes && files.folders.iter().all(|folder| inside(places, folder)),
+            Where::Unknown => false,
+        };
+        if !file.writes {
+            if !fine(Places::may_read) {
+                let why = match file.place {
+                    Where::Unknown => {
+                        format!(
+                            "it reads {}, and nobody can know before it runs which file that is",
+                            file.shown
+                        )
+                    }
+                    _ => format!("it reads {}, which is outside the project", file.shown),
+                };
+                return Finding::new(Answer::Ask, why).about(file);
+            }
+            return match self.refused_below(file) {
+                Some(finding) => finding,
+                None => Finding::new(Answer::Fine, "it only reads in the project"),
+            };
+        }
+        let edits = matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto);
+        let in_reach = |places: &Places, path: &Path| places.in_project(path);
+        if edits && fine(in_reach) {
+            return Finding::new(Answer::Fine, "this mode allows changes in the project");
+        }
+        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
+        if (edits || held) && fine(|places, path| places.in_temp(path)) {
+            return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
+        }
+        let why = match file.place {
+            Where::Unknown | Where::Below(_) | Where::Listed(_) => {
+                format!("it changes {}, and nobody can know before it runs which file that is", file.shown)
+            }
+            Where::At(_) if fine(in_reach) => {
+                format!("it changes {}, which needs your yes in this mode", file.shown)
+            }
+            Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
+        };
+        Finding::new(Answer::Ask, why).about(file)
+    }
+
+    /// A folder that is read through can hold a file that a rule refuses. The sandbox hides it;
+    /// without one, a person has to know.
+    fn refused_below(self, file: &FileUse) -> Option<Finding> {
+        if file.names || self.engine.sandbox.works || file.via == Via::Perhaps {
+            return None;
+        }
+        let (searched, names) = match &file.place {
+            Where::At(spots) | Where::Below(spots) => {
+                (spots.iter().map(|spot| spot.real.clone()).collect::<Vec<_>>(), &[][..])
+            }
+            Where::Listed(files) => (files.folders.clone(), files.names.as_slice()),
+            Where::Unknown => return None,
+        };
+        // A search for `*.rs` doesn't find a refused `.env`.
+        let found = |place: &PathBuf| {
+            let name = place.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            names.is_empty()
+                || place.is_dir()
+                || names.iter().any(|wanted| Pattern::read(wanted).matches(&name, true))
+        };
+        let mut folders = None;
+        for ready in self.rules(Behavior::Deny) {
+            let (Covers::File { changes: false, .. }, Some(path)) = (&ready.rule.covers, &ready.path) else {
+                continue;
+            };
+            let folders: &Vec<PathBuf> = folders
+                .get_or_insert_with(|| searched.iter().filter(|path| path.is_dir()).cloned().collect());
+            let inside = refused_places(path, folders)
+                .into_iter()
+                .find(|place| folders.iter().any(|folder| place.starts_with(folder)) && found(place));
+            if let Some(inside) = inside {
+                return Some(Finding::new(
+                    Answer::Ask,
+                    format!(
+                        "it also reads {}, which your rule `{}` refuses",
+                        inside.display(),
+                        ready.rule.text
+                    ),
+                ));
+            }
+        }
+        None
+    }
+
+    /// A folder whose files are shown, or searched for keys, with a file of keys at its top.
+    fn keys_inside(self, file: &FileUse) -> Option<Finding> {
+        if file.names || file.via == Via::Perhaps || file.partly && !file.finds_keys {
+            return None;
+        }
+        let spots = match &file.place {
+            Where::At(spots) | Where::Below(spots) => spots,
+            Where::Listed(files) if !files.secrets => return None,
+            Where::Listed(_) => {
+                let why = "it shows every file it is given, and files with keys can be among them";
+                return Some(Finding::new(Answer::Ask, why));
+            }
+            Where::Unknown => return None,
+        };
+        let opened =
+            |path: &PathBuf| self.file_rule(Behavior::Allow, &Spot::new(path), false, true).is_some();
+        let found =
+            spots.iter().filter(|spot| spot.real.is_dir()).find_map(|spot| paths::secret_in(&spot.real))?;
+        if opened(&found) {
+            return None;
+        }
+        let name = found.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(Finding::new(
+            Answer::Ask,
+            format!("it goes through {name} too, which can hold keys or passwords"),
+        ))
+    }
+
+    fn any_spot<T>(self, file: &FileUse, check: impl Fn(&Spot) -> Option<T>) -> Option<T> {
+        match &file.place {
+            Where::At(spots) | Where::Below(spots) => spots.iter().find_map(check),
+            Where::Listed(_) => None,
+            Where::Unknown => None,
+        }
+    }
+
+    fn all_spots<T>(self, file: &FileUse, check: impl Fn(&Spot) -> Option<T>) -> Option<T> {
+        let Where::At(spots) = &file.place else { return None };
+        let mut first = None;
+        for spot in spots {
+            let found = check(spot)?;
+            first.get_or_insert(found);
+        }
+        first
+    }
+
+    // ---- Web pages
+
+    fn page(self, call: &Call<'_>, url: &str) -> Finding {
+        let host = host(url);
+        let site = |behavior: Behavior, named: bool| {
+            self.rules(behavior).find(|ready| match &ready.rule.covers {
+                Covers::Site { tool, host: wanted } => {
+                    tool == call.tool
+                        && host.as_ref().is_some_and(|host| wanted.matches(host, true))
+                        && !(named && wanted.has_wildcard())
+                }
+                _ => false,
+            })
+        };
+        if let Some(ready) = site(Behavior::Deny, false) {
+            return refused(&ready.rule);
+        }
+        if self.engine.careful {
+            return Finding::new(Answer::Ask, CAREFUL);
+        }
+        if let Some(ready) = site(Behavior::Ask, false) {
+            return asked(&ready.rule);
+        }
+        if let Some(ready) = site(Behavior::Allow, true) {
+            return allowed(&ready.rule);
+        }
+        if call.mode != PermissionMode::Bypass
+            && host.as_deref().is_none_or(is_private)
+            && call.tool != "WebSearch"
+        {
+            let host = host.unwrap_or_else(|| url.to_owned());
+            return Finding::new(
+                Answer::Ask,
+                format!("it opens {host}, which is on this computer or in your own network"),
+            );
+        }
+        if let Some(ready) = site(Behavior::Allow, false) {
+            return allowed(&ready.rule);
+        }
+        let why = match (call.tool, &host) {
+            ("WebSearch", _) | (_, None) => "going online needs your yes in this mode".into(),
+            (_, Some(host)) => format!("it opens {host}, and going online needs your yes in this mode"),
+        };
+        self.mode_or_ask(call, why)
+    }
+
+    // ---- Commands
+
+    fn command(self, call: &Call<'_>, line: &str, cwd: &Path, leaves: Option<&str>) -> Evaluation {
+        let sandbox = &self.engine.sandbox;
+        let refuse = |why: &str| evaluation(Finding::new(Answer::Deny, why), None, None);
+        if sandbox.required && !sandbox.works {
+            return refuse("commands must run in the sandbox, and it doesn't work on this computer");
+        }
+        if line.trim().is_empty() {
+            return refuse("the command is empty");
+        }
+        let for_tool = self.for_tool(call);
+        if let Some(finding) = for_tool.as_ref().filter(|finding| finding.level == Answer::Deny) {
+            return evaluation(finding.clone(), None, None);
+        }
+        let judged = match self.engine.shell {
+            Shell::Posix => ShellParser
+                .parse(line, &paths::real(cwd), &self.engine.places)
+                .map(|facts| judge(&facts, &self.engine.places)),
+            Shell::PowerShell => windows::powershell(line, cwd, &self.engine.places),
+            Shell::Cmd => windows::cmd(line, cwd, &self.engine.places),
+        };
+        let judged = match judged {
+            Ok(judged) => judged,
+            Err(why) => return self.unreadable(call, line, leaves, &why),
+        };
+        let leaves = leaves.filter(|_| sandbox.works);
+        let finding = stricter(for_tool, self.line(call.mode, line, &judged, leaves));
+        let hold = self.hold(call.mode, &judged, leaves.is_some());
+        let can_offer = finding.level == Answer::Ask
+            && !finding.destructive
+            && leaves.is_none()
+            && call.mode != PermissionMode::DontAsk
+            && self.extra.is_none();
+        let offer = can_offer.then(|| self.offer_for_command(call.mode, line, &judged)).flatten();
+        evaluation(finding, Some(hold), offer)
+    }
+
+    /// The worst of all parts of a line.
+    fn line(self, mode: PermissionMode, line: &str, judged: &[Judged], leaves: Option<&str>) -> Finding {
+        let mut worst: Option<Finding> = None;
+        let whole = self.whole_line(line);
+        for (index, part) in judged.iter().enumerate() {
+            let finding = self.part(mode, judged, index, whole);
+            if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
+                worst = Some(if judged.len() > 1 && finding.level != Answer::Fine {
+                    Finding { why: name_the_part(&part.shown, &finding.why), ..finding }
+                } else {
+                    finding
+                });
+            } else if finding.rule.is_some()
+                && worst.as_ref().is_some_and(|worst| worst.level == Answer::Fine)
+            {
+                // A rule says more than "it only reads".
+                worst = Some(finding);
+            } else if let Some(worst) = &mut worst {
+                worst.destructive |= finding.destructive && finding.level == Answer::Ask;
+            }
+        }
+        let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
+        if finding.level == Answer::Deny || mode == PermissionMode::Bypass && self.engine.sandbox.may_leave {
+            return finding;
+        }
+        if let Some(reason) = leaves {
+            let destructive = finding.destructive;
+            let changes =
+                mode == PermissionMode::Plan && judged.iter().any(|part| part.effect != Effect::Harmless);
+            let (level, why) = if !self.engine.sandbox.may_leave {
+                (Answer::Deny, STAYS.to_owned())
+            } else if changes {
+                (Answer::Deny, format!("it wants to run outside the sandbox, {WHILE_PLANNING}"))
+            } else {
+                (Answer::Ask, format!("it wants to run outside the sandbox: “{}”", reason.trim()))
+            };
+            return Finding { destructive, ..Finding::new(level, why) };
+        }
+        // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
+        let goes_along = |part: &Judged| part.effect == Effect::Unsure && !self.leaves(part);
+        if finding.level == Answer::Fine
+            && mode != PermissionMode::Bypass
+            && judged.iter().any(|part| self.leaves(part))
+            && judged.iter().any(goes_along)
+        {
+            let why = "one part of it has to run outside the sandbox, and the rest would go with it";
+            return Finding::new(Answer::Ask, why);
+        }
+        finding
+    }
+
+    /// Whether this one can only run outside the sandbox that is there.
+    fn leaves(self, part: &Judged) -> bool {
+        let sandbox = &self.engine.sandbox;
+        sandbox.works
+            && (part.outside
+                || part.network && !sandbox.online
+                || self.excluded(part)
+                || self.moves_git(part))
+    }
+
+    /// Files that say where Git finds its settings. The sandbox never opens them.
+    fn moves_git(self, part: &Judged) -> bool {
+        part.files
+            .iter()
+            .filter(|file| file.writes)
+            .any(|file| self.any_spot(file, |spot| spot.both().any(paths::moves_git).then_some(())).is_some())
+    }
+
+    /// Where the line runs, now or after a yes.
+    fn hold(self, mode: PermissionMode, judged: &[Judged], leaves: bool) -> Hold {
+        let sandbox = &self.engine.sandbox;
+        if !sandbox.works || leaves || judged.iter().any(|part| self.leaves(part)) {
+            return Hold::Outside;
+        }
+        let places = &self.engine.places;
+        let mut also_writable: Vec<PathBuf> = Vec::new();
+        if mode != PermissionMode::Plan {
+            for file in judged.iter().flat_map(|part| &part.files).filter(|file| file.writes) {
+                let Where::At(spots) = &file.place else { continue };
+                let closed = spots.iter().filter(|spot| {
+                    !self.can_write(&spot.real) || paths::guarded(spot, places) == Some(Guard::Always)
+                });
+                also_writable.extend(closed.map(|spot| spot.real.clone()));
+            }
+        }
+        also_writable.sort();
+        also_writable.dedup();
+        Hold::Sandbox { also_writable }
+    }
+
+    /// Whether a command in the sandbox can write here in any case.
+    fn can_write(self, real: &Path) -> bool {
+        let places = &self.engine.places;
+        places.in_project(real)
+            || places.in_temp(real)
+            || self.engine.sandbox.writable.iter().any(|folder| real.starts_with(folder))
+    }
+
+    /// A permission for exactly this line.
+    fn whole_line(self, line: &str) -> Option<&'e Rule> {
+        let line = line.trim();
+        self.rules(Behavior::Allow).map(|ready| &ready.rule).find(|rule| {
+            rule.text.strip_prefix("Bash(").and_then(|text| text.strip_suffix(')')) == Some(line)
+        })
+    }
+
+    /// One command of a line.
+    fn part(self, mode: PermissionMode, all: &[Judged], index: usize, whole: Option<&'e Rule>) -> Finding {
+        let part = &all[index];
+        if let Some(why) = &part.refused {
+            return Finding::new(Answer::Deny, why);
+        }
+        let applying = |behavior: Behavior, wanted: Applies| {
+            self.rules(behavior).map(|ready| &ready.rule).find(|rule| match &rule.covers {
+                Covers::Command(command) => command.touches(part) >= wanted,
+                _ => false,
+            })
+        };
+        if let Some(rule) = applying(Behavior::Deny, Applies::Yes) {
+            return refused(rule);
+        }
+        if let Some(finding) =
+            part.files.iter().find_map(|file| self.never(file).or_else(|| self.private(mode, file)))
+        {
+            return finding;
+        }
+        let ask_about = |file: &FileUse| {
+            self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
+                .filter(|_| !file.names)
+        };
+        // Questions that no permission and no mode lifts.
+        let question = if let Some(why) = &part.always {
+            Some(Finding { destructive: true, ..Finding::new(Answer::Ask, why) })
+        } else if let Some(rule) = applying(Behavior::Deny, Applies::Perhaps) {
+            let why = format!(
+                "it may be what your rule `{}` refuses, and nobody can know before it runs",
+                rule.text
+            );
+            Some(Finding::by(Answer::Ask, why, rule))
+        } else if self.engine.careful {
+            Some(Finding::new(Answer::Ask, CAREFUL))
+        } else {
+            applying(Behavior::Ask, Applies::Perhaps)
+                .or_else(|| part.files.iter().find_map(ask_about))
+                .map(asked)
+                .or_else(|| {
+                    part.files
+                        .iter()
+                        .find_map(|file| self.guarded(file))
+                        .filter(|_| mode != PermissionMode::Bypass)
+                })
+        };
+        let rest = if mode == PermissionMode::Bypass {
+            self.in_bypass(part)
+        } else {
+            self.part_by_mode(mode, all, index, whole)
+        };
+        let destructive = rest.destructive;
+        let finding = stricter(question, rest);
+        Finding {
+            destructive: finding.level != Answer::Fine && (finding.destructive || destructive),
+            ..finding
+        }
+    }
+
+    /// `bypass` takes away the questions. The settings about leaving the sandbox still hold.
+    fn in_bypass(self, part: &Judged) -> Finding {
+        if self.leaves(part) && !self.engine.sandbox.may_leave {
+            return Finding::new(Answer::Deny, STAYS);
+        }
+        Finding::new(Answer::Fine, "nothing is asked in this mode")
+    }
+
+    fn part_by_mode(
+        self,
+        mode: PermissionMode,
+        all: &[Judged],
+        index: usize,
+        whole: Option<&'e Rule>,
+    ) -> Finding {
+        let part = &all[index];
+        let plan = mode == PermissionMode::Plan;
+        if let Some(file) = part.files.iter().find(|file| plan && file.writes) {
+            return Finding::new(Answer::Deny, format!("it changes {}, {WHILE_PLANNING}", file.shown));
+        }
+        let (rule, named) = match (whole, self.permission(all, index, self.leaves(part))) {
+            (Some(rule), _) => (Some(rule), true),
+            (None, Some((rule, named))) => (Some(rule), named),
+            (None, None) => (None, false),
+        };
+        if let Some(why) = &part.destroys
+            && whole.is_none()
+            && !rule.is_some_and(names_destruction)
+        {
+            if plan {
+                return Finding::new(Answer::Deny, format!("{why}, {WHILE_PLANNING}"));
+            }
+            return Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
+        }
+        let everything = whole.is_some()
+            || matches!(rule.map(|rule| &rule.covers), Some(Covers::Command(command)) if command.everything);
+        let rule =
+            rule.filter(|_| everything || part.uncovered.is_none() && (part.hidden.is_none() || named));
+        if self.leaves(part) {
+            return self.leaving(mode, part, rule);
+        }
+        if let Some(rule) = rule {
+            // The rule is about the command. Where its output goes is another matter.
+            let more = part.files.iter().filter(|file| match file.via {
+                Via::Redirect => whole.is_none(),
+                // An option for a file in the project belongs to the command.
+                Via::Option => !everything && !self.is_close(file),
+                Via::Argument | Via::Perhaps => false,
+            });
+            let more =
+                more.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
+            return match more {
+                Some(finding) => self.unless_held(mode, part, finding),
+                None if plan && part.effect == Effect::Unsure && !self.engine.sandbox.works => {
+                    Finding::new(Answer::Deny, format!("it can change things, {WHILE_PLANNING}"))
+                }
+                None => allowed(rule),
+            };
+        }
+        let files = part.files.iter().filter(|file| file.via != Via::Perhaps);
+        let file =
+            files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
+        if let Some(finding) = file {
+            let finding = self.unless_held(mode, part, finding);
+            if finding.level != Answer::Fine || part.effect != Effect::Unsure {
+                return finding;
+            }
+        }
+        match part.effect {
+            Effect::Harmless => Finding::new(Answer::Fine, "it only reads"),
+            Effect::Writes => Finding::new(Answer::Fine, "this mode allows changes in the project"),
+            Effect::Unsure => {
+                let why = part.uncovered.as_ref().or(part.hidden.as_ref()).unwrap_or(&part.why);
+                let why = if why == GOES_ONLINE {
+                    "it goes online, which needs your yes in this mode"
+                } else {
+                    why
+                };
+                self.unless_held(mode, part, Finding::new(Answer::Ask, why))
+            }
+        }
+    }
+
+    /// A command that only works outside the sandbox. Nothing leaves it without a yes.
+    fn leaving(self, mode: PermissionMode, part: &Judged, rule: Option<&Rule>) -> Finding {
+        if !self.engine.sandbox.may_leave {
+            return Finding::new(Answer::Deny, STAYS);
+        }
+        if mode == PermissionMode::Plan && part.effect != Effect::Harmless {
+            return Finding::new(
+                Answer::Deny,
+                format!("it only works outside the sandbox, {WHILE_PLANNING}"),
+            );
+        }
+        let files = part.files.iter().filter(|file| {
+            file.via != Via::Perhaps
+                && match file.via {
+                    _ if rule.is_none() => true,
+                    Via::Option => !self.is_close(file),
+                    via => via == Via::Redirect,
+                }
+        });
+        let file =
+            files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
+        match (file, rule) {
+            (Some(finding), _) => finding,
+            (None, Some(rule)) => allowed(rule),
+            (None, None) if part.why == GOES_ONLINE => {
+                Finding::new(Answer::Ask, "it needs the network, so after a yes it runs outside the sandbox")
+            }
+            (None, None) => {
+                Finding::new(Answer::Ask, "it only works outside the sandbox, so it needs your yes")
+            }
+        }
+    }
+
+    /// Whether a rule says that its command may leave the sandbox: it names one that can't work
+    /// inside, as `Bash(docker ps:*)` and `Bash(git push:*)` do. `Bash(git:*)` doesn't.
+    fn opens_the_way(self, rule: &Rule) -> bool {
+        let Covers::Command(command) = &rule.covers else { return false };
+        let mut name = String::new();
+        let known = command.words.iter().filter(|word| !word.starts_with('-')).any(|word| {
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.push_str(word);
+            table().command(&name).is_some_and(|entry| entry.outside || entry.net)
+        });
+        known || self.engine.excluded.iter().any(|excluded| command.words.starts_with(&excluded.words))
+    }
+
+    /// The sandbox takes the place of a question, except where a person was promised one: for
+    /// changes to files that are known, and for reading what is theirs outside the project.
+    fn unless_held(self, mode: PermissionMode, part: &Judged, finding: Finding) -> Finding {
+        let sandbox = &self.engine.sandbox;
+        if finding.level == Answer::Deny {
+            return finding;
+        }
+        if !sandbox.works {
+            if mode == PermissionMode::Plan && part.effect == Effect::Unsure {
+                return Finding::new(Answer::Deny, format!("{}, {WHILE_PLANNING}", finding.why));
+            }
+            return finding;
+        }
+        let reaches = part.files.iter().filter(|file| file.writes).all(|file| match &file.place {
+            Where::At(spots) => spots.iter().all(|spot| self.can_write(&spot.real)),
+            // Whatever it turns out to be, the system allows it only where writing is fine.
+            Where::Below(_) | Where::Listed(_) | Where::Unknown => true,
+        });
+        let promised = finding.file.as_ref().is_some_and(|file| match mode {
+            PermissionMode::Auto => false,
+            PermissionMode::AcceptEdits => !file.writes && !matches!(file.place, Where::Unknown),
+            _ => file.writes || !matches!(file.place, Where::Unknown),
+        });
+        if reaches && !promised && (sandbox.auto_allow || mode == PermissionMode::Auto) {
+            return Finding::new(Answer::Fine, "the sandbox holds it");
+        }
+        finding
+    }
+
+    fn is_close(self, file: &FileUse) -> bool {
+        let places = &self.engine.places;
+        matches!(&file.place, Where::At(spots) if spots.iter().all(|spot| places.in_project(&spot.real) || places.in_temp(&spot.real)))
+    }
+
+    fn excluded(self, part: &Judged) -> bool {
+        self.engine
+            .excluded
+            .iter()
+            .any(|rule| rule.allows(part, self.engine.places.roots.first().map(PathBuf::as_path)).is_some())
+    }
+
+    /// The permission that covers this command, or the one that started it together with this one,
+    /// as `Bash(xargs evil:*)` does. That is the second value.
+    fn permission(self, all: &[Judged], index: usize, leaves: bool) -> Option<(&'e Rule, bool)> {
+        let part = &all[index];
+        let covering = |part: &Judged, least: usize| {
+            self.rules(Behavior::Allow)
+                .map(|ready| &ready.rule)
+                .filter(|rule| !leaves || self.opens_the_way(rule))
+                .find(|rule| match &rule.covers {
+                    Covers::Command(command) => command
+                        .allows(part, self.base_of(rule))
+                        .is_some_and(|count| count > least && (least == 0 || !command.everything)),
+                    _ => false,
+                })
+        };
+        covering(part, 0).map(|rule| (rule, false)).or_else(|| {
+            let (outer, from) = part.outer?;
+            covering(all.get(outer)?, from).map(|rule| (rule, true))
+        })
+    }
+
+    /// The folder that `./run` in a rule starts from: that of its settings file in a project,
+    /// and the project itself for the rules of a person.
+    fn base_of(self, rule: &'e Rule) -> Option<&'e Path> {
+        let base = rule.origin.base();
+        if rule.origin.level.is_project() && base.is_absolute() {
+            return Some(base);
+        }
+        self.engine.places.roots.first().map(PathBuf::as_path)
+    }
+
+    fn unreadable(self, call: &Call<'_>, line: &str, leaves: Option<&str>, why: &Unreadable) -> Evaluation {
+        let same = |rule: &&Ready| {
+            rule.rule.text.strip_prefix("Bash(").and_then(|text| text.strip_suffix(')')) == Some(line.trim())
+        };
+        if let Some(ready) = self.rules(Behavior::Deny).find(same) {
+            return evaluation(refused(&ready.rule), None, None);
+        }
+        let watched = |ready: &Ready| matches!(ready.rule.covers, Covers::Command(_) | Covers::File { .. });
+        let strict = self.rules(Behavior::Deny).chain(self.rules(Behavior::Ask)).any(watched);
+        let sandbox = &self.engine.sandbox;
+        let leaves = leaves.is_some() && sandbox.works;
+        let hold = Some(self.hold(call.mode, &[], leaves));
+        let finding = if leaves && !sandbox.may_leave {
+            Finding::new(Answer::Deny, STAYS)
+        } else if call.mode == PermissionMode::Bypass && !strict && !self.engine.careful {
+            Finding::new(Answer::Fine, "nothing is asked in this mode")
+        } else if call.mode == PermissionMode::Plan && (leaves || !sandbox.works) {
+            Finding::new(Answer::Deny, format!("it can't be checked: {why}, {WHILE_PLANNING}"))
+        } else {
+            Finding::new(Answer::Ask, format!("it can't be checked: {why}"))
+        };
+        evaluation(finding, hold, None)
+    }
+
+    // ---- "Don't ask again"
+
+    fn offer(self, call: &Call<'_>, finding: &Finding) -> Option<Offer> {
+        let offer = match call.access {
+            Access::Network { url } if call.tool != "WebSearch" => {
+                let host = host(url)?;
+                Offer { rule: format!("{}(domain:{host})", call.tool), covers: format!("pages of {host}") }
+            }
+            Access::Network { .. } => {
+                Offer { rule: call.tool.to_owned(), covers: "searches on the web".into() }
+            }
+            Access::Mcp { server, tool } => {
+                Offer { rule: format!("mcp__{server}__{tool}"), covers: format!("{tool} of {server}") }
+            }
+            Access::Read { .. } | Access::Write { .. } => for_file(finding.file.as_ref()?)?,
+            Access::None | Access::Execute { .. } => return None,
+        };
+        let ready = self.try_out(&offer.rule)?;
+        let view = View { extra: Some(&ready), ..self };
+        (view.answer(call).action == Action::Allow).then_some(offer)
+    }
+
+    fn offer_for_command(self, mode: PermissionMode, line: &str, judged: &[Judged]) -> Option<Offer> {
+        // The first part that needs a yes. One rule has to be enough for the whole line.
+        let (part, needed) = judged.iter().enumerate().find_map(|(index, part)| {
+            let needed = self.part(mode, judged, index, None);
+            (needed.level == Answer::Ask).then_some((part, needed))
+        })?;
+        let mut offers: Vec<Offer> =
+            needed.file.iter().filter(|file| !file.names).filter_map(for_file).collect();
+        let words: Option<Vec<&Word>> = part.words.iter().map(|word| word.literal().map(|_| word)).collect();
+        if let (Some(count), Some(words), false) = (part.named_by, words, runs_anything(&part.path)) {
+            // A star in a word stands for itself. Bare it would open the rule to everything.
+            let one = |word: &&Word| shown_word(word).replace('*', "\\*");
+            let text = |words: &[&Word]| words.iter().map(one).collect::<Vec<_>>().join(" ");
+            let where_to = if self.leaves(part) { ", outside the sandbox" } else { "" };
+            // `npm run build` says what happens; `rm` alone doesn't.
+            let known = part.path.first().is_some_and(|name| table().command(name).is_some());
+            if (2..=3).contains(&count) && words.len() >= count && known {
+                let start = text(&words[..count]);
+                offers.push(Offer {
+                    rule: format!("Bash({start}:*)"),
+                    covers: format!("commands that start with {start}{where_to}"),
+                });
+            }
+            let whole = text(&words);
+            offers
+                .push(Offer { rule: format!("Bash({whole})"), covers: format!("exactly {whole}{where_to}") });
+        }
+        offers.into_iter().find(|offer| {
+            offer.rule.len() <= 200
+                && !offer.rule.contains('\n')
+                && !has_secret(&offer.rule)
+                && self.try_out(&offer.rule).is_some_and(|ready| {
+                    let view = View { extra: Some(&ready), ..self };
+                    view.line(mode, line, judged, None).level == Answer::Fine
+                })
+        })
+    }
+
+    fn try_out(self, text: &str) -> Option<Ready> {
+        let origin = Origin { level: Level::User, ..Origin::default() };
+        let mut set = RuleSet::new();
+        set.add(Behavior::Allow, text, origin);
+        set.rules.pop().map(|rule| Ready::new(rule, &self.engine.places))
+    }
+}
+
+const STAYS: &str = "it only works outside the sandbox, and your settings let no command leave it";
+const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
+const CAREFUL: &str =
+    "one of your rules or settings can't be read, so every call needs your yes until it is corrected";
+
+/// The rule for one file, by its full path.
+fn for_file(file: &FileUse) -> Option<Offer> {
+    let Where::At(spots) = &file.place else { return None };
+    let [spot] = spots.as_slice() else { return None };
+    let path = spot.real.to_string_lossy().replace('\\', "/");
+    if path.contains(['*', '?', '[', ']', '(', ')', '\\', '!']) {
+        return None;
+    }
+    let (tool, does) = if file.writes { ("Edit", "changing") } else { ("Read", "reading") };
+    let rest = if spot.real.is_dir() { " and everything in it" } else { "" };
+    let rule = if path.starts_with('/') { format!("{tool}(/{path})") } else { format!("{tool}({path})") };
+    Some(Offer { rule, covers: format!("{does} {path}{rest}") })
+}
+
+/// `Bash(git push --force:*)` names what it destroys, and `Bash(git:*)` doesn't.
+fn names_destruction(rule: &Rule) -> bool {
+    let Covers::Command(command) = &rule.covers else { return false };
+    if command.everything || command.pattern.is_some() {
+        return false;
+    }
+    let words = command.as_words();
+    let literal: Vec<&str> = words.iter().filter_map(Word::literal).collect();
+    let mut spelled: Vec<String> = Vec::new();
+    for word in &literal {
+        spelled.push((*word).to_owned());
+        if let Some(letters) = word.strip_prefix('-').filter(|letters| !letters.starts_with('-')) {
+            spelled.extend(letters.chars().map(|c| format!("-{c}")));
+        }
+    }
+    table().destroys(&literal).any(|destroys| {
+        destroys.always
+            || destroys
+                .words
+                .iter()
+                .any(|wanted| spelled.iter().skip(1).any(|word| wanted.matches(word, false)))
+    })
+}
+
+/// A question that stands whatever comes after it, unless that is a refusal.
+fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
+    match question {
+        Some(question)
+            if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
+        {
+            question
+        }
+        _ => rest,
+    }
+}
+
+fn refused(rule: &Rule) -> Finding {
+    Finding::by(Answer::Deny, format!("{} rule `{}` refuses it", whose(rule), rule.text), rule)
+}
+
+fn asked(rule: &Rule) -> Finding {
+    Finding::by(Answer::Ask, format!("{} rule `{}` asks about it", whose(rule), rule.text), rule)
+}
+
+fn allowed(rule: &Rule) -> Finding {
+    Finding::by(Answer::Fine, format!("{} rule `{}` allows it", whose(rule), rule.text), rule)
+}
+
+fn whose(rule: &Rule) -> &'static str {
+    match rule.origin.level {
+        Level::Company => "your company's",
+        Level::Project => "the project's",
+        _ => "your",
+    }
+}
+
+fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Evaluation {
+    let mut letters = finding.why.chars();
+    let first = letters.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+    let end = if finding.why.ends_with(['.', '”', '!', '?']) { "" } else { "." };
+    Evaluation {
+        action: match finding.level {
+            Answer::Fine => Action::Allow,
+            Answer::Ask => Action::Ask,
+            Answer::Deny => Action::Deny,
+        },
+        reason: format!("{first}{}{end}", letters.as_str()),
+        rule: finding.rule,
+        hold,
+        offer,
+        destructive: finding.destructive,
+    }
+}
+
+/// The part of a line that is the cause takes the place of "it".
+fn name_the_part(part: &str, why: &str) -> String {
+    let part = short(part);
+    if let Some(rest) = why.strip_prefix("it ") {
+        return format!("`{part}` {rest}");
+    }
+    match why.strip_suffix(" it") {
+        Some(start) => format!("{start} `{part}`"),
+        None => why.to_owned(),
+    }
+}
+
+fn short(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    if line.chars().count() <= 60 && line.len() == text.len() {
+        return line.to_owned();
+    }
+    format!("{}…", line.chars().take(60).collect::<String>())
+}
+
+/// The computer in an address, in small letters and without its port.
+fn host(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let place = rest.split(['/', '?', '#', '\\']).next()?;
+    let place = place.rsplit('@').next()?;
+    let host = match place.strip_prefix('[') {
+        Some(rest) => rest.split(']').next()?,
+        None => place.split(':').next()?,
+    };
+    let host = host.trim_end_matches('.').to_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
+/// This computer, the network around it, or the address where a cloud keeps its keys.
+fn is_private(host: &str) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    let four = |ip: Ipv4Addr| {
+        ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1])
+    };
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => four(ip),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4().is_some_and(four)
+        }
+        // `localhost`, names without a dot, and numbers such as `2130706433` or `0x7f.1`.
+        Err(_) => {
+            !host.contains('.')
+                || [".localhost", ".local", ".internal", ".lan", ".home", ".corp"]
+                    .iter()
+                    .any(|end| host.ends_with(end))
+                || host.rsplit('.').next().is_some_and(|last| last.starts_with(|c: char| c.is_ascii_digit()))
+        }
+    }
+}

@@ -32,7 +32,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0421 | Allow commands by their beginning, such as `Bash(git log *)` | `ls *` matches `ls -la` and not `lsof`; without a star only the exact command matches | core | CC-582 CX-156 |
 | F-0422 | Each command of a chain, a pipe or a substitution needs its own permission | With `npm test` allowed, `npm test && rm x`, `$(rm x)` and `npm test` piped into `sh` ask | core | CC-583 OC-085 |
 | F-0423 | A rule for a command also holds when it is started through `timeout`, `nice`, `time` or a variable, and never through a program that can start another | `timeout 30 npm test` runs under the rule for `npm test`; `watch`, `xargs sh` and `find -delete` ask | common | CC-584 CC-585 |
-| F-0424 | Commands that only read run without a question inside the project | `git status` runs unasked, and `cat /etc/hosts` asks | core | CC-586 |
+| F-0424 | Commands that only read run without a question inside the project, and where nothing personal is | `git status` and `cat /usr/include/stdio.h` run unasked, and `cat ~/notes.txt` asks | core | CC-586 |
 | F-0425 | Files named after `>`, `<` and `tee` are checked like edits and reads | `echo a > /outside/f` asks although `echo` is allowed | common | CC-587 |
 | F-0426 | A command that can't be read, or that is very long, always asks | An open quote, code in a variable and a line of 10,001 characters ask | common | CC-588 |
 | F-0427 | Allow or refuse reading and editing by path patterns, relative to the file the rule is in, to home or to the root | A table of patterns matches as documented from each starting point; with `Read(.env)` refused, `sub/.env` can't be read by any tool, or by `cat` | core | CC-589 CX-153 |
