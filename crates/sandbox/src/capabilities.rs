@@ -1,13 +1,9 @@
-use std::{
-    env, fs,
-    path::PathBuf,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{env, fs, path::PathBuf, time::Duration};
 
 #[cfg(target_os = "linux")]
 use std::{
     path::Path,
+    process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
 
