@@ -22,6 +22,8 @@ settings! {
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
+        /// The most a model may think, whoever asks for more.
+        max_effort "maxEffort": Option<Effort> = Replace, Person;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -116,6 +118,8 @@ settings! {
         temperature "temperature": Option<f64> = Replace, Trusted;
         /// What it costs you. It counts in place of every price we know.
         price "price": Price = Join, Trusted;
+        /// What its provider calls it. Everywhere else it keeps the name it has here.
+        name_at_provider "nameAtProvider": Option<String> = Replace, Trusted;
         /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
         extra_fields "extraFields": BTreeMap<String, Value> = Join, Trusted;
     }
@@ -164,6 +168,10 @@ settings! {
         models "models": IndexMap<String, ProviderModel> = Join, Person;
         /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
         start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
+        /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
+        parallel "parallel": Option<u64> = Replace, Person;
+        /// How many milliseconds an answer may be silent before it is asked for again.
+        idle_timeout_ms "idleTimeoutMs": Option<u64> = Replace, Person;
     }
 
     /// What is known about a model of a provider. What is absent is asked of the provider.

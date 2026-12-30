@@ -3,15 +3,17 @@
 mod found;
 mod key;
 mod list;
+mod look;
 mod plan;
 mod read;
 
 use std::io::{self, IsTerminal, Read};
 
-use blinkcode_api::ModelError;
 use blinkcode_config::{Config, Edit, Level, Protocol};
-use blinkcode_models::{Client, ClientOptions, Endpoint, ModelInfo};
-use blinkcode_net::Net;
+use blinkcode_models::{
+    Endpoint,
+    look::{Kind, Trouble},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -21,6 +23,7 @@ use crate::{
     session::other_provider,
 };
 use key::{Holder, Source};
+use look::has;
 use plan::Plan;
 
 const EXAMPLES: &str = "Examples:
@@ -197,18 +200,20 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
     }
     let holder = Holder { here, plan: &plan, endpoint: &endpoint };
     let mut key = holder.find(arguments.with_key).await?;
-    let models = loop {
-        match ask(&endpoint, key.as_ref()).await {
-            Ok(models) => break models,
+    let seen = loop {
+        match look::ask(here, &endpoint, key.as_ref().map(|key| &key.secret)).await {
+            Ok(seen) => break seen,
             // Only now is it known that a server of somebody's own wants one.
-            Err(ModelError::SignIn { .. }) if key.is_none() => key = Some(holder.ask_person().await?),
-            Err(error) => {
-                let is_key = matches!(error, ModelError::SignIn { .. });
-                let exit = if is_key { Exit::SignIn } else { Exit::Unavailable };
-                return Err(Failure::new(not_connected(&plan, &endpoint, &error), exit));
+            Err(trouble) if trouble.kind == Kind::NeedsKey && key.is_none() => {
+                key = Some(holder.ask_person().await?);
             }
+            Err(trouble) => return Err(not_connected(&plan, &endpoint, &trouble)),
         }
     };
+    plan.has_key = key.is_some();
+    look::correct(&mut plan, &endpoint, &seen);
+    let endpoint = self::endpoint(&here.config, &plan)?;
+    let models = seen.models;
     // What the address says about its models needs no line in the settings.
     if !models.is_empty() {
         plan.entry.remove("models");
@@ -247,37 +252,19 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
     Ok(Exit::Done)
 }
 
-fn has(models: &[ModelInfo], id: &str) -> bool {
-    models.iter().any(|model| model.id == id)
-}
-
 /// The address with everything the settings would say about it.
 fn endpoint(config: &Config, plan: &Plan) -> Result<Endpoint, Failure> {
     let tried = config.for_session(&plan.edits())?;
     other_provider(&tried, &plan.id).ok_or_else(|| wrong(format!("{} has no address.", plan.title)))
 }
 
-/// Asks for the list of models. It costs nothing anywhere.
-async fn ask(endpoint: &Endpoint, key: Option<&key::Found>) -> Result<Vec<ModelInfo>, ModelError> {
-    let endpoint = match key {
-        Some(key) => endpoint.clone().with_key(key.secret.clone()),
-        None => Endpoint { key: blinkcode_models::Key::None, ..endpoint.clone() },
-    };
-    let net = Net::new(blinkcode_net::Settings::from_env());
-    let client = Client::new(endpoint, net, ClientOptions::default());
-    client.refresh_models().await?;
-    Ok(client.catalog().list().iter().map(|model| (**model).clone()).collect())
-}
-
-fn not_connected(plan: &Plan, endpoint: &Endpoint, error: &ModelError) -> String {
-    let fix = match error {
-        ModelError::SignIn { .. } => {
-            format!("Give another key: blinkcode login {}", plan.id)
-        }
-        _ if endpoint.is_local() => "Start it, then run this again.".into(),
-        _ => "Check the address, then run this again.".into(),
-    };
-    format!("{} was not connected, and nothing was changed. {error}\n{fix}", plan.title)
+fn not_connected(plan: &Plan, endpoint: &Endpoint, trouble: &Trouble) -> Failure {
+    let mut words = format!("{} was not connected, and nothing was changed. {trouble}", plan.title);
+    if let Some(way_on) = look::way_on(&trouble.kind, &plan.id, endpoint.is_local()) {
+        words.push('\n');
+        words.push_str(&way_on);
+    }
+    Failure::new(words, look::exit_for(&trouble.kind))
 }
 
 /// `key` is `None` when nothing was saved.
@@ -342,10 +329,10 @@ async fn test(here: &Here, name: &str, json: bool) -> Result<Exit, Failure> {
     let endpoint = endpoint(&here.config, &plan)?;
     let key = Holder { here, plan: &plan, endpoint: &endpoint }.find(false).await?;
     let started = std::time::Instant::now();
-    let answer = ask(&endpoint, key.as_ref()).await;
+    let answer = look::ask(here, &endpoint, key.as_ref().map(|key| &key.secret)).await;
     let took = started.elapsed().as_millis();
     let problem = answer.as_ref().err().map(ToString::to_string);
-    let count = answer.map(|models| models.len()).unwrap_or_default();
+    let count = answer.map(|seen| seen.models.len()).unwrap_or_default();
     if json {
         let key = key.map(|key| key.source.words());
         let works = problem.is_none();

@@ -88,6 +88,7 @@ async fn with_a_keychain_no_file_holds_the_key() {
     }
     let (stage, other) = (Stage::new([]).await, FakeModel::start([Reply::text("ok")]).await.unwrap());
     let secret = format!("sk-{}-{}", std::process::id(), "kept-by-the-system");
+    keep_address(&stage, &openai(&other));
     let saved = stage.end(at_home(&stage, &["login", "openai", "--with-key"]), Some(&secret)).await;
     assert!(saved.stdout.contains("in the system keychain"), "{}", saved.stderr);
     let ask = async || stage.end(at_home(&stage, &openai(&other)), None).await;
@@ -109,6 +110,7 @@ fn at_home(stage: &Stage, args: &[impl AsRef<str>]) -> tokio::process::Command {
             command.env(name, value);
         }
     }
+    command.env("BLINKCODE_HOME", stage.home.path().join("blinkcode"));
     command
 }
 
@@ -121,14 +123,22 @@ fn openai(server: &FakeModel) -> Vec<String> {
     ["-p", "go", "--model", "openai:test", "--settings", &provider.to_string()].map(str::to_owned).into()
 }
 
+/// The address comes first: a key is saved for the one the provider has.
+fn keep_address(stage: &Stage, args: &[String]) {
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), args.last().unwrap()).unwrap();
+}
+
 /// F-0011: two keys side by side, and each goes to its own address and to no other.
 #[tokio::test]
 async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let stage = Stage::new([Reply::text("from Blink")]).await;
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
+    let args = openai(&other);
+    keep_address(&stage, &args);
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
-    let args = openai(&other);
     let ended = stage.run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "from the other\n"), "{}", ended.stderr);
     assert_eq!(stage.run(&["-p", "go"]).await.stdout, "from Blink\n");

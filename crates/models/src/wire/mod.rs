@@ -20,6 +20,7 @@ use crate::{
     json::Read,
     names::Names,
     own::Own,
+    pictures::left_out,
 };
 
 /// Everything a body is made from.
@@ -55,7 +56,7 @@ impl Call<'_> {
     }
 
     pub fn may_send(&self, field: &str) -> bool {
-        !self.refused.contains(field)
+        !self.refused.contains(field) && !self.endpoint.dialect.refuses.iter().any(|name| name == field)
     }
 
     fn turns(&self) -> Vec<Turn<'_>> {
@@ -69,6 +70,7 @@ impl Call<'_> {
             } else {
                 self.reasoning_from
             },
+            left_out: left_out(&self.request.messages, self.profile.large_pictures),
         };
         tidy(&self.request.messages, &rules)
     }

@@ -17,6 +17,8 @@ pub struct Plan {
     /// Its entry below `providers`. Empty when we know everything about it already.
     pub entry: Map<String, Value>,
     pub key: Key,
+    /// A key was found or given, whatever was said about one.
+    pub has_key: bool,
     pub models: Vec<String>,
     pub notes: Vec<String>,
 }
@@ -90,7 +92,7 @@ impl Plan {
             entry.insert("models".into(), json!(wish.models));
         }
         let title = wish.title.unwrap_or_else(|| id.clone());
-        Ok(Self { id, title, entry, key: wish.key, models: wish.models, notes: wish.notes })
+        Ok(Self { id, title, entry, key: wish.key, has_key: false, models: wish.models, notes: wish.notes })
     }
 
     /// What changes in the settings. Nothing for a provider we know.

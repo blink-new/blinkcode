@@ -107,7 +107,8 @@ impl Holder<'_> {
     }
 
     pub async fn save(&self, secret: &Secret, in_file: bool) -> Result<(), Failure> {
-        provider_key::keep(self.here, &self.plan.id, secret, in_file, Some(&self.home()?)).await
+        let otherwise = "To keep it in a private file, run the same again with --in-file.";
+        provider_key::keep(self.here, &self.plan.id, secret, in_file, Some(&self.home()?), otherwise).await
     }
 
     fn new_one(&self, secret: Secret) -> Result<Found, Failure> {

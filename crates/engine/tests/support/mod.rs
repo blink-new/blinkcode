@@ -558,6 +558,7 @@ impl Stage {
                 first_wait: Duration::from_millis(2),
                 longest_wait: Duration::from_millis(5),
                 longest_asked: Duration::from_secs(3_600),
+                ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
             resume: None,

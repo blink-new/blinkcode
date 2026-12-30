@@ -23,6 +23,13 @@ impl Computer {
     async fn new() -> Self {
         let server = FakeModel::start([]).await.unwrap();
         server.route("/v1/models", models(&["org/coder", "org/small"]));
+        nothing_at(&server, &["/v1/responses", "/v1/messages", "/anthropic/v1/messages"]);
+        // Where else somebody could look for it.
+        for base in ["/api/v1", ""] {
+            for route in ["models", "chat/completions", "responses", "messages"] {
+                nothing_at(&server, &[&format!("{base}/{route}")]);
+            }
+        }
         Self { home: tempfile::tempdir().unwrap(), server }
     }
 
@@ -71,6 +78,12 @@ impl Computer {
         let file = self.home.path().join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
+    }
+}
+
+fn nothing_at(server: &FakeModel, routes: &[&str]) {
+    for route in routes {
+        server.route(route, Reply::error(404, json!({"error": {"message": "not found"}})));
     }
 }
 
@@ -152,6 +165,29 @@ async fn an_address_and_a_variable_are_enough_for_a_script() {
 
     let removed = computer.run(&["connect", "--remove", "acme"], &[], "");
     assert!(!computer.settings().contains("acme"), "{}\n{}", all(&removed), computer.settings());
+}
+
+/// F-0694: an address alone is enough. Which form it speaks, a missing `/v1` and a header of its
+/// own for the key are found by asking it, and a wrong word about the form is corrected.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_address_speaks_is_found_by_asking_it() {
+    let missing = || Reply::error(400, json!({"error": {"message": "model is required"}}));
+    for (route, protocol) in
+        [("chat/completions", "chat"), ("responses", "responses"), ("messages", "messages")]
+    {
+        let computer = Computer::new().await;
+        nothing_at(&computer.server, &["/v1/chat/completions"]);
+        computer.server.route(&format!("/v1/{route}"), missing());
+        let said = if protocol == "chat" { "messages" } else { "chat" };
+        let words = ["connect", computer.server.url(), "--name", "acme", "--protocol", said, "--json"];
+        let done = computer.json(&words, &[], "");
+        let entry = &done["settings"]["providers"]["acme"];
+        assert_eq!(entry["protocol"], protocol, "{done}");
+        assert_eq!(entry["baseUrl"], computer.address(), "{done}");
+        assert!(done["notes"].to_string().contains("It speaks"), "{done}");
+        assert_eq!(done["models"], json!(["org/coder", "org/small"]), "{done}");
+        assert!(computer.settings().contains(&computer.address()), "{}", computer.settings());
+    }
 }
 
 /// F-0011: a key goes only to the address it was saved for. When the settings name another one,
@@ -249,6 +285,9 @@ async fn what_is_on_the_computer_is_found_and_taken_over_by_name() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_in_a_variable_keeps_its_own_key() {
     let computer = Computer::new().await;
+    let refusal = Reply::error(400, json!({"error": {"message": "model is required"}}));
+    computer.server.route("/v1/messages", refusal);
+    computer.server.route("/v1/chat/completions", Reply::error(404, json!({"error": "not found"})));
     let more = [("ANTHROPIC_BASE_URL", computer.server.url()), ("ANTHROPIC_API_KEY", SECRET)];
     let found = computer.json(&["connect", "--json"], &more, "");
     let list = found["found"].as_array().unwrap();
@@ -258,7 +297,12 @@ async fn a_gateway_in_a_variable_keeps_its_own_key() {
     let id = list[0]["id"].as_str().unwrap();
     let done = computer.json(&["connect", id, "--json"], &more, "");
     assert_eq!((&done["connected"], &done["protocol"]), (&json!(true), &json!("messages")), "{done}");
-    let sent = &computer.server.requests()[0];
+    assert_eq!(done["settings"]["providers"][id]["apiKeyEnv"], "ANTHROPIC_API_KEY", "{done}");
+
+    computer.server.route("/v1/messages", Reply::error(400, json!({"error": {"message": "as asked"}})));
+    computer.run(&["-p", "hello", "--model", &format!("{id}:org/coder")], &more, "");
+    let requests = computer.server.requests();
+    let sent = requests.iter().rfind(|request| request.path.ends_with("/messages")).unwrap();
     assert_eq!(sent.header("x-api-key"), Some(SECRET));
 }
 

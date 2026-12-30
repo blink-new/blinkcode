@@ -56,8 +56,9 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
-/// The model list is asked for again when it is older than this.
-const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model list is asked for again when it is older than this. It holds the prices, and those are
+/// the gateway's to say.
+const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]
@@ -501,6 +502,12 @@ async fn key_of(
         notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
+}
+
+/// A line of a person's settings, as their shell runs it.
+fn shell(line: &str) -> Vec<String> {
+    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    start.into_iter().chain([line]).map(str::to_owned).collect()
 }
 
 struct Saved {

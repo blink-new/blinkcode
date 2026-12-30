@@ -23,6 +23,8 @@ The strongest of these names it:
   "models": {
     "zai/glm-5.4": {
       "effort": "high",
+      // Only where the provider calls it something else.
+      "nameAtProvider": "glm-5.4-fp8",
       "contextWindow": 200000,
       "compactAt": 150000,
       "maxOutputTokens": 32000,
@@ -36,7 +38,27 @@ The strongest of these names it:
 }
 ```
 
-They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. A model whose price nobody knows is shown with "no price", never with $0.
+They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. A model whose price nobody knows is shown with "no price", never with $0. A server on your own computer that wants no key has none: its models are listed as "local" and add nothing to a total.
+
+## Connect a provider
+
+```sh
+blinkcode connect                          # what is on this computer already
+blinkcode connect openrouter               # a provider we know
+blinkcode connect https://llm.example.com  # any address
+blinkcode connect curl https://…           # a curl example, with these two words before it
+pbpaste | blinkcode connect -              # an example, or lines from the settings of another tool
+```
+
+One of these is enough. The address is asked which models it has and which of the three forms it speaks, which costs nothing. A missing `/v1` is added, a wrong word about the form corrected, and both are said. A key is asked for only when the address wants one.
+
+`blinkcode connect` alone looks for keys in variables, for Ollama, LM Studio, llama.cpp and vLLM, and in your own settings of OpenCode, Codex and Claude Code. It shows names and places, never a key, and changes nothing.
+
+- **A key stays where it is** when it is in a variable. Any other goes to the system keychain, or with `--in-file` to a private file, never into the settings.
+- **A saved key belongs to its address.** When the settings name another address, it isn't sent there until you save it again.
+- **Nothing in an example is run**, also no command that prints a key.
+- `--key-env NAME`, `--with-key`, `--protocol`, `--model`, `--name` and `--json` are for scripts. `--dry-run` shows what would be saved and asks nobody.
+- `--list`, `--test NAME` and `--remove NAME` do what they say.
 
 ## Models of other providers
 
@@ -65,6 +87,43 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 ## How hard a model thinks
 
 The levels are off, minimal, low, medium, high, xhigh and max, and no model knows all of them. A missing one becomes the next lower one, so nobody pays for more than they asked for. The exception is a level whose meaning the maker documents: for DeepSeek, medium and xhigh are high. The screen shows the level that is really used, and a line says when it isn't the one you chose.
+
+The first of these decides:
+
+1. what you choose in the session with `/effort`
+2. `--effort`, or the company's `effort` in its place
+3. the `effort` of the model
+4. `effort` for all models: `--settings`, `BLINKCODE_EFFORT`, then the settings files in the order above
+
+`maxEffort` is a limit for all of them: with `medium` there, `--effort high` sends medium.
+
+## Where prices come from
+
+At Blink from the gateway's own list, which is read again when it is older than ten minutes. The program brings no price of its own along. Other providers' prices come from their lists, where they have them (OpenRouter, LiteLLM), or from your settings.
+
+## What a provider does differently
+
+Servers that speak the same protocol differ in small things. The built-in providers have theirs in `crates/models/src/endpoints.json`. The names in the last column are those of OpenCode's `compatibility`, and mean the same here.
+
+| Name | What it says | Usual | OpenCode |
+|---|---|---|---|
+| `maxTokensField` | the field for the longest answer | `max_tokens` | `maxTokensField` |
+| `reasoning` | how thinking is asked for: `none`, `object`, `effort` or `thinking` | `none` | |
+| `reasoningField` | where an earlier answer has its thinking | `reasoning_content` | `reasoningField` |
+| `reasoningRequired` | each earlier answer needs that field, also an empty one | by model | `requireReasoning` |
+| `signatureRequired` | thinking without a signature is refused | `false` | `requireSignature` |
+| `endsWithoutReason` | the server never says why an answer ended | `false` | `requireFinishReason`, turned around |
+| `assistantAfterResults` | the person can't speak right behind a result | `false` | `requireAssistantAfterTool` |
+| `conversationField` | the field that names the conversation | none | `supportsPromptCacheKey` for `prompt_cache_key` |
+| `askForUsage` | tokens are only counted when asked for | `true` | `streamUsage` |
+| `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere` or `messages` | `none` | `cacheFormat` |
+| `cacheMarks` | the same in Messages | `true` | |
+| `parallelToolCalls` | several calls at once have to be asked for | `false` | |
+| `outputSchema` | an answer can be held to a schema | `true` | |
+| `refuses` | fields that are never sent | none | |
+| `body` | fields for each request | none | `body` |
+
+With `endsWithoutReason` an answer that was cut off can't be told from a whole one.
 
 ## What each family gets
 

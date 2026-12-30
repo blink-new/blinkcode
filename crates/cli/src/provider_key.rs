@@ -43,7 +43,8 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
         return Ok(Exit::Failed);
     };
     let home = other_provider(&here.config, provider).and_then(|endpoint| endpoint.base_url.parse().ok());
-    keep(here, provider, &key, in_file, home.as_ref()).await?;
+    let otherwise = format!("To keep it in a private file: blinkcode login {provider} --in-file");
+    keep(here, provider, &key, in_file, home.as_ref(), &otherwise).await?;
     out::line(&if in_file {
         format!("Saved the key for {provider} in a file only you can read.")
     } else {
@@ -56,13 +57,15 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
     Ok(Exit::Done)
 }
 
-/// Saves a key for an address and says nothing when it worked.
+/// Saves a key for an address and says nothing when it worked. `otherwise` is the advice for a
+/// computer without a keychain.
 pub async fn keep(
     here: &Here,
     provider: &str,
     key: &Secret,
     in_file: bool,
     home: Option<&Url>,
+    otherwise: &str,
 ) -> Result<(), Failure> {
     let keys = keys(here);
     if in_file {
@@ -70,9 +73,7 @@ pub async fn keep(
     }
     keys.save_in_keychain(provider, key, home).await.map_err(|error| match error {
         ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept => {
-            let words =
-                format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
-            Failure::new(words, Exit::Failed)
+            Failure::new(format!("{error}\n{otherwise}"), Exit::Failed)
         }
         error => error.into(),
     })

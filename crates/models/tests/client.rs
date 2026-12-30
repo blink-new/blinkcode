@@ -623,18 +623,32 @@ async fn silence_ends_with_an_error_that_names_it() {
     assert!(started.elapsed() < NO_HANG);
 }
 
-/// MODEL-011, MODEL-035, MODEL-037
+/// MODEL-011, MODEL-035, MODEL-037, MODEL-038: a server that hands a call over whole says nothing
+/// but comments for longer than a stream may be silent, and then everything at once.
 #[tokio::test]
 async fn comments_count_as_life() {
-    let mut bytes = ": still working\n\n".repeat(8);
-    bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_secs(1));
+    let call = |function: Value| {
+        let delta = json!({"tool_calls": [{"index": 0, "id": "c1", "function": function}]});
+        format!("data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta}]}))
+    };
+    let whole = json!({"path": "a.rs", "text": "x".repeat(80_000)}).to_string();
+    let end = json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]});
+    let mut pieces = vec![call(json!({"name": "Read"}))];
+    pieces.extend(vec![": still working\n\n".to_owned(); 11]);
+    pieces.push(format!("{}data: {end}\n\ndata: [DONE]\n\n", call(json!({"arguments": whole}))));
+    let reply = Reply::raw_pieces(pieces).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([reply]).await.unwrap();
     let mut endpoint = preset("blink", server.url());
     // Ten times what the server takes between two pieces, so that a busy machine is no failure.
     endpoint.idle_seconds = 10;
     let started = Instant::now();
-    assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
+    let request = ModelRequest { effort: None, ..hello("m") };
+    let (events, error) = collect(&client(endpoint), request).await;
+    assert_eq!(error, None);
+    assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })), "nobody is alarmed");
+    let mut answer = Answer::default();
+    events.iter().for_each(|event| answer.push(event));
+    assert_eq!(answer.into_message().tool_calls().next().unwrap().arguments, whole);
     assert!(started.elapsed() > Duration::from_secs(10), "longer than the limit, and still alive");
 }
 

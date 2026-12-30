@@ -27,6 +27,7 @@ pub(crate) struct Emitter {
     id: Option<String>,
     events: Vec<ModelEvent>,
     started: bool,
+    has_text: bool,
     calls: Vec<Call>,
     ids: HashSet<String>,
     /// The event being read has halves of emojis in it.
@@ -59,6 +60,7 @@ impl Emitter {
             id,
             events: Vec::new(),
             started: false,
+            has_text: false,
             calls: Vec::new(),
             ids: HashSet::new(),
             halves: false,
@@ -87,6 +89,7 @@ impl Emitter {
     pub fn text(&mut self, text: &str) {
         let text = self.text_halves.join(text, self.halves);
         if !text.is_empty() {
+            self.has_text = true;
             self.events.push(ModelEvent::TextDelta { text: text.into_owned() });
         }
     }
@@ -254,6 +257,11 @@ impl Emitter {
         }
     }
 
+    /// Neither words nor a call came so far.
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty() && !self.has_text
+    }
+
     pub fn has_finished(&self) -> bool {
         self.finish.is_some()
     }
@@ -276,6 +284,8 @@ impl Emitter {
         if let Some(usage) = self.usage.take() {
             let cost = match self.reported.take().filter(|_| !self.own_prices) {
                 Some(usd) => Some(Cost { usd, reported: true }),
+                // Nobody was asked for nothing: this server doesn't count, and the engine guesses.
+                None if usage.input == 0 => None,
                 None => self.prices.as_ref().map(|prices| prices.cost(&usage)),
             };
             self.events.push(ModelEvent::Usage { usage, cost });

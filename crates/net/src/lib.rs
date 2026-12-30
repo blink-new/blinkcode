@@ -17,18 +17,22 @@ mod mozilla;
 mod public;
 mod settings;
 
-use std::{fs, sync::Arc, time::Duration};
+use std::{
+    fs,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 pub use failure::{FailureKind, NetError};
 pub use public::is_public;
 pub use reqwest;
-use reqwest::{Certificate, Client, Identity, NoProxy, Proxy, redirect};
+use reqwest::{Certificate, Client, ClientBuilder, Identity, NoProxy, Proxy, redirect};
 use rustls::{
     RootCertStore,
     pki_types::{CertificateDer, pem::PemObject},
 };
 pub use settings::Settings;
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A connection unused for this long may be dead without us knowing, so a new one is made.
@@ -41,11 +45,22 @@ pub struct Net(Arc<Inner>);
 
 struct Inner {
     settings: Settings,
-    routed: OnceCell<Client>,
+    routed: Held,
     /// For this machine itself, which a proxy can't reach.
-    direct: OnceCell<Client>,
+    direct: Held,
     /// For pages a model picked: never this machine or the network around it.
-    public: OnceCell<Client>,
+    public: Held,
+}
+
+type Held = Mutex<Option<Ready>>;
+
+/// A client with its open connections.
+struct Ready {
+    client: Client,
+    /// When it was last asked for, by both clocks.
+    used: (Instant, SystemTime),
+    /// The files it was made from. A company renews its certificates every few weeks or hours.
+    files: Vec<Option<SystemTime>>,
 }
 
 #[derive(Clone, Copy)]
@@ -60,9 +75,9 @@ impl Net {
     pub fn new(settings: Settings) -> Self {
         Self(Arc::new(Inner {
             settings,
-            routed: OnceCell::new(),
-            direct: OnceCell::new(),
-            public: OnceCell::new(),
+            routed: Held::default(),
+            direct: Held::default(),
+            public: Held::default(),
         }))
     }
 
@@ -75,7 +90,7 @@ impl Net {
 
     /// The client for this address. It never follows a redirect: a key must not travel to a
     /// host nobody chose. See [`Net::redirected`].
-    pub async fn client(&self, url: &str) -> Result<&Client, NetError> {
+    pub async fn client(&self, url: &str) -> Result<Client, NetError> {
         let parsed = reqwest::Url::parse(url)
             .map_err(|_| NetError::settings(format!("`{}` is not a web address.", failure::shown(url))))?;
         if !matches!(parsed.scheme(), "http" | "https") {
@@ -92,28 +107,49 @@ impl Net {
     ///
     /// An address written as a number is not looked up: check it with [`is_public`]. Behind a
     /// proxy it is the proxy that looks names up.
-    pub async fn public_client(&self) -> Result<&Client, NetError> {
+    pub async fn public_client(&self) -> Result<Client, NetError> {
         self.get(Route::Public).await
     }
 
-    async fn get(&self, route: Route) -> Result<&Client, NetError> {
-        let cell = match route {
+    /// Leaves every open connection to those who use it now, and opens new ones from here on.
+    /// For after a connection that broke or went silent: with HTTP/2 the next request would
+    /// go over the same one, which may lead to a network that is gone.
+    pub async fn renew(&self) {
+        for held in [&self.0.routed, &self.0.direct, &self.0.public] {
+            *held.lock().await = None;
+        }
+    }
+
+    async fn get(&self, route: Route) -> Result<Client, NetError> {
+        let held = match route {
             Route::Proxied => &self.0.routed,
             Route::Direct => &self.0.direct,
             Route::Public => &self.0.public,
         };
-        cell.get_or_try_init(|| async {
-            let settings = self.0.settings.clone();
-            tokio::task::spawn_blocking(move || build(&settings, route))
-                .await
-                .map_err(|_| NetError::settings("The network could not be set up."))?
-        })
-        .await
+        let mut held = held.lock().await;
+        let now = (Instant::now(), SystemTime::now());
+        let files = self.0.settings.dates();
+        let ready = held.take().filter(|ready| {
+            let (clock, wall) = ready.used;
+            let wall = now.1.duration_since(wall).unwrap_or_default();
+            !slept(now.0.duration_since(clock), wall) && ready.files == files
+        });
+        let client = match ready {
+            Some(ready) => ready.client,
+            None => {
+                let settings = self.0.settings.clone();
+                tokio::task::spawn_blocking(move || build(&settings, route))
+                    .await
+                    .map_err(|_| NetError::settings("The network could not be set up."))??
+            }
+        };
+        *held = Some(Ready { client: client.clone(), used: now, files });
+        Ok(client)
     }
 
     /// What went wrong, in words a person can act on. Never contains a key or a password.
     pub fn explain(&self, url: &str, error: &reqwest::Error) -> NetError {
-        failure::explain(url, error)
+        failure::explain(url, error, has_route)
     }
 
     /// The error for an answer that wants to send us elsewhere, or `None` for any other.
@@ -127,6 +163,20 @@ pub fn describe(error: &reqwest::Error) -> String {
     failure::innermost(error)
 }
 
+/// Whether the computer slept between two moments. One of the clocks stands still meanwhile, so
+/// the age of a connection says nothing: the server has long forgotten it.
+fn slept(clock: Duration, wall: Duration) -> bool {
+    wall > clock + POOL_IDLE
+}
+
+/// Whether there is any way out of this computer. Nothing is sent: only the routes are looked at.
+fn has_route() -> bool {
+    let reaches =
+        |from: &str, to: &str| std::net::UdpSocket::bind(from).is_ok_and(|socket| socket.connect(to).is_ok());
+    // Addresses kept free for examples, so nobody is behind them.
+    reaches("0.0.0.0:0", "192.0.2.1:9") || reaches("[::]:0", "[2001:db8::1]:9")
+}
+
 fn is_this_machine(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.');
     host == "localhost"
@@ -135,6 +185,12 @@ fn is_this_machine(url: &reqwest::Url) -> bool {
 }
 
 fn build(settings: &Settings, route: Route) -> Result<Client, NetError> {
+    builder(settings, route)?.build().map_err(|error| {
+        NetError::settings(format!("The network could not be set up: {}", failure::innermost(&error)))
+    })
+}
+
+fn builder(settings: &Settings, route: Route) -> Result<ClientBuilder, NetError> {
     let mut builder = Client::builder()
         .user_agent(&settings.user_agent)
         .redirect(redirect::Policy::none())
@@ -172,9 +228,7 @@ fn build(settings: &Settings, route: Route) -> Result<Client, NetError> {
             ))
         })?);
     }
-    builder.build().map_err(|error| {
-        NetError::settings(format!("The network could not be set up: {}", failure::innermost(&error)))
-    })
+    Ok(builder)
 }
 
 /// None at all leaves the choice to the system's own proxy settings.
@@ -220,6 +274,62 @@ fn extra_roots(settings: &Settings) -> Result<Vec<Certificate>, NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MODEL-053, MODEL-054
+    #[test]
+    fn a_connection_from_before_a_sleep_is_not_used_again() {
+        let (second, hour) = (Duration::from_secs(1), Duration::from_secs(3_600));
+        assert!(slept(second, hour), "the clock stood still");
+        assert!(!slept(hour, hour), "then its age is known");
+        assert!(!slept(second, second) && !slept(hour, second), "a clock that was set back is no sleep");
+    }
+
+    /// MODEL-061: the first address takes the connection attempt and never answers, as a broken
+    /// IPv6 does. The queue of a listener that is full drops whoever comes next.
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn an_address_that_never_answers_does_not_hold_up_the_one_that_works() {
+        use tokio::net::{TcpListener, TcpSocket, TcpStream};
+        let hole = TcpSocket::new_v6().unwrap();
+        hole.bind("[::1]:0".parse().unwrap()).unwrap();
+        let hole = hole.listen(0).unwrap();
+        let ipv6 = hole.local_addr().unwrap();
+        let mut waiting = Vec::new();
+        while let Ok(Ok(stream)) =
+            tokio::time::timeout(Duration::from_millis(300), TcpStream::connect(ipv6)).await
+        {
+            waiting.push(stream);
+        }
+        let works = TcpListener::bind(("127.0.0.1", ipv6.port())).await.unwrap();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = works.accept().await.unwrap();
+            assert!(stream.read(&mut [0; 4_096]).await.unwrap() > 0);
+            let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+            stream.write_all(answer).await.unwrap();
+        });
+        let ipv4 = std::net::SocketAddr::from(([127, 0, 0, 1], ipv6.port()));
+        let client = builder(&Settings::default(), Route::Direct)
+            .unwrap()
+            .resolve_to_addrs("two.example", &[ipv6, ipv4])
+            .build()
+            .unwrap();
+        let asked = client.get(format!("http://two.example:{}/", ipv6.port())).send();
+        // Half of what a connection may take: without a second try at once it ends in an error.
+        let answer = tokio::time::timeout(CONNECT_TIMEOUT / 2, asked).await.unwrap().unwrap();
+        assert_eq!(answer.text().await.unwrap(), "ok");
+    }
+
+    /// MODEL-057: no name can be found because there is no way out, and that is said.
+    #[tokio::test]
+    async fn a_computer_without_a_network_is_told_from_a_wrong_name() {
+        let url = "https://nobody.invalid/v1";
+        let error = Client::new().get(url).send().await.unwrap_err();
+        let (without, with) =
+            (failure::explain(url, &error, || false), failure::explain(url, &error, || true));
+        assert_eq!((without.kind, with.kind), (FailureKind::Offline, FailureKind::UnknownName));
+        assert!(without.may_retry() && without.message.contains("no network"), "{without}");
+    }
 
     /// MODEL-069
     #[test]

@@ -1,0 +1,214 @@
+//! Money that is counted twice or not at all, answers that break, and servers that are odd: the
+//! real program and scripted servers.
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+const STREAM: [&str; 2] = ["--output-format", "stream-json"];
+
+/// Thinks, says something, and reads this file three times over.
+fn five_parts(path: &str, usage: Value) -> Reply {
+    let piece = |delta: Value, reason: Value| json!({"id": "x", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}], "usage": usage});
+    let call = |index: usize| {
+        let arguments = json!({"file_path": path, "offset": index + 1, "limit": 1}).to_string();
+        let function = json!({"name": "Read", "arguments": arguments});
+        piece(
+            json!({"tool_calls": [{"index": index, "id": format!("c{index}"), "function": function}]}),
+            Value::Null,
+        )
+    };
+    Reply::chunks(vec![
+        piece(json!({"reasoning": "Three lines."}), Value::Null),
+        piece(json!({"content": "I read them."}), Value::Null),
+        call(0),
+        call(1),
+        call(2),
+        piece(json!({}), json!("tool_calls")),
+    ])
+}
+
+fn tokens(result: &Value) -> (u64, u64) {
+    let usage = &result["usage"];
+    (usage["input_tokens"].as_u64().unwrap(), usage["output_tokens"].as_u64().unwrap())
+}
+
+/// MODEL-186: an answer of five parts, each with the count of the whole, counts once. That holds
+/// for the answer as it comes, and for the session file when somebody goes on with it.
+#[tokio::test]
+async fn an_answer_of_many_parts_is_paid_for_once() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("three.txt", "one\ntwo\nthree\n");
+    let usage = json!({"prompt_tokens": 40_000, "completion_tokens": 700, "cost": 0.25});
+    stage.model.push(five_parts(path.to_str().unwrap(), usage));
+    stage.model.push(Reply::text("Read."));
+    let json = ["--output-format", "json"];
+    let first = stage.run(&[&["-p", "go", "--session-id", "once"], &json[..]].concat()).await;
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let first = first.result();
+    // The second answer has 100 and 10.
+    assert_eq!(tokens(&first), (40_100, 710));
+    let price = 100.0 / 1e6 + 10.0 * 5.0 / 1e6;
+    let usd = |result: &Value| result["total_cost_usd"].as_f64().unwrap();
+    assert!((usd(&first) - 0.25 - price).abs() < 1e-9, "{first}");
+
+    // What was spent before counts for the limit, and it counts once.
+    stage.model.push(Reply::text("More."));
+    let more = ["-p", "more", "--resume", "once", "--max-budget-usd"];
+    let again = stage.run(&[&more[..], &["0.3"], &json[..]].concat()).await;
+    assert_eq!(again.code, Some(0), "{}", again.stdout);
+    let refused = stage.run(&[&more[..], &["0.2"], &json[..]].concat()).await;
+    assert_ne!(refused.code, Some(0), "0.25 were spent before: {}", refused.stdout);
+}
+
+/// MODEL-184: the server counts nothing, or says zero. The program guesses, says that the price is
+/// its own estimate, and makes room before the window is full.
+#[tokio::test]
+async fn a_server_that_counts_nothing_does_not_hide_a_full_window() {
+    for usage in [Value::Null, json!({"prompt_tokens": 0, "completion_tokens": 0})] {
+        let stage = Stage::new([]).await;
+        let text = "All of these words are read by the model again and again.\n".repeat(400);
+        let folder = stage.home.path().join("blinkcode");
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = json!({"models": {MODEL: {"contextWindow": 30_000, "maxOutputTokens": 2_000}}});
+        std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+        for step in 0..8 {
+            let path = stage.write(&format!("long{step}.txt"), &format!("{step}\n{text}"));
+            let arguments = json!({"file_path": path}).to_string();
+            let call = json!({"index": 0, "id": format!("c{step}"), "function": {"name": "Read", "arguments": arguments}});
+            let delta = |delta: Value, reason: Value| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": reason}], "usage": usage});
+            stage.model.push(Reply::chunks(vec![
+                delta(json!({"tool_calls": [call]}), Value::Null),
+                delta(json!({}), json!("tool_calls")),
+            ]));
+        }
+        stage.model.answer_to(
+            "replaced by a summary that you write now",
+            Reply::text("Eight files were read, one after the other."),
+        );
+        stage.model.push(Reply::text("Done."));
+        let ended = stage.run(&[&["-p", "read all"], &STREAM[..]].concat()).await;
+        assert_eq!(ended.code, Some(0), "{usage}: {}", ended.stderr);
+        let lines = ended.lines();
+        let mut counted: Vec<&Value> = lines.iter().filter(|line| line["type"] == "usage_updated").collect();
+        // The last answer comes with its count.
+        counted.pop();
+        assert!(counted.iter().all(|line| line["usage"]["input"].as_u64() > Some(500)), "{counted:?}");
+        assert!(counted.iter().all(|line| line["cost"]["reported"] == false), "{counted:?}");
+        assert!(counted.iter().all(|line| line["cost"]["usd"].as_f64() > Some(0.0005)), "{counted:?}");
+        let sizes: Vec<usize> = stage.asked().iter().map(|request| request.to_string().len()).collect();
+        // Four characters are about a token, and the window has 30,000 of them.
+        assert!(sizes.iter().all(|size| *size < 4 * 30_000 + 60_000), "{usage}: {sizes:?}");
+        assert!(
+            lines.iter().any(|line| line["type"] == "compacted" || line["type"] == "results_cleared")
+                || sizes.windows(2).any(|pair| pair[1] < pair[0]),
+            "{usage}: {sizes:?}"
+        );
+    }
+}
+
+/// MODEL-179: the server fails twice on calls its own model wrote. The model is told both times,
+/// so no request is the same as the one before.
+#[tokio::test]
+async fn an_unreadable_call_is_told_to_the_model_and_not_sent_ten_times() {
+    let failed = || {
+        let said = "error parsing tool call: raw='{\"cmd\": \"ls', err=unexpected end of JSON input";
+        Reply::error(500, json!({"error": {"message": said}}))
+    };
+    let stage = Stage::new([failed(), failed(), Reply::text("Now it works.")]).await;
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Now it works."), "{}", ended.stderr);
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 3);
+    assert!(asked.windows(2).all(|pair| pair[0] != pair[1]));
+    assert!(last_text(&asked[1]).contains("nothing was run"), "{}", last_text(&asked[1]));
+}
+
+/// MODEL-053: the program stands still while the server hangs up, as when a laptop is closed.
+/// Afterwards it notices, asks again and ends the task.
+#[tokio::test]
+#[cfg(unix)]
+async fn an_answer_that_died_while_the_program_slept_is_asked_for_again() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let half =
+        Reply::text("one two three four").cut_after(3).with_pause(std::time::Duration::from_millis(300));
+    let stage = Stage::new([half, Reply::text("All of it.")]).await;
+    let args = [&["-p", "go", "--include-partial-messages"], &STREAM[..]].concat();
+    let mut child = stage.command(&args).spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    while !lines.next_line().await.unwrap().unwrap().contains("text_delta") {}
+    let signal = |name: &str| {
+        let id = child.id().unwrap().to_string();
+        assert!(std::process::Command::new("kill").args([name, &id]).status().unwrap().success());
+    };
+    signal("-STOP");
+    // The server needs less than one second for the rest, and then hangs up.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    signal("-CONT");
+    let mut rest = Vec::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        rest.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    assert!(rest.iter().any(|line| line["type"] == "retrying"), "{rest:?}");
+    assert_eq!(rest.last().unwrap()["result"], "All of it.");
+}
+
+/// F-0387: the server hangs in the middle of its answer. After the limit it is asked again, and
+/// the words that came before are not there twice.
+#[tokio::test]
+async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
+    let hangs = Reply::text("The word is heron and nothing else").hangs_after(3);
+    let stage = Stage::new([]).await;
+    let server =
+        blinkcode_testkit::FakeModel::start([hangs, Reply::text("The word is heron.")]).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "idleTimeoutMs": 1_000});
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
+    let args = ["-p", "go", "--model", "mine:small", "--session-id", "hangs"];
+    let ended = stage.run(&[&args[..], &STREAM[..]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(ended.result()["result"], "The word is heron.");
+    let lines = ended.lines();
+    assert_eq!(lines.iter().filter(|line| line["type"] == "retrying").count(), 1);
+    let answers: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["type"] == "message_added" && line["message"]["role"] == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    // Nor does the model read them twice, now or later.
+    server.push(Reply::text("Yes."));
+    let again = stage.run(&["-p", "sure?", "--model", "mine:small", "--resume", "hangs"]).await;
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    let requests = server.requests();
+    let last = requests.last().unwrap().body.to_string();
+    assert_eq!(last.matches("The word is").count(), 1, "{last}");
+}
+
+/// MODEL-034: how long an answer may be silent is a setting of its provider.
+#[tokio::test]
+async fn settings_of_a_provider_reach_its_requests() {
+    let stage = Stage::new([]).await;
+    let server = blinkcode_testkit::FakeModel::start([
+        // Nothing comes for longer than this provider may be silent.
+        Reply::text("late words").with_pause(std::time::Duration::from_secs(4)),
+        Reply::text("In time."),
+    ])
+    .await
+    .unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "parallel": 1, "idleTimeoutMs": 1_000});
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
+    let ended = stage.run(&[&["-p", "go", "--model", "mine:small"], &STREAM[..]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let lines = ended.lines();
+    let retry = lines.iter().find(|line| line["type"] == "retrying").unwrap();
+    assert!(retry["reason"].as_str().unwrap().contains("nothing came for 1 seconds"), "{retry}");
+    assert_eq!(ended.result()["result"], "In time.");
+}

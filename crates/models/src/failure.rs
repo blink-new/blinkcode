@@ -12,6 +12,9 @@ use crate::json::Read;
 /// Longer texts of a provider are cut. The start says what is wrong.
 const LONGEST_MESSAGE: usize = 600;
 
+/// Longer than what a conversation without pictures ever has.
+const LARGE_REQUEST: usize = 4_000_000;
+
 /// Where a request went, for messages. Holds no key: `masker` knows it to take it out.
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
@@ -30,6 +33,8 @@ pub(crate) struct Refusal {
     pub request_id: Option<String>,
     pub retry_after: Option<Duration>,
     pub body: Vec<u8>,
+    /// How many bytes were sent.
+    pub sent: usize,
 }
 
 /// What the provider said, taken out of any of the shapes providers use.
@@ -84,6 +89,39 @@ pub(crate) fn is_failure(name: &str, value: &Value) -> bool {
         || value.at("base_resp.status_code").and_then(Read::count).is_some_and(|code| code != 0)
 }
 
+/// What the model wrote when the server could not read its tool call and failed on that. Ollama
+/// and llama.cpp do so. The same request would only bring the same again.
+pub(crate) fn unreadable_call(refusal: &Refusal) -> Option<String> {
+    if refusal.status.is_none_or(|status| status < 500) {
+        return None;
+    }
+    let message = said(&serde_json::from_slice(&refusal.body).ok()?).message;
+    let lower = message.to_lowercase();
+    let is_that = ["error parsing tool call", "failed to parse tool call", "failed to parse input at pos"];
+    if !is_that.iter().any(|words| lower.contains(words)) {
+        return None;
+    }
+    let raw =
+        message.split_once("raw='").map(|(_, raw)| raw.rsplit_once("', err=").map_or(raw, |(raw, _)| raw));
+    Some(raw.map_or(message.clone(), str::to_owned))
+}
+
+/// Whether the refusal says that this model can't call tools.
+pub(crate) fn is_without_tools(refusal: &Refusal) -> bool {
+    let text = String::from_utf8_lossy(&refusal.body).to_lowercase();
+    matches!(refusal.status, Some(400 | 404 | 422))
+        && [
+            "does not support tools",
+            "doesn't support tools",
+            "support tool use",
+            "does not support function calling",
+            "tool use is not supported",
+            "tools are not supported",
+        ]
+        .iter()
+        .any(|words| text.contains(words))
+}
+
 /// Whether the refusal is about the model itself, so that another one may do. A wrong address
 /// is a 404 too, and says nothing about a model.
 pub(crate) fn is_no_model(refusal: &Refusal) -> bool {
@@ -104,6 +142,20 @@ impl Place {
     }
 
     pub fn refused(&self, refusal: &Refusal) -> ModelError {
+        let error = self.judge(refusal);
+        // The server did not wait for all of it.
+        if refusal.status == Some(408) && refusal.sent > LARGE_REQUEST {
+            let hint = format!(
+                "{error} The request has {} MB, which can be too much for a slow connection. /compact makes it \
+                 smaller.",
+                refusal.sent / 1_000_000
+            );
+            return ModelError::Unavailable { message: hint, retry_after: refusal.retry_after };
+        }
+        error
+    }
+
+    fn judge(&self, refusal: &Refusal) -> ModelError {
         let status = refusal.status;
         let text = String::from_utf8_lossy(&refusal.body);
         match serde_json::from_slice::<Value>(&refusal.body) {
@@ -142,8 +194,11 @@ impl Place {
     pub fn unreachable(&self, error: NetError) -> ModelError {
         let message = self.clean(&error.message);
         match error.kind {
-            FailureKind::Network | FailureKind::Unreachable => {
+            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
                 ModelError::Unavailable { message, retry_after: None }
+            }
+            FailureKind::Offline => {
+                ModelError::Offline { message: format!("{message} It goes on by itself once there is one.") }
             }
             _ => ModelError::BadRequest { message },
         }
@@ -492,6 +547,7 @@ mod tests {
             ModelError::Refused { .. } => "refused",
             ModelError::BadRequest { .. } => "bad request",
             ModelError::Unavailable { .. } => "unavailable",
+            ModelError::Offline { .. } => "offline",
         }
     }
 

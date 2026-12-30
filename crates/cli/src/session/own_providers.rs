@@ -39,15 +39,22 @@ fn adjust(endpoint: &mut Endpoint, own: &Provider) {
     if let Some(variable) = &own.api_key_env {
         endpoint.key = Key::Env(vec![variable.clone()]);
     }
-    if own.key_header.is_some() {
-        endpoint.key_header.clone_from(&own.key_header);
+    if let Some(name) = &own.key_header {
+        // In this one a key always stands behind `Bearer`.
+        endpoint.key_header = (!name.eq_ignore_ascii_case("authorization")).then(|| name.clone());
     }
+    endpoint.query.extend(own.query.clone());
     endpoint.headers.extend(own.headers.clone());
     let fields = own.extra_fields.iter().filter(|(name, _)| !OURS.contains(&name.as_str()));
     endpoint.dialect.body.extend(fields.map(|(name, value)| (name.clone(), value.clone())));
     if own.list_models == Some(false) {
         endpoint.models_url = Some(String::new());
     }
+    if let Some(line) = &own.headers_helper {
+        endpoint.headers_command = super::shell(line);
+    }
+    endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
+    endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     if let Some(wait) = own.start_timeout_ms {
         endpoint.first_byte_seconds = wait.div_ceil(1000).max(1);
     }
@@ -79,8 +86,6 @@ pub fn problems(config: &Config) -> Vec<String> {
         found.extend(complaint(config, name));
         let models: Vec<_> = own.models.values().collect();
         let not_yet = [
-            ("headersHelper", own.headers_helper.is_some()),
-            ("query", !own.query.is_empty()),
             ("compatibility", !own.compatibility.is_empty()),
             ("models.name", models.iter().any(|model| model.name.is_some())),
             ("models.efforts", models.iter().any(|model| model.efforts.is_some())),
