@@ -66,7 +66,15 @@ impl App {
     }
 
     fn known_key(&mut self, key: Key) {
+        if key.ctrl && key.code == Code::Char('c') && self.copy_marked() {
+            // A selection stands, so that is what the key is about. The next one stops the turn.
+            self.selecting.clear();
+            return;
+        }
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
+            return;
+        }
+        if self.selecting.clear() && key.code == Code::Escape {
             return;
         }
         if !self.questions.is_empty() {
@@ -205,10 +213,11 @@ impl App {
             MouseKind::WheelUp => self.transcript.scroll(-WHEEL),
             MouseKind::WheelDown => self.transcript.scroll(WHEEL),
             // A question is never answered with the mouse: a click lands too easily.
-            MouseKind::Press if !only_focused && self.questions.is_empty() => {
-                let row = mouse.row.checked_sub(self.places.transcript.0);
-                if let Some((item, true)) = row.and_then(|row| self.places.items.get(row)).copied() {
-                    self.transcript.toggle(item);
+            MouseKind::Press if !only_focused && !self.questions.is_empty() => {
+                self.press_on_text(mouse);
+            }
+            MouseKind::Press if !only_focused => {
+                if self.press_on_text(mouse) {
                     return;
                 }
                 let (top, rows, left) = self.places.prompt;
@@ -217,6 +226,8 @@ impl App {
                     self.draft.click(mouse.col.saturating_sub(left), row);
                 }
             }
+            MouseKind::Drag => self.drag_over_text(mouse),
+            MouseKind::Release => self.let_go(),
             _ => {}
         }
     }
@@ -1119,6 +1130,7 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
     ("ctrl+c", "Stop, then clear the prompt, then leave"),
+    ("drag", "Mark text and copy it. With shift, or option on a Mac, the terminal marks it"),
     ("ctrl+v", "Put in what is in the clipboard, a picture too"),
     ("@", "Name a file or folder"),
     ("/", "Commands"),

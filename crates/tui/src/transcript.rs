@@ -159,10 +159,20 @@ pub struct Row<'a> {
     pub since: Option<u64>,
     /// The first row of something the person wrote.
     pub is_prompt: bool,
-    /// The item it belongs to, and whether it is the first row of it.
+    /// The item it belongs to, which row of it this is, blank ones before it included, and
+    /// whether it is the first one with words.
     pub item: usize,
+    pub row: usize,
     pub is_first: bool,
     pub moment: Option<Moment>,
+}
+
+/// A place in the conversation: an item, a row of it as in [`Row`], and a cell of that row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Point {
+    pub item: usize,
+    pub row: usize,
+    pub col: usize,
 }
 
 /// Something small that happens once, and only when it says something.
@@ -551,12 +561,13 @@ impl Transcript {
     fn collect(&self, first: Anchor, end: usize, height: usize) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
         static BLANK: Line =
-            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
+            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: None, fill: TEXT };
         for index in first.item..end {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
-            for _ in skip..gap {
+            for row in skip..gap {
                 rows.push(Row {
+                    row,
                     line: &BLANK,
                     since: None,
                     is_prompt: false,
@@ -569,6 +580,7 @@ impl Transcript {
             let since = item.running_since();
             for (at, line) in item.rows().enumerate().skip(skip.saturating_sub(gap)) {
                 rows.push(Row {
+                    row: gap + at,
                     line,
                     since: since.filter(|_| at == 0),
                     is_prompt: at == 0 && item.body.is_prompt(),
@@ -931,6 +943,85 @@ impl Transcript {
             }
             _ => None,
         })
+    }
+
+    // ---- What is marked with the mouse ----
+
+    fn row(&self, point: Point) -> Option<&Line> {
+        let gap = self.gap_before(point.item);
+        self.items.get(point.item)?.rows().nth(point.row.checked_sub(gap)?)
+    }
+
+    pub fn is_first_row(&self, point: Point) -> bool {
+        point.item < self.items.len() && point.row == self.gap_before(point.item)
+    }
+
+    /// The word there, or the space between two.
+    pub fn word_at(&self, point: Point) -> Option<(Point, Point)> {
+        let line = self.row(point)?;
+        let at = text::byte_at(&line.text, point.col);
+        let is_word = |letter: char| letter.is_alphanumeric() || "_-./~@:#$%&+=?".contains(letter);
+        let kind = is_word(line.text[at..].chars().next()?);
+        let same = |letter: char| is_word(letter) == kind;
+        let from = line.text[..at].char_indices().rev().take_while(|(_, letter)| same(*letter)).last();
+        let from = from.map_or(at, |(from, _)| from).max(line.skip.min(at));
+        let to = line.text[at..].find(|letter| !same(letter)).map_or(line.text.len(), |to| at + to);
+        let col = |byte: usize| text::width(&line.text[..byte]);
+        Some((Point { col: col(from), ..point }, Point { col: col(to).saturating_sub(1), ..point }))
+    }
+
+    /// The whole line there, over all its rows.
+    pub fn line_at(&self, point: Point) -> (Point, Point) {
+        let goes_on =
+            |row: usize| self.row(Point { row, ..point }).is_some_and(|line| line.wrapped.is_some());
+        let (mut first, mut last) = (point.row, point.row);
+        while first > 0 && goes_on(first - 1) {
+            first -= 1;
+        }
+        while goes_on(last) {
+            last += 1;
+        }
+        (Point { row: first, col: 0, ..point }, Point { row: last, col: usize::MAX - 1, ..point })
+    }
+
+    /// The text from one place to another, both included, as it was written.
+    pub fn text_between(&self, from: Point, to: Point) -> String {
+        let mut out = String::new();
+        for item in from.item..=to.item.min(self.items.len().saturating_sub(1)) {
+            let gap = self.gap_before(item);
+            let count = gap + self.items[item].rows().count();
+            let first = if item == from.item { from.row } else { 0 };
+            let last =
+                if item == to.item { to.row.min(count.saturating_sub(1)) } else { count.saturating_sub(1) };
+            for row in first..=last {
+                let place = Point { item, row, col: 0 };
+                let is_last = (item, row) == (to.item, last);
+                let Some(line) = self.row(place) else {
+                    out.push_str(if is_last { "" } else { "\n" });
+                    continue;
+                };
+                let start = if (item, row) == (from.item, from.row) { from.col } else { 0 };
+                let start = text::byte_at(&line.text, start).max(line.skip.min(line.text.len()));
+                let end = if is_last {
+                    text::byte_at(&line.text, to.col.saturating_add(1))
+                } else {
+                    line.text.len()
+                };
+                let part = &line.text[start..end.max(start)];
+                match line.wrapped {
+                    _ if is_last => out.push_str(part),
+                    Some(spaces) => {
+                        out.push_str(part);
+                        out.push_str(&" ".repeat(spaces));
+                    }
+                    None => {
+                        out.push_str(part.trim_end());
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// A page of our own, such as the help.

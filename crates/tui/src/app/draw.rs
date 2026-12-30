@@ -30,7 +30,7 @@ impl App {
         let rows = transcript.take_settled(place.width, works, is_over);
         let screen = (!rows.is_empty()).then(|| {
             let mut screen = Screen::new(cols, rows.len());
-            let view = View { now: self.now, still: true, marked: None, wanted: "" };
+            let view = View { now: self.now, still: true, marked: None, wanted: "", selected: None };
             draw_conversation(&mut screen, &place, 0, &rows, &view);
             screen
         });
@@ -323,6 +323,9 @@ impl App {
     }
 
     fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
+        self.go_on_selecting();
+        self.places.spots.clear();
+        (self.places.left, self.places.width) = (place.left, place.width);
         let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
         if self.agent_list.is_some() {
             return self.draw_agents(screen, place, height);
@@ -346,17 +349,20 @@ impl App {
             return self.draw_welcome(screen, place, height);
         }
         self.places.transcript.1 = height;
-        let view = View {
+        let is_scrolled = self.transcript.is_scrolled();
+        let mut view = View {
             now: self.now,
             still: self.options.still,
             marked: self.reading.as_ref().map(|reading| reading.item),
             wanted: self.reading.as_ref().map_or("", |reading| reading.wanted.as_str()),
+            selected: None,
         };
         let rows = self.transcript.view(place.width, height);
         // The newest text is always next to the prompt, where the eyes are.
         let top = height - rows.len();
         self.places.transcript = (top, rows.len());
-        self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
+        self.places.spots = rows.iter().map(|row| Point { item: row.item, row: row.row, col: 0 }).collect();
+        view.selected = self.selecting.marked(&self.places, is_scrolled);
         // With no room left above the notes, they matter more.
         is_welcome &= top > 8;
         draw_conversation(screen, place, top, &rows, &view);
@@ -417,6 +423,8 @@ struct View<'a> {
     /// The block that is marked, and the word that is searched for.
     marked: Option<usize>,
     wanted: &'a str,
+    /// Text marked with the mouse, both ends included.
+    selected: Option<(Point, Point)>,
 }
 
 fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &View<'_>) {
@@ -434,6 +442,16 @@ fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row
         for (from, to) in find_words(&row.line.text, view.wanted) {
             let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
             screen.highlight(place.left + from, top + at, place.left + to, paper);
+        }
+        if let Some((from, to)) = view.selected {
+            let here = (row.item, row.row);
+            let start = if here == (from.item, from.row) { from.col } else { 0 };
+            let start = start.max(text::width(&row.line.text[..row.line.skip.min(row.line.text.len())]));
+            let end = if here == (to.item, to.row) { to.col + 1 } else { usize::MAX };
+            let end = end.min(row.line.width());
+            if (from.item, from.row) <= here && here <= (to.item, to.row) && start < end {
+                screen.highlight(place.left + start, top + at, place.left + end, Paper::Selected);
+            }
         }
         if let Some(moment) = row.moment.filter(|_| !view.still) {
             draw_moment(screen, place, top + at, moment, view.now);

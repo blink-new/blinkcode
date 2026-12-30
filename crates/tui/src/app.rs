@@ -11,6 +11,7 @@ mod agent_keys;
 mod draw;
 mod keys;
 mod reading;
+mod selecting;
 
 pub use keys::RESULTS;
 use reading::Reading;
@@ -37,7 +38,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Transcript, VERBS},
+    transcript::{Doing, Point, Transcript, VERBS},
     trust::{self, HeldBack},
     undo,
 };
@@ -148,6 +149,7 @@ pub struct App {
     plan: Option<String>,
     proposed: Option<String>,
     is_editing_plan: bool,
+    selecting: selecting::Selecting,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
@@ -258,8 +260,10 @@ struct Places {
     prompt_skipped: usize,
     /// First row and count of rows.
     transcript: (usize, usize),
-    /// The item on each row of the conversation, and whether the row is its first.
-    items: Vec<(usize, bool)>,
+    /// What stands on each row of the conversation, and where its first column and its last are.
+    spots: Vec<Point>,
+    left: usize,
+    width: usize,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -304,6 +308,7 @@ impl App {
             plan: None,
             proposed: None,
             is_editing_plan: false,
+            selecting: selecting::Selecting::default(),
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
@@ -811,6 +816,7 @@ impl App {
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
         }
+        times.push(self.selecting_wakes_at());
         if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
