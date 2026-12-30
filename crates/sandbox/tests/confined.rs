@@ -467,7 +467,9 @@ async fn places_of_the_home_folder_are_protected_where_they_were_moved() {
         let changed = || std::fs::read_to_string(&place).is_ok_and(|text| text != "old");
         let command = format!("echo new > {}", quoted(&place));
         ground.only_without(&command, changed, || drop(write(&place, "old"))).await;
-        assert_eq!(ground.inside(&format!("cat {}", quoted(&place))).await.ok(), "old");
+        if !place.starts_with(config.join("blinkcode")) {
+            assert_eq!(ground.inside(&format!("cat {}", quoted(&place))).await.ok(), "old");
+        }
     }
     for place in ["autostart/x.desktop", "systemd/user/x.service"] {
         let place = config.join(place);
@@ -516,7 +518,8 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
     assert!(!settings.exists(), "nothing stays behind of what kept it away");
 }
 
-/// People who have no keychain keep the keys of other providers in this file.
+/// Without a keychain the keys of other providers are in one file, and `mcp add` can put a token
+/// into the other. A crash leaves the draft of either.
 #[tokio::test]
 async fn keys_beside_our_settings_are_hidden() {
     let ground = Ground::new();
@@ -524,12 +527,15 @@ async fn keys_beside_our_settings_are_hidden() {
     set("XDG_CONFIG_HOME", &ground.home.join("moved"));
     set("BLINKCODE_HOME", &own);
     for folder in [usual, moved, own] {
-        let file = folder.join("provider-keys.json");
-        write(&file, "SECRET");
-        write(&folder.join("settings.json"), "{}");
-        ground.only_seen_without(&format!("cat {}", quoted(&file))).await;
-        let settings = format!("cat {}", quoted(&folder.join("settings.json")));
-        assert_eq!(ground.inside(&settings).await.ok(), "{}");
+        for name in
+            ["provider-keys.json", "settings.json", "provider-keys.json.123-0", ".settings.json.123.0.tmp"]
+        {
+            write(&folder.join(name), "SECRET");
+            ground.only_seen_without(&format!("cat {}", quoted(&folder.join(name)))).await;
+        }
+        write(&folder.join("skills/x/run.sh"), "echo works");
+        let script = format!("sh {}", quoted(&folder.join("skills/x/run.sh")));
+        assert_eq!(ground.inside(&script).await.ok(), "works\n");
     }
 }
 
@@ -539,8 +545,16 @@ async fn our_own_sessions_are_hidden() {
     let ground = Ground::new();
     write(&ground.home.join(".local/share/blinkcode/sessions/p/1.jsonl"), "SECRET");
     ground.only_seen_without("cat ~/.local/share/blinkcode/sessions/p/1.jsonl").await;
-    write(&ground.home.join(".local/share/blinkcode/plugins/p/run.sh"), "echo works");
-    assert_eq!(ground.inside("sh ~/.local/share/blinkcode/plugins/p/run.sh").await.ok(), "works\n");
+    // The scripts of plugins lie there too, beside a list with the addresses they come from. Some
+    // addresses have a password in them.
+    let plugins = ground.home.join(".local/share/blinkcode/plugins");
+    for script in ["cache/market/name/1.0/run.sh", "data/name-market/run.sh"] {
+        write(&plugins.join(script), "echo works");
+        let command = format!("sh {}", quoted(&plugins.join(script)));
+        assert_eq!(ground.inside(&command).await.ok(), "works\n");
+    }
+    write(&plugins.join("installed.json"), "SECRET");
+    ground.only_seen_without("cat ~/.local/share/blinkcode/plugins/installed.json").await;
 }
 
 /// The same for places that don't exist yet. Nothing stays behind of what keeps them away.
