@@ -20,12 +20,12 @@ use blinkcode_api::{
     ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, Compaction, Hooks, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price,
-    Resume, RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict,
+    Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions,
+    Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
-    PermissionMode, RuleScope, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    PermissionMode, RuleScope, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -276,6 +276,23 @@ impl FakeTool {
         self
     }
 
+    pub fn writes(mut self) -> Self {
+        self.access = Access::Write { paths: vec!["/p/a".into()] };
+        self
+    }
+
+    /// A shell that knows these lines: what they print and their exit code.
+    pub fn shell(lines: &'static [(&'static str, &'static str, i32)]) -> Self {
+        Self::new("Bash", move |input, _| {
+            let command = input["command"].as_str().unwrap_or_default();
+            let (_, output, code) = lines
+                .iter()
+                .find(|(line, ..)| *line == command)
+                .ok_or_else(|| ToolError::Failed(format!("this shell does not know {command}")))?;
+            Ok(ToolOutput { is_error: *code != 0, exit_code: Some(*code), ..ToolOutput::text(*output) })
+        })
+    }
+
     pub fn takes(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
@@ -304,8 +321,12 @@ impl Tool for FakeTool {
         Ok(input)
     }
 
-    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
-        Ok(self.access.clone())
+    fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        let mut access = self.access.clone();
+        if let (Access::Execute { command, .. }, Some(line)) = (&mut access, input["command"].as_str()) {
+            *command = line.into();
+        }
+        Ok(access)
     }
 
     fn title(&self, input: &Value) -> String {
@@ -421,6 +442,46 @@ impl CommandRunner for NoCommands {
     }
 }
 
+/// Holds no file. It remembers who asked, and says about commands what a test wants.
+#[derive(Default)]
+pub struct FakeFiles {
+    /// Commands with this in their call id change a file.
+    pub changing: Mutex<Option<String>>,
+    pub changed: AtomicUsize,
+    pub agents: Mutex<Vec<Option<String>>>,
+    /// The events from which changes were counted.
+    pub counted_from: Mutex<Vec<u64>>,
+}
+
+struct FakeWatch {
+    changes: usize,
+}
+
+impl Watch for FakeWatch {
+    fn finish(self: Box<Self>) -> usize {
+        self.changes
+    }
+}
+
+impl Files for FakeFiles {
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
+        self.agents.lock().unwrap().push(agent_id.map(str::to_owned));
+        Arc::new(NoFiles)
+    }
+
+    fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+        let changes =
+            self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
+        self.changed.fetch_add(changes.into(), Ordering::SeqCst);
+        Some(Box::new(FakeWatch { changes: changes.into() }))
+    }
+
+    fn changed_since(&self, event: u64) -> FileCount {
+        self.counted_from.lock().unwrap().push(event);
+        FileCount { changed: self.changed.load(Ordering::SeqCst) as u64, ..FileCount::default() }
+    }
+}
+
 struct NoFiles;
 
 impl FileJournal for NoFiles {
@@ -438,6 +499,7 @@ pub struct Stage {
     pub model: Arc<FakeModel>,
     pub rules: Arc<Rules>,
     pub disk: Arc<Disk>,
+    pub files: Arc<FakeFiles>,
     pub tools: Vec<Arc<FakeTool>>,
     pub info: ModelInfo,
     pub limits: Limits,
@@ -465,6 +527,7 @@ impl Stage {
             model: Arc::new(model),
             rules: Arc::default(),
             disk: Arc::default(),
+            files: Arc::default(),
             tools: Vec::new(),
             info: ModelInfo {
                 context_window: 100_000,
@@ -518,7 +581,7 @@ impl Stage {
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
             commands: Arc::new(NoCommands),
-            files: Arc::new(NoFiles),
+            files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
         };

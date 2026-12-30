@@ -25,6 +25,7 @@ mod meter;
 mod outbox;
 mod ports;
 mod prompt;
+mod receipt;
 mod repeat;
 mod retry;
 mod session;
@@ -35,7 +36,8 @@ pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{Hook, HookAction, Hooks};
 pub use meter::{Limits, Spent};
 pub use ports::{
-    ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,
+    Files, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded,
+    Verdict, Watch,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

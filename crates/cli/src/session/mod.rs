@@ -4,11 +4,11 @@
 mod careful;
 mod extensions;
 mod facts;
+mod files;
 mod parts;
-mod plain_files;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -20,13 +20,14 @@ use blinkcode_account::{
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
-    Unrecorded,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
-use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
+use blinkcode_store::{
+    ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+};
 use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -37,8 +38,8 @@ use crate::{
     out,
 };
 use careful::{CarefulPermissions, NoCommands};
+use files::ProjectFiles;
 use parts::{Log, Models};
-use plain_files::PlainFiles;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -96,6 +97,7 @@ pub struct Assembled {
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
     /// What the person should know before they start. Without a screen it was printed already.
+    #[allow(dead_code, reason = "only the screen reads them")]
     pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
@@ -126,10 +128,10 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         client.keep_models_fresh(MODELS_FRESH);
     }
 
-    let store = Store::open(&config.paths().data).map_err(failed)?;
-    let saved = open_session(cli, &store, cwd.clone())?;
-    let session_id = saved.id.clone();
-    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&saved.outputs));
+    let saved = open_session(cli, &config.paths().data, cwd.clone())?;
+    let session_id = saved.writer.id().to_string();
+    let outputs = saved.writer.output_folder();
+    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
     choose_tools(cli, &config, &mut tools, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
@@ -138,8 +140,10 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
 
     let mut opening = facts::opening(&cwd, attended).await;
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
+    let journal =
+        saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
     // The model reads there what was too long for the conversation.
-    roots.push(saved.outputs.clone());
+    roots.push(outputs.clone());
     let facts = opening.text();
     opening.more = vec![instructions.prompt(), config.memory_prompt()];
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
@@ -147,8 +151,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
     let mut hooks = extensions::hooks(&config, &found, net, &notes);
-    hooks.transcript = saved.path.clone();
-    hooks.scratch = saved.outputs.clone();
+    hooks.transcript = Some(saved.writer.path());
+    hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
     let effort = settings
@@ -183,9 +187,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         commands: Arc::new(NoCommands),
-        files: Arc::new(PlainFiles::default()),
+        files: Arc::new(ProjectFiles(journal)),
         permissions: Arc::new(permissions),
-        log: saved.log,
+        log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
         auto: settings.compaction.auto.unwrap_or(true),
@@ -424,33 +428,24 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
 }
 
 struct Saved {
-    id: String,
-    /// The session file, unless the person wants none.
-    path: Option<PathBuf>,
-    /// For long outputs of tools.
-    outputs: PathBuf,
-    /// The same folder when it goes away with the session.
+    store: Store,
+    writer: SessionWriter,
+    /// Holds the whole store when the person wants no session file.
     scratch: Option<TempDir>,
-    log: Arc<dyn SessionLog>,
     resume: Option<Resume>,
 }
 
-fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Failure> {
+fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failure> {
     let id = cli.session_id.as_deref().map(str::parse::<SessionId>).transpose().map_err(failed)?;
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
-        let id = new.id.map_or_else(random_id, String::from);
         let scratch = tempfile::tempdir()
             .map_err(|error| usage(format!("There is no place for temporary files: {error}")))?;
-        return Ok(Saved {
-            id,
-            path: None,
-            outputs: scratch.path().to_path_buf(),
-            scratch: Some(scratch),
-            log: Arc::new(Unrecorded::default()),
-            resume: None,
-        });
+        let store = Store::open(scratch.path()).map_err(failed)?;
+        let writer = store.create(new).map_err(failed)?;
+        return Ok(Saved { store, writer, scratch: Some(scratch), resume: None });
     }
+    let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
         // A whole id needs no search.
@@ -469,21 +464,7 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     }
     .map_err(failed)?;
     let resume = earlier.map(|_| replay(&writer)).transpose()?;
-    let (path, outputs) = (Some(writer.path()), writer.output_folder());
-    Ok(Saved {
-        id: writer.id().to_string(),
-        path,
-        outputs,
-        scratch: None,
-        log: Arc::new(Log(writer)),
-        resume,
-    })
-}
-
-/// For a session that leaves no file. It names the conversation to the provider and nothing else.
-fn random_id() -> String {
-    use std::hash::{BuildHasher, RandomState};
-    format!("{:016x}{:016x}", RandomState::new().hash_one(1u8), RandomState::new().hash_one(2u8))
+    Ok(Saved { store, writer, scratch: None, resume })
 }
 
 fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {

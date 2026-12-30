@@ -10,7 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, SessionHost, Tool, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, FileJournal, SessionHost, Tool, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
     ToolSpec,
@@ -26,6 +26,7 @@ use crate::{
     lock,
     meter::Meter,
     outbox::Outbox,
+    receipt::Evidence,
 };
 
 /// One session, seen from any of its agents.
@@ -36,6 +37,8 @@ pub(crate) struct Shared {
     pub masker: Masker,
     pub retry: RetryPolicy,
     pub hooks: Arc<HookSet>,
+    /// What really ran and changed, for the receipt.
+    pub evidence: Evidence,
     pub crew: Crew,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
@@ -234,6 +237,7 @@ pub(crate) struct AgentHost {
     pub id: Option<String>,
     pub shared: Arc<Shared>,
     pub tools: Vec<Arc<dyn Tool>>,
+    pub files: Arc<dyn FileJournal>,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
     pub todos: Mutex<Vec<Todo>>,
@@ -268,6 +272,7 @@ impl AgentHost {
             let mut host = Self {
                 id: None,
                 tools: shared.parts.tools.clone(),
+                files: shared.parts.files.for_agent(None),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -284,6 +289,9 @@ impl AgentHost {
                 me: me.clone(),
             };
             set(&mut host);
+            if host.id.is_some() {
+                host.files = host.shared.parts.files.for_agent(host.id.as_deref());
+            }
             host
         })
     }

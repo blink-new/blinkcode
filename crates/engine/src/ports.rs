@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
-use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope};
+use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope, report::FileCount};
 use serde_json::Value;
 
 /// Everything a session is assembled from.
@@ -20,7 +20,7 @@ pub struct Parts {
     pub catalog: Arc<dyn ModelCatalog>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
-    pub files: Arc<dyn FileJournal>,
+    pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub log: Arc<dyn SessionLog>,
 }
@@ -59,6 +59,25 @@ pub struct Price {
     pub input: f64,
     pub cached_input: f64,
     pub output: f64,
+}
+
+/// The person's files, and what agents and their commands do to them. Every call may take as
+/// long as the disk does.
+pub trait Files: Send + Sync {
+    /// The journal for one agent: what one has read, another has not seen.
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
+
+    /// Called before a command runs that may write. `None` when it can't be watched.
+    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+
+    /// What this session changed since just before an event.
+    fn changed_since(&self, event: u64) -> FileCount;
+}
+
+/// The files as they were before a command.
+pub trait Watch: Send {
+    /// How many of them the command changed. Called when it has ended, however it ended.
+    fn finish(self: Box<Self>) -> usize;
 }
 
 /// Decides what a call may do. Called for every tool call, so it must answer at once.

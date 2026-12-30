@@ -12,12 +12,12 @@ use blinkcode_protocol::{
 use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
-    task::JoinSet,
+    task::{JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    PermissionCheck, Verdict,
+    PermissionCheck, Verdict, Watch,
     arguments::parse_arguments,
     crew::TASK,
     hooks::{Moment, Permission, Said},
@@ -216,14 +216,58 @@ impl AgentHost {
         }
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
-        self.emit(EventBody::ToolStarted { call: ready.call.clone(), access, title });
+        self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
+        let watch = self.watch(&id, &access, &context.confinement).await;
+        let began = self.shared.evidence.now();
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed();
+        self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         let after = self.after_call(&ready, &result, took, &cancel).await;
         add_words(&mut result, before.context, after);
         self.finish(&id, result, took, display)
+    }
+
+    /// Looks at the files before a command that may write.
+    async fn watch(&self, id: &str, access: &Access, confinement: &Confinement) -> Option<Box<dyn Watch>> {
+        let writes = match confinement {
+            Confinement::None => true,
+            Confinement::Sandbox { writable, .. } => !writable.is_empty(),
+        };
+        if !matches!(access, Access::Execute { .. }) || !writes {
+            return None;
+        }
+        let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
+        spawn_blocking(move || files.watch(agent.as_deref(), &id)).await.ok().flatten()
+    }
+
+    /// Keeps what a call proves or changes, for the receipt.
+    async fn note_evidence(
+        &self,
+        access: &Access,
+        outcome: &Result<ToolOutput, ToolError>,
+        began: u64,
+        watch: Option<Box<dyn Watch>>,
+    ) {
+        let evidence = &self.shared.evidence;
+        match (access, outcome) {
+            (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
+            (Access::Execute { command, .. }, outcome) => {
+                let changed = match watch {
+                    Some(watch) => spawn_blocking(move || watch.finish()).await.unwrap_or_default(),
+                    None => 0,
+                };
+                match outcome {
+                    Ok(ToolOutput { exit_code: Some(code), content, .. }) => {
+                        evidence.ran(command, *code, &text_in(content), began, changed > 0);
+                    }
+                    _ if changed > 0 => evidence.changed(),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     fn context(
@@ -245,7 +289,7 @@ impl AgentHost {
                 unreadable: Vec::new(),
                 network: false,
             },
-            files: Arc::clone(&self.shared.parts.files),
+            files: Arc::clone(&self.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
         }
     }
@@ -521,7 +565,11 @@ fn add_words(result: &mut ToolResult, before: Vec<String>, after: Said) {
 }
 
 fn text_of(result: &ToolResult) -> String {
-    let texts = result.content.iter().filter_map(|content| match content {
+    text_in(&result.content)
+}
+
+fn text_in(content: &[ToolContent]) -> String {
+    let texts = content.iter().filter_map(|content| match content {
         ToolContent::Text { text } => Some(text.as_str()),
         ToolContent::Image { .. } => None,
     });

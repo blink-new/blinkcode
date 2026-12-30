@@ -27,6 +27,7 @@ use crate::{
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
+    receipt::Mark,
     retry::{Failures, Next, random, wait},
 };
 
@@ -94,6 +95,8 @@ struct Tries {
     text_calls: u32,
     unreadable: u32,
     pushed: bool,
+    /// Told that a claim has no proof.
+    doubted: bool,
     /// How often in a row a hook did not let the turn end.
     held: u32,
 }
@@ -170,7 +173,9 @@ impl Agent {
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
-        self.host.emit(EventBody::TurnStarted { turn: self.turn });
+        let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
+        let shared = Arc::clone(&self.host.shared);
+        let mark = shared.evidence.mark(event, shared.meter.read());
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -198,12 +203,29 @@ impl Agent {
                 TurnOutcome::Failed
             }
         };
+        if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
+            self.give_receipt(mark).await;
+        }
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
             duration_ms: started.elapsed().as_millis() as u64,
         });
         outcome
+    }
+
+    /// Says what this turn proved, changed and cost. A turn that asked no model has none.
+    async fn give_receipt(&self, from: Mark) {
+        let shared = &self.host.shared;
+        let reading = shared.meter.read();
+        if reading.spent.calls == from.calls() {
+            return;
+        }
+        let files = Arc::clone(&shared.parts.files);
+        let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
+        let answer = self.history.last_answer();
+        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), reading);
+        self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
@@ -658,6 +680,15 @@ impl Agent {
             tries.pushed = true;
             self.notes.push(note);
             return Step::Again;
+        }
+        // With no call left it could not answer.
+        if !tries.doubted && self.limits.turns.is_none_or(|most| tries.calls < most) {
+            let can_run = self.specs.iter().any(|tool| tool.name == "Bash");
+            if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
+                tries.doubted = true;
+                self.notes.push(note);
+                return Step::Again;
+            }
         }
         Step::Done
     }

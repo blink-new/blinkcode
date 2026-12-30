@@ -431,3 +431,47 @@ async fn without_a_sign_in_it_says_what_to_do() {
     assert_eq!((ended.code, result["reason"].as_str()), (Some(3), Some("sign_in")));
     assert!(result["error"]["message"].as_str().unwrap().contains("blinkcode login"));
 }
+
+/// Council: the end of a run says what was changed, and undo knows it.
+#[tokio::test]
+async fn the_result_has_a_receipt() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one\ntwo\n");
+    let new = stage.project.path().join("b.txt");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "two", "new_string": "2\n3"});
+    let write = json!({"file_path": new, "content": "hello\n"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit), ("c3", "Write", write)]));
+    stage.model.push(Reply::text("Changed. All tests pass."));
+    stage.model.push(Reply::text("Changed. I did not run the tests."));
+    let args = ["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
+    let result = stage.run(&args).await.result();
+    let receipt = &result["receipt"];
+    let files = json!({"changed": 1, "created": 1, "deleted": 0, "lines_added": 3, "lines_removed": 1});
+    assert_eq!(receipt["files"], files, "{result}");
+    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &json!([])));
+    assert_eq!(result["result"], "Changed. I did not run the tests.");
+}
+
+#[tokio::test]
+async fn a_run_without_a_session_file_leaves_nothing_behind() {
+    let stage = Stage::new([]).await;
+    let new = stage.project.path().join("b.txt");
+    let write = json!({"file_path": new, "content": "hello\n"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
+    stage.model.push(Reply::text("Done."));
+    let args =
+        ["-p", "go", "--permission-mode", "bypass", "--output-format", "json", "--no-session-persistence"];
+    let result = stage.run(&args).await.result();
+    assert_eq!((&result["result"], &result["receipt"]["files"]["created"]), (&json!("Done."), &json!(1)));
+    let data = stage.home.path().join("blinkcode");
+    let left: Vec<_> =
+        walk(&data).into_iter().filter(|path| !path.to_string_lossy().contains("cache")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    paths.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
+}

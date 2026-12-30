@@ -261,7 +261,7 @@ async fn hooks_at_the_start_and_on_a_prompt_add_what_the_model_should_know() {
 #[tokio::test]
 async fn a_hook_can_keep_the_model_at_work_but_not_for_ever() {
     let once = "test -f held || { touch held; echo 'run the tests' >&2; exit 2; }";
-    let scene = Scene::new([say("done"), say("tests pass")], |folder| {
+    let scene = Scene::new([say("done"), say("all good")], |folder| {
         vec![hook("Stop", "", once), saving("Stop", "", &folder.join("s"), &json!({}))]
     });
     let events = scene.stage.play("fix").await;

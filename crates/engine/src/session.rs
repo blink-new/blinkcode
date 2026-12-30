@@ -26,6 +26,7 @@ use crate::{
     lock,
     meter::Meter,
     outbox::Outbox,
+    receipt::Evidence,
 };
 
 /// Commands a front end can send ahead before it has to wait.
@@ -120,6 +121,7 @@ impl Session {
             masker: options.masker,
             retry: options.retry,
             hooks,
+            evidence: Evidence::default(),
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,

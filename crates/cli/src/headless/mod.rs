@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_engine::Session;
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Role, ToolCall, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Receipt, Role, ToolCall, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -285,6 +285,8 @@ struct Report {
     outcome: Option<TurnOutcome>,
     error: Option<(ErrorKind, String, Option<String>)>,
     denials: Vec<Value>,
+    /// What the last turn proved.
+    receipt: Option<Receipt>,
     models: BTreeMap<String, (Usage, Option<Cost>)>,
     background: usize,
     /// Agents at work.
@@ -338,6 +340,7 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
+            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
@@ -455,6 +458,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "usage": usage(&spent.usage),
         "modelUsage": models,
         "permission_denials": report.denials,
+        "receipt": report.receipt,
     });
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();
