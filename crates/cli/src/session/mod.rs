@@ -26,13 +26,10 @@ use blinkcode_engine::{
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
-use blinkcode_sandbox::SandboxRunner;
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
-use blinkcode_tools::{
-    BlinkSearch, EditForm, SearchProvider, ToolOptions, lsp::Servers, searches_of_this_person,
-};
+use blinkcode_tools::{BlinkSearch, EditForm, SearchProvider, ToolOptions, searches_of_this_person};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -44,7 +41,7 @@ use crate::{
 use careful::CarefulPermissions;
 use files::ProjectFiles;
 use parts::{Log, Models};
-use walls::{Hold, Walls};
+use walls::Walls;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -126,10 +123,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
-    let runner = SandboxRunner::new();
-    // It tries the sandbox out once, beside the rest.
-    let trial = runner.clone();
-    std::thread::spawn(move || trial.why_unconfined());
+    let runner = walls::runner();
     if let Some(mode) = cli.mode() {
         config.may_use_mode(mode).map_err(usage)?;
     }
@@ -155,15 +149,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
-    let mut roots = vec![config.project().root.clone(), cwd.clone()];
-    for folder in &settings.permissions.additional_directories {
-        roots.push(config.paths().resolve(&cwd, folder));
-    }
     let cautious = config.cautious() || rules_are_ignored(&config, &notes);
-    // A folder of their own: commands may write there, and to nothing else that is ours.
-    let of_commands = outputs.join("commands");
-    let walls = Walls::new(&config, &runner, &cwd, &roots[2..], of_commands.clone(), cautious);
-    let mode = cli.mode().unwrap_or_else(|| start_mode(&config, walls.stand() && !cautious));
+    let walls = Walls::new(&config, &runner, &cwd, &outputs, cautious);
+    let mode = cli.mode().unwrap_or_else(|| walls.start_mode(&config));
     let tools = blinkcode_tools::builtin(ToolOptions {
         edit_form: match client.profile(&model).edit {
             blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -171,10 +159,14 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         },
         net: provider.net,
         search,
-        language_servers: language_servers(&config, &walls),
-        ..ToolOptions::new(of_commands)
+        language_servers: walls.language_servers(&config),
+        ..ToolOptions::new(walls.outputs())
     });
     let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);
+    let mut roots = vec![config.project().root.clone(), cwd.clone()];
+    for folder in &settings.permissions.additional_directories {
+        roots.push(config.paths().resolve(&cwd, folder));
+    }
 
     let mut opening = facts::opening(&cwd, attended);
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
@@ -362,24 +354,6 @@ fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Lo
         ));
     }
     Ok(loaded)
-}
-
-/// The mode when the command line names none. What the settings and the company say comes first.
-/// Else edits in the project go through where nothing can be lost: the person trusts the
-/// folder, commands are confined, and every change can be taken back.
-fn start_mode(config: &Config, is_confined: bool) -> PermissionMode {
-    let (edits, settings) = (PermissionMode::AcceptEdits, config.settings());
-    let is_safe = is_confined && config.trust().trusted && settings.sessions.undo != Some(false);
-    if settings.permissions.default_mode.is_none() && is_safe && config.may_use_mode(edits).is_ok() {
-        return edits;
-    }
-    config.start_mode()
-}
-
-/// They run code of the project, so only in one the person trusts, and confined like commands.
-fn language_servers(config: &Config, walls: &Walls) -> Option<Arc<Servers>> {
-    let confinement = walls.confinement(PermissionMode::Default, &Hold::sandbox(), &[]).ok()?;
-    config.trust().trusted.then(|| Arc::new(Servers::new(confinement)))
 }
 
 struct Provider {

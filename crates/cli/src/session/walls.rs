@@ -1,12 +1,16 @@
 //! What a command may touch. This is the only place that decides it: whoever says yes to a
 //! command asks here what holds for it. Whether to ask the person is decided elsewhere.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_api::Confinement;
 use blinkcode_config::Config;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_sandbox::SandboxRunner;
+use blinkcode_tools::lsp::Servers;
 
 /// Where a command is to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,41 +49,64 @@ pub struct Walls {
     is_on: bool,
     may_leave: bool,
     unconfined_because: Option<String>,
+    cautious: bool,
+}
+
+/// Runs the commands of a session. It tries the sandbox out once, beside whatever comes next.
+pub fn runner() -> SandboxRunner {
+    let runner = SandboxRunner::new();
+    let trial = runner.clone();
+    std::thread::spawn(move || trial.why_unconfined());
+    runner
 }
 
 impl Walls {
     /// `cautious` means that something that protects the person could not be read.
-    pub fn new(
-        config: &Config,
-        runner: &SandboxRunner,
-        cwd: &Path,
-        added: &[PathBuf],
-        outputs: PathBuf,
-        cautious: bool,
-    ) -> Self {
+    pub fn new(config: &Config, runner: &SandboxRunner, cwd: &Path, outputs: &Path, cautious: bool) -> Self {
         let settings = &config.settings().sandbox;
-        let all = |given: &[String]| given.iter().map(|text| config.paths().resolve(cwd, text)).collect();
+        let place = |text: &String| config.paths().resolve(cwd, text);
         let project = &config.project().root;
         let mut folders = vec![project.clone(), cwd.to_owned()];
-        folders.extend_from_slice(added);
+        folders.extend(config.settings().permissions.additional_directories.iter().map(place));
         folders.extend(repository_of(project));
-        folders.extend::<Vec<_>>(all(&settings.writable));
-        let mut hidden: Vec<PathBuf> = all(&settings.unreadable);
+        folders.extend(settings.writable.iter().map(place));
+        let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
         hidden.push(config.paths().data.clone());
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
-            outputs,
+            // A folder of their own: commands may write there, and to nothing else that is ours.
+            outputs: outputs.join("commands"),
             hidden,
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
             unconfined_because: runner.why_unconfined().map(Into::into),
+            cautious,
         }
     }
 
-    /// Whether commands are confined here, as long as nobody lets one out.
-    pub fn stand(&self) -> bool {
-        self.is_on && self.unconfined_because.is_none()
+    /// Where the whole output of a command goes.
+    pub fn outputs(&self) -> &Path {
+        &self.outputs
+    }
+
+    /// The mode when the command line names none. What the settings and the company say comes
+    /// first. Else edits in the project go through where nothing can be lost: the person trusts
+    /// the folder, commands are confined, and every change can be taken back.
+    pub fn start_mode(&self, config: &Config) -> PermissionMode {
+        let (edits, settings) = (PermissionMode::AcceptEdits, config.settings());
+        let is_confined = self.is_on && self.unconfined_because.is_none() && !self.cautious;
+        let is_safe = is_confined && config.trust().trusted && settings.sessions.undo != Some(false);
+        if settings.permissions.default_mode.is_none() && is_safe && config.may_use_mode(edits).is_ok() {
+            return edits;
+        }
+        config.start_mode()
+    }
+
+    /// They run code of the project, so only in one the person trusts, and confined like commands.
+    pub fn language_servers(&self, config: &Config) -> Option<Arc<Servers>> {
+        let confinement = self.confinement(PermissionMode::Default, &Hold::sandbox(), &[]).ok()?;
+        config.trust().trusted.then(|| Arc::new(Servers::new(confinement)))
     }
 
     /// `refused_files` are those a rule keeps from being read.
@@ -144,6 +171,7 @@ pub mod tests {
             is_on: true,
             may_leave: true,
             unconfined_because: None,
+            cautious: false,
         }
     }
 
