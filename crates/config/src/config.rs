@@ -259,8 +259,8 @@ impl Config {
     fn say_yes(&self, held: &[HeldBack], folder_too: bool, keep: bool) -> Result<Self, WriteError> {
         let approved: BTreeSet<String> = held.iter().map(|held| held.fingerprint.clone()).collect();
         let mut options = self.options.clone();
-        keep_contents(&options.paths.data, held)?;
         if keep && self.trust.can_be_kept {
+            keep_contents(&options.paths.data, held)?;
             trust::change(&options.paths, &self.trust.folder, |folder| {
                 folder.trusted |= folder_too;
                 folder.approved.extend(approved);
