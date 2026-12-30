@@ -859,8 +859,6 @@ mod tests {
         }
     }
 
-    /// SAFE-038: `..` and links are followed as the system does.
-    #[cfg(unix)]
     /// By the three signs that Git looks at, and a question where we can't see one of them.
     #[test]
     fn what_git_takes_for_a_repository() {
@@ -937,6 +935,8 @@ mod tests {
         assert_eq!(walked(4), (Vec::new(), Some(top.join("a"))));
     }
 
+    /// SAFE-038: `..` and links are followed as the system does.
+    #[cfg(unix)]
     #[test]
     fn a_path_leads_where_the_system_goes() {
         let folder = tempfile::tempdir().unwrap();
