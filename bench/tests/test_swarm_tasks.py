@@ -75,7 +75,7 @@ def _prove(task: Path, target: Path) -> str | None:
 
 @pytest.mark.skipif(os.name == "nt", reason="the solutions are shell scripts for a Linux container")
 def test_every_part_has_to_be_done_and_can_be(tmp_path: Path):
-    assert shutil.which("node"), "half of the jobs are checked with Node"
+    assert shutil.which("node"), "a third of the jobs is checked with Node"
     with ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         problems = list(pool.map(lambda task: _prove(task, tmp_path / task.name), FOLDERS))
     assert not (found := [problem for problem in problems if problem]), "\n\n".join(found)
