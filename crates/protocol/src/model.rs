@@ -28,6 +28,11 @@ pub enum Effort {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelRequest {
     pub model: String,
+    /// One random value for each conversation, the same in every call of it, also after a
+    /// resume. A subagent has its own. It keeps a conversation with one provider, which is
+    /// what keeps its prompt cache warm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
     /// Kept apart from `messages` so it stays byte-for-byte the same between turns, which
     /// is what makes a provider's prompt cache hit.
     pub system: String,
@@ -47,13 +52,23 @@ pub struct ModelRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModelEvent {
+    /// Comes once, before anything else. `model` is the one that really answers, which can
+    /// differ from the one asked for. `id` finds the call again at the provider, so that the
+    /// price of an interrupted answer can be looked up.
+    Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     TextDelta {
         text: String,
     },
     ReasoningDelta {
         text: String,
     },
-    /// The opaque block that must be sent back with the reasoning before it.
+    /// Ends a block of reasoning: what must be sent back with the text since the last block.
+    /// It can come without text. Reasoning that never got one was cut off.
     ReasoningOpaque {
         value: Value,
     },
@@ -66,6 +81,7 @@ pub enum ModelEvent {
         index: usize,
         arguments: String,
     },
+    /// The call is complete. A call without this event was cut off and must not run.
     ToolCallEnd {
         index: usize,
     },
