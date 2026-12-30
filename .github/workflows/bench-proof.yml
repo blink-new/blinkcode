@@ -4,8 +4,14 @@ name: Bench proof
 # Docker Hub, npm and Harbor's registry, and their bad days must not hold up other work.
 on:
   pull_request:
-    paths: ["bench/**", "crates/cli/src/headless/**", ".github/workflows/bench-proof.yml"]
+    paths: ["bench/**", ".github/workflows/bench-proof.yml"]
+  # Once a day for everything else: four machines for half an hour are too much for each push.
+  schedule: [{ cron: "17 9 * * *" }]
   workflow_dispatch:
+
+concurrency:
+  group: bench-proof-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
