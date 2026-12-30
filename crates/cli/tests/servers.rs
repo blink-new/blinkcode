@@ -253,8 +253,13 @@ impl Keychain {
     /// `None` where GNOME's isn't installed.
     async fn gnome(stage: &Stage) -> Option<Self> {
         let home = stage.home.path();
-        let script = "printf pw | gnome-keyring-daemon --unlock --components=secrets >/dev/null \
-                      && echo \"$DBUS_SESSION_BUS_ADDRESS\" && cat";
+        // It says that it runs before anybody can reach it, so its name on the bus is waited for.
+        let script = "printf pw | gnome-keyring-daemon --unlock --components=secrets >/dev/null || exit
+            until dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
+                org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets | grep -q true
+            do sleep 0.05; done
+            echo \"$DBUS_SESSION_BUS_ADDRESS\"
+            cat";
         let mut session = Command::new("dbus-run-session")
             .args(["--", "sh", "-c", script])
             .envs([("HOME", home), ("XDG_DATA_HOME", home), ("XDG_RUNTIME_DIR", home)])
@@ -264,7 +269,8 @@ impl Keychain {
             .spawn()
             .ok()?;
         let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
-        let bus = said.next_line().await.unwrap()?;
+        let bus = tokio::time::timeout(Duration::from_secs(20), said.next_line()).await;
+        let bus = bus.expect("the keychain of GNOME starts").unwrap()?;
         Some(Self::Gnome { bus, _session: Box::new(session) })
     }
 
