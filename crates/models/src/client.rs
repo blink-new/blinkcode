@@ -492,7 +492,9 @@ impl Client {
         let failed = |why: &str| self.gave_none(command, what, why);
         let mut run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default());
         run.args(command.iter().skip(1)).stdin(std::process::Stdio::null()).kill_on_drop(true);
-        OUR_KEYS.iter().for_each(|name| drop(run.env_remove(name)));
+        for name in OUR_KEYS {
+            run.env_remove(name);
+        }
         let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await

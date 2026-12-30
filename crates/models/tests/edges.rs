@@ -6,10 +6,11 @@ mod support;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Format, ModelInfo, Own, Prices, Rates};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Format, Key, ModelInfo, Own, Prices, Rates};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
-    FinishReason, Message, ModelRequest, Part, Role, Secret, ToolCall, ToolContent, ToolResult, ToolSpec,
+    FinishReason, Masker, Message, ModelRequest, Part, Role, Secret, ToolCall, ToolContent, ToolResult,
+    ToolSpec,
 };
 use blinkcode_testkit::{FakeModel, Reply};
 use futures_util::StreamExt;
@@ -334,4 +335,34 @@ async fn headers_come_from_a_program() {
     broken.headers_command = ["sh", "-c", "echo secret-9"].map(str::to_owned).to_vec();
     let error = ask(&self::client(broken), hello("m")).await.unwrap_err();
     assert!(error.to_string().contains("JSON object") && !error.to_string().contains("secret-9"), "{error}");
+}
+
+/// A key a program prints is used for as long as was said, and whoever hides keys hears of each.
+#[tokio::test]
+#[cfg(unix)]
+async fn a_printed_key_lasts_as_long_as_was_said() {
+    let folder = tempfile::tempdir().unwrap();
+    for (seconds, expected) in [(None, ["printed-1", "printed-1"]), (Some(0), ["printed-1", "printed-2"])] {
+        let count = folder.path().join(format!("{seconds:?}"));
+        let line = format!("echo x >> '{0}'; echo printed-$(wc -l < '{0}' | tr -d ' ')", count.display());
+        let server = FakeModel::start([Reply::text("a"), Reply::text("b")]).await.unwrap();
+        let mut endpoint = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+        endpoint.key = Key::Command(["sh", "-c", &line].map(str::to_owned).to_vec());
+        endpoint.key_seconds = seconds;
+        let masker = Masker::default();
+        let options = ClientOptions { masker: masker.clone(), ..ClientOptions::default() };
+        let client = Client::new(endpoint, Net::new(Settings::default()), options);
+        for _ in 0..2 {
+            ask(&client, hello("m")).await.unwrap();
+        }
+        let keys: Vec<_> = server
+            .requests()
+            .iter()
+            .map(|r| r.header("authorization").unwrap().replace("Bearer ", ""))
+            .collect();
+        assert_eq!(keys, expected);
+        for key in expected {
+            assert_eq!(masker.mask(key), "[hidden]");
+        }
+    }
 }
