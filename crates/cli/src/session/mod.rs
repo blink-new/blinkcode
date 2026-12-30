@@ -13,6 +13,7 @@ mod extensions;
 mod facts;
 mod files;
 mod ground;
+mod language_servers;
 pub mod offered;
 mod outputs;
 mod parts;

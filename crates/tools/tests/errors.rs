@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_tools::lsp::{Server, Servers};
+use blinkcode_tools::lsp::{Asked, Server, Servers};
 use serde_json::json;
 use support::Bench;
 
@@ -23,10 +23,15 @@ fn bench(mode: &str) -> Bench {
         endings: vec![("t".into(), "test".into())],
         markers: vec!["root.toml".into()],
         outermost: false,
-        must_be_asked: mode == "asked",
+        asked: match mode {
+            "asked" => Asked::Always,
+            "offers" => Asked::IfItOffers,
+            _ => Asked::Never,
+        },
         settings: json!({"a": 1}),
+        env: Vec::new(),
     };
-    let servers = Servers::new().with_server(server).with_wait(Duration::from_secs(5));
+    let servers = Servers::new().with(vec![server]).with_wait(Duration::from_secs(5));
     let bench = Bench::with(|options| {
         options.language_servers = Some(Arc::new(servers));
         options.helpers = Arc::new(|_, _| Some(Confinement::None));
@@ -53,6 +58,15 @@ async fn only_new_errors_are_reported() {
     // Gone and back again is new again.
     bench.ok("Edit", edit("a.t", "BAD two", "two")).await;
     assert!(bench.ok("Edit", edit("a.t", "two", "BAD two")).await.contains("New errors"));
+}
+
+/// One of the person's own says in its greeting what it can do.
+#[tokio::test]
+async fn a_server_that_offers_it_is_asked() {
+    let bench = bench("offers");
+    bench.write("a.t", "one\ntwo\n");
+    let bad = bench.ok("Edit", edit("a.t", "two", "BAD two")).await;
+    assert!(bad.contains("a.t:2: this is bad"), "{bad}");
 }
 
 /// TypeScript 7 says nothing by itself.

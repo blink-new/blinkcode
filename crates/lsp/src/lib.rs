@@ -21,7 +21,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement};
 use client::Client;
-pub use list::Server;
+pub use list::{Asked, Server, common};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -68,10 +68,9 @@ impl Servers {
         Self { known: list::common(), wait: WAIT, running: Mutex::default(), stop: CancellationToken::new() }
     }
 
-    /// Add a server, or replace the built-in one for the same endings.
-    pub fn with_server(mut self, server: Server) -> Self {
-        self.known.insert(0, server);
-        self
+    /// These and no others. The first one for an ending that is installed and works is used.
+    pub fn with(self, known: Vec<Server>) -> Self {
+        Self { known, ..self }
     }
 
     pub fn with_wait(mut self, wait: Duration) -> Self {

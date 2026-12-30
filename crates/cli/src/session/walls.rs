@@ -9,7 +9,10 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
 use blinkcode_protocol::PermissionMode;
-use blinkcode_tools::{Formatters, Helper, HoldHelpers, lsp::Servers};
+use blinkcode_tools::{
+    Formatters, Helper, HoldHelpers,
+    lsp::{Server, Servers},
+};
 
 use super::trial::{SecondLook, Trial};
 
@@ -146,8 +149,8 @@ impl Walls {
     }
 
     /// They run code of the project, so only in one the person trusts.
-    pub fn language_servers(&self) -> Option<Arc<Servers>> {
-        self.trusted.then(|| Arc::new(Servers::new()))
+    pub fn language_servers(&self, known: impl FnOnce() -> Vec<Server>) -> Option<Arc<Servers>> {
+        self.trusted.then(|| Arc::new(Servers::new().with(known())))
     }
 
     /// They read the settings of the project, and some run what stands there. The same holds.

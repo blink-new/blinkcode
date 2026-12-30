@@ -16,9 +16,21 @@ pub struct Server {
     pub markers: Vec<String>,
     /// Take the outermost folder with a marker, as for a Cargo workspace.
     pub outermost: bool,
-    /// It tells errors only when it is asked for them.
-    pub must_be_asked: bool,
+    pub asked: Asked,
+    /// It gets them with the greeting, and again when it asks for its settings.
     pub settings: Value,
+    /// Variables it gets besides those of every command.
+    pub env: Vec<(String, String)>,
+}
+
+/// Whether a server is asked for the errors, or tells them by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Asked {
+    Never,
+    Always,
+    /// When it says in its answer to the greeting that it can be.
+    #[default]
+    IfItOffers,
 }
 
 impl Server {
@@ -58,7 +70,7 @@ fn is_program(path: PathBuf) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// The first one that is installed and works wins, so the better one of a language comes first.
+/// Those we know. The first one that is installed and works wins, so the better one of a language comes first.
 pub fn common() -> Vec<Server> {
     let server = |name: &str, command: &[&str], endings: &[(&str, &str)], markers: &[&str]| Server {
         name: name.to_owned(),
@@ -69,8 +81,9 @@ pub fn common() -> Vec<Server> {
             .collect(),
         markers: markers.iter().map(|marker| (*marker).to_owned()).collect(),
         outermost: false,
-        must_be_asked: false,
+        asked: Asked::Never,
         settings: Value::Null,
+        env: Vec::new(),
     };
     let python: &[(&str, &str)] = &[("py", "python"), ("pyi", "python")];
     let python_markers: &[&str] = &["pyproject.toml", "pyrightconfig.json", "setup.py", "requirements.txt"];
@@ -108,7 +121,10 @@ pub fn common() -> Vec<Server> {
             script_markers,
         ),
         // From version 7 on, TypeScript brings its own and the one above doesn't work.
-        Server { must_be_asked: true, ..server("tsc", &["tsc", "--lsp", "--stdio"], script, script_markers) },
+        Server {
+            asked: Asked::Always,
+            ..server("tsc", &["tsc", "--lsp", "--stdio"], script, script_markers)
+        },
         server("basedpyright", &["basedpyright-langserver", "--stdio"], python, python_markers),
         server("pyright", &["pyright-langserver", "--stdio"], python, python_markers),
         server("pylsp", &["pylsp"], python, python_markers),

@@ -35,7 +35,7 @@ while True:
     if method == "initialize":
         if mode == "slow":
             time.sleep(1.5)
-        write({"id": message["id"], "result": {"capabilities": {}}})
+        write({"id": message["id"], "result": {"capabilities": {"diagnosticProvider": {}} if mode == "offers" else {}}})
         write({"id": "ask", "method": "workspace/configuration", "params": {"items": [{}, {}]}})
     elif message.get("id") == "ask":
         assert len(message["result"]) == 2
@@ -55,7 +55,7 @@ while True:
                     found.append({"range": place, "severity": 2, "message": "only a warning"})
                 if "use thing" in line and "def thing" not in everything:
                     found.append({"range": place, "message": "unknown thing"})
-            if mode == "asked":
+            if mode in ("asked", "offers"):
                 errors[uri] = found
                 continue
             told = {"uri": uri, "version": version, "diagnostics": found}

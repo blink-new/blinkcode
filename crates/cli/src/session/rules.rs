@@ -7,6 +7,7 @@ use blinkcode_config::{Behavior, Config};
 use super::{
     Draft, Ground, Notes,
     careful::CarefulPermissions,
+    language_servers,
     walls::{self, Walls},
 };
 
@@ -23,7 +24,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
 
     draft.tools.output_folder = walls.outputs().to_owned();
-    draft.tools.language_servers = walls.language_servers();
+    draft.tools.language_servers = walls.language_servers(|| language_servers::known(config, &ground.notes));
     draft.tools.helpers = walls.helpers();
     draft.tools.formatters = walls.formatters(config);
 

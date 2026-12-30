@@ -751,6 +751,70 @@ async fn an_edit_brings_back_the_errors_it_makes() {
     }
 }
 
+/// F-0700. For a language we know nothing of: the person says what to start, for which files, and
+/// where a project begins. A built-in one is switched off by its name. No file of the project can
+/// name one.
+#[tokio::test]
+async fn an_edit_brings_back_the_errors_of_a_server_of_ones_own() {
+    let stage = stage().await;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/tests/support/language_server.py");
+    for (name, way) in [("teal-ls", "offers"), ("gopls", "quick")] {
+        let start = format!(
+            "#!/bin/sh\necho \"$PWD $FLAVOR\" >> \"$HOME/{name}-started\"\nexec python3 '{script}' {way}\n"
+        );
+        let server = at_home(&stage, &format!("bin/{name}"), &start);
+        std::fs::set_permissions(server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let path = format!("{}/bin:{}", stage.home.path().display(), std::env::var("PATH").unwrap());
+    let own = json!({"languageServers": {
+        "teal": {"command": ["~/bin/teal-ls"], "extensions": [".tl"], "rootFiles": ["teal.toml"],
+            "env": {"FLAVOR": "sweet"}},
+        "gopls": {"disabled": true},
+        "nameless": {"extensions": [".x"]},
+    }});
+    stage.write("inner/teal.toml", "");
+    stage.write("inner/src/a.tl", "one\n");
+    stage.write("a.go", "one\n");
+    let edit =
+        |file: &str| ("Edit", json!({"file_path": file, "old_string": "one", "new_string": "BAD one"}));
+    let play = async |settings: Option<&Value>| {
+        for file in ["inner/src/a.tl", "a.go"] {
+            stage.write(file, "one\n");
+        }
+        plan(&stage, &[edit("inner/src/a.tl"), edit("a.go")]);
+        // The walls let nobody write to the home folder, and the mark goes there.
+        let args = [
+            &["-p", "go", "--permission-mode", "bypass"][..],
+            &["--settings", r#"{"sandbox": {"enabled": false}}"#],
+        ];
+        if let Some(settings) = settings {
+            at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+        }
+        let mut command = stage.command(&args.concat());
+        command.env("PATH", &path);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        (results(&stage), ended.stderr)
+    };
+
+    // The same words in a file of the project start nothing.
+    stage.write(".blinkcode/settings.json", &own.to_string());
+    let (got, _) = play(None).await;
+    assert!(!got[0].contains("New errors") && got[1].contains("says gopls"), "{got:#?}");
+    std::fs::remove_dir_all(stage.project.path().join(".blinkcode")).unwrap();
+    assert!(!stage.home.path().join("teal-ls-started").exists());
+    std::fs::remove_file(stage.home.path().join("gopls-started")).unwrap();
+
+    let (got, said) = play(Some(&own)).await;
+    assert!(got[0].ends_with("New errors, says teal:\ninner/src/a.tl:1: this is bad"), "{}", got[0]);
+    assert!(!got[1].contains("New errors"), "{}", got[1]);
+    assert!(said.contains("languageServers.nameless is left out: it has no `command`"), "{said}");
+    let started = std::fs::read_to_string(stage.home.path().join("teal-ls-started")).unwrap();
+    let folder = stage.project.path().join("inner").canonicalize().unwrap();
+    assert_eq!(started, format!("{} sweet\n", folder.display()));
+    assert!(!stage.home.path().join("gopls-started").exists());
+}
+
 /// F-0543: the real `gofmt`, and one the person names. A file that wasn't laid out before stays as
 /// it is. Nobody is asked about a formatter: without walls only the named one runs, or all in the
 /// mode that asks about nothing, and none where something waits for a yes.
