@@ -1,0 +1,346 @@
+//! Which folder a session belongs to, also after the folder has moved.
+
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Result, StoreError, fsio};
+
+/// A folder name such as `web-app-3f9a2c1b`. It stays the same when the project moves.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProjectId(pub(crate) String);
+
+impl ProjectId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    pub id: ProjectId,
+    /// The real path of the folder.
+    pub path: PathBuf,
+    /// The same folder was here before. Certain: it is the same folder on the same disk.
+    /// Ask before a session that began there runs anything here.
+    pub moved_from: Option<PathBuf>,
+    /// Projects whose folder is gone and which look like this one (the same Git remote).
+    /// Ask, then call [`Store::adopt`](crate::Store::adopt).
+    pub maybe_moved_from: Vec<(ProjectId, PathBuf)>,
+}
+
+/// `project.json`, beside the sessions of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Known {
+    path: String,
+    /// The folder itself, whatever it is called. Absent where the system can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
+    /// Where it was before, for the question about moving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_from: Option<String>,
+}
+
+const FILE: &str = "project.json";
+
+/// Find the project of a folder. Writes nothing for a folder that has no sessions.
+pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
+    let path = real(folder).map_err(StoreError::io(folder))?;
+    let here =
+        Known { path: name_of(&path), folder: identity(&path), remote: git_remote(&path), moved_from: None };
+    let first = id_for(&path, 0);
+    let found = |id: ProjectId, known: Known| Project {
+        id,
+        path: path.clone(),
+        moved_from: known.moved_from.map(PathBuf::from),
+        maybe_moved_from: Vec::new(),
+    };
+    if let Some(known) = read(sessions, &first).filter(|known| known.path == here.path) {
+        return Ok(found(first, known));
+    }
+
+    let mut maybe = Vec::new();
+    for (id, known) in all(sessions) {
+        if known.path == here.path {
+            return Ok(found(id, known));
+        }
+        let same_folder = known.folder.is_some() && known.folder == here.folder;
+        if same_folder {
+            let moved = !Path::new(&known.path).exists();
+            let moved_from = if moved { Some(known.path.clone()) } else { None };
+            let now = Known { moved_from, ..here.clone() };
+            // Another name for a folder that is still there, such as a second mount of it,
+            // is the same project and hasn't moved.
+            if moved {
+                write(sessions, &id, &now)?;
+            }
+            return Ok(found(id, now));
+        }
+        if known.remote.is_some() && known.remote == here.remote && !Path::new(&known.path).exists() {
+            maybe.push((id, PathBuf::from(known.path)));
+        }
+    }
+    // The name may be taken by a project that has moved away from here.
+    let free = (0..).map(|n| id_for(&path, n)).find(|id| read(sessions, id).is_none()).unwrap_or(first);
+    Ok(Project { id: free, path, moved_from: None, maybe_moved_from: maybe })
+}
+
+/// Remember where a project is, once there is a session in it.
+pub(crate) fn remember(sessions: &Path, project: &Project) -> Result<()> {
+    if read(sessions, &project.id).is_some() {
+        return Ok(());
+    }
+    let path = &project.path;
+    let known =
+        Known { path: name_of(path), folder: identity(path), remote: git_remote(path), moved_from: None };
+    write(sessions, &project.id, &known)
+}
+
+/// The person says that `old` is now `folder`.
+pub(crate) fn adopt(sessions: &Path, old: &ProjectId, folder: &Path) -> Result<Project> {
+    let before = read(sessions, old).ok_or_else(|| StoreError::NoSuchProject(old.0.clone()))?;
+    let path = real(folder).map_err(StoreError::io(folder))?;
+    let known = Known {
+        path: name_of(&path),
+        folder: identity(&path),
+        remote: git_remote(&path),
+        moved_from: Some(before.path.clone()),
+    };
+    write(sessions, old, &known)?;
+    let moved_from = Some(before.path.into());
+    Ok(Project { id: old.clone(), path, moved_from, maybe_moved_from: Vec::new() })
+}
+
+/// The folder a project was in when it was last used.
+pub(crate) fn path_of(sessions: &Path, id: &ProjectId) -> Option<PathBuf> {
+    read(sessions, id).map(|known| known.path.into())
+}
+
+/// Every folder with sessions, whether it says where its project is or not.
+pub(crate) fn folders(sessions: &Path) -> Vec<ProjectId> {
+    let entries = fs::read_dir(sessions).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.'))
+        .map(ProjectId)
+        .collect()
+}
+
+fn all(sessions: &Path) -> impl Iterator<Item = (ProjectId, Known)> {
+    folders(sessions).into_iter().filter_map(|id| Some((id.clone(), read(sessions, &id)?)))
+}
+
+fn read(sessions: &Path, id: &ProjectId) -> Option<Known> {
+    let file = fsio::open_ours(&sessions.join(&id.0).join(FILE), fsio::private_file().read(true)).ok()?;
+    let mut text = Vec::new();
+    file.take(1 << 20).read_to_end(&mut text).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+fn write(sessions: &Path, id: &ProjectId, known: &Known) -> Result<()> {
+    let dir = sessions.join(&id.0);
+    let path = dir.join(FILE);
+    let text = serde_json::to_vec_pretty(known).map_err(|e| StoreError::io(&path)(e.into()))?;
+    fsio::private_dir(&dir).and_then(|()| fsio::replace(&path, &text)).map_err(StoreError::io(&path))
+}
+
+/// The real path, in the form people know it.
+pub(crate) fn real(path: &Path) -> io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    // Windows answers with `\\?\C:\…`, which few programs understand.
+    #[cfg(windows)]
+    if let Some(short) =
+        real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':'))
+    {
+        return Ok(short.into());
+    }
+    Ok(real)
+}
+
+/// A path as text that no other path has.
+fn name_of(path: &Path) -> String {
+    match path.to_str() {
+        Some(text) => text.to_owned(),
+        None => format!("{} ({})", path.display(), fsio::hex(path.as_os_str().as_encoded_bytes())),
+    }
+}
+
+fn id_for(path: &Path, n: usize) -> ProjectId {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let mut plain = String::new();
+    for c in name.chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
+        if c != '-' || !plain.ends_with('-') {
+            plain.push(c);
+        }
+    }
+    let plain: String = plain.trim_matches('-').chars().take(32).collect();
+    let plain = if plain.is_empty() { "project" } else { &plain };
+    let hash = fsio::hex(&blake3::hash(path.as_os_str().as_encoded_bytes()).as_bytes()[..4]);
+    ProjectId(if n == 0 { format!("{plain}-{hash}") } else { format!("{plain}-{hash}-{}", n + 1) })
+}
+
+/// The number of a folder on its disk and the moment it was made. A number alone is used
+/// again after a folder is deleted.
+fn identity(path: &Path) -> Option<String> {
+    let made = fs::metadata(path).ok()?.created().ok()?;
+    let made = made.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    #[cfg(unix)]
+    let number = u128::from(std::os::unix::fs::MetadataExt::ino(&fs::metadata(path).ok()?));
+    #[cfg(windows)]
+    let number = match file_id::get_file_id(path).ok()? {
+        file_id::FileId::Inode { inode_number, .. } => u128::from(inode_number),
+        file_id::FileId::LowRes { file_index, .. } => u128::from(file_index),
+        file_id::FileId::HighRes { file_id, .. } => file_id,
+    };
+    Some(format!("{number:x}-{made:x}"))
+}
+
+/// Where the repository comes from, read from its settings without running Git. Without the
+/// name or key somebody may have put into the address.
+fn git_remote(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    let config = path.join(".git/config");
+    // A pipe or an endless device in an untrusted project must not hold us up.
+    if !fs::metadata(&config).ok()?.is_file() {
+        return None;
+    }
+    fs::File::open(config).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
+    let mut in_origin = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if let (true, Some((key, address))) = (in_origin, line.split_once('='))
+            && key.trim() == "url"
+        {
+            let address = address.trim();
+            let address = address.split_once("://").map_or(address, |(_, rest)| rest);
+            let host = address.find(['/', ':']).unwrap_or(address.len());
+            let start = address[..host].rfind('@').map_or(0, |at| at + 1);
+            let start = address.split('/').next().and_then(|user| user.rfind('@')).map_or(start, |at| at + 1);
+            let plain = address[start..].replacen(':', "/", 1);
+            return Some(plain.trim_end_matches('/').trim_end_matches(".git").to_lowercase());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(root: &Path, name: &str, remote: Option<&str>) -> PathBuf {
+        let path = root.join(name);
+        fs::create_dir_all(path.join(".git")).unwrap();
+        if let Some(remote) = remote {
+            fs::write(
+                path.join(".git/config"),
+                format!("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = {remote}\n"),
+            )
+            .unwrap();
+        }
+        path
+    }
+
+    /// STATE-041, STATE-042: known again after a move, never confused by a name.
+    #[test]
+    fn a_moved_project_is_found_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let old = project(dir.path(), "work/app", None);
+        let first = find(&sessions, &old).unwrap();
+        assert!(!sessions.exists(), "looking makes nothing");
+        remember(&sessions, &first).unwrap();
+        assert_eq!(find(&sessions, &old).unwrap(), first);
+
+        let new = dir.path().join("app-renamed");
+        fs::rename(&old, &new).unwrap();
+        // Somebody else's folder with the old name and place.
+        project(dir.path(), "work/app", None);
+
+        let moved = find(&sessions, &new).unwrap();
+        if identity(&new).is_none() {
+            return; // This disk can't tell.
+        }
+        // Its old place is taken, so it can't be said to have moved from there.
+        assert_eq!(moved.id, first.id);
+        let other = find(&sessions, &old);
+        assert!(other.is_ok());
+    }
+
+    #[test]
+    fn a_move_is_reported_and_the_old_place_starts_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let old = project(dir.path(), "app", None);
+        let first = find(&sessions, &old).unwrap();
+        remember(&sessions, &first).unwrap();
+        let new = dir.path().join("renamed");
+        fs::rename(&old, &new).unwrap();
+        if identity(&new).is_none() {
+            return;
+        }
+        let moved = find(&sessions, &new).unwrap();
+        assert_eq!(
+            (moved.id.clone(), moved.moved_from.clone()),
+            (first.id.clone(), Some(first.path.clone()))
+        );
+        assert_eq!(find(&sessions, &new).unwrap(), moved, "and stays known");
+        project(dir.path(), "app", None);
+        let fresh = find(&sessions, &old).unwrap();
+        assert_ne!(fresh.id, first.id);
+        assert_eq!(fresh.moved_from, None);
+    }
+
+    /// STATE-198: on another machine only the remote is the same, and that is a question.
+    #[test]
+    fn a_copy_with_the_same_remote_is_only_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let old = project(dir.path(), "a", Some("https://someone:secret@example.com/Team/App.git"));
+        let first = find(&sessions, &old).unwrap();
+        remember(&sessions, &first).unwrap();
+        let saved = fs::read_to_string(sessions.join(&first.id.0).join(FILE)).unwrap();
+        assert!(!saved.contains("secret"), "{saved}");
+        let new = project(dir.path(), "b", Some("git@example.com:team/app"));
+        assert!(find(&sessions, &new).unwrap().maybe_moved_from.is_empty(), "the first is still there");
+        fs::remove_dir_all(&old).unwrap();
+        let found = find(&sessions, &new).unwrap();
+        assert_ne!(found.id, first.id);
+        assert_eq!(found.maybe_moved_from, [(first.id.clone(), first.path)]);
+        assert_eq!(adopt(&sessions, &first.id, &new).unwrap().id, first.id);
+        assert_eq!(find(&sessions, &new).unwrap().id, first.id);
+    }
+
+    #[test]
+    fn names_are_plain_and_differ_by_path() {
+        let id = |p: &str| id_for(Path::new(p), 0).0;
+        assert!(id("/x/My App (2)").starts_with("my-app-2-"));
+        assert!(id("/x/日本").starts_with("project-"));
+        assert_ne!(id("/x/app"), id("/y/app"));
+    }
+
+    /// STATE-101: a name that is not Unicode is a name like any other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_with_a_name_that_is_not_unicode_works() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let odd = |b: &[u8]| dir.path().join(std::ffi::OsStr::from_bytes(b));
+        let (a, b) = (odd(b"x\xff"), odd(b"x\xfe"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        let first = find(&sessions, &a).unwrap();
+        remember(&sessions, &first).unwrap();
+        assert_eq!(find(&sessions, &a).unwrap().id, first.id);
+        assert_ne!(find(&sessions, &b).unwrap().id, first.id);
+    }
+}

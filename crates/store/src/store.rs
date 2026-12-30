@@ -1,40 +1,18 @@
 //! All sessions of this person.
 
 use std::{
-    io::Write,
+    fs,
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
-    ChangeJournal, ChangeLimits, ForkPoint, IndexState, ListQuery, NewSession, Page, Result, SearchHit,
-    SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter, StoreError,
+    ChangeJournal, ChangeLimits, ForkPoint, IndexState, ListQuery, NewSession, Page, Project, ProjectId,
+    Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter, StoreError,
+    fsio, meta, project,
+    session::{Header, Lock, Origin, Paths},
 };
-
-/// A folder name such as `web-app-3f9a2c1b`. It stays the same when the project moves.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct ProjectId(pub(crate) String);
-
-impl ProjectId {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Project {
-    pub id: ProjectId,
-    /// The real path of the folder.
-    pub path: PathBuf,
-    /// The same folder was here before. Certain: it is the same folder on the same disk.
-    /// Ask before a session that began there runs anything here.
-    pub moved_from: Option<PathBuf>,
-    /// Projects whose folder is gone and which look like this one (the same Git remote).
-    /// Ask, then call [`Store::adopt`].
-    pub maybe_moved_from: Vec<(ProjectId, PathBuf)>,
-}
 
 /// All sessions of this person. Cheap to clone.
 #[derive(Debug, Clone)]
@@ -54,28 +32,80 @@ impl Store {
         &self.data
     }
 
+    fn sessions(&self) -> PathBuf {
+        self.data.join("sessions")
+    }
+
+    /// Choose the place of a new session.
+    fn place(&self, new: NewSession) -> Result<(Paths, Header)> {
+        let project = self.project(&new.cwd)?;
+        let id = match new.id {
+            Some(id) if self.locate(&id).is_ok() => return Err(StoreError::SessionExists(id.to_string())),
+            Some(id) => id,
+            None => SessionId::new().map_err(StoreError::io(&self.data))?,
+        };
+        let now = fsio::now_ms();
+        let header = Header {
+            title: new.title.map(|t| meta::one_line(&t)).filter(|t| !t.is_empty()),
+            cwd: project.path.to_string_lossy().into_owned(),
+            created_at: now,
+            order: now,
+            ..Header::unknown(&id)
+        };
+        // Without a disk the session lives in memory, and the project is remembered later.
+        match project::remember(&self.sessions(), &project) {
+            Err(e) if !matches!(e, StoreError::Io { .. }) => return Err(e),
+            _ => {}
+        }
+        Ok((Paths::new(self.sessions().join(project.id.as_str()), id), header))
+    }
+
+    /// The files of a session, in whatever project it is.
+    fn locate(&self, id: &SessionId) -> Result<Paths> {
+        project::folders(&self.sessions())
+            .into_iter()
+            .map(|project| Paths::new(self.sessions().join(project.as_str()), id.clone()))
+            .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
+            .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {
+        meta::change(&self.locate(id)?, change).map(|_| ())
+    }
+
     /// The project of a folder: the folder itself, never one with the same name elsewhere.
-    pub fn project(&self, _folder: &Path) -> Result<Project> {
-        Err(StoreError::Unfinished("projects"))
+    pub fn project(&self, folder: &Path) -> Result<Project> {
+        project::find(&self.sessions(), folder)
     }
 
     /// The person says that `old` is now this folder.
-    pub fn adopt(&self, _old: &ProjectId, _folder: &Path) -> Result<Project> {
-        Err(StoreError::Unfinished("projects"))
+    pub fn adopt(&self, old: &ProjectId, folder: &Path) -> Result<Project> {
+        project::adopt(&self.sessions(), old, folder)
     }
 
-    pub fn create(&self, _new: NewSession) -> Result<SessionWriter> {
-        Err(StoreError::Unfinished("writing sessions"))
+    /// The folder a project was in when it was last used, which may be gone.
+    pub fn project_path(&self, project: &ProjectId) -> Option<PathBuf> {
+        project::path_of(&self.sessions(), project)
+    }
+
+    /// Start a session. Nothing is on the disk before its first event.
+    pub fn create(&self, new: NewSession) -> Result<SessionWriter> {
+        let (paths, header) = self.place(new)?;
+        SessionWriter::create(paths, header)
     }
 
     /// Go on with a session. [`StoreError::InUse`] when another program has it open.
-    pub fn resume(&self, _id: &SessionId) -> Result<SessionWriter> {
-        Err(StoreError::Unfinished("writing sessions"))
+    pub fn resume(&self, id: &SessionId) -> Result<SessionWriter> {
+        let paths = self.locate(id)?;
+        if meta::read(&paths).deleted_at.is_some() {
+            return Err(StoreError::Deleted(id.to_string()));
+        }
+        SessionWriter::resume(paths)
     }
 
     /// Read a session without taking it.
-    pub fn read(&self, _id: &SessionId) -> Result<SessionReader> {
-        Err(StoreError::Unfinished("reading sessions"))
+    pub fn read(&self, id: &SessionId) -> Result<SessionReader> {
+        SessionReader::open(self.locate(id)?)
     }
 
     /// The session of this project that was used last, for `--continue`.
@@ -90,39 +120,74 @@ impl Store {
 
     /// Copy a session up to a point into a new one, which this program then holds. Works
     /// while another program writes the original, and never changes it.
-    pub fn fork(&self, _id: &SessionId, _at: ForkPoint, _new: NewSession) -> Result<SessionWriter> {
-        Err(StoreError::Unfinished("forking"))
+    pub fn fork(&self, id: &SessionId, at: ForkPoint, new: NewSession) -> Result<SessionWriter> {
+        let from = self.locate(id)?;
+        let reader = SessionReader::open(from.clone())?;
+        let count = match at {
+            ForkPoint::End => reader.len(),
+            ForkPoint::Before(event) => {
+                let last = reader.last_seq();
+                reader.position(event).ok_or(StoreError::NoSuchEvent { event, last })?
+            }
+        };
+        let (to, mut header) = self.place(new)?;
+        let seq = count.checked_sub(1).and_then(|last| reader.seq(last)).unwrap_or(0);
+        header.forked_from = Some(Origin { id: id.clone(), seq });
+        fsio::private_dir(to.dir()).map_err(StoreError::io(to.dir()))?;
+        copy_long_texts(&from, &to)?;
+        copy_events(&from, &reader, count, &header, &to)?;
+        SessionWriter::resume(to)
     }
 
     /// Give a session a name of up to 200 characters. An empty one takes the name away.
     /// Works while another program has the session open.
-    pub fn rename(&self, _id: &SessionId, _title: &str) -> Result<()> {
-        Err(StoreError::Unfinished("names"))
+    pub fn rename(&self, id: &SessionId, title: &str) -> Result<()> {
+        let title = Some(meta::one_line(title)).filter(|t| !t.is_empty());
+        self.change(id, |meta| meta.title = title)
     }
 
     /// Replace the tags of a session.
-    pub fn set_tags(&self, _id: &SessionId, _tags: &[String]) -> Result<()> {
-        Err(StoreError::Unfinished("names"))
+    pub fn set_tags(&self, id: &SessionId, tags: &[String]) -> Result<()> {
+        let mut clean: Vec<String> = Vec::new();
+        for tag in tags.iter().map(|t| meta::one_line(t)) {
+            if !tag.is_empty() && !clean.contains(&tag) {
+                clean.push(tag);
+            }
+        }
+        self.change(id, |meta| meta.tags = clean)
     }
 
     /// Leave a session out of lists, or bring it back into them.
-    pub fn set_archived(&self, _id: &SessionId, _archived: bool) -> Result<()> {
-        Err(StoreError::Unfinished("names"))
+    pub fn set_archived(&self, id: &SessionId, archived: bool) -> Result<()> {
+        self.change(id, |meta| meta.archived = archived)
     }
 
     /// Take a session out of lists and search now, and remove its files after 30 days.
-    pub fn delete(&self, _id: &SessionId) -> Result<()> {
-        Err(StoreError::Unfinished("deleting"))
+    pub fn delete(&self, id: &SessionId) -> Result<()> {
+        self.change(id, |meta| meta.deleted_at = meta.deleted_at.or(Some(fsio::now_ms())))
     }
 
     /// Bring a deleted session back.
-    pub fn undelete(&self, _id: &SessionId) -> Result<()> {
-        Err(StoreError::Unfinished("deleting"))
+    pub fn undelete(&self, id: &SessionId) -> Result<()> {
+        self.change(id, |meta| meta.deleted_at = None)
     }
 
     /// Remove a session's files now. There is no way back.
-    pub fn erase(&self, _id: &SessionId) -> Result<()> {
-        Err(StoreError::Unfinished("deleting"))
+    pub fn erase(&self, id: &SessionId) -> Result<()> {
+        let paths = self.locate(id)?;
+        let _ours = Lock::take(&paths.lock())?;
+        // The session itself first: what a crash leaves behind then is no session any more.
+        let gone = |path: PathBuf, result: io::Result<()>| match result {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(StoreError::io(path)(e)),
+            _ => Ok(()),
+        };
+        for path in [paths.log(), paths.meta(), paths.pack(), paths.offsets()] {
+            gone(path.clone(), fs::remove_file(&path))?;
+        }
+        gone(paths.outputs(), fs::remove_dir_all(paths.outputs()))?;
+        // An open file can't be removed on Windows; `clean` takes the empty lock later.
+        let _ = fs::remove_file(paths.lock());
+        Ok(())
     }
 
     /// Remove what is past its time. Run it in the background after the first frame.
@@ -174,6 +239,50 @@ impl Store {
     ) -> Result<ChangeJournal> {
         Err(StoreError::Unfinished("the change journal"))
     }
+}
+
+fn copy_long_texts(from: &Paths, to: &Paths) -> Result<()> {
+    let path = from.pack();
+    let source = match fsio::open_ours(&path, fsio::private_file().read(true)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other.map_err(StoreError::io(&path))?,
+    };
+    drop(source);
+    // Shares the space on disks that can (APFS, Btrfs, XFS, ReFS).
+    fs::copy(&path, to.pack()).map_err(StoreError::io(to.pack()))?;
+    Ok(())
+}
+
+/// Copy the first `count` events byte for byte, behind a header of their own.
+fn copy_events(
+    from: &Paths,
+    reader: &SessionReader,
+    count: usize,
+    header: &Header,
+    to: &Paths,
+) -> Result<()> {
+    let path = to.log();
+    let (start, end) = reader.bytes_of(count);
+    let copy = |temporary: &Path| {
+        let mut source = fsio::open_ours(&from.log(), fsio::private_file().read(true))?;
+        source.seek(io::SeekFrom::Start(start))?;
+        let mut file = fsio::private_file().write(true).create_new(true).open(temporary)?;
+        file.write_all(&serde_json::to_vec(header)?)?;
+        file.write_all(b"\n")?;
+        if io::copy(&mut source.take(end - start), &mut file)? < end - start {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        file.sync_all()?;
+        fs::rename(temporary, &path)
+    };
+    let temporary = fsio::temporary_beside(&path).map_err(StoreError::io(&path))?;
+    copy(&temporary).map_err(|e| {
+        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(to.pack());
+        StoreError::io(&path)(e)
+    })?;
+    fsio::sync_dir(&path);
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
