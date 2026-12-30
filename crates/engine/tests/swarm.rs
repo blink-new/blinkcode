@@ -339,6 +339,38 @@ async fn a_closed_file_is_closed_in_every_copy() {
     assert!(format!("{lead:?}").contains("can't run: A rule keeps this file closed"), "{end:?}");
 }
 
+/// Where nobody may be asked, a worker still does its part. A file that a rule asks about, or that
+/// decides what may run, stays as it is: the question becomes a no, and nobody hears of one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mode_that_asks_nobody_refuses_what_a_rule_asks_about() {
+    let mut world = World::new(&[("a.txt", ""), ("ci.yml", "safe"), (".mcp.json", "safe")]);
+    world.stage.mode = PermissionMode::DontAsk;
+    let asked_about = ["ci.yml", ".mcp.json"].map(|name| world.stage.cwd.join(name)).into();
+    let asks = Mutex::new(vec!["Write".into()]);
+    world.stage.rules = Arc::new(support::Rules { asks, asked_about, ..support::Rules::default() });
+    let edits = [
+        writes("w1", "ci.yml", "mine"),
+        writes("w2", ".mcp.json", "mine"),
+        writes("w3", "a.txt", "ok"),
+        say("Did a."),
+    ];
+    world.worker("a", edits);
+    world.worker("b", [writes("w4", "b.txt", "ok"), say("Did b.")]);
+    world.reviewer_finds_nothing();
+    let mut plan = two_parts();
+    plan["tasks"][0]["files"] = json!(["a.txt", "ci.yml", ".mcp.json"]);
+    let session = world.stage.start();
+    world.start(&session, &plan).await;
+    let (end, events) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    assert_eq!(end.count(TaskState::Landed), 2);
+    assert_eq!(end.progress[0].files.added + end.progress[0].files.changed, 1, "{:?}", end.progress[0].files);
+    assert!(!events.iter().any(|event| matches!(event.body, EventBody::PermissionRequested { .. })));
+    let requests = world.requests_of("# Your part: a\n");
+    let told: Vec<String> =
+        requests.iter().flat_map(support::results).map(|result| support::text_of(&result)).collect();
+    assert!(told[..2].iter().all(|text| text.contains("this mode asks nobody")), "{told:?}");
+}
+
 /// F-0248 in the engine: a note comes at the end of what the other one reads next, and
 /// everything before it stays as it was, so the cache counts.
 #[tokio::test(flavor = "multi_thread")]

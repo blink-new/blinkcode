@@ -371,6 +371,8 @@ pub struct Rules {
     pub denies: Vec<String>,
     /// A file nobody may read or name in a command.
     pub closed: Option<PathBuf>,
+    /// Files that every change is asked about, in each mode that asks.
+    pub asked_about: Vec<PathBuf>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
@@ -393,12 +395,16 @@ impl Permissions for Rules {
         if self.closed.as_ref().is_some_and(names_closed) {
             return Verdict::Deny { reason: "A rule keeps this file closed.".into() };
         }
+        let is_asked = matches!(request.access, Access::Write { paths } if paths.iter().any(|path| self.asked_about.contains(path)));
         let goes_through = match request.mode {
             PermissionMode::Bypass => true,
-            PermissionMode::AcceptEdits => matches!(request.access, Access::Write { .. }),
+            PermissionMode::AcceptEdits => matches!(request.access, Access::Write { .. }) && !is_asked,
             _ => false,
         };
-        if self.asks.lock().unwrap().contains(&tool) && !goes_through {
+        if (is_asked || self.asks.lock().unwrap().contains(&tool)) && !goes_through {
+            if request.mode == PermissionMode::DontAsk {
+                return Verdict::Deny { reason: format!("No rule allows {tool}.") };
+            }
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",

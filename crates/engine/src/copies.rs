@@ -49,6 +49,25 @@ pub(crate) struct InCopy {
 
 impl Permissions for InCopy {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+        match self.judge(request) {
+            Verdict::Ask { reason, .. } if request.mode == PermissionMode::DontAsk => {
+                Verdict::Deny { reason: format!("It would need a yes, and this mode asks nobody. {reason}") }
+            }
+            verdict => verdict,
+        }
+    }
+
+    fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
+        self.rules.rule_fits(rule, request)
+    }
+
+    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
+        self.rules.remember(rule, scope)
+    }
+}
+
+impl InCopy {
+    fn judge(&self, request: &PermissionCheck<'_>) -> Verdict {
         match request.access {
             Access::Write { paths } => {
                 if let Some(reason) = paths.iter().find_map(|path| self.copy.refuses(path)) {
@@ -96,16 +115,6 @@ impl Permissions for InCopy {
         }
     }
 
-    fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
-        self.rules.rule_fits(rule, request)
-    }
-
-    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
-        self.rules.remember(rule, scope)
-    }
-}
-
-impl InCopy {
     fn as_in_project(&self, request: &PermissionCheck<'_>, access: &Access, mode: PermissionMode) -> Verdict {
         let cwd = self.in_project(request.cwd).swap_remove(0);
         self.held(self.rules.check(&PermissionCheck { access, mode, cwd: &cwd, ..*request }))
@@ -340,8 +349,11 @@ mod tests {
             |mode, name: &str| folders.say_in(mode, true, Access::Write { paths: vec![root.join(name)] });
         for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::DontAsk] {
             assert!(matches!(write(mode, "app/new.rs"), Verdict::Allow { .. }), "{mode:?}");
+        }
+        for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::AcceptEdits] {
             assert!(matches!(write(mode, "ci/run.yml"), Verdict::Ask { .. }), "a rule asks about it");
         }
+        assert!(is_no(&write(PermissionMode::DontAsk, "ci/run.yml")), "nobody is asked, so it is a no");
         assert!(matches!(write(PermissionMode::Plan, "app/new.rs"), Verdict::Ask { .. }));
         assert!(is_no(&write(PermissionMode::Default, "other/new.rs")));
     }
