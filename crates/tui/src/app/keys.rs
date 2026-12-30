@@ -231,9 +231,10 @@ impl App {
                 self.draft.type_text("\n");
             }
             Code::Enter if is_plain => self.send(),
+            // Its place is kept for the next look.
+            Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
             // From an agent the way back is to the main conversation, not to stop its work.
-            Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.turn.is_some() => self.stop(),
             Code::Escape => self.escape(),
             Code::Char('u')
@@ -473,6 +474,10 @@ impl App {
     fn run_command(&mut self, text: &str) -> bool {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
+        if self.shown_agent.is_some() && matches!(asked, Asked::Engine(_) | Asked::Redo) {
+            self.say(&format!("/{name} is for the main conversation. esc goes there"));
+            return true;
+        }
         match asked {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
@@ -833,10 +838,15 @@ impl App {
             Code::Tab => self.take_item(false),
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 if menu.marked().is_none() {
-                    // Nothing fits, so there is nothing to take.
-                    let is_command = matches!(menu.kind, Kind::Command | Kind::Argument);
+                    // Nothing fits, so there is nothing to take, and Enter means what it always
+                    // does. Who is quicker than the search may still want one of its files.
+                    let sends = match menu.kind {
+                        Kind::Command | Kind::Argument => true,
+                        Kind::File => !menu.is_searching,
+                        Kind::History | Kind::Turn => false,
+                    };
                     self.menu = None;
-                    if is_command {
+                    if sends {
                         self.send();
                     }
                 } else {

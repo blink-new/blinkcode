@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     search,
     style::{GOOD, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted},
+    transcript::{MOMENT_MS, Moment, Row, counted, ledger},
 };
 
 impl App {
@@ -92,15 +92,19 @@ impl App {
 
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
+        // Whoever looks at an agent wants to know what that one runs on and used.
+        let agent = self.agent_in_view();
+        let (meter, model) = agent.map_or((&self.meter, &self.model), |agent| (&agent.meter, &agent.model));
+        let effort = self.effort.filter(|_| agent.is_none());
         let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
         // An amount that is cut off is a wrong amount, so all others make room for it.
-        let most = place.width.saturating_sub(self.meter.line(0).width() + 3);
-        let model = text::exact(self.model.rsplit('/').next().unwrap_or(&self.model));
+        let most = place.width.saturating_sub(meter.line(0).width() + 3);
+        let model = text::exact(model.rsplit('/').next().unwrap_or(model));
         left.push("   ", TEXT);
         left.push(&text::shorten(&model, most.saturating_sub(left.width())), TEXT);
         let agents = self.agents.running();
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
-        let effort = self.effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
+        let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
         for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
             if !words.is_empty() && left.width() + gap.len() + words.len() <= most {
                 left.push(gap, TEXT);
@@ -108,7 +112,7 @@ impl App {
             }
         }
         let room = place.width.saturating_sub(left.width() + 3);
-        let right = self.meter.line(room);
+        let right = meter.line(room);
         let end = screen.put_line(place.left, row, place.right, &left);
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
         screen.put_line(start, row, place.right, &right);
@@ -232,7 +236,9 @@ impl App {
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
         let width = place.right - place.mark;
-        screen.put_line(place.mark, row, place.right, &self.meter.rule(width));
+        let agent = self.agent_in_view();
+        let meter = agent.map_or(&self.meter, |agent| &agent.meter);
+        screen.put_line(place.mark, row, place.right, &meter.rule(width));
         row
     }
 
@@ -251,24 +257,34 @@ impl App {
             }
             return top;
         }
-        let Some(turn) = &self.turn else {
-            // A row less than while it works: nothing is said here when nothing goes on.
-            return row;
-        };
+        let agent = self.agent_in_view();
         let asks = !self.questions.is_empty();
-        let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { self.doing(turn) };
-        let alive = asks || self.options.still || self.now.saturating_sub(turn.heard) < BEAT_MS;
+        let (state, heard) = match (agent, &self.turn) {
+            (Some(agent), _) if agent.ended.is_none() => {
+                (self.state(agent.started, agent.heard), agent.heard)
+            }
+            (None, Some(turn)) => (self.doing(turn), turn.heard),
+            // A row less than while it works: nothing is said here when nothing goes on.
+            _ if !asks => return row,
+            _ => ((String::new(), None), 0),
+        };
+        let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { state };
+        let alive = asks || self.options.still || self.now.saturating_sub(heard) < BEAT_MS;
         screen.put(place.mark, row, place.left, "▍", if alive { ACCENT } else { FAINT });
 
         let mut line = Line::new(&text::shorten(&what, place.width), TEXT);
         if let Some(since) = since {
             line.push(&format!("  {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
-            if self.tokens_this_turn > 0 {
+            if self.tokens_this_turn > 0 && agent.is_none() {
                 line.push(&format!("  {} tokens written", format::count(self.tokens_this_turn)), SOFT);
             }
         }
         let end = screen.put_line(place.left, row, place.right, &line);
-        let hint = if self.transcript.is_scrolled() { "esc to the newest" } else { "esc to stop" };
+        let hint = match agent {
+            Some(_) => "esc goes back",
+            None if self.transcript.is_scrolled() => "esc to the newest",
+            None => "esc to stop",
+        };
         let hint_at = place.right.saturating_sub(hint.len());
         if !asks && hint_at > end + 2 {
             screen.put(hint_at, row, place.right, hint, SOFT);
@@ -278,20 +294,32 @@ impl App {
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
         if let Some(retry) = &turn.retry {
-            let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
+            // Rounded up, as every countdown: at 0 it happens.
+            let wait = format::elapsed((retry.at.saturating_sub(self.now) + 999).max(1_000));
             let reason = text::exact(&retry.reason);
             return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
         }
         if turn.is_stopping {
             return ("Stopping".to_owned(), Some(turn.since));
         }
-        let silent = self.now.saturating_sub(turn.heard) >= SILENCE_MS;
-        match self.transcript.doing() {
-            Doing::Working => ("Working".to_owned(), Some(turn.since)),
-            _ if silent => ("Nothing from the model for".to_owned(), Some(turn.heard)),
-            Doing::Writing => ("Writing".to_owned(), Some(turn.since)),
-            Doing::Thinking => ("Thinking".to_owned(), Some(turn.since)),
-        }
+        self.state(turn.since, turn.heard)
+    }
+
+    /// The agent whose conversation is on screen.
+    fn agent_in_view(&self) -> Option<&Agent> {
+        self.shown_agent.as_deref().and_then(|id| self.agents.find(id))
+    }
+
+    /// What the conversation on screen is at, and since when.
+    fn state(&self, since: u64, heard: u64) -> (String, Option<u64>) {
+        let silent = self.now.saturating_sub(heard) >= SILENCE_MS;
+        let (what, since) = match self.transcript.doing() {
+            Doing::Working => ("Working", since),
+            _ if silent => ("Nothing from the model for", heard),
+            Doing::Writing => ("Writing", since),
+            Doing::Thinking => ("Thinking", since),
+        };
+        (what.to_owned(), Some(since))
     }
 
     fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
@@ -309,6 +337,12 @@ impl App {
         }
         let mut is_welcome = self.transcript.has_not_begun();
         if self.transcript.is_empty() {
+            if let Some(agent) = self.agent_in_view() {
+                let task = text::prose(&agent.task).replace('\n', " ");
+                let row = ledger("Task", SOFT, &task, TEXT, &Line::default(), place.width);
+                screen.put_line(place.left, height.saturating_sub(1), place.right, &row);
+                return;
+            }
             return self.draw_welcome(screen, place, height);
         }
         self.places.transcript.1 = height;

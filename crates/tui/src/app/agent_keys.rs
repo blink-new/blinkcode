@@ -8,7 +8,7 @@ impl App {
             return self.say("No other agents have worked here");
         }
         let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
-        self.agents.step(&mut list, &self.questions.agents(), 0);
+        self.agents.step(&mut list, &self.questions.agents(), 0, self.now);
         self.agent_list = Some(list);
     }
 
@@ -20,13 +20,13 @@ impl App {
             // First the filter goes, then the list.
             Code::Escape if !list.filter.is_empty() => {
                 list.filter.clear();
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, 0, self.now);
             }
             Code::Escape => self.agent_list = None,
-            Code::Up => self.agents.step(list, &waiting, -1),
-            Code::Down => self.agents.step(list, &waiting, 1),
-            Code::PageUp => self.agents.step(list, &waiting, -10),
-            Code::PageDown => self.agents.step(list, &waiting, 10),
+            Code::Up => self.agents.step(list, &waiting, -1, self.now),
+            Code::Down => self.agents.step(list, &waiting, 1, self.now),
+            Code::PageUp => self.agents.step(list, &waiting, -10, self.now),
+            Code::PageDown => self.agents.step(list, &waiting, 10, self.now),
             Code::Enter => {
                 if let Some(id) = list.marked.clone() {
                     self.agent_list = None;
@@ -48,7 +48,7 @@ impl App {
             }
             _ => {
                 list.filter.key(key);
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, 0, self.now);
             }
         }
     }

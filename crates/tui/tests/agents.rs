@@ -1,0 +1,276 @@
+//! Moments between a person, the main agent and others that work beside it.
+
+mod support;
+
+use blinkcode_protocol::Command;
+use blinkcode_tui::{Code, Effect, Input};
+use serde_json::json;
+use support::*;
+
+/// AGENT-061: what is being written stays, with its cursor, when an agent is done and the main one
+/// goes on with it.
+#[test]
+fn a_draft_stays_when_an_agent_comes_back() {
+    let mut person = Person::with_agents(1);
+    person.turn_ends();
+    person.types("half a line");
+    (0..4).for_each(|_| drop(person.press(Code::Left)));
+    person.sees(None, json!({"type": "agent_finished", "id": "a1", "ok": true, "summary": "It is done"}));
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    person.sees(None, json!({"type": "text_delta", "text": "The agent says it is done."}));
+    let screen = person.types("whole ");
+    assert!(screen.contains("› half a whole line") && screen.contains("says it is done"), "{screen}");
+    assert_eq!(person.sent(), []);
+}
+
+/// AGENT-076
+#[test]
+fn clearing_the_line_stops_nobody() {
+    let mut person = Person::with_agents(6);
+    person.turn_ends();
+    person.types("abc");
+    let screen = person.ctrl('c');
+    assert!(!screen.contains("› abc") && screen.contains("6 agents"), "{screen}");
+    assert_eq!(person.sent(), []);
+}
+
+/// AGENT-119: the second question comes a moment before the answer to the first one.
+#[test]
+fn a_question_never_changes_under_the_finger() {
+    let mut person = Person::with_agents(2);
+    person.asks(Some("a1"), "first", "make one");
+    person.screen();
+    person.waits(2_000);
+    person.asks(Some("a2"), "second", "make two");
+    let screen = person.screen();
+    assert!(screen.contains("make one") && !screen.contains("make two"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), allowed("first"));
+    // The next one has to be read before a key counts.
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+}
+
+/// AGENT-120: the question comes after the first letter.
+#[test]
+fn letters_for_the_prompt_answer_nothing() {
+    let mut person = Person::with_agents(1);
+    person.types("y");
+    person.asks(Some("a1"), "p", "rm -rf dist");
+    let screen = person.types("es please");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    assert!(screen.contains("yes please") && screen.contains("rm -rf dist"), "{screen}");
+}
+
+/// AGENT-123
+#[test]
+fn a_question_says_who_asks_and_where() {
+    let mut person = Person::with_agents(3);
+    person.size = (40, 24);
+    for n in 1..=3 {
+        person.asks(Some(&format!("a{n}")), &format!("p{n}"), "rm -rf dist");
+    }
+    for n in 1..=3 {
+        let screen = person.screen();
+        for part in [&format!("agent {n}"), "rm -rf dist", "/work/shop"] {
+            assert!(screen.contains(part), "{part}:\n{screen}");
+        }
+        person.press(Code::Tab);
+    }
+}
+
+/// AGENT-124: a question is in sight from the conversation of another agent, and from the list.
+#[test]
+fn a_question_is_seen_from_everywhere() {
+    let mut person = Person::with_agents(8);
+    person.ctrl('t');
+    person.types("agent 7");
+    assert!(person.press(Code::Enter).contains("Tell agent 7 something"));
+    person.asks(Some("a5"), "p", "make");
+    assert!(person.screen().contains("agent 5: Run this command?"));
+    person.waits(2_000);
+    let screen = person.press(Code::Enter);
+    assert_eq!(person.sent(), allowed("p"));
+    assert!(screen.contains("Tell agent 7 something"), "and back where one was:\n{screen}");
+}
+
+/// AGENT-189: agents end all the time while somebody goes down the list.
+#[test]
+fn the_marked_agent_stays_marked() {
+    let mut person = Person::with_agents(200);
+    person.ctrl('t');
+    for n in 1..=10 {
+        person.press(Code::Down);
+        for end in [n + 100, n + 150] {
+            let id = format!("a{end}");
+            person.sees(None, json!({"type": "agent_finished", "id": id, "ok": n % 2 == 0, "summary": "x"}));
+        }
+        person.starts(&format!("new{n}"), &format!("late {n}"), "more");
+    }
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("Tell agent 11 something"), "{screen}");
+}
+
+/// AGENT-190: each conversation keeps the place where it was read.
+#[test]
+fn every_conversation_keeps_its_place() {
+    let mut person = Person::with_agents(1);
+    for n in 0..100 {
+        person.sees(None, message("assistant", &format!("main line {n}")));
+        person.sees(Some("a1"), message("assistant", &format!("other line {n}")));
+    }
+    let top = |screen: &str| screen.lines().find(|row| row.contains("line")).unwrap().trim().to_owned();
+    person.screen();
+    let go = |person: &mut Person, pages: usize| {
+        (0..pages).for_each(|_| drop(person.press(Code::PageUp)));
+        top(&person.screen())
+    };
+    let main = go(&mut person, 3);
+    let open = |person: &mut Person| {
+        person.ctrl('t');
+        person.press(Code::Enter)
+    };
+    open(&mut person);
+    let other = go(&mut person, 5);
+    assert!(main.contains("main line") && other.contains("other line"), "{main} {other}");
+    person.sees(None, message("assistant", "one more"));
+    person.sees(Some("a1"), message("assistant", "one more"));
+    assert_eq!(top(&person.press(Code::Escape)), main);
+    assert_eq!(top(&open(&mut person)), other);
+}
+
+/// AGENT-192
+#[test]
+fn the_view_of_an_agent_shows_its_own_model_and_cost() {
+    let mut person = Person::with_agents(1);
+    let used = |model: &str, input: u64, usd: f64| {
+        json!({"type": "usage_updated", "model": model, "context_window": 100_000,
+            "usage": {"input": input, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
+            "cost": {"usd": usd, "reported": true}})
+    };
+    person.sees(None, used("a/big", 80_000, 1.5));
+    person.sees(Some("a1"), used("b/small", 5_000, 0.25));
+    let main = person.screen();
+    assert!(main.contains("big") && main.contains("80k of 100k") && main.contains("$1.75"), "{main}");
+    person.ctrl('t');
+    let agent = person.press(Code::Enter);
+    assert!(agent.contains("small") && agent.contains("5k of 100k") && agent.contains("$0.25"), "{agent}");
+    assert!(!agent.contains("$1.75") && !agent.contains("80k"), "{agent}");
+    // Before its first word there is its task, and Esc has one meaning.
+    assert!(agent.contains("Task     part 1 of the work") && !agent.contains("esc to stop"), "{agent}");
+}
+
+/// AGENT-193
+#[test]
+fn words_go_to_the_agent_on_screen_and_commands_of_the_main_one_do_not() {
+    let mut person = Person::with_agents(7);
+    person.ctrl('t');
+    person.types("agent 7");
+    assert!(person.press(Code::Enter).contains("Tell agent 7 something"));
+    person.types("/compact");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("/compact is for the main conversation. esc goes there"), "{screen}");
+    assert_eq!(person.sent(), []);
+    person.ctrl('u');
+    person.types("use tabs");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::AgentMessage { agent_id: "a7".into(), text: "use tabs".into() }]);
+    person.types("and spaces");
+    person.sees(None, json!({"type": "agent_finished", "id": "a7", "ok": true, "summary": "x"}));
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("This agent has ended") && screen.contains("› and spaces"), "{screen}");
+    assert_eq!(person.sent(), []);
+}
+
+/// AGENT-194: both stream at the same time.
+#[test]
+fn each_piece_shows_under_its_own_agent() {
+    let mut person = Person::with_agents(1);
+    for _ in 0..30 {
+        person.sees(None, json!({"type": "text_delta", "text": "main "}));
+        person.sees(Some("a1"), json!({"type": "text_delta", "text": "other "}));
+    }
+    let main = person.screen();
+    assert!(main.contains("main main") && !main.contains("other"), "{main}");
+    person.ctrl('t');
+    let agent = person.press(Code::Enter);
+    assert!(agent.contains("other other") && !agent.contains("main main"), "{agent}");
+}
+
+/// AGENT-197
+#[test]
+fn agents_of_one_name_can_be_told_apart() {
+    let mut person = Person::with_agents(0);
+    person.size = (60, 70);
+    for n in 1..=50 {
+        person.starts(&format!("e{n}"), "Explore", &format!("look at folder {n:02}"));
+        person.sees(Some(&format!("e{n}")), message("assistant", "I look around."));
+    }
+    let screen = person.ctrl('t');
+    for n in 2..=50 {
+        let row = screen.lines().find(|row| row.contains(&format!("Explore {n} ")));
+        assert!(row.is_some_and(|row| row.contains(&format!("folder {n:02}"))), "{n}:\n{screen}");
+    }
+    let screen = person.types("folder 37");
+    assert!(screen.contains("Explore 37") && !screen.contains("Explore 36"), "{screen}");
+}
+
+/// AGENT-199: one has said nothing for four minutes, and can be found by that.
+#[test]
+fn an_agent_that_stands_still_looks_different() {
+    let mut person = Person::with_agents(3);
+    for _ in 0..24 {
+        person.waits(10_000);
+        for id in ["a1", "a3"] {
+            person.sees(Some(id), json!({"type": "text_delta", "text": "word "}));
+        }
+    }
+    person.waits(5_000);
+    let screen = person.ctrl('t');
+    let row = |name: &str| screen.lines().find(|row| row.contains(name)).unwrap();
+    assert!(row("agent 2").contains("no answer for 4m"), "{screen}");
+    assert!(!row("agent 1").contains("no answer") && !row("agent 3").contains("no answer"), "{screen}");
+    assert!(person.app.wakes_at().is_some_and(|at| at <= person.now + 1_000), "its clocks go on");
+    let screen = person.types("no answer");
+    assert!(screen.contains("agent 2") && !screen.contains("agent 1"), "{screen}");
+}
+
+/// AGENT-200: all of them end at once.
+#[test]
+fn the_number_of_agents_at_work_is_right() {
+    let mut person = Person::with_agents(6);
+    assert!(person.screen().contains("6 agents"));
+    for n in 1..=6 {
+        person
+            .sees(None, json!({"type": "agent_finished", "id": format!("a{n}"), "ok": true, "summary": "x"}));
+    }
+    person.sees(None, json!({"type": "compacted", "before_tokens": 90, "after_tokens": 9, "summary": "s"}));
+    let screen = person.screen();
+    assert!(!screen.contains("6 agents") && !screen.contains("1 agent"), "{screen}");
+    assert!(person.ctrl('t').contains("6 done"));
+}
+
+/// AGENT-202
+#[test]
+fn a_notice_says_who_still_works() {
+    let mut person = Person::with_agents(3);
+    person.app.input(Input::Focus(false));
+    person.turn_ends();
+    let notices = |person: &mut Person| -> Vec<String> {
+        let effects = person.app.take_effects().into_iter();
+        effects
+            .filter_map(|effect| if let Effect::Notify(text) = effect { Some(text) } else { None })
+            .collect()
+    };
+    assert_eq!(notices(&mut person), ["Done after 9.0s. 3 agents still work"]);
+    assert!(person.app.title().starts_with("working: "), "{}", person.app.title());
+    for n in 1..=3 {
+        person
+            .sees(None, json!({"type": "agent_finished", "id": format!("a{n}"), "ok": true, "summary": "x"}));
+    }
+    person.sees(None, json!({"type": "turn_started", "turn": 2}));
+    person.turn_ends();
+    assert_eq!(notices(&mut person), ["Done after 9.0s"]);
+    assert!(!person.app.title().contains("working"), "{}", person.app.title());
+}

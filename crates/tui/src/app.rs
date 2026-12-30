@@ -356,7 +356,8 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                    agent.meter.add(None, &model, usage, cost);
+                    (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -456,6 +457,9 @@ impl App {
     /// What an agent beside the main one does goes into its own conversation.
     fn agent_event(&mut self, id: &str, body: EventBody) {
         let now = self.now;
+        if let Some(agent) = self.agents.get(id) {
+            agent.heard = now;
+        }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
@@ -600,7 +604,12 @@ impl App {
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         if outcome == TurnOutcome::Done && self.queue.is_empty() {
-            self.notify(format!("Done after {}", format::took(ms)));
+            let more = match self.agents.running() {
+                0 => String::new(),
+                1 => ". 1 agent still works".to_owned(),
+                count => format!(". {count} agents still work"),
+            };
+            self.notify(format!("Done after {}{more}", format::took(ms)));
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
@@ -616,7 +625,7 @@ impl App {
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
         let state = if !self.questions.is_empty() {
             "needs you: "
-        } else if self.turn.is_some() {
+        } else if self.turn.is_some() || self.agents.running() > 0 {
             "working: "
         } else {
             ""
@@ -801,6 +810,9 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
         }
         if self.is_searching() {
             times.push(Some(self.now));
