@@ -1,0 +1,19 @@
+[package]
+name = "blinkcode-tools"
+description = "The tools built into Blink Code: files, search, commands and the web."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+blinkcode-api.workspace = true
+blinkcode-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
