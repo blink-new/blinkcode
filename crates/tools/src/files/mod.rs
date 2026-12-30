@@ -2,6 +2,7 @@
 
 mod diff;
 mod edit;
+mod errors;
 pub mod image;
 mod matching;
 mod notebook;

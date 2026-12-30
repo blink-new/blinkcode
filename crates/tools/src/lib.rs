@@ -21,6 +21,7 @@ mod web;
 use std::sync::Arc;
 
 use blinkcode_api::Tool;
+pub use blinkcode_lsp as lsp;
 use tool::Shared;
 
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};

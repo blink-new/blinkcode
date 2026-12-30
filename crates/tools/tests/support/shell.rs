@@ -70,6 +70,7 @@ impl CommandRunner for RealShell {
         let mut child = command.spawn().map_err(start)?;
         drop(command);
         if let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) {
+            input = child.stdin.take().map(|stdin| file(stdin.into_owned_fd().unwrap()));
             from.push((Stream::Out, file(out.into_owned_fd().unwrap())));
             from.push((Stream::Err, file(err.into_owned_fd().unwrap())));
         }

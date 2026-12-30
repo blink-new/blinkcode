@@ -12,6 +12,7 @@ publish.workspace = true
 async-trait.workspace = true
 base64 = "0.23"
 blinkcode-api.workspace = true
+blinkcode-lsp.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 encoding_rs = "0.8"

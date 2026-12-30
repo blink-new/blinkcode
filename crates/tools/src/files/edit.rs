@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::{
     diff::Diff,
+    errors::{self, Changed},
     matching::{self, Miss},
     open::{self, Encoding, Kind},
 };
@@ -124,25 +125,27 @@ impl Tool for Edit {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let shared = Arc::clone(&self.shared);
+        let (shared, here) = (Arc::clone(&self.shared), context.clone());
         if self.shared.options.edit_form == EditForm::Anchors {
             let args: AnchorArgs = parse(&self.spec, input)?;
             let path = self.shared.claim(&args.file_path, &context)?;
-            return crate::tool::blocking(move || {
-                change(&shared, &path, &context, |_, text| Ok((by_anchor(text, &args.edits)?, Vec::new())))
+            let done = crate::tool::blocking(move || {
+                change(&shared, &path, &here, |_, text| Ok((by_anchor(text, &args.edits)?, Vec::new())))
             })
-            .await;
+            .await?;
+            return Ok(errors::after(&self.shared, &context, done).await);
         }
         let mut args: Args = parse(&self.spec, input)?;
         let edits = self.edits(&mut args)?;
         let path = self.shared.claim(&args.file_path, &context)?;
-        crate::tool::blocking(move || {
+        let done = crate::tool::blocking(move || {
             if !path.exists() && edits.len() == 1 && edits[0].old_string.is_empty() {
-                return super::write::write(&shared, &path, &edits[0].new_string, &context);
+                return super::write::write(&shared, &path, &edits[0].new_string, &here);
             }
-            change(&shared, &path, &context, |name, text| by_text(name, text, &edits))
+            change(&shared, &path, &here, |name, text| by_text(name, text, &edits))
         })
-        .await
+        .await?;
+        Ok(errors::after(&self.shared, &context, done).await)
     }
 }
 
@@ -168,7 +171,7 @@ fn change(
     path: &Path,
     context: &ToolContext,
     edit: impl FnOnce(&str, &str) -> Result<(String, Vec<&'static str>), ToolError>,
-) -> Result<ToolOutput, ToolError> {
+) -> Result<(ToolOutput, Option<Changed>), ToolError> {
     let name = shared.shown(path, context);
     let (encoding, before) = current(shared, path, &name, context)?;
     let (after, notes) = edit(&name, &before)?;
@@ -186,7 +189,8 @@ fn change(
         EditForm::Anchors => with_anchors(&before, &after),
     };
     let text = format!("Edited {name}, {}{notes}\n{shown}", diff.counts());
-    Ok(ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) })
+    let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
+    Ok((output, Some(Changed { path: path.to_owned(), before: Some(before), after })))
 }
 
 /// The text that is in a file now, if it can be written back byte for byte.

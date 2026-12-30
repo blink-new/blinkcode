@@ -245,6 +245,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-lsp"
+version = "0.1.0"
+dependencies = [
+ "blinkcode-api",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "url",
+]
+
+[[package]]
 name = "blinkcode-mcp"
 version = "0.1.0"
 dependencies = [
@@ -327,6 +338,7 @@ dependencies = [
  "async-trait",
  "base64",
  "blinkcode-api",
+ "blinkcode-lsp",
  "blinkcode-net",
  "blinkcode-protocol",
  "encoding_rs",
