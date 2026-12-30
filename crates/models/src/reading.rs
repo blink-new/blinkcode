@@ -68,6 +68,9 @@ impl Reading {
             self.read(&event);
         }
         if !self.over {
+            let error = error.or_else(|| {
+                (!self.to.done).then(|| self.place.interrupted("it stopped before the stream's end marker"))
+            });
             self.stop(error);
         }
     }
@@ -107,6 +110,7 @@ impl Reading {
             return;
         }
         if data == b"[DONE]" {
+            self.to.done = true;
             return self.stop(None);
         }
         let (value, halves) = match json::parse(data) {
@@ -146,6 +150,9 @@ impl Reading {
     /// Without an error and without a reason from the model, the answer was cut off.
     fn stop(&mut self, error: Option<ModelError>) {
         self.over = true;
+        if error.is_some() {
+            self.to.interrupt();
+        }
         let finished = self.to.close();
         self.ready.extend(self.to.take().into_iter().map(Ok));
         if !finished {

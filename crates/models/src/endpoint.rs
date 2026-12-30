@@ -1,6 +1,6 @@
 //! Where models are, how to sign in there, and which words that place understands.
 
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::BTreeMap, fmt, sync::OnceLock};
 
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ pub enum ReasoningStyle {
 }
 
 /// What a server understands beyond the common core. The default is the core alone.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dialect {
     pub reasoning: ReasoningStyle,
@@ -73,6 +73,24 @@ pub struct Dialect {
     pub version_in_body: Option<String>,
     /// Added to every request as it is.
     pub body: Map<String, Value>,
+}
+
+impl fmt::Debug for Dialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dialect")
+            .field("reasoning", &self.reasoning)
+            .field("reasoning_field", &self.reasoning_field)
+            .field("conversation_field", &self.conversation_field)
+            .field("max_tokens_field", &self.max_tokens_field)
+            .field("ask_for_usage", &self.ask_for_usage)
+            .field("parallel_tool_calls", &self.parallel_tool_calls)
+            .field("output_schema", &self.output_schema)
+            .field("cache_marks", &self.cache_marks)
+            .field("eager_tools", &self.eager_tools)
+            .field("version_in_body", &self.version_in_body)
+            .field("body_keys", &self.body.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl Default for Dialect {
@@ -97,7 +115,7 @@ impl Default for Dialect {
 ///
 /// `${NAME}` and `${NAME:-default}` in an address or a header are filled in from the
 /// environment when the first request is made.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Endpoint {
     /// Short and stable: it names the cache file and marks whose reasoning is whose.
@@ -124,6 +142,35 @@ pub struct Endpoint {
     /// How long a stream may be silent. A comment counts as life.
     pub idle_seconds: u64,
     pub dialect: Dialect,
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let urls: BTreeMap<Format, String> =
+            self.urls.iter().map(|(format, url)| (*format, safe_address(url))).collect();
+        let addresses: Vec<String> = self.addresses().map(safe_address).collect();
+        let key_kind = match &self.key {
+            Key::None => "none",
+            Key::Value(_) => "value",
+            Key::Env(_) => "environment",
+            Key::Command(_) => "command",
+        };
+        f.debug_struct("Endpoint")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("addresses", &addresses)
+            .field("formats", &self.formats)
+            .field("urls", &urls)
+            .field("key", &key_kind)
+            .field("key_header", &self.key_header)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("account", &self.account)
+            .field("generation_url", &self.generation_url.as_deref().map(safe_address))
+            .field("first_byte_seconds", &self.first_byte_seconds)
+            .field("idle_seconds", &self.idle_seconds)
+            .field("dialect", &self.dialect)
+            .finish()
+    }
 }
 
 impl Default for Endpoint {
@@ -296,6 +343,18 @@ fn ends_with_version(url: &str) -> bool {
     last.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
+/// An address may contain credentials in its authority and secrets in its query or fragment.
+pub(crate) fn safe_address(url: &str) -> String {
+    let clean = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = clean.split_once("://") else {
+        return clean.chars().filter(|c| !c.is_control()).take(200).collect();
+    };
+    let slash = rest.find('/').unwrap_or(rest.len());
+    let authority = rest[..slash].rsplit('@').next().unwrap_or(&rest[..slash]);
+    let shown: String = authority.chars().filter(|c| !c.is_control()).take(200).collect();
+    format!("{scheme}://{shown}{}", &rest[slash..])
+}
+
 /// Fills in `${NAME}` and `${NAME:-default}`. The error is the name of the missing variable.
 fn expand(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
@@ -416,5 +475,14 @@ mod tests {
         assert_eq!(endpoint.unwrap().key, Key::Env(vec!["CORP_KEY".into()]));
         assert!(read(r#"{"id":"corp","key":{"value":"sk-1"}}"#).is_err());
         assert!(read(r#"{"id":"corp","bas_url":"x"}"#).unwrap_err().to_string().contains("bas_url"));
+    }
+
+    /// MODEL-052: endpoint diagnostics must not print literal header credentials.
+    #[test]
+    fn endpoint_debug_does_not_print_header_values() {
+        let mut endpoint = Endpoint::default();
+        endpoint.headers.insert("X-Provider-Key".into(), "sk-provider-secret".into());
+        let printed = format!("{endpoint:?}");
+        assert!(!printed.contains("sk-provider-secret"), "{printed}");
     }
 }
