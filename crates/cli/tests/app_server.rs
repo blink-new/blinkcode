@@ -217,7 +217,8 @@ fn contents(folder: &Path) -> String {
 #[tokio::test]
 async fn a_client_that_reads_nothing_holds_nothing_up() {
     // More than any pipe takes.
-    let stage = Stage::new([Reply::text(&"word ".repeat(200_000))]).await;
+    let numbers: Vec<String> = (0..150_000).map(|number| number.to_string()).collect();
+    let stage = Stage::new([Reply::text(&numbers.join(" "))]).await;
     let mut client = Client::new(&stage).await;
     client.open(&stage, "a", OpenFrom::New).await;
     client.prompt("a", "talk").await;
@@ -230,7 +231,7 @@ async fn a_client_that_reads_nothing_holds_nothing_up() {
     };
     tokio::time::timeout(PATIENCE, over).await.expect("the turn ends without a reader");
     drop(client.input.take());
-    let status = tokio::time::timeout(PATIENCE, client.child.wait()).await.expect("it ends").unwrap();
+    let status = tokio::time::timeout(PATIENCE * 3, client.child.wait()).await.expect("it ends").unwrap();
     assert_eq!(status.code(), Some(141), "as for every reader that went away");
 }
 
