@@ -89,43 +89,79 @@ async fn an_address_is_typed_into_the_list_and_connected() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// A pasted example has a key in it. It is never on the screen, in the settings or in the prompts
-/// that are kept, also when the address turns out to be wrong.
+/// Every file of the home and the project with this text in it.
+fn holding(stage: &Stage, text: &str) -> Vec<String> {
+    fn look(folder: &std::path::Path, text: &[u8], found: &mut Vec<String>) {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                look(&path, text, found);
+            } else if std::fs::read(&path).unwrap().windows(text.len()).any(|part| part == text) {
+                found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    look(stage.home.path(), text.as_bytes(), &mut found);
+    look(stage.project.path(), text.as_bytes(), &mut found);
+    found
+}
+
+fn example(place: &str) -> String {
+    format!(
+        "curl {place}/v1/chat/completions \\\n  -H \"Authorization: Bearer {SECRET}\" \\\n  -d '{{\"model\": \"org/coder\"}}'"
+    )
+}
+
+/// The look has ended well. True when the person is asked first where the key may go, because this
+/// computer has no keychain.
+fn asks_for_a_file(terminal: &Terminal) -> bool {
+    let is_over = |screen: &str| screen.contains("Which model") || screen.contains("Keep the key in a file");
+    terminal.wait_until("the end of the look", is_over).unwrap();
+    terminal.screen().contains("Keep the key in a file")
+}
+
+/// A pasted example has a key in it, and that is nowhere but in the key's own place: not on the
+/// screen, in the settings, the prompts that are kept, the session, the log, or what the line gives
+/// back with undo. Also when the address doesn't answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pasted_example_never_shows_its_key() {
-    let (stage, server) = (Stage::new([]).await, provider().await);
-    let terminal = open(&stage, &[], &ALONE);
+async fn a_pasted_example_leaves_its_key_nowhere_else() {
+    let (stage, server) = (Stage::new([Reply::text("Hello.")]).await, provider().await);
+    let terminal = open(&stage, &["--debug"], &ALONE);
     ready(&terminal);
     say(&terminal, "/connect");
     terminal.wait_for("All others").unwrap();
-    let example = |place: &str| {
-        format!(
-            "curl {place}/v1/chat/completions \\\n  -H \"Authorization: Bearer {SECRET}\" \\\n  -d '{{\"model\": \"org/coder\"}}'"
-        )
-    };
     terminal.paste(&example("http://127.0.0.1:1")).unwrap();
     terminal.wait_for("Nothing answers").unwrap();
+    assert_eq!(holding(&stage, SECRET), Vec::<String>::new(), "what didn't answer is not saved");
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("All others").unwrap();
-    assert_eq!(settings(&stage), "", "what didn't answer is not saved");
     terminal.paste(&example(server.url())).unwrap();
-    // This computer has no keychain, or it has one and says nothing.
-    terminal
-        .wait_until("the end of the look", |screen| {
-            screen.contains("Which model") || screen.contains("Keep the key in a file")
-        })
-        .unwrap();
-    if terminal.screen().contains("Keep the key in a file") {
+    let in_file = asks_for_a_file(&terminal);
+    if in_file {
         terminal.press(Key::Enter).unwrap();
         terminal.wait_for("Which model").unwrap();
     }
     terminal.press(Key::Escape).unwrap();
     ready(&terminal);
+    // What the prompt gives back: the last steps, and the prompts from before.
+    for key in [Key::Ctrl('_'), Key::Ctrl('_'), Key::Up, Key::Up, Key::Ctrl('u')] {
+        terminal.press(key).unwrap();
+    }
+    ready(&terminal);
+    say(&terminal, "hello");
+    terminal.wait_for("Hello.").unwrap();
     let shown = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-    assert!(!shown.contains(SECRET) && !settings(&stage).contains(SECRET));
     assert_eq!(leave(terminal), 0);
-    let kept = std::fs::read_to_string(stage.home.path().join("blinkcode/data/history.jsonl"));
-    assert!(!kept.unwrap_or_default().contains(SECRET));
+
+    assert!(!shown.contains(SECRET));
+    let own: &[&str] = if in_file { &["provider-keys.json"] } else { &[] };
+    assert_eq!(holding(&stage, SECRET), own);
+    // The search finds what is there: the prompt is in the session and among the kept ones.
+    assert!(holding(&stage, "hello").len() >= 2, "{:?}", holding(&stage, "hello"));
+    let kept: Value = serde_json::from_str(&settings(&stage)).unwrap();
+    let name = kept["providers"].as_object().unwrap().keys().next().unwrap().clone();
+    assert_eq!(stage.run(&["connect", "--remove", &name]).await.code, Some(0));
+    assert_eq!(holding(&stage, SECRET), Vec::<String>::new());
 }
 
 /// F-0695: a key in a variable is offered with its place, is used from there, and is never shown. By
@@ -184,28 +220,54 @@ async fn a_wrong_key_is_not_saved_and_can_be_typed_again() {
     assert!(!stage.home.path().join("blinkcode/data/provider-keys.json").exists());
 }
 
-/// Whoever leaves while an address is asked has changed nothing, also when it answers after that.
+/// Whoever leaves in the middle leaves nothing behind, neither half a provider nor a key without
+/// one: with Esc and with the whole program while the address is asked, also when it answers after
+/// that, and at the question where the key may go.
 #[tokio::test(flavor = "multi_thread")]
-async fn leaving_during_the_look_saves_nothing() {
-    let (stage, server) = (Stage::new([]).await, provider().await);
-    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
-    let models = json!({"object": "list", "data": [{"id": "org/coder"}]});
-    server.route("/v1/models", Reply::json(models).waits_at(&gate));
-    let terminal = open(&stage, &[], &ALONE);
-    ready(&terminal);
-    say(&terminal, &format!("/connect {}/v1", server.url()));
-    terminal.wait_for("Looking").unwrap();
-    terminal.press(Key::Escape).unwrap();
-    ready(&terminal);
-    gate.wait().await;
-    // The list opens on another visit, and waits for nothing of the last one.
-    say(&terminal, "/connect");
-    terminal.wait_for("All others").unwrap();
-    assert_eq!(settings(&stage), "");
-    terminal.press(Key::Escape).unwrap();
-    ready(&terminal);
-    assert_eq!(leave(terminal), 0);
-    assert_eq!(settings(&stage), "");
+async fn leaving_in_the_middle_leaves_nothing_behind() {
+    for way in ["esc", "the program", "the question"] {
+        let (stage, server) = (Stage::new([]).await, provider().await);
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        if way != "the question" {
+            let models = json!({"object": "list", "data": [{"id": "org/coder"}]});
+            server.route("/v1/models", Reply::json(models).waits_at(&gate));
+        }
+        let terminal = open(&stage, &[], &ALONE);
+        ready(&terminal);
+        say(&terminal, "/connect");
+        terminal.wait_for("All others").unwrap();
+        terminal.paste(&example(server.url())).unwrap();
+        if way == "the question" {
+            if !asks_for_a_file(&terminal) {
+                // It is in the keychain of this computer already, and the provider is whole.
+                let kept: Value = serde_json::from_str(&settings(&stage)).unwrap();
+                let name = kept["providers"].as_object().unwrap().keys().next().unwrap().clone();
+                assert_eq!(leave(terminal), 0);
+                assert_eq!(stage.run(&["connect", "--remove", &name]).await.code, Some(0));
+                continue;
+            }
+        } else {
+            terminal.wait_for("Looking").unwrap();
+        }
+        if way != "the program" {
+            terminal.press(Key::Escape).unwrap();
+            ready(&terminal);
+        }
+        if way == "esc" {
+            gate.wait().await;
+            // The list opens on another visit, and waits for nothing of the last one.
+            say(&terminal, "/connect");
+            terminal.wait_for("All others").unwrap();
+            terminal.press(Key::Escape).unwrap();
+            ready(&terminal);
+        }
+        assert_eq!(leave(terminal), 0, "{way}");
+        if way == "the program" {
+            gate.wait().await;
+        }
+        assert_eq!(settings(&stage), "", "{way}");
+        assert_eq!(holding(&stage, SECRET), Vec::<String>::new(), "{way}");
+    }
 }
 
 /// In a window of 80 by 24, and in one of 40 columns, every page can be read and used.
