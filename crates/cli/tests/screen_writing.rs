@@ -326,3 +326,48 @@ async fn a_draft_is_put_aside_and_comes_back() {
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Two.", &format!("explain {pasted}"));
 }
+
+/// F-0646, F-0647: from the file at the start, when it changes, and from a list that shows them.
+#[tokio::test(flavor = "multi_thread")]
+async fn shortcuts_of_ones_own() {
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join("blinkcode/keys.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"f5": "/usage", "ctrl+k m": "model", "ctrl+k": "read"}"#).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("ctrl+k and ctrl+k m can't both hold").unwrap();
+    terminal.type_text("a draft").unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.send(b"\x1b[15~").unwrap();
+    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.press(Key::Ctrl('k')).unwrap();
+    terminal.wait_for("Next: m model").unwrap();
+    terminal.type_text("m").unwrap();
+    terminal.wait_for("1M context").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("› a draft").unwrap();
+
+    // Changed in another window.
+    std::fs::write(&file, r#"{"f6": "/usage", "ctrl+x": "mode"}"#).unwrap();
+    terminal.send(b"\x1b[O\x1b[I").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("Edits freely").unwrap();
+
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/keys agents").unwrap();
+    terminal.wait_for("› agents").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("so that there is a way out").unwrap();
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("ctrl+b is agents from now on").unwrap();
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("No other agents have worked here").unwrap();
+}

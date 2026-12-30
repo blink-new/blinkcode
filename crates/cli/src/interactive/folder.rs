@@ -105,6 +105,15 @@ impl Host for Folder {
         changes::of(&self.path, since)
     }
 
+    fn shortcuts(&self) -> String {
+        look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
+    fn save_shortcuts(&self, text: &str) -> Result<(), String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }

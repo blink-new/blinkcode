@@ -48,6 +48,8 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    /// The person's own keys, and what to say about it.
+    Shortcuts(String, Option<String>),
     Changes {
         since: Since,
         found: Result<String, String>,

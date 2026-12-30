@@ -30,6 +30,7 @@ use crate::{
     meter::Meter,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
@@ -160,6 +161,9 @@ pub struct App {
     covered: Option<Composer>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
+    shortcuts: Shortcuts,
+    /// The next key is a new one for this action.
+    rekeying: Option<&'static str>,
     /// Drafts put aside for later, the newest last.
     aside: Vec<Composer>,
     /// A second Esc until then does more.
@@ -223,6 +227,11 @@ pub enum Effect {
     Changes(Since),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Give an action this key from now on; answer with [`App::set_shortcuts`].
+    SaveKey {
+        key: String,
+        action: &'static str,
+    },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Draw every cell again.
@@ -294,6 +303,8 @@ impl App {
             unsent: None,
             covered: None,
             typed_at: 0,
+            shortcuts: Shortcuts::default(),
+            rekeying: None,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -665,6 +676,15 @@ impl App {
     /// What the person's own status command printed. Nothing takes its lines away.
     pub fn set_status_line(&mut self, text: &str) {
         self.own_lines = ansi::lines(text, OWN_LINES);
+    }
+
+    /// The person's own keys, as their file has them.
+    pub fn set_shortcuts(&mut self, text: &str) {
+        let (shortcuts, problems) = Shortcuts::read(text);
+        self.shortcuts = shortcuts;
+        for problem in problems {
+            self.transcript.note(&problem, WARN);
+        }
     }
 
     /// The colors to draw with now: while the list of themes is open, those of the marked one.

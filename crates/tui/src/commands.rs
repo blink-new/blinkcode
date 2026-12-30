@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, theme};
+use crate::{changes::Since, shortcuts, theme};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
+    builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
@@ -113,6 +114,8 @@ pub enum Asked {
     Trust,
     Theme(String),
     Changes(Since),
+    /// The next key is for this action.
+    Keys(&'static str),
     /// Leave this session for that one, or for a new one.
     Switch(Option<String>),
     Copy,
@@ -145,6 +148,10 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
+            Some((name, ..)) => Asked::Keys(name),
+            None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
+        },
         "diff" => Since::read(rest).map_or_else(
             || Asked::Wrong("Changed since when? /diff commit, branch, turn, or turn 3".into()),
             Asked::Changes,

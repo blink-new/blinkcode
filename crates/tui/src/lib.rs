@@ -29,6 +29,7 @@ mod question;
 mod receipt;
 mod screen;
 mod search;
+mod shortcuts;
 mod style;
 mod takeover;
 mod terminal;

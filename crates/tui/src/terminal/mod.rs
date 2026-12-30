@@ -36,7 +36,7 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input,
+    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input, shortcuts,
     theme::Wish,
 };
 
@@ -147,11 +147,13 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_first_read: true,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         host: Arc::clone(&setup.host),
+        shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
     };
     window.read_history(&app);
+    window.read_shortcuts();
     let (host, models) = (Arc::clone(&setup.host), inbox.clone());
     thread::spawn(move || models.system(Message::Models(host.models())));
     let result = window.run(&mut app, &mut send);
@@ -201,6 +203,8 @@ struct Window<'a> {
     finder: Finder,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
+    /// The file with the person's own keys, as it was read last.
+    shortcuts: String,
     title: String,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
@@ -257,6 +261,22 @@ impl Window<'_> {
                         thread::spawn(move || {
                             let found = host.changes(&since);
                             inbox.system(Message::Changes { since, found });
+                        });
+                    }
+                    Effect::SaveKey { key, action } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let old = host.shortcuts();
+                            let new = shortcuts::with(&old, &key, action)
+                                .and_then(|text| host.save_shortcuts(&text).map(|()| text));
+                            inbox.system(match new {
+                                Ok(text) => {
+                                    Message::Shortcuts(text, Some(format!("{key} is {action} from now on")))
+                                }
+                                Err(why) => {
+                                    Message::Shortcuts(old, Some(format!("{key} was not kept: {why}")))
+                                }
+                            });
                         });
                     }
                     Effect::Status => {
@@ -348,6 +368,18 @@ impl Window<'_> {
                     app.show_changes(&since, found);
                     self.is_dirty = true;
                 }
+                Message::Shortcuts(text, said) => {
+                    // Read again whenever the window comes to the front, and seldom different.
+                    if text != self.shortcuts {
+                        app.set_shortcuts(&text);
+                        self.shortcuts = text;
+                        self.is_dirty = true;
+                    }
+                    if let Some(said) = said {
+                        app.say(&said);
+                        self.is_dirty = true;
+                    }
+                }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;
@@ -403,6 +435,7 @@ impl Window<'_> {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
                         self.refresh();
+                        self.read_shortcuts();
                     }
                     app.input(input);
                 }
@@ -440,6 +473,11 @@ impl Window<'_> {
             self.codes.extend_from_slice(modes::COLOR_QUESTIONS);
             self.is_dirty = true;
         }
+    }
+
+    fn read_shortcuts(&self) {
+        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+        thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
     }
 
     /// The first frame doesn't wait for a file.

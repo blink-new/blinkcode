@@ -1,6 +1,9 @@
 //! How the person wants the screen to be, from their settings and back into them.
 
-use std::path::Path;
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 use blinkcode_config::{Config, Edit, Level, Options, Paths};
 use blinkcode_tui::Look;
@@ -27,4 +30,18 @@ pub fn save(folder: &Path, key: &str, value: &str) -> Result<(), String> {
 pub fn load(folder: &Path) -> Result<Config, String> {
     let paths = Paths::from_env().map_err(|error| error.to_string())?;
     Config::load(Options::new(paths, folder)).map_err(|error| error.to_string())
+}
+
+/// The file with the person's own keys.
+pub fn shortcuts() -> Option<PathBuf> {
+    Paths::from_env().ok().map(|paths| paths.config.join("keys.json"))
+}
+
+/// The old file stays whole until the new one is.
+pub fn replace(file: &Path, text: &str) -> io::Result<()> {
+    let folder = file.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder)?;
+    let mut new = tempfile::NamedTempFile::new_in(folder)?;
+    new.write_all(text.as_bytes())?;
+    new.persist(file).map(|_| ()).map_err(|error| error.error)
 }

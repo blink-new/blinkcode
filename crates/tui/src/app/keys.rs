@@ -32,6 +32,39 @@ impl App {
     }
 
     fn key(&mut self, key: Key) {
+        if let Some(action) = self.rekeying.take() {
+            return self.new_key(action, key);
+        }
+        match self.shortcuts.press(key, self.now) {
+            Taken::Key(key) => self.known_key(key),
+            Taken::Command(command) => {
+                self.type_command(&command);
+                self.menu = None;
+                self.send();
+            }
+            Taken::Wait(next) => {
+                let next: Vec<_> = next.iter().map(|(key, does)| format!("{key} {does}")).collect();
+                self.say(&format!("Next: {}", next.join("   ")));
+            }
+            Taken::Nothing => self.said = None,
+        }
+    }
+
+    /// The key that was asked for with `/keys`.
+    fn new_key(&mut self, action: &'static str, key: Key) {
+        if key.code == Code::Escape {
+            return self.say("The keys stay as they are");
+        }
+        match shortcuts::may_change(key) {
+            Ok(key) => self.effects.push(Effect::SaveKey { key, action }),
+            Err(why) => {
+                self.rekeying = Some(action);
+                self.say(&format!("{why}. Another one, or esc"));
+            }
+        }
+    }
+
+    fn known_key(&mut self, key: Key) {
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
             return;
         }
@@ -57,6 +90,7 @@ impl App {
             return ask.paste(text);
         }
         self.reading = None;
+        self.shortcuts.forget_waiting();
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
@@ -198,7 +232,7 @@ impl App {
             Code::Escape => self.escape(),
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                self.transcript.page(&keys_page())
+                self.transcript.page(&keys_page(&self.shortcuts))
             }
             Code::Char('s') if key.ctrl => self.put_aside(),
             Code::Char('p') if key.ctrl => self.type_command("/"),
@@ -421,6 +455,10 @@ impl App {
                 None => self.say("There is no such turn in this session"),
             },
             Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
+            Asked::Keys(action) => {
+                self.rekeying = Some(action);
+                self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
+            }
             Asked::Copy => self.copy_answer(),
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -455,7 +493,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = keys_page();
+        let mut help = keys_page(&self.shortcuts);
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -553,7 +591,9 @@ impl App {
     fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
-        let is_known = !commands::choices(name).is_empty() || (is("model", name) && !self.models.is_empty());
+        let is_known = !commands::choices(name).is_empty()
+            || is("keys", name)
+            || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
     }
@@ -566,6 +606,13 @@ impl App {
                 format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
             )
         };
+        if is("keys", name) {
+            let row = |(name, _, what): &(&str, &str, &str)| {
+                let keys = self.shortcuts.keys_of(name);
+                Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
+            };
+            return shortcuts::ACTIONS.iter().map(row).collect();
+        }
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
@@ -649,7 +696,7 @@ impl App {
         let builtin = BUILTINS.iter().map(|builtin| {
             Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
                 builtin.name,
-                "model" | "effort" | "mode" | "resume" | "theme" | "diff"
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
             ))
         });
         let custom =
@@ -914,9 +961,11 @@ impl App {
     }
 }
 
-fn keys_page() -> String {
+fn keys_page(own: &Shortcuts) -> String {
+    let mine: String = own.own().map(|(keys, does)| format!("| {keys} | {does} |\n")).collect();
+    let mine = if mine.is_empty() { mine } else { format!("**Your keys**\n\n| | |\n|---|---|\n{mine}\n") };
     let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
-    format!("**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+    format!("{mine}**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
 }
 
 /// Is `name` this command, or another word for it?
