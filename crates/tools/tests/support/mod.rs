@@ -1,5 +1,5 @@
 //! A real folder, real files and a real shell for the tools, and a session that takes notes.
-#![allow(dead_code, reason = "each test file uses a part of it")]
+#![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
 use std::{
     collections::HashMap,

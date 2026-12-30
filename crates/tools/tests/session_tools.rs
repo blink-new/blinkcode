@@ -1,5 +1,7 @@
 //! The tools the session answers: to-dos, questions, plans, agents, skills and tool search.
 
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
 mod support;
 
 use blinkcode_api::Isolation;
