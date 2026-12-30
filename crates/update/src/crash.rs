@@ -13,10 +13,12 @@ use crate::{Releases, Rules, Updater, Version};
 mod common;
 use common::{Place, version};
 
-/// In the order in which they come.
+/// Every moment an update on this system goes through, in order.
+#[cfg(unix)]
 const MOMENTS: [&str; 4] = ["unpacked", "kept", "ready", "placed"];
 #[cfg(windows)]
-const TWO_STEPS: [&str; 3] = ["way back written", "old one moved", "new one moved"];
+const MOMENTS: [&str; 7] =
+    ["unpacked", "kept", "ready", "way back written", "old one moved", "new one moved", "placed"];
 
 /// Not a test of its own: the process that gets killed.
 #[tokio::test]
@@ -32,8 +34,17 @@ async fn victim() {
     };
 }
 
-/// Runs the victim. With a moment it must die there; without one it must succeed.
-fn change(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>, two_steps: bool) {
+/// Runs the victim while the program runs, as it does when it updates itself: Windows then needs
+/// two steps. With a moment the victim must die there; without one it must succeed.
+fn change(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>) {
+    let mut running = start_waiting(place);
+    change_at_rest(place, current, to, moment);
+    drop(running.stdin.take());
+    running.wait().unwrap();
+}
+
+/// The same while no program runs.
+fn change_at_rest(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>) {
     let mut victim = Command::new(std::env::current_exe().unwrap());
     victim.args(["--exact", "crash::victim", "--nocapture"]).stdout(Stdio::null()).stderr(Stdio::piped());
     victim.env("BLINKCODE_VICTIM", format!("{}/releases", place.server.url()));
@@ -41,9 +52,6 @@ fn change(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>, 
     victim.env("CURRENT", current);
     to.map(|to| victim.env("TO", to));
     moment.map(|moment| victim.env("BLINKCODE_DIE_AT", moment));
-    if two_steps {
-        victim.env("BLINKCODE_TWO_STEPS", "1");
-    }
     let output = victim.output().unwrap();
     let words = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.success(), moment.is_none(), "{current} to {to:?} at {moment:?}: {words}");
@@ -85,30 +93,28 @@ fn typed(place: &Place) -> Version {
     said.remove(0)
 }
 
-async fn killed_at(moment: &str, two_steps: bool) {
+async fn killed_at(moment: &str) {
     let place = Place::new().await;
     for number in ["1.1.0", "1.2.0"] {
         place.release(number, number);
     }
-    let mut running = start_waiting(&place);
-    change(&place, "1.0.0", Some("1.1.0"), Some(moment), two_steps);
+    change(&place, "1.0.0", Some("1.1.0"), Some(moment));
     let now = typed(&place);
     let came_through = ["placed", "new one moved"].contains(&moment);
     assert_eq!(now, version(if came_through { "1.1.0" } else { "1.0.0" }), "killed at {moment:?}");
 
-    // The next update works, clears what was left, and can be killed on its way back too.
-    change(&place, &now.to_string(), Some("1.2.0"), None, two_steps);
+    // The next update works, and the step back can be killed too.
+    change(&place, &now.to_string(), Some("1.2.0"), None);
     assert_eq!(typed(&place), version("1.2.0"), "after {moment:?}");
-    change(&place, "1.2.0", None, Some(moment), two_steps);
+    change(&place, "1.2.0", None, Some(moment));
     let back = typed(&place);
     assert_eq!(back, if came_through { now.clone() } else { version("1.2.0") }, "back, killed at {moment:?}");
     let other = if back == now { version("1.2.0") } else { now };
-    change(&place, &back.to_string(), None, None, two_steps);
+    change(&place, &back.to_string(), None, None);
     assert_eq!(typed(&place), other, "the way back is still there after {moment:?}");
 
-    drop(running.stdin.take());
-    running.wait().unwrap();
-    change(&place, &other.to_string(), None, None, two_steps);
+    change_at_rest(&place, &other.to_string(), None, None);
+    assert_eq!(typed(&place), back);
     let name = place.program().file_name().unwrap().to_str().unwrap().to_owned();
     assert_eq!(place.beside(), [name], "nothing is left beside it after {moment:?}");
 }
@@ -117,15 +123,6 @@ async fn killed_at(moment: &str, two_steps: bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_at_any_moment_it_leaves_a_program_that_starts() {
     for moment in MOMENTS {
-        killed_at(moment, false).await;
-    }
-}
-
-/// STATE-131
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
-async fn killed_between_two_renames_the_name_still_starts_it() {
-    for moment in MOMENTS.into_iter().chain(TWO_STEPS) {
-        killed_at(moment, true).await;
+        killed_at(moment).await;
     }
 }

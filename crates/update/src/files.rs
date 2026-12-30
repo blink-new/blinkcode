@@ -87,14 +87,9 @@ impl NewProgram {
     /// From here on the next start uses the new program. The one that runs keeps its own file.
     pub(crate) fn put_in_place(self, program: &Path) -> Result<(), UpdateError> {
         crate::at("ready");
-        #[cfg(unix)]
         let placed = fs::rename(&self.path, program);
         #[cfg(windows)]
-        let placed = if crate::swap::is_forced() {
-            crate::swap::in_two_steps(&self.path, program)
-        } else {
-            fs::rename(&self.path, program).or_else(|_| crate::swap::in_two_steps(&self.path, program))
-        };
+        let placed = placed.or_else(|_| crate::swap::in_two_steps(&self.path, program));
         placed.map_err(|error| file_error(program, error))
     }
 }
