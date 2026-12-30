@@ -640,10 +640,6 @@ fn is_private_url(url: &str) -> bool {
                 .is_some_and(|n| (16..=31).contains(&n))
 }
 
-pub(crate) fn shell_summary(analysis: &ShellAnalysis) -> ShellSummary {
-    analysis.summary()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,7 +667,11 @@ mod tests {
     #[test]
     /// SAFE-097: every command in a chain must have its own allow rule.
     fn chain_requires_each_command_rule() {
-        let rules = RuleSet::from_lists(["Bash(git status:*)"], [], []);
+        let rules = RuleSet::from_lists(
+            ["Bash(git status:*)"],
+            std::iter::empty::<&str>(),
+            std::iter::empty::<&str>(),
+        );
         let engine = PermissionEngine::new(rules, PermissionMode::Default, "/tmp/project");
         let result = engine.decide(&Access::Execute {
             command: "git status && rm file".into(),
