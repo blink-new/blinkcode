@@ -5,16 +5,18 @@
 
 mod earlier;
 mod folder;
+mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_config::Paths;
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
-use blinkcode_tui::{App, Ended, Inbox, Input, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
 use tokio::sync::mpsc;
+use trust::Waiting;
 
 use crate::{
     exit::Exit,
@@ -46,7 +48,8 @@ pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
         return Exit::Usage;
     }
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let folder = Folder::new(here);
+    let waiting = Waiting::default();
+    let folder = Folder::new(here, waiting.clone());
     let mut app = App::new(Options {
         folder: folder.name(),
         branch: folder.branch(),
@@ -67,7 +70,7 @@ pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
     setup.host = Arc::new(folder);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    show(app, &setup, plain, first, start(args))
+    show(app, &setup, plain, first, start(args, waiting))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -79,10 +82,13 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 struct Started {
     session: Session,
     before: Vec<Event>,
+    /// What the project would run, and may not yet.
+    held: HeldBack,
 }
 
-async fn start(args: RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start } = assemble(Request { args: &args, attended: true }).await?;
+async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
+    let Assembled { session, session_id, start, config, held } =
+        assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -96,7 +102,7 @@ async fn start(args: RunArgs) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    Ok(Started { session, before })
+    Ok(Started { session, before, held: waiting.hold(config, held) })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -150,7 +156,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Exit {
-    let Started { session, before } = match start.await {
+    let Started { session, before, held } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -161,6 +167,7 @@ async fn relay(
         }
     };
     before.into_iter().for_each(|event| inbox.send(event));
+    inbox.hold(held);
     let mut is_leaving = false;
     loop {
         tokio::select! {

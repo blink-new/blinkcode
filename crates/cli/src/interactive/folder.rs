@@ -4,19 +4,22 @@ use std::{fs, path::PathBuf};
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
-use blinkcode_tui::{Choice, Host};
+use blinkcode_tui::{Choice, Host, Trusted};
 use ignore::WalkBuilder;
+
+use super::trust::Waiting;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
 
 pub struct Folder {
     path: PathBuf,
+    waiting: Waiting,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
+        Self { path, waiting }
     }
 
     /// `~/code/orders`
@@ -74,6 +77,10 @@ impl Host for Folder {
             }
         }
         found(piece);
+    }
+
+    fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
+        self.waiting.trust(which)
     }
 
     /// The models of the Blink gateway as this program knows them, without asking anybody.

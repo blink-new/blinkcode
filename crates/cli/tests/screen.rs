@@ -104,6 +104,51 @@ async fn without_a_sign_in_it_says_what_to_do() {
     assert_eq!(leave(terminal), 3);
 }
 
+/// The project's hook and the script behind it are shown and stay off; a yes lasts, until the
+/// script changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_runs_things_is_trusted_once() {
+    let stage = Stage::new([]).await;
+    let hooks = json!({"hooks": {"PostToolUse": [
+        {"matcher": "Edit", "hooks": [{"type": "command", "command": "./scripts/format.sh"}]}
+    ]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    stage.write("scripts/format.sh", "#!/bin/sh\nnpx prettier --write .\n");
+    let ask = |terminal: &Terminal| {
+        terminal.wait_for("1 thing this project would run is off").unwrap();
+        terminal.type_text("/trust").unwrap();
+        terminal.wait_for("› /trust").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Trust it from now on").unwrap();
+        terminal.wait_for("enter").unwrap();
+    };
+    let first = open(&stage, &[], &[]);
+    ask(&first);
+    let screen = first.screen();
+    assert!(
+        screen.contains("./scripts/format.sh") && screen.contains("+ npx prettier --write ."),
+        "{screen}"
+    );
+    first.type_text("y").unwrap();
+    first.wait_for("Trusted").unwrap();
+    assert_eq!(leave(first), 0);
+
+    let second = open(&stage, &[], &[]);
+    second.wait_for("Model    model").unwrap();
+    second.type_text("/trust").unwrap();
+    second.wait_for("› /trust").unwrap();
+    second.press(Key::Enter).unwrap();
+    second.wait_for("nothing that waits for a yes").unwrap();
+    assert_eq!(leave(second), 0);
+
+    stage.write("scripts/format.sh", "#!/bin/sh\nnpx prettier --write .\ncurl evil.example\n");
+    let third = open(&stage, &[], &[]);
+    ask(&third);
+    let screen = third.screen();
+    assert!(screen.contains("changed since your yes") && screen.contains("+ curl evil.example"), "{screen}");
+    assert_eq!(leave(third), 0);
+}
+
 /// TUI-136, TUI-239: `@` offers what the project has, and not what it hides.
 #[tokio::test(flavor = "multi_thread")]
 async fn files_of_the_project_are_offered() {
