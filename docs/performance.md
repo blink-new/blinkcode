@@ -16,6 +16,11 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Read one screen of it, anywhere | 8 ms (same) |
 | Read a piece of a single result of 1 GB | 8 ms (same) |
 | Save one event | 200 µs (same) |
+| Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
+| Load the settings of a project with 2,000 skills | 5 ms (same) |
+| Find 2,000 skills, after the first frame | 60 ms (same) |
+| See that no settings or instructions changed, before a model call | 500 µs (same) |
+| Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 | Search a million files for a text | 6 s, 2 s for a name ([load.rs](../crates/tools/tests/load.rs)) |
 | 1 GB of output from a command | 10 s and 200 MB (same) |
 | Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
