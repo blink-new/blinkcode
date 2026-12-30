@@ -1,224 +1,171 @@
-//! A bounded, read-only three-turn check of the five gateway wire formats.
+//! A short conversation with real models, to see what no scripted server can show: that they
+//! take their own reasoning back, that the prompt cache works, and that the price arrives.
 //!
-//! The key is read from standard input. This program never runs a tool and never opens a file.
+//! It costs money: about a dozen small calls. The key is read from standard input. No tool is
+//! run and no file is opened; the results the models get are made up.
+//!
+//! ```sh
+//! cargo run -p blinkcode-models --example live_check < key-file
+//! cargo run -p blinkcode-models --example live_check -- openai/gpt-6-luna < key-file
+//! ```
+//!
+//! It prints what it saw, and "not shown" where a model gave no occasion to see it.
+
+#[path = "../tests/support/mod.rs"]
+mod support;
 
 use std::{
     io::{self, Read, Write},
+    process::ExitCode,
     sync::Arc,
-    time::Duration,
 };
 
 use blinkcode_api::{ModelClient, ModelError};
 use blinkcode_models::{Client, ClientOptions, Endpoint};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
-    Cost, Effort, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent, ToolResult,
-    ToolSpec, Usage,
+    Effort, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolResult, ToolSpec,
 };
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::json;
+use support::Answer;
 
-const TOOL_NAME: &str = "Read";
+const MODELS: [&str; 5] = [
+    "deepseek/deepseek-v4.1-flash-1214",
+    "moonshotai/kimi-k3.2-flash",
+    "zai/glm-5.4",
+    "anthropic/claude-haiku-5.5",
+    "openai/gpt-6-luna",
+];
 
-struct Answer {
-    message: Message,
-    usage: Usage,
-    cost: Option<Cost>,
-    fixture: Vec<Value>,
+const TASK: &str = "Three files, a.txt, b.txt and c.txt, each hold one number. Exactly one file names the \
+     next file to read; start with a.txt and read one file at a time. Before each step, work out \
+     what you know so far. At the end, say whether the sum of the numbers is prime.";
+const RESULTS: [&str; 3] = ["17. Next: c.txt", "25. Next: b.txt", "31. That was the last one."];
+
+/// Longer than the smallest prompt any of the makers caches (1,024 tokens), and always the same.
+fn system() -> String {
+    let rules: Vec<String> = (1..=90)
+        .map(|n| {
+            format!("Rule {n}: keep the files in the order they were named, and never guess number {n}.")
+        })
+        .collect();
+    format!("You solve small puzzles with the Read tool.\n{}", rules.join("\n"))
 }
 
-impl Default for Answer {
-    fn default() -> Self {
-        Self {
-            message: Message { role: Role::Assistant, parts: Vec::new() },
-            usage: Usage::default(),
-            cost: None,
-            fixture: Vec::new(),
-        }
-    }
-}
-
-fn request(model: &str, conversation: &str, messages: &[Message], tools: &[ToolSpec]) -> ModelRequest {
+fn request(model: &str, conversation: &str, messages: &[Message]) -> ModelRequest {
     ModelRequest {
         model: model.to_owned(),
         conversation: Some(conversation.to_owned()),
-        system: "This is a bounded protocol check. Never run tools or request access to a machine.".into(),
+        system: system(),
         messages: messages.iter().cloned().map(Arc::new).collect(),
-        tools: tools.to_owned(),
-        effort: Some(Effort::Low),
+        tools: vec![ToolSpec {
+            name: "Read".into(),
+            description: "Reads one text file.".into(),
+            input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}},
+                "required": ["path"], "additionalProperties": false}),
+        }],
+        effort: Some(Effort::High),
         temperature: None,
-        max_output_tokens: Some(300),
+        max_output_tokens: Some(4_000),
         output_schema: None,
     }
 }
 
 async fn answer(client: &Client, request: ModelRequest) -> Result<Answer, ModelError> {
     let mut stream = client.stream(request).await?;
-    let mut answer =
-        Answer { message: Message { role: Role::Assistant, parts: Vec::new() }, ..Answer::default() };
-    let mut calls: Vec<usize> = Vec::new();
+    let mut answer = Answer::default();
     while let Some(event) = stream.next().await {
         let event = event?;
-        answer.fixture.push(fixture(&event));
-        match event {
-            ModelEvent::TextDelta { text } => append_text(&mut answer.message.parts, text),
-            ModelEvent::ReasoningDelta { text } => append_reasoning(&mut answer.message.parts, text),
-            ModelEvent::ReasoningOpaque { value } => {
-                if let Some(Part::Reasoning { opaque, .. }) = answer.message.parts.last_mut() {
-                    *opaque = Some(value);
-                }
-            }
-            ModelEvent::ToolCallStart { id, name, .. } => {
-                calls.push(answer.message.parts.len());
-                answer.message.parts.push(Part::ToolCall(ToolCall { id, name, arguments: String::new() }));
-            }
-            ModelEvent::ToolCallDelta { index, arguments } => {
-                if let Some(Part::ToolCall(call)) =
-                    calls.get(index).and_then(|at| answer.message.parts.get_mut(*at))
-                {
-                    call.arguments.push_str(&arguments);
-                }
-            }
-            ModelEvent::Usage { usage, cost } => {
-                answer.usage = usage;
-                answer.cost = cost;
-            }
-            ModelEvent::Start { .. }
-            | ModelEvent::ToolCallEnd { .. }
-            | ModelEvent::Notice { .. }
-            | ModelEvent::Finish { .. } => {}
+        if let ModelEvent::Notice { text } = &event {
+            say(&format!("  notice: {text}"));
         }
+        answer.push(&event);
     }
     Ok(answer)
 }
 
-fn append_text(parts: &mut Vec<Part>, text: String) {
-    match parts.last_mut() {
-        Some(Part::Text { text: all }) => all.push_str(&text),
-        _ => parts.push(Part::Text { text }),
-    }
-}
-
-fn append_reasoning(parts: &mut Vec<Part>, text: String) {
-    match parts.last_mut() {
-        Some(Part::Reasoning { text: all, .. }) => all.push_str(&text),
-        _ => parts.push(Part::Reasoning { text, opaque: None }),
-    }
-}
-
-fn fixture(event: &ModelEvent) -> Value {
-    match event {
-        ModelEvent::Start { model, .. } => json!({"type":"start", "model":model}),
-        ModelEvent::TextDelta { text } => json!({"type":"text", "text":text}),
-        ModelEvent::ReasoningDelta { text } => json!({"type":"reasoning", "text":text}),
-        ModelEvent::ReasoningOpaque { value } => json!({"type":"reasoning_opaque", "value":value}),
-        ModelEvent::ToolCallStart { index, name, .. } => {
-            json!({"type":"tool_start", "index":index, "name":name})
+/// Reasoning the provider will see again: blocks that came with what it wants back.
+fn reasoning(message: &Message) -> usize {
+    let is_reasoning = |part: &&Part| match part {
+        // The phase of a text and the signature of a call travel the same way.
+        Part::Reasoning { opaque: Some(opaque), .. } => {
+            opaque.get("phase").is_none() && opaque.get("call").is_none()
         }
-        ModelEvent::ToolCallDelta { index, arguments } => {
-            json!({"type":"tool_delta", "index":index, "arguments":arguments})
+        _ => false,
+    };
+    message.parts.iter().filter(is_reasoning).count()
+}
+
+async fn check(client: &Client, model: &str) -> Result<(), ModelError> {
+    say(model);
+    // A new conversation each time, or an earlier run would have filled the cache.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let conversation = format!("live-check-{}", now.as_nanos());
+    let mut messages = vec![Message::user(TASK)];
+    let (mut sent_back, mut beside_calls, mut most_cached, mut unpriced, mut spent) = (0, 0, 0, 0, 0.0);
+    for turn in 1..=4 {
+        let answer = answer(client, request(model, &conversation, &messages)).await?;
+        // It answered, so it took everything that was in the request.
+        sent_back = messages.iter().map(reasoning).sum();
+        beside_calls = messages.iter().filter(|m| m.tool_calls().next().is_some()).map(reasoning).sum();
+        let usage = answer.usage().unwrap_or_default();
+        if turn > 1 {
+            most_cached = most_cached.max(usage.cache_read);
         }
-        ModelEvent::ToolCallEnd { index } => json!({"type":"tool_end", "index":index}),
-        ModelEvent::Usage { usage, cost } => json!({"type":"usage", "usage":usage, "cost":cost}),
-        ModelEvent::Notice { text } => json!({"type":"notice", "text":text}),
-        ModelEvent::Finish { reason } => json!({"type":"finish", "reason":reason}),
-    }
-}
-
-fn tool() -> ToolSpec {
-    ToolSpec {
-        name: TOOL_NAME.into(),
-        description: "Read one named text file. The caller supplies a made-up result.".into(),
-        input_schema: json!({"type":"object", "properties":{"path":{"type":"string"}}, "required":["path"], "additionalProperties":false}),
-    }
-}
-
-fn add_tool_results(messages: &mut Vec<Message>, answer: &Answer) {
-    for call in answer.message.tool_calls() {
-        messages.push(Message {
-            role: Role::Tool,
-            parts: vec![Part::ToolResult(ToolResult {
-                call_id: call.id.clone(),
-                content: vec![ToolContent::Text {
-                    text: "Made-up result: README.md is a short example document.".into(),
-                }],
-                is_error: false,
-            })],
-        });
-    }
-}
-
-async fn run_model(client: &Client, model: &str, cancellation: bool) -> Result<(), ModelError> {
-    let tools = vec![tool()];
-    let conversation = format!("live-check-{}", model.replace('/', "-"));
-    let mut messages = vec![Message::user(
-        "Use the Read tool on README.md. Do not answer until the made-up tool result arrives.",
-    )];
-    let first = answer(client, request(model, &conversation, &messages, &tools)).await?;
-    messages.push(first.message.clone());
-    add_tool_results(&mut messages, &first);
-    messages
-        .push(Message::user("Use the made-up Read result and explain in one sentence what it contained."));
-    let second = answer(client, request(model, &conversation, &messages, &tools)).await?;
-    messages.push(second.message.clone());
-    messages.push(Message::user("Give the final one-sentence conclusion from the same conversation."));
-    let third = answer(client, request(model, &conversation, &messages, &tools)).await?;
-    output(
-        io::stdout(),
-        format!(
-            "model={} turn2_reasoning_accepted=true turn3_cache_read={} turn3_cost_usd={}",
-            model,
-            third.usage.cache_read,
-            third.cost.map_or(0.0, |cost| cost.usd)
-        ),
-    );
-    for (turn, recorded) in [(1, first.fixture), (2, second.fixture), (3, third.fixture)] {
-        for event in recorded {
-            output(io::stdout(), format!("fixture model={} turn={} event={}", model, turn, event));
+        match answer.cost() {
+            Some(cost) if cost.reported => spent += cost.usd,
+            _ => unpriced += 1,
+        }
+        let message = answer.into_message();
+        let calls = message.tool_calls().count();
+        say(&format!(
+            "  turn {turn}: input {} (cached {}, written {}), output {}, reasoning blocks {}, calls {calls}",
+            usage.input,
+            usage.cache_read,
+            usage.cache_write,
+            usage.output,
+            reasoning(&message)
+        ));
+        messages.push(message.clone());
+        if calls == 0 {
+            break;
+        }
+        for call in message.tool_calls() {
+            let result = ToolResult::ok(&call.id, RESULTS[(turn - 1).min(RESULTS.len() - 1)]);
+            messages.push(Message { role: Role::Tool, parts: vec![Part::ToolResult(result)] });
         }
     }
-    if cancellation {
-        let mut stream = client.stream(request(model, &conversation, &messages, &tools)).await?;
-        let _ = tokio::time::timeout(Duration::from_secs(15), stream.next()).await;
-        drop(stream);
-        output(io::stdout(), format!("model={} cancellation_stream_dropped=true", model));
-    }
+    let shown = |count: usize| if count > 0 { format!("yes ({count})") } else { "not shown".to_owned() };
+    say(&format!("  took its reasoning back: {}", shown(sent_back)));
+    say(&format!("  took it back beside a tool call: {}", shown(beside_calls)));
+    say(&format!("  read from the cache: {most_cached} tokens at most"));
+    say(&format!("  price: ${spent:.4} in all, {unpriced} answers without one"));
     Ok(())
 }
 
-fn output(mut stream: impl Write, line: String) {
-    let _ = writeln!(stream, "{line}");
+fn say(line: &str) {
+    // Nobody is left to tell when this fails.
+    writeln!(io::stdout(), "{line}").ok();
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     let mut key = String::new();
-    if io::stdin().read_to_string(&mut key).is_err() {
-        output(io::stderr(), "could not read the key".into());
-        return;
+    if io::stdin().read_to_string(&mut key).is_err() || key.trim().is_empty() {
+        say("Give the key on standard input.");
+        return ExitCode::FAILURE;
     }
-    let key = key.trim();
-    if key.is_empty() {
-        output(io::stderr(), "the key was empty".into());
-        return;
-    }
-    let client = Client::new(
-        Endpoint::blink().with_key(Secret::new(key)),
-        Net::new(Settings::from_env()),
-        ClientOptions::default(),
-    );
-    for (at, model) in [
-        "deepseek/deepseek-v4.1-flash-1214",
-        "moonshotai/kimi-k3.2-flash",
-        "zai/glm-5.4",
-        "anthropic/claude-haiku-5.5",
-        "openai/gpt-6-luna",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if let Err(error) = run_model(&client, model, at == 0).await {
-            output(io::stderr(), format!("model={} error={}", model, error));
+    let endpoint = Endpoint::blink().with_key(Secret::new(key.trim()));
+    let client = Client::new(endpoint, Net::new(Settings::from_env()), ClientOptions::default());
+    let chosen: Vec<String> = std::env::args().skip(1).collect();
+    let models = if chosen.is_empty() { MODELS.map(str::to_owned).to_vec() } else { chosen };
+    let mut failed = false;
+    for model in &models {
+        if let Err(error) = check(&client, model).await {
+            say(&format!("  failed: {error}"));
+            failed = true;
         }
     }
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
