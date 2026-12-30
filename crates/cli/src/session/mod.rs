@@ -116,6 +116,7 @@ pub struct Assembled {
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+    let runner = walls::runner();
     let notes = Notes { attended, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -123,7 +124,6 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
-    let runner = walls::runner();
     if let Some(mode) = cli.mode() {
         config.may_use_mode(mode).map_err(usage)?;
     }
