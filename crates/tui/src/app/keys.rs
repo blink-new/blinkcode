@@ -426,17 +426,30 @@ impl App {
     }
 
     fn arguments(&self) -> Vec<Item> {
-        let text = self.draft.text();
-        let name = text.trim_start_matches('/').split(' ').next().unwrap_or("");
+        let name = self.command_name();
         let item = |label: &str, detail: &str| Item {
             label: label.to_owned(),
-            detail: detail.to_owned(),
+            detail: format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
             wants_more: false,
         };
         if self.names_model(name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
         commands::choices(name).iter().map(|(value, detail)| item(value, detail)).collect()
+    }
+
+    fn command_name(&self) -> &str {
+        self.draft.text().trim_start_matches('/').split(' ').next().unwrap_or("")
+    }
+
+    /// Choosing it would change nothing.
+    fn is_in_use(&self, name: &str, value: &str) -> bool {
+        match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetModel { model }) => model == self.model,
+            Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
+            Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
+            _ => false,
+        }
     }
 
     /// The models to choose from, best known first.
@@ -467,10 +480,18 @@ impl App {
         };
         let found =
             fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
-        let order =
-            if query.is_empty() { (0..all.len().min(RESULTS)).collect() } else { found.unwrap_or_default() };
+        let is_choice = kind == Kind::Argument && query.is_empty();
+        let order = match found {
+            Some(found) if !query.is_empty() => found,
+            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+        };
+        // Enter right away changes nothing.
+        let name = self.command_name();
+        let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
         if let Some(menu) = &mut self.menu {
+            menu.holds(all.len());
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), true);
+            menu.selected = in_use.flatten().unwrap_or(0);
         }
     }
 

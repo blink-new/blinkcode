@@ -159,7 +159,7 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
     terminal.type_text("/model").unwrap();
     terminal.wait_for("› /model").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› deepseek/deepseek-v4.1-flash-1214").unwrap();
+    terminal.wait_for("› deepseek/deepseek-v4.1-flash").unwrap();
     terminal.type_text("kimi").unwrap();
     terminal.wait_for("› moonshotai/kimi-k3.2-flash").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -170,10 +170,11 @@ fn a_model_and_an_effort_are_chosen_from_lists() {
 
     terminal.type_text("/effort ").unwrap();
     terminal.wait_for("For hard problems").unwrap();
-    terminal.type_text("hi").unwrap();
     terminal.wait_for("› high").unwrap();
+    terminal.type_text("ma").unwrap();
+    terminal.wait_for("› max").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "high"}));
+    assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "max"}));
 
     terminal.type_text("/model my-own/model").unwrap();
     terminal.wait_for("Nothing known fits").unwrap();

@@ -6,8 +6,8 @@ use crate::{
     text::{self, Line},
 };
 
-/// The list keeps this height, so that nothing jumps while it changes.
-pub const HEIGHT: usize = 8;
+/// No list is higher.
+const HEIGHT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -40,6 +40,8 @@ pub struct Menu {
     /// The newest question that was asked for this list.
     pub asked: u64,
     pub is_searching: bool,
+    /// Stays the same while the list is open, so that nothing jumps while it changes.
+    height: usize,
 }
 
 impl Menu {
@@ -53,7 +55,13 @@ impl Menu {
             has_moved: false,
             asked: 0,
             is_searching: false,
+            height: HEIGHT,
         }
+    }
+
+    /// There are never more items than this.
+    pub fn holds(&mut self, most: usize) {
+        self.height = most.clamp(1, HEIGHT);
     }
 
     pub fn marked(&self) -> Option<&Item> {
@@ -81,11 +89,11 @@ impl Menu {
         self.is_searching = false;
     }
 
-    /// Always [`HEIGHT`] rows, and which one is marked.
+    /// Always the same number of rows, and which one is marked.
     pub fn rows(&self, width: usize) -> (Vec<Line>, Option<usize>) {
-        let first = (self.selected + 1).saturating_sub(HEIGHT);
+        let first = (self.selected + 1).saturating_sub(self.height);
         let mut rows: Vec<Line> = Vec::new();
-        let shown = self.items.iter().enumerate().skip(first).take(HEIGHT);
+        let shown = self.items.iter().enumerate().skip(first).take(self.height);
         let widest =
             shown.clone().map(|(_, item)| text::width(&item.label)).max().unwrap_or(0).min(width / 2);
         for (index, item) in shown {
@@ -114,7 +122,7 @@ impl Menu {
             };
             rows.push(Line::new(what, SOFT));
         }
-        rows.resize(HEIGHT, Line::default());
+        rows.resize(self.height, Line::default());
         let mark = (!self.items.is_empty()).then(|| self.selected - first);
         (rows, mark)
     }

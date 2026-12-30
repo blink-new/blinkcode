@@ -35,6 +35,8 @@ struct Arguments {
     commands: Option<String>,
     /// Open the list of agents before drawing the picture.
     agents: bool,
+    /// Type this before drawing the picture.
+    typed: String,
     /// Lines in words instead of a screen.
     plain: bool,
     /// The file of earlier prompts.
@@ -70,6 +72,7 @@ fn arguments() -> Result<Arguments, String> {
         speed: 1.0,
         commands: None,
         agents: false,
+        typed: String::new(),
         plain: false,
         history: None,
         panic: None,
@@ -83,6 +86,7 @@ fn arguments() -> Result<Arguments, String> {
             "--text" => out.text = true,
             "--plain" => out.plain = true,
             "--agents" => out.agents = true,
+            "--type" => out.typed = value()?,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
             "--history" => out.history = Some(value()?),
@@ -128,6 +132,8 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if arguments.agents {
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
+    app.set_models(ThisFolder.models());
+    arguments.typed.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
     let theme = Theme::new(Depth::True, Some(arguments.ground));
@@ -189,7 +195,7 @@ impl Host for ThisFolder {
     fn models(&self) -> Vec<Choice> {
         let model = |value: &str, detail: &str| Choice { value: value.into(), detail: detail.into() };
         vec![
-            model("deepseek/deepseek-v4.1-flash-1214", "1M context   $0.25 in, $1.00 out"),
+            model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
             model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
             model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
         ]
