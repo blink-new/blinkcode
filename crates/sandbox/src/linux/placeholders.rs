@@ -32,7 +32,7 @@ pub struct Turn {
     _turn: File,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Placeholders {
     folder: PathBuf,
     pub places: Vec<(PathBuf, Filler)>,

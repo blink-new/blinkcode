@@ -194,6 +194,8 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
         let event = talk.until("agent_started").await;
         ids.insert(event["task"].as_str().unwrap().to_owned(), event["id"].as_str().unwrap().to_owned());
     }
+    // Words that come before its first request would be a part of that one.
+    stage.until_asked(4).await;
     talk.say(
         &json!({"type": "agent_message", "agent_id": ids["Apples."], "text": "Only the red ones."})
             .to_string(),
@@ -250,4 +252,85 @@ async fn agents_spend_from_the_same_budget() {
     let spent = result["total_cost_usd"].as_f64().unwrap();
     assert!(spent <= 0.05 && spent > 0.03, "{spent}");
     assert!(stage.asked().len() < 7, "the last ones were not started");
+}
+
+/// F-0236, AGENT-097: a provider reads the copy from its cache, because it is the same byte for byte.
+#[tokio::test]
+async fn an_agent_goes_on_from_a_copy_of_the_conversation() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "a long finding");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let task = json!({"description": "sum up", "prompt": "Sum up the finding.", "subagent_type": "fork"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Task", task)]));
+    stage.model.push(Reply::text("It is long."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "Study a.txt"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    let asked = stage.asked();
+    let messages = |n: usize| asked[n]["messages"].as_array().unwrap().clone();
+    let (parent, copy) = (messages(1), messages(2));
+    assert_eq!(copy[..parent.len()], parent[..], "it begins with what was sent before");
+    assert_eq!((copy.len(), &asked[2]["tools"]), (parent.len() + 1, &asked[1]["tools"]));
+    let last = last_text(&asked[2]);
+    assert!(last.contains("Sum up the finding.") && last.contains("started for one piece of side work"));
+    assert!(last_text(&asked[3]).contains("It is long."));
+}
+
+/// F-0233: agents work on the model that is set for them, and many at once need a yes, which
+/// comes with the price and counts from then on.
+#[tokio::test]
+async fn many_agents_need_a_yes_and_work_on_their_own_model() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), ("test/cheap", 200_000)]);
+    let settings = json!({"agents": {"model": "test/cheap", "askAbove": 2}}).to_string();
+    let parts = |names: &[&str]| {
+        let tasks: Vec<_> =
+            names.iter().map(|name| task(name, json!({"prompt": format!("Count the {name}.")}))).collect();
+        start(&tasks)
+    };
+    stage.model.answer_to("Count the ", Reply::text("Seven."));
+    let cheap = || stage.asked().iter().filter(|request| request["model"] == "test/cheap").count();
+    let args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--settings", &settings]].concat();
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+
+    stage.model.push(parts(&["cats", "dogs", "birds"]));
+    stage.model.push(Reply::text("Counted."));
+    talk.say(&said("count")).await;
+    let asked = talk.until("question_asked").await;
+    let words = asked["questions"][0]["question"].as_str().unwrap();
+    assert!(words.contains("Let 3 agents work") && words.contains("test/cheap, which costs $1"), "{words}");
+    assert_eq!(cheap(), 0, "nothing started before the yes");
+    let answer = |asked: &Value, words: &str| {
+        json!({"type": "answer", "request_id": asked["request_id"], "answers": [words]}).to_string()
+    };
+    talk.say(&answer(&asked, "Start them")).await;
+    assert_eq!(talk.until("result").await["result"], "Counted.");
+    assert_eq!(cheap(), 3);
+
+    // Three are fine from now on, and four are not.
+    stage.model.push(parts(&["cows", "pigs", "hens"]));
+    stage.model.push(parts(&["bees", "ants", "bugs", "eels"]));
+    stage.model.push(Reply::text("Some."));
+    talk.say(&said("count more")).await;
+    let asked = talk.until("question_asked").await;
+    let words = asked["questions"][0]["question"].as_str().unwrap();
+    assert!(words.contains("Let 4 agents work") && words.contains("The agents so far cost $"), "{words}");
+    assert_eq!(cheap(), 6);
+    talk.say(&answer(&asked, "At most 2")).await;
+    assert_eq!(talk.until("result").await["result"], "Some.");
+    assert_eq!(cheap(), 8);
+    assert!(
+        stage.asked().last().unwrap()["messages"].to_string().contains("The person wants at most 2 agents")
+    );
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+
+    // Without a person a limit is a limit.
+    stage.model.push(parts(&["cats", "dogs", "birds"]));
+    stage.model.push(Reply::text("Two of three."));
+    let ended = stage.run(&["-p", "count", "--settings", &settings]).await;
+    assert_eq!((ended.stdout.as_str(), cheap()), ("Two of three.\n", 10), "{}", ended.stderr);
+    assert!(stage.asked().last().unwrap()["messages"].to_string().contains("nobody is here to give it"));
 }

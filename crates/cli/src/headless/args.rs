@@ -5,18 +5,15 @@ use std::{path::PathBuf, time::Duration};
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
 
-use super::words;
-
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
                               6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
-                              schema, 10 out of time, 130 and 143 interrupted, 141 reader gone";
+                              schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// What to do. Put it before options that take several values, or behind `--`
-    #[arg(value_parser = words::read)]
     pub prompt: Option<String>,
 
     /// Do the task without the screen, print the answer and exit
@@ -34,6 +31,19 @@ pub struct RunArgs {
     /// With stream-json, also print text while it is written
     #[arg(long)]
     pub include_partial_messages: bool,
+
+    /// With stream-json, also print when hooks run and how they end
+    #[arg(long)]
+    pub include_hook_events: bool,
+
+    /// With stream-json on both sides, print each prompt back when its turn begins
+    #[arg(long)]
+    pub replay_user_messages: bool,
+
+    /// Somebody answers: questions come as events and wait for an answer on stdin. Needs
+    /// stream-json on both sides
+    #[arg(long)]
+    pub attended: bool,
 
     /// Hold the answer to a JSON Schema: a file, or the schema itself
     #[arg(long, visible_alias = "json-schema", value_name = "FILE|JSON")]
@@ -83,7 +93,7 @@ pub struct RunArgs {
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// The same as --permission-mode bypass
+    /// The same as --permission-mode bypass: no questions. Commands stay in the sandbox
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
@@ -98,6 +108,15 @@ pub struct RunArgs {
     /// The only built-in tools to offer, separated by commas. Empty for none
     #[arg(long, value_name = "NAMES")]
     pub tools: Option<String>,
+
+    /// Leave these out for this run: web-search, agents, notes
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "NAMES")]
+    pub without: Vec<Extra>,
+
+    /// Only the built-in tools: no hooks, skills, agents, instructions, notes or MCP servers of
+    /// yours or the project. Settings, sign-in and the company's rules still count
+    #[arg(long, visible_alias = "safe")]
+    pub bare: bool,
 
     /// More folders to read and change
     #[arg(long, num_args = 1.., value_name = "FOLDER")]
@@ -139,6 +158,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Whose settings, instructions and skills count: user, project, local, or some of them with
+    /// commas. Refusals and limits of the others stay
+    #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
+    pub setting_sources: Option<blinkcode_config::Levels>,
+
     /// Attach a file, or a folder's list of names
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     pub file: Vec<PathBuf>,
@@ -146,6 +170,10 @@ pub struct RunArgs {
     /// Attach a picture
     #[arg(short = 'i', long = "image", value_name = "FILE")]
     pub image: Vec<PathBuf>,
+
+    /// MCP servers for this run, beside yours: a file in the form of .mcp.json, or JSON
+    #[arg(long, num_args = 1.., value_name = "FILE|JSON")]
+    pub mcp_config: Vec<String>,
 
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
@@ -186,6 +214,14 @@ pub enum InputFormat {
     #[default]
     Text,
     StreamJson,
+}
+
+/// What a run can do without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Extra {
+    WebSearch,
+    Agents,
+    Notes,
 }
 
 fn effort(text: &str) -> Result<Effort, String> {

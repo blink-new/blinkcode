@@ -101,6 +101,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        mode_comes: true,
         ..Options::default()
     });
     app.set_look(look.clone());
@@ -146,8 +147,8 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, client, model, held } =
-        assemble(Request { args, attended: true }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, client, model, held, .. } =
+        assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);

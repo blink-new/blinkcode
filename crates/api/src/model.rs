@@ -23,7 +23,7 @@ pub enum ModelError {
     #[error("{message}")]
     Payment { message: String, url: Option<String> },
     #[error("{message}")]
-    RateLimited { message: String, retry_after: Option<Duration> },
+    RateLimited { message: String, retry_after: Option<Duration>, status: Option<u16> },
     /// The conversation no longer fits. Compact, then send again.
     #[error("{message}")]
     ContextTooLong { message: String },
@@ -33,12 +33,24 @@ pub enum ModelError {
     BadRequest { message: String },
     /// The provider is down or busy, or the network failed before or during the answer.
     #[error("{message}")]
-    Unavailable { message: String, retry_after: Option<Duration> },
+    Unavailable {
+        message: String,
+        retry_after: Option<Duration>,
+        /// The HTTP status, when there was an answer.
+        status: Option<u16>,
+    },
 }
 
 impl ModelError {
     pub fn may_retry(&self) -> bool {
         matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. })
+    }
+
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::RateLimited { status, .. } | Self::Unavailable { status, .. } => *status,
+            _ => None,
+        }
     }
 
     pub fn retry_after(&self) -> Option<Duration> {

@@ -165,7 +165,7 @@ fn find<'n>(node: &'n mut Node, path: &str) -> Option<&'n mut Node> {
     })
 }
 
-fn put(root: &mut Node, path: &str, value: Node) {
+pub(crate) fn put(root: &mut Node, path: &str, value: Node) {
     let (line, source) = (value.line, value.source);
     let mut node = root;
     let mut value = Some(value);
