@@ -25,7 +25,7 @@ mod extension;
 mod files;
 mod fill;
 mod front;
-mod git;
+pub mod git;
 mod instructions;
 mod jsonc;
 mod load_extensions;

@@ -20,8 +20,9 @@ use blinkcode_api::{
     ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions,
-    Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict, Watch,
+    Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck,
+    Permissions, Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Surroundings, Unrecorded,
+    Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -513,6 +514,7 @@ pub struct Stage {
     pub hooks: Hooks,
     pub cwd: std::path::PathBuf,
     pub agents: Agents,
+    pub surroundings: Arc<dyn Surroundings>,
     pub more_tools: Vec<Arc<dyn Tool>>,
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
@@ -552,6 +554,7 @@ impl Stage {
             hooks: Hooks::default(),
             cwd: "/p".into(),
             agents: Agents::default(),
+            surroundings: Arc::new(Nothing),
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
@@ -588,6 +591,7 @@ impl Stage {
             files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
+            surroundings: Arc::clone(&self.surroundings),
         };
         Session::start(
             parts,

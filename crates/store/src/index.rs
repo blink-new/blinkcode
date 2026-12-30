@@ -1,16 +1,34 @@
-//! Lists and search. Made from the session files, and made again whenever it is missing.
+//! Lists and search. Made from the session files, and made again whenever it is missing or
+//! damaged. It is never the truth, so no failure here is a failure of a session.
 
-use blinkcode_protocol::Usage;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
+    time::{Duration, SystemTime},
+};
 
-use crate::{ProjectId, SessionId};
+use blinkcode_protocol::{EventBody, Role, Usage};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
+
+use crate::{
+    ProjectId, Result, SessionId, StoreError, fsio, meta, project,
+    session::{EventKind, Imported, Lock, Paths, SessionReader},
+};
 
 /// What a list shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionSummary {
     pub id: SessionId,
     pub project: ProjectId,
-    /// The name the person gave, or else the beginning of the first prompt. Text from
-    /// outside: clean it before drawing.
+    /// The name the person gave, or else the beginning of the first prompt. One line, without
+    /// control characters.
     pub title: String,
     pub named: bool,
     pub tags: Vec<String>,
@@ -30,6 +48,8 @@ pub struct SessionSummary {
     pub damaged: bool,
 }
 
+/// Sessions without any prompt or name are left out: somebody opened the program and closed
+/// it again.
 #[derive(Debug, Clone, Default)]
 pub struct ListQuery {
     /// `None` lists every project.
@@ -37,6 +57,7 @@ pub struct ListQuery {
     pub tag: Option<String>,
     /// Part of a title.
     pub title: Option<String>,
+    /// List the archived ones instead.
     pub archived: bool,
     /// List what can still be brought back instead.
     pub deleted: bool,
@@ -72,7 +93,7 @@ pub struct SearchHit {
     /// The text around the match, on one line.
     pub snippet: String,
     /// Bytes of `snippet` to highlight.
-    pub matches: Vec<std::ops::Range<usize>>,
+    pub matches: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,4 +106,950 @@ pub enum IndexState {
     },
     /// The disk refuses it. Lists come from the files, and search doesn't work.
     Unavailable,
+}
+
+/// Another version uses another file, so two versions can run side by side.
+const NAME: &str = "index-v1";
+const PAGE: usize = 50;
+/// More of one message than this is not searched.
+const MOST_TEXT: usize = 32 * 1024;
+/// A word that is in more messages than this shows the newest only.
+const MOST_ROWS: usize = 50_000;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sessions(
+  key INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, project TEXT NOT NULL,
+  title TEXT NOT NULL, named INTEGER NOT NULL, tags TEXT NOT NULL, model TEXT, usd REAL NOT NULL,
+  input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+  output INTEGER NOT NULL, reasoning INTEGER NOT NULL,
+  events INTEGER NOT NULL, prompts INTEGER NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL,
+  archived INTEGER NOT NULL, deleted INTEGER, forked_from TEXT, imported_from TEXT, damaged INTEGER NOT NULL,
+  first_prompt TEXT NOT NULL, covered INTEGER NOT NULL, meta INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_project ON sessions(project, used DESC, key DESC);
+CREATE INDEX IF NOT EXISTS sessions_used ON sessions(used DESC, key DESC);
+CREATE INDEX IF NOT EXISTS sessions_fork ON sessions(forked_from) WHERE forked_from IS NOT NULL;
+CREATE TABLE IF NOT EXISTS places(
+  key INTEGER PRIMARY KEY, session INTEGER NOT NULL, seq INTEGER -- NULL for a title
+);
+CREATE INDEX IF NOT EXISTS places_session ON places(session);
+CREATE VIRTUAL TABLE IF NOT EXISTS texts USING fts5(
+  body, scope, tokenize = \"unicode61 remove_diacritics 2\", prefix = '1 2 3'
+);
+INSERT INTO texts(texts, rank) VALUES('secure-delete', 1);
+CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+";
+
+#[derive(Debug)]
+pub(crate) struct Index {
+    dir: PathBuf,
+    db: Mutex<Option<Connection>>,
+    /// One refresh after the other in this program. Between programs, a file lock.
+    refreshing: Mutex<()>,
+    done: AtomicUsize,
+    /// 0 when nothing is being built.
+    total: AtomicUsize,
+}
+
+/// What was read from one session file.
+struct Read {
+    summary: SessionSummary,
+    prompts: usize,
+    first_prompt: String,
+    /// Bytes of the file that are in it.
+    covered: u64,
+    meta: i64,
+    texts: Vec<(u64, String)>,
+    /// Add to what is there, instead of replacing it.
+    more: bool,
+}
+
+/// What the index knows about a session already.
+#[derive(Debug, Clone)]
+struct Known {
+    covered: u64,
+    meta: i64,
+    summary: SessionSummary,
+    prompts: usize,
+    first_prompt: String,
+}
+
+fn failed(error: rusqlite::Error) -> StoreError {
+    StoreError::Index(error.to_string())
+}
+
+fn is_damage(error: &rusqlite::Error) -> bool {
+    let text = error.to_string();
+    matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+        // A table that is gone, or looks different.
+        || ["no such table", "no such column", "has no column"].iter().any(|part| text.contains(part))
+}
+
+impl Index {
+    pub fn new(sessions: PathBuf) -> Self {
+        Self {
+            dir: sessions,
+            db: Mutex::new(None),
+            refreshing: Mutex::new(()),
+            done: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+        }
+    }
+
+    fn connect(&self) -> rusqlite::Result<Connection> {
+        let path = self.file();
+        let refused = |_| {
+            rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN), None)
+        };
+        // Nothing to list means nothing to make.
+        if !self.dir.is_dir() {
+            return Err(refused(()));
+        }
+        fsio::open_ours(&path, fsio::private_file().read(true).write(true).create(true))
+            .map_err(|_| refused(()))?;
+        let db = Connection::open(&path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        // Never wait for the disk: on a busy one that takes seconds, and holds up the end of
+        // the program. What a power cut can do to the file is looked for by `refresh`.
+        db.pragma_update(None, "synchronous", "OFF")?;
+        // A network disk may refuse this. The older way of working is fine as well.
+        let _: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        db.pragma_update(None, "secure_delete", "ON")?;
+        db.pragma_update(None, "cache_size", -8000)?;
+        // Made completely before, and now a part is missing.
+        let made: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let there: i64 = db.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('sessions', 'places', 'texts', 'facts')",
+            [],
+            |row| row.get(0),
+        )?;
+        if made == 1 && there < 4 {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                None,
+            ));
+        }
+        if made == 0 {
+            db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT"))?;
+        }
+        Ok(db)
+    }
+
+    /// Ask the index only when there is one. A plain start never makes it.
+    fn ask<T>(&self, run: impl Fn(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        if self.lock().is_none() && !self.file().exists() {
+            return Err(StoreError::Index("there is none yet".into()));
+        }
+        self.with(run)
+    }
+
+    /// Once in each run of the machine, look for what a power cut may have done.
+    fn check_after_restart(&self) -> Result<()> {
+        let run = crate::fsio::this_run().unwrap_or_default();
+        let run =
+            i64::from_le_bytes(*blake3::hash(run.as_bytes()).as_bytes().first_chunk().unwrap_or(&[0; 8]));
+        let good = self.with(|db| {
+            let known =
+                db.query_row("SELECT value FROM facts WHERE name = 'run'", [], |row| row.get::<_, i64>(0));
+            if known.optional()? == Some(run) {
+                return Ok(true);
+            }
+            let said: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            db.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])?;
+            db.execute("INSERT OR REPLACE INTO facts VALUES ('run', ?1)", [run])?;
+            Ok(said == "ok")
+        });
+        // Damage that SQLite reports itself was dealt with by `with`. Being busy is none.
+        if !good? {
+            let mut slot = self.lock();
+            *slot = None;
+            self.put_aside();
+        }
+        Ok(())
+    }
+
+    /// Use the index. A damaged one is put aside, and made again by the next
+    /// [`refresh`](Self::refresh).
+    fn with<T>(&self, run: impl Fn(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let mut slot = self.lock();
+        for last in [false, true] {
+            if slot.is_none() {
+                match self.connect() {
+                    Ok(db) => *slot = Some(db),
+                    Err(e) if is_damage(&e) && !last => {
+                        self.put_aside();
+                        continue;
+                    }
+                    Err(e) => return Err(failed(e)),
+                }
+            }
+            let Some(db) = slot.as_mut() else { continue };
+            match run(db) {
+                Err(e) if is_damage(&e) && !last => {
+                    *slot = None;
+                    self.put_aside();
+                }
+                other => return other.map_err(failed),
+            }
+        }
+        Err(StoreError::Index("it can't be used".into()))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The file in use: `index-v1.sqlite`, or the last `index-v1.<n>.sqlite` after damage.
+    fn file(&self) -> PathBuf {
+        let last = (1..).take_while(|n| self.numbered(*n).exists()).last();
+        last.map_or_else(|| self.dir.join(format!("{NAME}.sqlite")), |n| self.numbered(n))
+    }
+
+    fn numbered(&self, n: usize) -> PathBuf {
+        self.dir.join(format!("{NAME}.{n}.sqlite"))
+    }
+
+    /// Go on with a new file under a new name. The old one may still be open in another
+    /// program, and SQLite doesn't survive two databases that take turns under one name.
+    fn put_aside(&self) {
+        let old = self.file();
+        let next = (1..).find(|n| !self.numbered(*n).exists()).unwrap_or(1);
+        // Empty, which is a new database. Its name has to be taken before the old one goes.
+        if fsio::private_file().write(true).create_new(true).open(self.numbered(next)).is_err() {
+            return;
+        }
+        for ending in ["", "-wal", "-shm"] {
+            let mut name = old.as_os_str().to_owned();
+            name.push(ending);
+            // One that others go on from stays as a mark, empty of what was in it.
+            if ending.is_empty() && next > 1 {
+                let _ = fsio::replace(&old, b"");
+            } else {
+                let _ = fs::remove_file(name);
+            }
+        }
+    }
+
+    pub fn state(&self) -> IndexState {
+        let total = self.total.load(Relaxed);
+        if total > 0 {
+            return IndexState::Building { done: self.done.load(Relaxed).min(total), total };
+        }
+        match self.complete() {
+            Ok(true) => IndexState::Ready,
+            Ok(false) => IndexState::Building { done: 0, total: 0 },
+            Err(_) if !self.dir.is_dir() => IndexState::Ready,
+            Err(_) if !self.file().exists() && self.can_be_made() => {
+                IndexState::Building { done: 0, total: 0 }
+            }
+            Err(_) => IndexState::Unavailable,
+        }
+    }
+
+    fn can_be_made(&self) -> bool {
+        self.with(|_| Ok(())).is_ok()
+    }
+
+    /// Whether every session has been in it once. What came later is added as it happens.
+    fn complete(&self) -> Result<bool> {
+        self.ask(|db| {
+            let found = db
+                .query_row("SELECT value FROM facts WHERE name = 'complete'", [], |row| row.get::<_, i64>(0));
+            Ok(found.optional()? == Some(1))
+        })
+    }
+
+    // ---- Keeping it up to date ----
+
+    /// Bring one session up to date.
+    pub fn update(&self, paths: &Paths) -> Result<()> {
+        // Not being known, or not having an index yet, comes to the same.
+        let known = self.known(paths.id()).ok().flatten();
+        if let Some(read) = read_session(paths, known.as_ref()) {
+            self.with(|db| {
+                let transaction = db.transaction()?;
+                put(&transaction, &read)?;
+                transaction.commit()
+            })?;
+        }
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &SessionId) -> Result<()> {
+        self.with(|db| {
+            let transaction = db.transaction()?;
+            drop_session(&transaction, id.as_str())?;
+            transaction.commit()
+        })
+    }
+
+    fn known(&self, id: &SessionId) -> Result<Option<Known>> {
+        self.ask(|db| {
+            db.query_row(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"), [id.as_str()], known_of)
+                .optional()
+        })
+    }
+
+    /// Compare with the files and read what is new. One program at a time does it.
+    pub fn refresh(&self) -> Result<()> {
+        if !self.dir.is_dir() {
+            return Ok(());
+        }
+        let _here = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ours = match Lock::take(&self.dir.join("index.lock")) {
+            Err(StoreError::InUse { .. }) => return Ok(()),
+            other => other?,
+        };
+        self.check_after_restart()?;
+        let known: HashMap<String, Known> = self.with(|db| {
+            let mut query = db.prepare(&format!("SELECT {COLUMNS} FROM sessions"))?;
+            let rows = query.query_map([], known_of)?;
+            rows.map(|row| row.map(|known| (known.summary.id.to_string(), known))).collect()
+        })?;
+        let mut all = session_files(&self.dir, None);
+        let present: HashSet<&str> = all.iter().map(|(paths, ..)| paths.id().as_str()).collect();
+        let gone: Vec<String> = known.keys().filter(|id| !present.contains(id.as_str())).cloned().collect();
+        let stale = |(paths, len, _): &(Paths, u64, SystemTime)| {
+            known.get(paths.id().as_str()).is_none_or(|k| (k.covered, k.meta) != (*len, names_of(paths)))
+        };
+        all.retain(stale);
+        // Oldest first, so that a search meets the newest first.
+        all.sort_by_key(|(_, _, time)| *time);
+        self.done.store(0, Relaxed);
+        self.total.store(all.len(), Relaxed);
+        let result = self.read_all(&all, &known);
+        self.total.store(0, Relaxed);
+        result?;
+        self.with(|db| {
+            let transaction = db.transaction()?;
+            for id in &gone {
+                drop_session(&transaction, id)?;
+            }
+            transaction.execute("INSERT OR REPLACE INTO facts VALUES ('complete', 1)", [])?;
+            transaction.commit()
+        })
+    }
+
+    fn read_all(&self, all: &[(Paths, u64, SystemTime)], known: &HashMap<String, Known>) -> Result<()> {
+        let threads =
+            std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8).min(all.len().max(1));
+        // In order, and never more than a little ahead: the results are texts in memory.
+        std::thread::scope(|scope| {
+            let mut lanes = Vec::new();
+            for lane in 0..threads {
+                let (send, receive) = mpsc::sync_channel::<Option<Read>>(16);
+                scope.spawn(move || {
+                    for (paths, ..) in all.iter().skip(lane).step_by(threads) {
+                        if send.send(read_session(paths, known.get(paths.id().as_str()))).is_err() {
+                            return;
+                        }
+                    }
+                });
+                lanes.push(receive);
+            }
+            let mut batch = Vec::new();
+            for i in 0..all.len() {
+                if let Ok(Some(read)) = lanes[i % threads].recv() {
+                    batch.push(read);
+                }
+                if batch.len() == 500 || i + 1 == all.len() {
+                    self.with(|db| {
+                        let transaction = db.transaction()?;
+                        batch.iter().try_for_each(|read| put(&transaction, read))?;
+                        transaction.commit()
+                    })?;
+                    batch.clear();
+                }
+                self.done.fetch_add(1, Relaxed);
+            }
+            Ok(())
+        })
+    }
+
+    // ---- Answers ----
+
+    pub fn list(&self, query: &ListQuery) -> Result<Page> {
+        let limit = if query.limit == 0 { PAGE } else { query.limit };
+        // A list that began with the files goes on with them, or it would skip some.
+        let began_with_files = query.after.as_deref().is_some_and(|after| after.starts_with("files."));
+        if began_with_files || !self.complete().unwrap_or(false) {
+            return Ok(self.list_files(query, limit));
+        }
+        let listed = self.with(|db| {
+            let mut wanted = vec!["(prompts > 0 OR named = 1)".to_owned()];
+            let mut with: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+            let mut add = |condition: &str, value: Box<dyn rusqlite::ToSql>| {
+                with.push(value);
+                wanted.push(condition.replace('?', &format!("?{}", with.len())));
+            };
+            if let Some(project) = &query.project {
+                add("project = ?", Box::new(project.as_str().to_owned()));
+            }
+            if let Some(tag) = &query.tag {
+                add("EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?)", Box::new(tag.clone()));
+            }
+            if let Some(title) = &query.title {
+                add("instr(lower(title), lower(?)) > 0", Box::new(title.clone()));
+            }
+            if let Some((used, key)) = query.after.as_deref().and_then(|after| after.split_once('.')) {
+                let number = |text: &str| text.parse::<i64>().unwrap_or(0);
+                add("used <= ?", Box::new(number(used)));
+                add(&format!("(used < {} OR key < ?)", number(used)), Box::new(number(key)));
+            }
+            wanted.push(if query.deleted { "deleted IS NOT NULL" } else { "deleted IS NULL" }.into());
+            if !query.deleted {
+                wanted.push(format!("archived = {}", i64::from(query.archived)));
+            }
+            let mut found = db.prepare_cached(&format!(
+                "SELECT {COLUMNS}, key FROM sessions WHERE {} ORDER BY used DESC, key DESC LIMIT {}",
+                wanted.join(" AND "),
+                limit + 1
+            ))?;
+            let with: Vec<&dyn rusqlite::ToSql> = with.iter().map(|b| b.as_ref()).collect();
+            let rows = found
+                .query_map(with.as_slice(), |row| Ok((known_of(row)?.summary, row.get::<_, i64>("key")?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        });
+        let Ok(mut rows) = listed else { return Ok(self.list_files(query, limit)) };
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = rows.last().filter(|_| more).map(|(last, key)| format!("{}.{key}", last.used_at));
+        Ok(Page { sessions: rows.into_iter().map(|(summary, _)| summary.shown()).collect(), next })
+    }
+
+    /// Without an index: the newest files by their time, read one by one until the page is
+    /// full.
+    fn list_files(&self, query: &ListQuery, limit: usize) -> Page {
+        let mut files = session_files(&self.dir, query.project.as_ref());
+        files.sort_by(|(a, _, x), (b, _, y)| y.cmp(x).then_with(|| b.id().cmp(a.id())));
+        // A page that began with the index goes on by time.
+        let after = query.after.as_deref().and_then(|after| after.split_once('.'));
+        let number = |text: &str| text.parse::<u64>().unwrap_or(0);
+        let skip = after.filter(|(from, _)| *from == "files").map_or(0, |(_, i)| number(i) as usize);
+        let before = after.filter(|(from, _)| *from != "files").map_or(u64::MAX, |(used, _)| number(used));
+        let mut page = Page::default();
+        for (i, (paths, ..)) in files.iter().enumerate().skip(skip) {
+            if page.sessions.len() == limit {
+                page.next = Some(format!("files.{i}"));
+                break;
+            }
+            let Some(read) = read_session(paths, None).filter(|read| read.summary.used_at < before) else {
+                continue;
+            };
+            let summary = read.summary;
+            let title = summary.title.to_lowercase();
+            let wanted = (read.prompts > 0 || summary.named)
+                && summary.deleted_at.is_some() == query.deleted
+                && (query.deleted || summary.archived == query.archived)
+                && query.tag.as_ref().is_none_or(|tag| summary.tags.contains(tag))
+                && query.title.as_ref().is_none_or(|part| title.contains(&part.to_lowercase()));
+            if wanted {
+                page.sessions.push(summary.shown());
+            }
+        }
+        page
+    }
+
+    pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let limit = if query.limit == 0 { PAGE } else { query.limit };
+        let Some(mut wanted) = match_expression(&query.text) else { return Ok(Vec::new()) };
+        if let Some(project) = &query.project {
+            wanted = format!("scope : \"{}\" AND {wanted}", scope(project.as_str()));
+        }
+        let found = self.with(|db| {
+            let mut rows = db.prepare_cached(
+                "SELECT p.session, p.seq FROM texts t JOIN places p ON p.key = t.rowid
+                 WHERE texts MATCH ?1 ORDER BY t.rowid DESC LIMIT ?2",
+            )?;
+            let mut one = db.prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE key = ?1"))?;
+            let mut seen = HashSet::new();
+            let mut hits = Vec::new();
+            let mut rows = rows.query(params![wanted, MOST_ROWS as i64])?;
+            while let Some(row) = rows.next()? {
+                let session: i64 = row.get(0)?;
+                if seen.insert(session) {
+                    let summary = one.query_row([session], known_of)?.summary.shown();
+                    hits.push((summary, row.get::<_, Option<i64>>(1)?.map(|seq| seq as u64)));
+                    if hits.len() == limit {
+                        break;
+                    }
+                }
+            }
+            Ok(hits)
+        })?;
+        let words: Vec<String> = query.text.split_whitespace().map(str::to_lowercase).collect();
+        let hit = |(session, seq): (SessionSummary, Option<u64>)| {
+            let text =
+                seq.and_then(|seq| self.text_of(&session, seq)).unwrap_or_else(|| session.title.clone());
+            let (snippet, matches) = snippet(&text, &words);
+            SearchHit { session, seq, snippet, matches }
+        };
+        Ok(found.into_iter().map(hit).collect())
+    }
+
+    fn text_of(&self, session: &SessionSummary, seq: u64) -> Option<String> {
+        let paths = Paths::new(self.dir.join(session.project.as_str()), session.id.clone());
+        let reader = SessionReader::open(paths).ok()?;
+        let at = reader.position(seq)?;
+        let record = reader.records(at..at + 1).ok()?.pop()?;
+        match reader.whole(&record).unwrap_or(record).known()? {
+            EventBody::MessageAdded { message } => Some(message.plain_text()),
+            _ => None,
+        }
+    }
+
+    /// The project of a session, if it is known here.
+    pub fn project_of(&self, id: &SessionId) -> Option<ProjectId> {
+        self.known(id).ok()?.map(|known| known.summary.project)
+    }
+
+    /// Whether another session was forked from this one.
+    pub fn has_forks(&self, id: &SessionId) -> bool {
+        self.has_known_forks(id).unwrap_or_else(|| {
+            session_files(&self.dir, None).into_iter().any(|(paths, ..)| {
+                let header = SessionReader::open(paths).ok().and_then(|r| r.header().forked_from.clone());
+                header.is_some_and(|origin| origin.id == *id)
+            })
+        })
+    }
+
+    fn has_known_forks(&self, id: &SessionId) -> Option<bool> {
+        if !self.complete().ok()? {
+            return None;
+        }
+        self.ask(|db| {
+            db.prepare_cached("SELECT 1 FROM sessions WHERE forked_from = ?1")?.exists([id.as_str()])
+        })
+        .ok()
+    }
+
+    /// Larger than the last use of every session, so that a clock that was set back doesn't
+    /// put a new session behind old ones.
+    pub fn next_order(&self) -> u64 {
+        let last = self.ask(|db| {
+            db.query_row("SELECT COALESCE(MAX(used), 0) FROM sessions", [], |row| row.get::<_, i64>(0))
+        });
+        fsio::now_ms().max(last.map_or(0, |used| used as u64 + 1))
+    }
+}
+
+/// Every session file, with its length and when it last changed.
+fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u64, SystemTime)> {
+    let mut all = Vec::new();
+    for project in project.map_or_else(|| project::folders(sessions), |project| vec![project.clone()]) {
+        let dir = sessions.join(project.as_str());
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            // Copies of a sync service and other strangers have names we never give.
+            let id =
+                name.to_str().and_then(|name| name.strip_suffix(".jsonl")).and_then(|id| id.parse().ok());
+            let Some(id) = id else { continue };
+            let Some(meta) = entry.metadata().ok().filter(fs::Metadata::is_file) else { continue };
+            let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            all.push((Paths::new(dir.clone(), id), meta.len(), time));
+        }
+    }
+    all
+}
+
+/// Tells one version of the names file from another. Its time is too coarse for that.
+fn names_of(paths: &Paths) -> i64 {
+    match fs::read(paths.meta()) {
+        Ok(text) => i64::from_le_bytes(*blake3::hash(&text).as_bytes().first_chunk().unwrap_or(&[1; 8])),
+        Err(_) => 0,
+    }
+}
+
+fn modified(path: &Path) -> i64 {
+    let time = fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let since = time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    since.map_or(0, |d| d.as_nanos() as i64)
+}
+
+/// Read a session, or only what was added to it. `None` when nothing is new or it is gone.
+fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
+    let len = fs::metadata(paths.log()).ok()?.len();
+    let names = names_of(paths);
+    if known.is_some_and(|k| (k.covered, k.meta) == (len, names)) {
+        return None;
+    }
+    let project = ProjectId(paths.dir().file_name()?.to_string_lossy().into_owned());
+    let reader = SessionReader::open(paths.clone());
+    let changed = meta::read(paths);
+    let Ok(reader) = reader else {
+        // It can't be read, and still must not disappear without a word.
+        let mut summary = SessionSummary::empty(paths.id().clone(), project);
+        summary.title = changed.title.clone().unwrap_or_else(|| "(can't be read)".into());
+        (summary.named, summary.damaged) = (true, true);
+        summary.used_at = modified(&paths.log()) as u64 / 1_000_000;
+        summary.deleted_at = changed.deleted_at;
+        return Some(Read {
+            summary,
+            prompts: 0,
+            first_prompt: String::new(),
+            covered: len,
+            meta: names,
+            texts: Vec::new(),
+            more: false,
+        });
+    };
+    // A file only ever grows. One that is shorter is another one. And one that was deleted
+    // has nothing in the search any more.
+    let known = known.filter(|k| k.covered <= len && k.summary.deleted_at.is_none());
+    let header = reader.header();
+    let mut summary = known.map_or_else(
+        || SessionSummary {
+            created_at: header.created_at,
+            used_at: header.created_at.max(header.order),
+            forked_from: header.forked_from.as_ref().map(|origin| origin.id.clone()),
+            imported_from: header.imported_from.as_ref().map(origin_text),
+            ..SessionSummary::empty(paths.id().clone(), project)
+        },
+        |k| k.summary.clone(),
+    );
+    let mut prompts = known.map_or(0, |k| k.prompts);
+    let mut first_prompt = known.map_or(String::new(), |k| k.first_prompt.clone());
+    let mut texts = Vec::new();
+    let from = known.map_or(0, |k| reader.first_after(k.covered));
+    for at in from..reader.len() {
+        let kind = reader.kind(at)?;
+        if !matches!(kind, EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State) {
+            continue;
+        }
+        // Subagents cost money, but what they say is not what the person looks for.
+        if reader.of_agent(at) && kind != EventKind::Usage {
+            continue;
+        }
+        let Some(record) = reader.records(at..at + 1).ok()?.pop() else { continue };
+        summary.used_at = summary.used_at.max(record.at);
+        match record.known() {
+            Some(EventBody::MessageAdded { message })
+                if matches!(message.role, Role::User | Role::Assistant) =>
+            {
+                let whole = if record.long.is_empty() { None } else { reader.whole(&record).ok() };
+                let text = match whole.as_ref().and_then(|w| w.known()) {
+                    Some(EventBody::MessageAdded { message }) => message.plain_text(),
+                    _ => message.plain_text(),
+                };
+                if kind == EventKind::Prompt {
+                    prompts += 1;
+                    if first_prompt.is_empty() {
+                        first_prompt = meta::one_line(&text);
+                    }
+                }
+                if !text.trim().is_empty() {
+                    texts.push((record.seq, text));
+                }
+            }
+            Some(EventBody::UsageUpdated { usage, cost, .. }) if record.seq > header.copied() => {
+                summary.usage += *usage;
+                summary.usd += cost.map_or(0.0, |c| c.usd);
+            }
+            Some(EventBody::SessionStarted { model, .. } | EventBody::ModelChanged { model }) => {
+                summary.model = Some(model.clone());
+            }
+            _ => {}
+        }
+    }
+    summary.events = reader.len() as u64;
+    let recovery = reader.recovery();
+    summary.damaged = !recovery.missing.is_empty() || recovery.broken.iter().any(|line| !line.half_written);
+    summary.named = changed.title.is_some() || header.title.is_some();
+    let name = changed.title.or_else(|| header.title.clone());
+    summary.title = name
+        .unwrap_or_else(|| if first_prompt.is_empty() { "(no text)".into() } else { first_prompt.clone() });
+    (summary.tags, summary.archived, summary.deleted_at) =
+        (changed.tags, changed.archived, changed.deleted_at);
+    // Half a line at the end is read next time, when it is whole.
+    let covered = reader.end().0;
+    Some(Read { summary, prompts, first_prompt, covered, meta: names, texts, more: known.is_some() })
+}
+
+/// `codex 1798639500000 <id>`: what the index keeps about an import. The first word is shown.
+fn origin_text(from: &Imported) -> String {
+    format!("{} {} {}", from.agent, from.used_at, from.id)
+}
+
+impl SessionSummary {
+    /// For showing, only the name of the other agent.
+    fn shown(mut self) -> Self {
+        self.imported_from = self.imported_from.and_then(|from| Some(from.split(' ').next()?.to_owned()));
+        self
+    }
+
+    fn empty(id: SessionId, project: ProjectId) -> Self {
+        Self {
+            id,
+            project,
+            title: String::new(),
+            named: false,
+            tags: Vec::new(),
+            model: None,
+            usd: 0.0,
+            usage: Usage::default(),
+            events: 0,
+            created_at: 0,
+            used_at: 0,
+            archived: false,
+            deleted_at: None,
+            forked_from: None,
+            imported_from: None,
+            damaged: false,
+        }
+    }
+}
+
+const COLUMNS: &str = "id, project, title, named, tags, model, usd, input, cache_read, cache_write, output, reasoning,
+  events, prompts, created, used, archived, deleted, forked_from, imported_from, damaged, first_prompt, covered, meta";
+
+fn known_of(row: &Row) -> rusqlite::Result<Known> {
+    let number = |name: &str| row.get::<_, i64>(name).map(|n| n as u64);
+    let id: String = row.get("id")?;
+    let bad = |e: StoreError| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    };
+    let forked: Option<String> = row.get("forked_from")?;
+    let summary = SessionSummary {
+        id: id.parse().map_err(bad)?,
+        project: ProjectId(row.get("project")?),
+        title: row.get("title")?,
+        named: row.get("named")?,
+        tags: serde_json::from_str(&row.get::<_, String>("tags")?).unwrap_or_default(),
+        model: row.get("model")?,
+        usd: row.get("usd")?,
+        usage: Usage {
+            input: number("input")?,
+            cache_read: number("cache_read")?,
+            cache_write: number("cache_write")?,
+            output: number("output")?,
+            reasoning: number("reasoning")?,
+        },
+        events: number("events")?,
+        created_at: number("created")?,
+        used_at: number("used")?,
+        archived: row.get("archived")?,
+        deleted_at: row.get::<_, Option<i64>>("deleted")?.map(|at| at as u64),
+        forked_from: forked.and_then(|id| id.parse().ok()),
+        imported_from: row.get("imported_from")?,
+        damaged: row.get("damaged")?,
+    };
+    Ok(Known {
+        summary,
+        prompts: number("prompts")? as usize,
+        first_prompt: row.get("first_prompt")?,
+        covered: number("covered")?,
+        meta: row.get("meta")?,
+    })
+}
+
+fn put(db: &Connection, read: &Read) -> rusqlite::Result<()> {
+    let one = &read.summary;
+    let id = one.id.as_str();
+    // Deleted means that no search finds it any more, at once.
+    if !read.more || one.deleted_at.is_some() {
+        drop_texts(db, id)?;
+    }
+    let tags = serde_json::to_string(&one.tags).unwrap_or_else(|_| "[]".into());
+    db.prepare_cached(&format!(
+        "INSERT INTO sessions({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+           ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+         ON CONFLICT(id) DO UPDATE SET project = excluded.project, title = excluded.title, named = excluded.named,
+           tags = excluded.tags, model = excluded.model, usd = excluded.usd, input = excluded.input,
+           cache_read = excluded.cache_read, cache_write = excluded.cache_write, output = excluded.output,
+           reasoning = excluded.reasoning, events = excluded.events, prompts = excluded.prompts,
+           created = excluded.created, used = excluded.used, archived = excluded.archived, deleted = excluded.deleted,
+           forked_from = excluded.forked_from, imported_from = excluded.imported_from, damaged = excluded.damaged,
+           first_prompt = excluded.first_prompt, covered = excluded.covered, meta = excluded.meta"
+    ))?
+    .execute(params![
+        id,
+        one.project.as_str(),
+        one.title,
+        one.named,
+        tags,
+        one.model,
+        one.usd,
+        one.usage.input as i64,
+        one.usage.cache_read as i64,
+        one.usage.cache_write as i64,
+        one.usage.output as i64,
+        one.usage.reasoning as i64,
+        one.events as i64,
+        read.prompts as i64,
+        one.created_at as i64,
+        one.used_at as i64,
+        one.archived,
+        one.deleted_at.map(|at| at as i64),
+        one.forked_from.as_ref().map(SessionId::as_str),
+        one.imported_from,
+        one.damaged,
+        read.first_prompt,
+        read.covered as i64,
+        read.meta,
+    ])?;
+    if one.deleted_at.is_some() {
+        return Ok(());
+    }
+    let key: i64 =
+        db.prepare_cached("SELECT key FROM sessions WHERE id = ?1")?.query_row([id], |row| row.get(0))?;
+    let scope = scope(one.project.as_str());
+    // A name can change, so it is written again each time. The first prompt is in it already.
+    let mut titles =
+        db.prepare_cached("DELETE FROM places WHERE session = ?1 AND seq IS NULL RETURNING key")?;
+    let old: Vec<i64> = titles.query_map([key], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for old in old {
+        db.prepare_cached("DELETE FROM texts WHERE rowid = ?1")?.execute([old])?;
+    }
+    let add = |seq: Option<u64>, text: &str| -> rusqlite::Result<()> {
+        db.prepare_cached("INSERT INTO places(session, seq) VALUES (?1, ?2)")?
+            .execute(params![key, seq.map(|s| s as i64)])?;
+        let row = db.last_insert_rowid();
+        db.prepare_cached("INSERT INTO texts(rowid, body, scope) VALUES (?1, ?2, ?3)")?
+            .execute(params![row, text, scope])?;
+        Ok(())
+    };
+    if one.named {
+        add(None, &separate(&one.title))?;
+    }
+    for (seq, text) in &read.texts {
+        add(Some(*seq), &separate(beginning(text, MOST_TEXT)))?;
+    }
+    Ok(())
+}
+
+fn drop_texts(db: &Connection, id: &str) -> rusqlite::Result<()> {
+    let places = "SELECT p.key FROM places p JOIN sessions s ON s.key = p.session WHERE s.id = ?1";
+    db.prepare_cached(&format!("DELETE FROM texts WHERE rowid IN ({places})"))?.execute([id])?;
+    db.prepare_cached(&format!("DELETE FROM places WHERE key IN ({places})"))?.execute([id])?;
+    Ok(())
+}
+
+fn drop_session(db: &Connection, id: &str) -> rusqlite::Result<()> {
+    drop_texts(db, id)?;
+    db.prepare_cached("DELETE FROM sessions WHERE id = ?1")?.execute([id])?;
+    Ok(())
+}
+
+fn beginning(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// One word that stands for a project in the index.
+fn scope(project: &str) -> String {
+    project.chars().filter(char::is_ascii_alphanumeric).collect()
+}
+
+/// Languages that write without spaces, where every character is found by itself.
+fn is_wordless(c: char) -> bool {
+    matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{3040}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+}
+
+fn separate(text: &str) -> String {
+    if !text.contains(is_wordless) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    for c in text.chars() {
+        if is_wordless(c) {
+            out.extend([' ', c, ' ']);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The search as FTS5 wants it: each word in quotes, where nothing is special, and the last
+/// as a beginning. `None` when there is no letter or digit to look for.
+fn match_expression(text: &str) -> Option<String> {
+    let mut words: Vec<String> = text
+        .split(|c: char| c.is_whitespace() || c == '\0')
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .take(20)
+        .map(|word| format!("\"{}\"", separate(beginning(word, 200)).trim().replace('"', "\"\"")))
+        .collect();
+    // An unfinished word of a language with words may go on.
+    if !text.ends_with(char::is_whitespace)
+        && let Some(last) = words.last_mut()
+    {
+        last.push('*');
+    }
+    (!words.is_empty()).then(|| format!("body : ({})", words.join(" AND ")))
+}
+
+/// The part of `text` around the first word that matches, and where the words are in it.
+fn snippet(text: &str, words: &[String]) -> (String, Vec<Range<usize>>) {
+    const BEFORE: usize = 40;
+    const LONG: usize = 160;
+    // Compared character by character, because some change their length in lower case.
+    let shown: Vec<char> = {
+        let mut last = ' ';
+        let one_line = beginning(text, MOST_TEXT).chars().map(|c| if c.is_whitespace() { ' ' } else { c });
+        one_line.filter(|&c| !c.is_control()).filter(|&c| (c != ' ' || last != ' ', last = c).0).collect()
+    };
+    let lower: Vec<char> = shown.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let words: Vec<Vec<char>> = words.iter().map(|w| w.chars().collect()).collect();
+    let starts = |at: usize| words.iter().filter(|w| lower[at..].starts_with(w)).map(Vec::len).max();
+    let first = (0..lower.len()).find(|&at| starts(at).is_some()).unwrap_or(0);
+    let from = first.saturating_sub(BEFORE);
+    let to = (from + LONG).min(shown.len());
+
+    let mut out = String::new();
+    let mut matches: Vec<Range<usize>> = Vec::new();
+    if from > 0 {
+        out.push('…');
+    }
+    let mut marked_to = 0;
+    for (at, c) in shown.iter().enumerate().take(to).skip(from) {
+        if at >= marked_to
+            && let Some(len) = starts(at)
+        {
+            marked_to = (at + len).min(to);
+            matches.push(out.len()..out.len());
+        }
+        out.push(*c);
+        if at < marked_to
+            && let Some(last) = matches.last_mut()
+        {
+            last.end = out.len();
+        }
+    }
+    if to < shown.len() {
+        out.push('…');
+    }
+    (out, matches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// STATE-052, STATE-053: whatever is typed is text.
+    #[test]
+    fn nothing_in_a_search_is_special() {
+        assert_eq!(match_expression("--delete me").unwrap(), r#"body : ("--delete" AND "me"*)"#);
+        assert_eq!(match_expression(r#"a"b OR "#).unwrap(), r#"body : ("a""b" AND "OR")"#);
+        assert_eq!(match_expression("数据").unwrap(), "body : (\"数  据\"*)");
+        for nothing in ["", "  ", "--", "\"*"] {
+            assert_eq!(match_expression(nothing), None);
+        }
+    }
+
+    #[test]
+    fn a_snippet_shows_the_match_in_its_place() {
+        let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let (text, marks) = snippet("Fix the\n\tLOGIN bug\u{1b}[2J in login.rs", &words("login"));
+        assert_eq!(text, "Fix the LOGIN bug[2J in login.rs");
+        assert_eq!(marks.iter().map(|m| &text[m.clone()]).collect::<Vec<_>>(), ["LOGIN", "login"]);
+        let long = format!("{} İstanbul Größe {}", "x ".repeat(500), "y ".repeat(500));
+        let (text, marks) = snippet(&long, &words("größe"));
+        assert!(text.starts_with('…') && text.ends_with('…') && text.chars().count() < 170);
+        assert_eq!(&text[marks[0].clone()], "Größe");
+        assert_eq!(snippet("", &words("a")), (String::new(), vec![]));
+    }
 }

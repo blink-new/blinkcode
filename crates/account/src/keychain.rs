@@ -3,6 +3,8 @@ use std::{sync::Arc, time::Duration};
 use blinkcode_protocol::Secret;
 use tokio::sync::oneshot;
 
+use crate::long_secret::{self, Entries};
+
 /// Where the system keeps secrets: Keychain on macOS, Credential Manager on Windows, the Secret
 /// Service on Linux. Calls may block, and may never come back; [`ask`] deals with that.
 pub trait Keychain: Send + Sync {
@@ -28,24 +30,63 @@ impl SystemKeychain {
     }
 }
 
-impl Keychain for SystemKeychain {
-    fn read(&self, account: &str) -> Result<Option<Secret>, String> {
-        match Self::entry(account)?.get_password() {
-            Ok(value) => Ok(Some(Secret::new(value))),
+impl SystemKeychain {
+    /// Whether this computer has one, locked or not. Most servers have none. May block.
+    pub fn is_there(self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return zbus::block_on(has_secret_service()).unwrap_or(false);
+        #[cfg(any(not(unix), target_os = "macos"))]
+        true
+    }
+}
+
+/// Runs already, or starts when it is asked. Without a bus there is nobody to ask.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn has_secret_service() -> zbus::Result<bool> {
+    const NAME: &str = "org.freedesktop.secrets";
+    let bus = zbus::Connection::session().await?;
+    let bus = zbus::fdo::DBusProxy::new(&bus).await?;
+    if bus.name_has_owner(NAME.try_into()?).await? {
+        return Ok(true);
+    }
+    Ok(bus.list_activatable_names().await?.iter().any(|name| name.as_str() == NAME))
+}
+
+/// What one entry takes, in units of UTF-16.
+const MOST: usize = if cfg!(windows) { 1_280 } else { usize::MAX };
+
+impl Entries for SystemKeychain {
+    fn get(&self, name: &str) -> Result<Option<String>, String> {
+        match Self::entry(name)?.get_password() {
+            Ok(value) => Ok(Some(value)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(error) => Err(words(error)),
         }
     }
 
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        Self::entry(account)?.set_password(secret.expose()).map_err(words)
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        Self::entry(name)?.set_password(value).map_err(words)
     }
 
-    fn delete(&self, account: &str) -> Result<(), String> {
-        match Self::entry(account)?.delete_credential() {
+    fn remove(&self, name: &str) -> Result<(), String> {
+        match Self::entry(name)?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(error) => Err(words(error)),
         }
+    }
+}
+
+impl Keychain for SystemKeychain {
+    fn read(&self, account: &str) -> Result<Option<Secret>, String> {
+        Ok(long_secret::read(self, account)?.map(Secret::new))
+    }
+
+    fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
+        long_secret::write(self, account, secret.expose(), MOST)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        long_secret::remove(self, account)
     }
 }
 

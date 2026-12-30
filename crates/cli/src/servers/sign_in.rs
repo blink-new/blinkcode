@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_account::{Environment, Place, open_browser};
-use blinkcode_mcp::{Error, SignIn};
+use blinkcode_mcp::{Error, Kept, SignIn};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::{ServerFiles, start};
@@ -36,45 +36,48 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
         "If the browser is on another computer, its last page will not load. That is fine: copy the address \
          of that page and paste it here."
     });
-    let done = if io::stdin().is_terminal() && io::stderr().is_terminal() {
+    let kept = if io::stdin().is_terminal() && io::stderr().is_terminal() {
         in_terminal(&sign_in).await?
     } else {
-        from_pipe(&sign_in).await?;
-        true
+        Some(from_pipe(&sign_in).await?)
     };
-    if !done {
+    mcp.shutdown().await;
+    let Some(kept) = kept else {
         out::error("Cancelled. Nothing was changed.");
         return Ok(Exit::Interrupted);
-    }
-    // Signed in is one thing, let in another.
-    mcp.restart(name).await?;
-    mcp.shutdown().await;
+    };
     out::line(&format!("Signed in to {name}."));
+    if let Kept::File(file) = kept {
+        out::note(&format!(
+            "This computer has no keychain, so the sign-in is kept in {}, which only you can read.",
+            file.display()
+        ));
+    }
     Ok(Exit::Done)
 }
 
-/// False when the person cancelled.
-async fn in_terminal(sign_in: &SignIn) -> Result<bool, Error> {
+/// `None` when the person cancelled.
+async fn in_terminal(sign_in: &SignIn) -> Result<Option<Kept>, Error> {
     let mut field = SecretField::open().map_err(|error| Error::Invalid(error.to_string()))?;
     let finish = sign_in.finish();
     tokio::pin!(finish);
     loop {
         tokio::select! {
-            done = &mut finish => return done.map(|()| true),
+            done = &mut finish => return done.map(Some),
             input = field.next() => match input {
                 Input::Text(text) => {
                     if let Err(problem) = sign_in.paste(&text) {
                         field.say(&problem.to_string());
                     }
                 }
-                Input::Cancel => return Ok(false),
+                Input::Cancel => return Ok(None),
             },
         }
     }
 }
 
 /// A script, or an editor that runs us, writes the address as a line.
-async fn from_pipe(sign_in: &SignIn) -> Result<(), Error> {
+async fn from_pipe(sign_in: &SignIn) -> Result<Kept, Error> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let finish = sign_in.finish();
     tokio::pin!(finish);

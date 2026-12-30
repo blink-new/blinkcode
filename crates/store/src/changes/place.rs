@@ -623,3 +623,35 @@ pub(crate) fn sync_all(path: &Path) {
     #[cfg(unix)]
     rustix::fs::sync();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    use super::*;
+
+    /// STATE-095: a file that never stops growing doesn't hold us, and is not taken for whole.
+    #[test]
+    fn a_growing_file_is_not_read_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "start").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                while !done.load(Relaxed) {
+                    file.write_all(&[b'x'; 100]).unwrap();
+                }
+            });
+            for _ in 0..50 {
+                if let Some((bytes, stat, _)) = read_steady(&path, 1 << 30).unwrap() {
+                    assert_eq!(bytes.len() as u64, stat.size);
+                }
+            }
+            done.store(true, Relaxed);
+        });
+        assert!(read_steady(&path, 3).is_err());
+        assert!(read_steady(&path, 1 << 30).unwrap().is_some());
+    }
+}
