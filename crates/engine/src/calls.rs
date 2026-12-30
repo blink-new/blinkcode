@@ -219,6 +219,8 @@ impl AgentHost {
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
+        // Before the hooks hear of it.
+        clean(&mut result, &self.shared.masker);
         let after = self.after_call(&ready, &result, took, &cancel).await;
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
@@ -689,7 +691,7 @@ fn shorten(text: &mut String) {
     text.replace_range(head..tail, &left_out);
 }
 
-fn masked(value: Value, masker: &Masker) -> Value {
+pub(crate) fn masked(value: Value, masker: &Masker) -> Value {
     match value {
         Value::String(text) => Value::String(masker.mask(&text).into_owned()),
         Value::Array(items) => items.into_iter().map(|item| masked(item, masker)).collect(),

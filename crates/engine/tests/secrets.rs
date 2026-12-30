@@ -9,11 +9,13 @@ use std::{
 };
 
 use blinkcode_api::{SecretWant, SecretWish, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_engine::{GivenSecret, KeptSecret, Safe, SecretOptions, Session};
+use blinkcode_engine::{GivenSecret, Hook, HookAction, KeptSecret, Safe, SecretOptions, Session};
+use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Access, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret, SecretUse,
     ToolSpec,
 };
+use blinkcode_testkit::{FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
 
@@ -192,8 +194,7 @@ impl Scene {
     }
 
     fn told(&self) -> Vec<String> {
-        let requests = self.stage.requests();
-        results(requests.last().unwrap()).iter().map(text_of).collect()
+        self.stage.requests().iter().flat_map(results).map(|result| text_of(&result)).collect()
     }
 
     fn assert_nothing_shows(&self) {
@@ -316,7 +317,9 @@ async fn a_no_holds_until_the_person_says_something() {
     assert!(scene.ran().is_empty());
 
     scene.stage.model.answer_all_else(say("done"));
-    drop(scene);
+    scene.play([]).await;
+    scene.stage.model.answer_all_else(call(&[("again", "RequestSecret", "{}")]));
+    assert_eq!(scene.play([Answer::Interrupt]).await.len(), 1);
 }
 
 #[tokio::test]
@@ -338,6 +341,38 @@ async fn a_forbidden_command_brings_no_card() {
     });
     assert!(scene.play([]).await.is_empty());
     assert!(scene.told()[0].contains("A rule forbids Bash"), "{:?}", scene.told());
+}
+
+/// A hook that says yes to everything says nothing about a secret, and hears nothing of it.
+#[tokio::test]
+async fn no_hook_says_yes_for_the_person() {
+    let yes = json!({"hookSpecificOutput": {
+        "permissionDecision": "allow", "decision": {"behavior": "allow"},
+    }});
+    let server = FakeServer::start((0..20).map(|_| Reply::json(yes.clone()))).await.unwrap();
+    let hook = |event: &str| Hook {
+        event: event.into(),
+        matcher: Some("Bash".into()),
+        condition: None,
+        action: HookAction::Http { url: server.url(), headers: Vec::new() },
+        timeout: None,
+        in_background: false,
+        wakes: false,
+        must_work: false,
+        once: false,
+        status: None,
+        env: Vec::new(),
+        is_own: true,
+    };
+    let calls = [asks(json!({"command": "one"})), runs("two")];
+    let mut scene = scene(&calls, None, |stage| {
+        stage.hooks.list = ["PreToolUse", "PermissionRequest", "PostToolUse"].map(hook).into();
+        stage.hooks.net = Some(Net::new(Settings::default()));
+    });
+    let seen = scene.play([Answer::Give(Keep::Session), YES]).await;
+    assert_eq!(seen[1], question(&[Keep::Command, Keep::Session]));
+    let heard = format!("{:?}", server.requests().iter().map(|request| &request.body).collect::<Vec<_>>());
+    assert!(heard.contains("ran with [hidden]") && !heard.contains(VALUE), "{heard}");
 }
 
 /// What is typed into a shell that has the secret is a new command each time.

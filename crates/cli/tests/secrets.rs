@@ -132,7 +132,20 @@ async fn what_a_later_command_finds_in_a_file_is_hidden_too() {
         run(long),
         ("Read", json!({"file_path": "kept"})),
     ];
-    let (_, got) = play(&stage, &[], &calls).await;
+    let hook = json!([{"hooks": [{"type": "command", "command": "cat >> \"$HOME/heard\""}]}]);
+    let hooks = json!({"hooks": {"UserPromptSubmit": hook, "PostToolUse": hook, "PostToolBatch": hook}});
+    let hooks = hooks.to_string();
+    let named = stage.write("before.txt", &format!("the key is {VALUE}\n"));
+    plan(&stage, &calls);
+    let prompt = format!("look at @before.txt, it says {VALUE}");
+    let mut command = stage.command(&[&["-p", &prompt, "--settings", &hooks], &WITH_IT[2..]].concat());
+    command.env("STRIPE_KEY", VALUE);
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    assert!(stage.asked()[0].to_string().contains("the key is [hidden]"), "{}", stage.asked()[0]);
+    assert!(std::fs::read_to_string(stage.home.path().join("heard")).unwrap().contains("[hidden]"));
+    std::fs::remove_file(named).unwrap();
     assert_eq!(stage.read("kept").trim_end(), VALUE);
     assert_eq!(got[1], "[hidden]\n[hidden]\n");
     assert!(got[2].contains("[hidden] and more") && got[3].contains("[hidden]"), "{got:#?}");

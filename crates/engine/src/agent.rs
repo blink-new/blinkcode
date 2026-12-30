@@ -30,6 +30,7 @@ use crate::{
     loop_guard::LoopGuard,
     receipt::Mark,
     retry::{Failures, Next, random, wait},
+    secrets::hide_in,
 };
 
 /// How often an answer without a word or a call is asked for again.
@@ -582,7 +583,11 @@ impl Agent {
         compact
     }
 
-    fn add(&mut self, message: Message) {
+    fn add(&mut self, mut message: Message) {
+        // Files the person named, their own words and notes. Everything else was searched before.
+        if self.host.shared.masker.knows_of_commands() {
+            hide_in(&mut message, &self.host.shared.masker);
+        }
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }

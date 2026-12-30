@@ -5,13 +5,16 @@
 //! request, and from the moment it arrives every text of the session is searched for it.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use blinkcode_api::{Confinement, SecretWant, SecretWish, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, EventBody, Keep, Masker, Reach, RuleScope, Secret, SecretUse};
+use blinkcode_protocol::{
+    Access, EventBody, Keep, Masker, Message, Part, Reach, RuleScope, Secret, SecretUse, ToolContent,
+};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -409,6 +412,30 @@ impl Secrets {
         };
         lock(&self.held).insert(name.to_owned(), Held { value, keep, once, allowed });
         problem
+    }
+}
+
+/// Takes them out of what the conversation is about to keep.
+pub(crate) fn hide_in(message: &mut Message, masker: &Masker) {
+    for part in &mut message.parts {
+        let texts = match part {
+            Part::Text { text } => vec![text],
+            Part::ToolResult(result) => result
+                .content
+                .iter_mut()
+                .filter_map(|content| match content {
+                    ToolContent::Text { text } => Some(text),
+                    ToolContent::Image { .. } => None,
+                })
+                .collect(),
+            // What a model thought goes back to it as it was, and it has never seen a value.
+            Part::Reasoning { .. } | Part::Image { .. } | Part::ToolCall(_) => Vec::new(),
+        };
+        for text in texts {
+            if let Cow::Owned(hidden) = masker.mask(text) {
+                *text = hidden;
+            }
+        }
     }
 }
 
