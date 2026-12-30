@@ -524,7 +524,7 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
     // Nothing of what kept them away, only our cache, which lies there too.
     let there: Vec<_> = std::fs::read_dir(&own).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(there, ["data"]);
-    assert_eq!(ground.inside("mkdir -p $GOCACHE && echo x > $GOCACHE/x && cat $GOCACHE/x").await.ok(), "x\n");
+    assert_eq!(ground.inside("mkdir $GOCACHE && echo x > $GOCACHE/x && cat $GOCACHE/x").await.ok(), "x\n");
     write(&own.join("data/cache/sandbox/0123456789abcdef/go-build/x"), "SECRET");
     ground.only_seen_without("cat own/data/cache/sandbox/0123456789abcdef/go-build/x").await;
     for place in ["data/new", "data/cache/new", "data/cache/sandbox/0123456789abcdef/go-build/new"] {
