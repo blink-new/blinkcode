@@ -674,7 +674,8 @@ impl Core {
                 if !there.is_dir() {
                     return Err(failed(format!("{} is not a folder", there.display())));
                 }
-                there.join(rest)
+                // Part by part, so that `new/file` has one name on Windows, whoever wrote it.
+                rest.components().fold(there, |path, part| path.join(part))
             }
         };
         let inside = self.roots().iter().any(|root| real.starts_with(root) && real != *root);
