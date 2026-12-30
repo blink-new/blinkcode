@@ -163,6 +163,8 @@ async fn an_address_and_a_variable_are_enough_for_a_script() {
     let test = computer.json(&["connect", "--test", "acme", "--json"], &[("ACME", SECRET)], "");
     assert_eq!((&test["works"], &test["models"]), (&json!(true), &json!(2)), "{test}");
 
+    let chosen = computer.run(&["connect", "acme", "--model", "org/small"], &[("ACME", SECRET)], "");
+    assert!(computer.settings().contains("acme:org/small"), "{}", all(&chosen));
     let removed = computer.run(&["connect", "--remove", "acme"], &[], "");
     assert_eq!(removed.status.code(), Some(0), "{}", all(&removed));
     assert!(!computer.settings().contains("acme"), "{}\n{}", all(&removed), computer.settings());

@@ -300,6 +300,7 @@ fn report(arguments: &Arguments, plan: &Plan, endpoint: &Endpoint, key: Option<O
         return out::line(&whole.to_string());
     }
     match key {
+        None if plan.title == plan.id => out::line(&format!("{} would be connected.", plan.id)),
         None => out::line(&format!("{} would be connected as {}.", plan.title, plan.id)),
         Some(source) => {
             let key =
@@ -314,7 +315,8 @@ fn report(arguments: &Arguments, plan: &Plan, endpoint: &Endpoint, key: Option<O
     }
     plan.notes.iter().for_each(|note| out::note(note));
     if let Some(settings) = settings {
-        out::note(&format!("In your settings:\n{settings}"));
+        let head = if key.is_some() { "In your settings:" } else { "Your settings would get:" };
+        out::note(&format!("{head}\n{settings}"));
     }
     if key.is_some() {
         match (&arguments.model, plan.models.first()) {
@@ -377,14 +379,14 @@ async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
         }
         out::line(&format!("Took {name} out of your settings."));
     }
-    let uses_it = here
-        .config
-        .settings()
-        .model
-        .as_deref()
-        .is_some_and(|model| model.split_once(':').is_some_and(|(provider, _)| provider == name));
-    if uses_it {
-        out::note("Your usual model was one of it. Choose another one with /model.");
+    // A session that starts with a model of it could not begin any more.
+    let is_of_it = |model: &str| model.split_once(':').is_some_and(|(provider, _)| provider == name);
+    if here.config.settings().model.as_deref().is_some_and(is_of_it) {
+        let config = here.config.write(Level::User, &[Edit::Remove(vec!["model".into()])])?;
+        out::note(match config.settings().model.as_deref().filter(|model| is_of_it(model)) {
+            None => "Your usual model was one of it. New sessions start with our choice again.",
+            Some(_) => "Your usual model is one of it, set outside your own settings. Change it there.",
+        });
     }
     if let Some(endpoint) = &endpoint {
         let holder = Holder { here, plan: &plan, endpoint };

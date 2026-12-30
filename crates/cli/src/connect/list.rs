@@ -94,7 +94,7 @@ pub async fn found(here: &Here, as_json: bool) -> Result<Exit, Failure> {
         ));
     }
     if let Some(found) = all.iter().find(|found| !found.is_ready) {
-        out::note(&format!("To use one of the others: blinkcode connect {}", found.id));
+        out::note(&format!("To use {id}: blinkcode connect {id}", id = found.id));
     }
     out::note(
         "\nEvery model with one balance: blinkcode login\nAny other provider: blinkcode connect ADDRESS, or put \
