@@ -316,10 +316,7 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     let own = config.settings().providers.get(name);
     let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
         (Some(preset), None) => preset,
-        (Some(mut preset), Some(url)) => {
-            preset.base_url.clone_from(url);
-            preset
-        }
+        (Some(preset), Some(url)) => preset.moved_to(url),
         (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
             Endpoint::anthropic_compatible(name, url)
         }

@@ -269,7 +269,20 @@ impl Client {
             provider: self.0.endpoint.title().to_owned(),
             url: safe_address(url),
             model: model.to_owned(),
+            sign_in: self.how_to_sign_in(key.is_some()),
             masker: Masker::new(key.cloned()),
+        }
+    }
+
+    fn how_to_sign_in(&self, has_key: bool) -> String {
+        let id = &self.0.endpoint.id;
+        match &self.0.endpoint.key {
+            Key::Command(command) => {
+                format!("Its key comes from `{}`. Run it to see what is wrong.", command.join(" "))
+            }
+            _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
+            _ if has_key => format!("Save another key with `blinkcode login {id}`."),
+            _ => format!("Name the variable that holds its key: `apiKeyEnv` of the provider `{id}`."),
         }
     }
 

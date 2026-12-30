@@ -1,0 +1,364 @@
+//! Where models come from, what they are sent, and what happens when that fails: the real
+//! program and scripted providers.
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
+use serde_json::{Value, json};
+use support::*;
+
+const STREAM: [&str; 2] = ["--output-format", "stream-json"];
+
+/// What a person writes into their own settings file.
+fn settings(stage: &Stage, settings: &Value) {
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+}
+
+/// A provider of its own. Its model list has an answer apart, or it would use up a reply.
+async fn provider(replies: impl IntoIterator<Item = Reply>) -> FakeModel {
+    let server = FakeModel::start(replies).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    server
+}
+
+/// The requests for an answer in any of the three forms.
+fn asked(server: &FakeModel) -> Vec<RecordedRequest> {
+    server.requests().into_iter().filter(|request| request.method == "POST").collect()
+}
+
+fn chat(delta: Value, finish: Value) -> Value {
+    json!({"id": "x", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+}
+
+/// Thinks, then reads this file.
+fn thinks_and_reads(field: &str, thought: &str, id: &str, path: &str) -> Reply {
+    let arguments = json!({"file_path": path}).to_string();
+    let call = json!({"index": 0, "id": id, "function": {"name": "Read", "arguments": arguments}});
+    Reply::chunks(vec![
+        chat(json!({field: thought}), Value::Null),
+        chat(json!({"tool_calls": [call]}), Value::Null),
+        chat(json!({}), json!("tool_calls")),
+    ])
+}
+
+/// F-0370: the models of the account, with the one key of the sign-in.
+#[tokio::test]
+async fn open_models_of_the_account_use_tools() {
+    for model in ["deepseek/deepseek-v4.1-flash-1214", "moonshotai/kimi-k3.2-flash", "zai/glm-5.4"] {
+        let stage = Stage::new([]).await;
+        let path = stage.write("notes.txt", "the word is heron\n");
+        stage.model.push(thinks_and_reads("reasoning", "I should look", "c1", path.to_str().unwrap()));
+        stage.model.push(Reply::text("It is heron."));
+        let ended = stage.run(&["-p", "What is the word?", "--model", model]).await;
+        assert_eq!(
+            (ended.code, ended.stdout.as_str()),
+            (Some(0), "It is heron.\n"),
+            "{model}: {}",
+            ended.stderr
+        );
+        let requests = asked(&stage.model);
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert_eq!(request.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+            assert_eq!(request.body["model"], model);
+        }
+        assert!(last_text(&requests[1].body).contains("the word is heron"), "{model}");
+        assert_eq!(requests[1].body["messages"][2]["reasoning"], "I should look", "{model}");
+    }
+}
+
+/// F-0371: each provider in its own form, with its own key and never with that of Blink.
+#[tokio::test]
+async fn providers_are_used_with_your_own_key() {
+    let messages = |blocks: Vec<Value>, stop: &str| {
+        let mut events = vec![json!({"type": "message_start", "message": {}})];
+        for block in blocks {
+            events.push(json!({"type": "content_block_start", "index": 0, "content_block": block}));
+            events.push(json!({"type": "content_block_stop", "index": 0}));
+        }
+        events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}}));
+        Reply::chunks(events)
+    };
+    let responses = |item: Value| {
+        Reply::chunks(vec![json!({"type": "response.completed",
+            "response": {"status": "completed", "output": [item]}})])
+    };
+    for (provider, model, variable, path) in [
+        ("deepseek", "deepseek-v4.1-flash", "DEEPSEEK_API_KEY", "/v1/chat/completions"),
+        ("moonshot", "kimi-k3.2-flash", "MOONSHOT_API_KEY", "/v1/chat/completions"),
+        ("zai", "glm-5.4", "ZAI_API_KEY", "/v1/chat/completions"),
+        ("anthropic", "claude-opus-5-6", "ANTHROPIC_API_KEY", "/v1/messages"),
+        ("openai", "gpt-6.2-sol", "OPENAI_API_KEY", "/v1/responses"),
+    ] {
+        let stage = Stage::new([]).await;
+        let file = stage.write("notes.txt", "the word is heron\n");
+        let input = json!({"file_path": file});
+        let server = self::provider(match provider {
+            "anthropic" => [
+                messages(vec![json!({"type": "tool_use", "id": "c1", "name": "Read", "input": input})], "tool_use"),
+                messages(vec![json!({"type": "text", "text": "It is heron."})], "end_turn"),
+            ],
+            "openai" => [
+                responses(json!({"type": "function_call", "call_id": "c1", "name": "Read", "arguments": input.to_string()})),
+                responses(json!({"type": "message", "content": [{"type": "output_text", "text": "It is heron."}]})),
+            ],
+            _ => [Reply::tool_calls(&[("c1", "Read", input)]), Reply::text("It is heron.")],
+        })
+        .await;
+        settings(&stage, &json!({"providers": {provider: {"baseUrl": format!("{}/v1", server.url())}}}));
+        let named = format!("{provider}:{model}");
+        let mut command = stage.command(&["-p", "What is the word?", "--model", &named]);
+        command.env(variable, "sk-of-my-own");
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.stdout, "It is heron.\n", "{provider}: {}", ended.stderr);
+        let requests = asked(&server);
+        assert_eq!(requests.len(), 2, "{provider}");
+        assert!(requests[1].body.to_string().contains("the word is heron"), "{provider}");
+        for request in server.requests() {
+            let headers = format!("{:?}", request.headers);
+            assert!(headers.contains("sk-of-my-own") && !headers.contains(KEY), "{provider}: {headers}");
+        }
+        assert!(requests.iter().all(|request| request.path == path && request.body["model"] == model));
+        assert!(asked(&stage.model).is_empty(), "{provider}: nothing goes to Blink");
+    }
+}
+
+/// F-0372: any address, in each of the three protocols, from the settings alone.
+#[tokio::test]
+async fn any_address_works_from_the_settings() {
+    let text = |protocol: &str| match protocol {
+        "messages" => Reply::chunks(vec![
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "Here."}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+        ]),
+        "responses" => Reply::chunks(vec![
+            json!({"type": "response.output_text.delta", "output_index": 0, "delta": "Here."}),
+            json!({"type": "response.completed", "response": {"status": "completed"}}),
+        ]),
+        _ => Reply::text("Here."),
+    };
+    for (protocol, path) in
+        [("chat", "/v1/chat/completions"), ("messages", "/v1/messages"), ("responses", "/v1/responses")]
+    {
+        let stage = Stage::new([]).await;
+        let server = provider([text(protocol)]).await;
+        let base = format!("{}/v1", server.url());
+        settings(
+            &stage,
+            &json!({"providers": {"corp": {"baseUrl": base, "protocol": protocol, "headers": {"X-Team": "birds"}}}}),
+        );
+        let mut command = stage.command(&["-p", "go", "--model", "corp:our-model"]);
+        // Nobody is signed in to anything.
+        command.env_remove("BLINK_API_KEY");
+        let ended = stage.end(command, None).await;
+        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{protocol}: {}", ended.stderr);
+        let request = &asked(&server)[0];
+        assert_eq!((request.path.as_str(), request.header("x-team")), (path, Some("birds")));
+        assert_eq!((&request.body["model"], request.header("authorization")), (&json!("our-model"), None));
+    }
+}
+
+/// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.
+#[tokio::test]
+async fn thinking_goes_back_over_ten_calls_and_a_resume() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("notes.txt", "heron\n");
+    let path = path.to_str().unwrap();
+    let server = provider([]).await;
+    for step in 0..10 {
+        server.push(thinks_and_reads(
+            "reasoning_content",
+            &format!("thought {step}"),
+            &format!("c{step}"),
+            path,
+        ));
+    }
+    server.push(Reply::text("Done."));
+    server.push(Reply::text("Again."));
+    let url = format!("{}/v1", server.url());
+    settings(&stage, &json!({"providers": {"deepseek": {"baseUrl": url}, "corp": {"baseUrl": url}}}));
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("DEEPSEEK_API_KEY", "sk-of-my-own");
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    };
+    let model = ["--model", "deepseek:deepseek-v4.1-flash"];
+    run(&[&["-p", "go", "--session-id", "thinking"], &model[..]].concat()).await;
+    run(&[&["-p", "more", "--resume", "thinking"], &model[..]].concat()).await;
+    let requests = asked(&server);
+    assert_eq!(requests.len(), 12);
+    for (at, request) in requests.iter().enumerate() {
+        let messages = request.body["messages"].as_array().unwrap();
+        let answers: Vec<&Value> = messages.iter().filter(|message| message["role"] == "assistant").collect();
+        assert_eq!(answers.len(), at);
+        for (step, answer) in answers.iter().enumerate() {
+            let thought = if step < 10 { format!("thought {step}") } else { String::new() };
+            assert_eq!(answer["reasoning_content"], thought, "request {at}, answer {step}");
+        }
+    }
+
+    // Another provider never sees what this one thought.
+    server.push(Reply::text("Here."));
+    run(&["-p", "and now", "--resume", "thinking", "--model", "corp:other"]).await;
+    let last = asked(&server).pop().unwrap().body.to_string();
+    assert!(last.contains("and now") && !last.contains("thought "), "{last}");
+}
+
+/// F-0383, MODEL-001
+#[tokio::test]
+async fn text_is_the_same_however_the_network_cuts_it() {
+    let text = "Grüße, 銀行送金 です, مرحبا بالعالم, नमस्ते, สวัสดี, 🧑\u{200d}💻👍🏽 e\u{301}.";
+    let args = [&["-p", "go", "--include-partial-messages"], &STREAM[..]].concat();
+    for size in [1, 2, 3, 5, 7] {
+        let stage = Stage::new([Reply::text(text).split_every(size)]).await;
+        let ended = stage.run(&args).await;
+        let pieces: Vec<String> = ended
+            .lines()
+            .iter()
+            .filter(|line| line["type"] == "text_delta")
+            .map(|line| line["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(pieces.len() > 1, "it comes in pieces");
+        assert_eq!(pieces.concat(), text, "in pieces of {size}");
+        assert_eq!(ended.result()["result"], text);
+    }
+}
+
+/// F-0383: a person reads the first words while the model still writes the last.
+#[tokio::test]
+async fn words_are_there_before_the_answer_ends() {
+    let stage = Stage::new([Reply::text(&"word ".repeat(40)).with_pause(Duration::from_millis(100))]).await;
+    let args = [&["-p", "go", "--include-partial-messages"], &STREAM[..]].concat();
+    let mut child = stage.command(&args).spawn().unwrap();
+    let out = child.stdout.take().unwrap();
+    let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(out));
+    let mut first = None;
+    while let Some(line) = lines.next_line().await.unwrap() {
+        if line.contains("\"text_delta\"") {
+            first.get_or_insert_with(Instant::now);
+        }
+    }
+    let shown_for = first.unwrap().elapsed();
+    assert!(shown_for > Duration::from_secs(2), "the first word came {shown_for:?} before the end");
+}
+
+/// F-0385, MODEL-240: a provider that fails twice, and says how long to wait.
+#[tokio::test]
+async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
+    let error = |status, message: &str| Reply::error(status, json!({"error": {"message": message}}));
+    let stage = Stage::new([
+        error(503, "Overloaded"),
+        error(429, "Slow down").with_header("retry-after", "2"),
+        Reply::text("Here."),
+    ])
+    .await;
+    let started = Instant::now();
+    let ended = stage.run(&[&["-p", "go"], &STREAM[..]].concat()).await;
+    assert_eq!((ended.code, &ended.result()["result"]), (Some(0), &json!("Here.")));
+    let waits: Vec<Value> = ended.lines().into_iter().filter(|line| line["type"] == "retrying").collect();
+    assert_eq!(waits.len(), 2);
+    assert!(waits[0]["reason"].as_str().unwrap().starts_with("Overloaded"), "{waits:?}");
+    assert!(waits[1]["reason"].as_str().unwrap().starts_with("Slow down"), "{waits:?}");
+    assert!(waits[1]["delay_ms"].as_u64().unwrap() >= 2_000);
+    assert!(waits.iter().all(|wait| wait["max_attempts"] == 10));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    let bodies: Vec<Value> = asked(&stage.model).into_iter().map(|request| request.body).collect();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| *body == bodies[0]));
+}
+
+/// F-0388, MODEL-049: the edit would show if it ran twice.
+#[tokio::test]
+async fn a_call_runs_once_though_its_stream_was_cut() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("count.txt", "1\n");
+    let edit = [("c1", "Edit", json!({"file_path": path, "old_string": "1", "new_string": "11"}))];
+    let read = Reply::tool_calls(&[("c0", "Read", json!({"file_path": path}))]);
+    stage.model.push(read);
+    // The call is whole, and the line breaks before the answer ends.
+    stage.model.push(Reply::tool_calls(&edit).cut_after(2));
+    stage.model.push(Reply::tool_calls(&edit));
+    stage.model.push(Reply::text("Done."));
+    let args = [&["-p", "go", "--permission-mode", "bypass"], &STREAM[..]].concat();
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(stage.read("count.txt"), "11\n");
+    let count = |kind: &str| ended.lines().iter().filter(|line| line["type"] == kind).count();
+    assert_eq!((count("retrying"), count("tool_started")), (1, 2));
+    assert_eq!(asked(&stage.model).len(), 4);
+}
+
+/// F-0391: what happened, who it was, and what to do next.
+#[tokio::test]
+async fn each_failure_says_what_to_do_next() {
+    let mut told: Vec<String> = Vec::new();
+    for (status, code, words, next) in [
+        (400, "invalid_request_error", "Odd field", "the fault is ours"),
+        (400, "context_length_exceeded", "Too many tokens", "/compact"),
+        (401, "invalid_api_key", "Unknown key", "blinkcode login"),
+        (402, "insufficient_quota", "No money left", "Add money"),
+        (402, "key_limit_reached", "The key is used up", "Only an owner"),
+        (403, "CONTENT_POLICY_BLOCKED", "Not allowed", "/undo"),
+        (403, "key_model_not_allowed", "Not this model", "whoever made it"),
+        (404, "model_not_found", "No such model", "/model"),
+        (413, "PAYLOAD_TOO_LARGE", "Too large", "/compact"),
+        (429, "rate_limited", "Too many requests", "Wait a little"),
+        (500, "server_error", "It fell over", "The fault is at Blink"),
+        (503, "SERVER_BUSY", "Busy", "Another model may work"),
+        (529, "overloaded_error", "Overloaded", "The fault is at Blink"),
+    ] {
+        let stage = Stage::new([]).await;
+        let reply = Reply::error(status, json!({"error": {"message": words, "code": code}}));
+        stage.model.route("/api/v1/ai/chat/completions", reply);
+        // What can pass is tried again; its reason is shown at the first try.
+        let args = ["-p", "go", "--max-time", "1s", "--output-format", "stream-json"];
+        let lines = stage.run(&args).await.lines();
+        let retried = lines.iter().find(|line| line["type"] == "retrying");
+        let message = match retried {
+            Some(line) => line["reason"].as_str().unwrap().to_owned(),
+            None => lines.last().unwrap()["error"]["message"].as_str().unwrap().to_owned(),
+        };
+        assert_eq!(retried.is_some(), matches!(status, 429 | 500..), "{status} {code}: {message}");
+        assert!(message.starts_with(words) && message.contains("Blink, "), "{message}");
+        assert!(message.contains(&status.to_string()) && message.contains(next), "{message}");
+        told.push(message);
+    }
+    told.sort();
+    told.dedup();
+    assert_eq!(told.len(), 13, "each has its own");
+
+    // And when it is the network.
+    let stage = Stage::new([]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": "http://127.0.0.1:9/v1"}}}));
+    let ended = stage.run(&["-p", "go", "--model", "corp:m", "--max-time", "1s"]).await;
+    let line = "Nothing answers at http://127.0.0.1:9/v1/chat/completions. Is the server running?";
+    assert!(ended.stderr.contains(line), "{}", ended.stderr);
+}
+
+/// F-0394, MODEL-210: twenty steps, and each request begins with all of the one before.
+#[tokio::test]
+async fn the_start_of_every_request_stays_the_same() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("notes.txt", "heron\n");
+    for step in 0..19 {
+        stage.model.push(Reply::tool_calls(&[(&format!("c{step}"), "Read", json!({"file_path": path}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let bodies: Vec<String> = asked(&stage.model).iter().map(|request| request.body.to_string()).collect();
+    assert_eq!(bodies.len(), 20);
+    for pair in bodies.windows(2) {
+        let same = pair[0].bytes().zip(pair[1].bytes()).take_while(|(a, b)| a == b).count();
+        // All of the messages; only the limit behind them may differ.
+        let messages = pair[0].rfind(']').unwrap();
+        assert!(same >= messages, "they part after {same} of {messages} bytes");
+        assert!(same * 10 > pair[1].len() * 9, "{same} of {}", pair[1].len());
+    }
+}
