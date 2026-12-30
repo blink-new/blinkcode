@@ -712,7 +712,7 @@ impl Transcript {
         let mut files = FileCount::default();
         self.items.iter().rev().filter_map(move |item| match &item.body {
             Body::Receipt { receipt, .. } => {
-                files = receipt.files.clone();
+                files = receipt.files;
                 None
             }
             Body::Prompt { text, .. } => Some((item.seq, text.as_str(), std::mem::take(&mut files))),
