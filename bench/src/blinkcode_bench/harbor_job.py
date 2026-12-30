@@ -29,6 +29,9 @@ _FORMATS: dict[Format, str] = {
 }
 #: The variable that carries a trial's token. It is worth nothing outside the proxy.
 TOKEN = "BENCH_TOKEN"
+#: What Harbor says when Docker didn't answer in time, before it has begun anything.
+NO_DOCKER = "Docker daemon is not running"
+DOCKER_PAUSES = (5.0, 20.0, 60.0)
 
 
 @dataclass(frozen=True)
@@ -209,20 +212,25 @@ async def run(job: dict[str, Any], home: Path, token: str) -> Finished | None:
     file = Path(job["jobs_dir"]) / f"{job['job_name']}.job.json"
     file.write_text(json.dumps(job, indent=1))
     log_file = file.with_suffix(".log")
-    with log_file.open("wb") as log:
-        process = await asyncio.create_subprocess_exec(
-            harbor(), "run", "--config", str(file), "--yes",
-            env=clean_environment(home, token), stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
-            start_new_session=True,
-        )  # fmt: skip
-        try:
-            await process.wait()
-        except asyncio.CancelledError:
-            process.send_signal(signal.SIGINT)
-            await process.wait()
-            raise
-    finished = read(folder)
-    if finished is None and process.returncode:
+    # Harbor waits ten seconds for Docker, and a machine that has just started or is busy needs more.
+    for pause in (*DOCKER_PAUSES, None):
+        with log_file.open("wb") as log:
+            process = await asyncio.create_subprocess_exec(
+                harbor(), "run", "--config", str(file), "--yes",
+                env=clean_environment(home, token), stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True,
+            )  # fmt: skip
+            try:
+                await process.wait()
+            except asyncio.CancelledError:
+                process.send_signal(signal.SIGINT)
+                await process.wait()
+                raise
+        finished = read(folder)
+        if finished is not None or not process.returncode:
+            return finished
         said = log_file.read_text(errors="replace").strip()[-1500:]
-        raise Refused(f"Harbor gave up on {file.name}:\n{said}")
-    return finished
+        if pause is None or NO_DOCKER not in said:
+            raise Refused(f"Harbor gave up on {file.name}:\n{said}")
+        await asyncio.sleep(pause)
+    return None
