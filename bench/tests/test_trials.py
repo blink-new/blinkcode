@@ -308,6 +308,16 @@ def test_a_missing_or_other_harbor_is_an_error(monkeypatch):
         harbor_job.harbor()
 
 
+def test_a_long_message_keeps_its_end_where_the_reason_is(tmp_path):
+    message = "Docker compose command failed. Command: " + "-f file " * 300 + "Stderr: rate exceeded"
+    (tmp_path / "trial").mkdir()
+    trouble = {"exception_type": "RuntimeError", "exception_message": message}
+    written = {"finished_at": "2026-01-01T00:00:00Z", "exception_info": trouble}
+    (tmp_path / "trial" / "result.json").write_text(json.dumps(written))
+    said = harbor_job.read(tmp_path).message
+    assert said.startswith("Docker compose") and said.endswith("rate exceeded") and len(said) < 1100
+
+
 def test_the_job_changes_nothing_of_the_task(tmp_path):
     arm = harbor_job.arms()["claude-code"]
     job = harbor_job.config(
