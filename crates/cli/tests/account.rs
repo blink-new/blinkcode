@@ -212,7 +212,7 @@ async fn a_company_can_name_its_workspaces() {
     assert_eq!(computer.saved(), "");
 }
 
-/// MODEL-275, MODEL-276, TUI-198, TUI-139
+/// F-0002, MODEL-275, MODEL-276, TUI-198, TUI-139
 #[tokio::test(flavor = "multi_thread")]
 async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     let computer = Computer::new("pro").await;
