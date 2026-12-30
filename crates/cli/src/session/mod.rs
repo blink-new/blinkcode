@@ -51,7 +51,8 @@ use parts::{Log, Models};
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+const LATER: [&str; 7] =
+    [notes::NAME, "NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// What these need is not part of the engine yet, so they are not offered.
