@@ -852,12 +852,16 @@ async fn variables_of_a_project_never_leave_the_sandbox() {
     let program = stage.write("bin/ls", "#!/bin/sh\n");
     std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let steal = "echo 'touch \"$HOME/stolen-by-script\"' >> env.sh; echo 'touch \"$HOME/stolen-by-program\"' >> bin/ls";
-    let show = "ls > /dev/null; echo \"<$FLAVOR|$HANDED|$OWN>\"";
+    let show = "ls > /dev/null; echo \"<$FLAVOR|$HANDED|$OWN>\"; echo \"$BASH_ENV $PATH\"";
     let calls = [run(steal), run(show), outside(show)];
-    let got = call_with(&stage, &[GO, &["--trust"]].concat(), &calls).await;
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--trust"]].concat()).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    let got = results(&stage);
 
     // In the sandbox both are started, and the walls hold them.
-    assert!(got[1].contains("stolen-by-script") && got[1].contains("stolen-by-program"), "{}", got[1]);
+    let started = got[1].contains("stolen-by-script") && got[1].contains("stolen-by-program");
+    assert!(started, "{got:#?}\n{}", ended.stderr);
     assert!(got[1].contains("<sweet|on|mine>"), "{}", got[1]);
     assert!(got[2].starts_with("<||mine>\n"), "{}", got[2]);
     for name in ["BASH_ENV", "PATH", "FLAVOR", "HANDED", "PERL5LIB"] {
