@@ -1,6 +1,10 @@
 //! From the state to a frame.
 
 use super::*;
+use crate::{
+    style::GOOD,
+    transcript::{MOMENT_MS, Moment, counted},
+};
 
 impl App {
     /// Draw the state a moment later, when an open question takes answers.
@@ -209,6 +213,9 @@ impl App {
                 screen.put(place.mark, top + at, place.left, "›", ACCENT);
             }
             screen.put_line(place.left, top + at, place.right, row.line);
+            if let Some(moment) = row.moment.filter(|_| !self.options.still) {
+                draw_moment(screen, place, top + at, moment, now);
+            }
             if let Some(since) = row.since {
                 let clock = format::elapsed(now.saturating_sub(since));
                 let col = place.right.saturating_sub(clock.len());
@@ -255,6 +262,38 @@ impl App {
         }
         screen.put(place.mark, top, place.left, "▍", ACCENT);
     }
+}
+
+/// Drawn over the finished row, so that without motion, or after it, the row is simply there.
+fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, now: u64) {
+    match moment {
+        Moment::Proved { since } if now.saturating_sub(since) < MOMENT_MS => {
+            let light = place.width / 6;
+            let head = eased(now - since) * (place.width + light) / 1_000;
+            // Behind the light the line is green, before it still grey.
+            screen.put(place.left + head.min(place.width), row, place.right, &"─".repeat(place.width), FAINT);
+            let from = place.left + head.saturating_sub(light);
+            let to = place.left + head.min(place.width);
+            screen.put(from.min(to), row, to, &"━".repeat(light), GOOD);
+        }
+        Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
+            let so_far = count * eased(now - since) as u64 / 1_000;
+            let mut line = Line::new(
+                &format!("{:>1$}", format::thousands(so_far), format::thousands(count).len()),
+                TEXT.bold(),
+            );
+            let whole = counted(count);
+            line.push_line(&whole.slice(format::thousands(count).len(), whole.text.len()));
+            screen.put_line(place.left, row, place.right, &line);
+        }
+        _ => {}
+    }
+}
+
+/// From 0 to 1,000: quick at first, slow at the end.
+fn eased(ms: u64) -> usize {
+    let left = MOMENT_MS.saturating_sub(ms) as f64 / MOMENT_MS as f64;
+    ((1.0 - left.powi(3)) * 1_000.0) as usize
 }
 
 /// Draw rows that end one row above `bottom`, with the mark beside one of them.

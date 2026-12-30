@@ -61,6 +61,67 @@ fn everything_fits_a_small_terminal() {
     insta::assert_snapshot!(screen("permission", 40, 20));
 }
 
+mod moments {
+    use blinkcode_protocol::Event;
+    use blinkcode_tui::{App, Options, Screen};
+
+    fn frames(events: &[&str], options: Options) -> (App, Vec<String>) {
+        let mut app = App::new(options);
+        for line in events {
+            app.event(serde_json::from_str::<Event>(line).unwrap());
+        }
+        let mut frames = Vec::new();
+        // Exactly the frames that the app asks for.
+        for _ in 0..100 {
+            let mut screen = Screen::new(60, 12);
+            app.draw(&mut screen);
+            app.shown();
+            frames.push(screen.text());
+            let Some(at) = app.wakes_at() else { break };
+            app.set_time(at);
+        }
+        (app, frames)
+    }
+
+    const REWOUND: &str =
+        r#"{"seq":9,"at":5000,"type":"rewound","to_event":2,"files":["a","b"],"conversation":true}"#;
+    const PROMPT: &str = r#"{"seq":2,"at":1000,"type":"message_added","message":{"role":"user","parts":[{"type":"text","text":"clean up"}]}}"#;
+    const EARLIER: &str = r#"{"seq":1,"at":500,"type":"message_added","message":{"role":"user","parts":[{"type":"text","text":"hello"}]}}"#;
+
+    #[test]
+    fn an_undo_counts_the_files_and_gives_the_prompt_back() {
+        let files: Vec<String> = (0..41_208).map(|n| format!("\"f{n}\"")).collect();
+        let many = REWOUND.replace("\"a\",\"b\"", &files.join(","));
+        let (_, frames) = frames(&[EARLIER, PROMPT, &many], Options::default());
+        assert!(frames.len() > 20, "it counts up: {} frames", frames.len());
+        let last = frames.last().unwrap();
+        assert!(last.contains("41,208 files are back") && last.contains("/redo"), "{last}");
+        assert!(last.contains("hello") && last.contains("› clean up"), "{last}");
+        assert!(!frames[2].contains("41,208"), "{}", frames[2]);
+    }
+
+    /// TUI-175, TUI-079: no motion when it isn't wanted, and none that goes on.
+    #[test]
+    fn motion_ends_and_can_be_switched_off() {
+        let still = Options { still: true, ..Options::default() };
+        assert_eq!(frames(&[EARLIER, PROMPT, REWOUND], still).1.len(), 1);
+        let (app, frames) = frames(&[EARLIER, PROMPT, REWOUND], Options::default());
+        assert!(frames.len() < 60 && app.wakes_at().is_none());
+    }
+
+    #[test]
+    fn a_light_runs_along_the_line_of_a_proved_turn() {
+        let proved = r#"{"seq":3,"at":2000,"type":"turn_receipt","turn":1,"receipt":{"checks":[{"command":"make test","exit_code":0}],"unproved":[],"files":{"changed":1,"created":0,"deleted":0,"lines_added":1,"lines_removed":0},"usage":{"input":10,"cache_read":0,"cache_write":0,"output":1,"reasoning":0}}}"#;
+        let finished =
+            r#"{"seq":4,"at":2000,"type":"turn_finished","turn":1,"outcome":"done","duration_ms":900}"#;
+        let (_, moving) = frames(&[PROMPT, proved, finished], Options::default());
+        assert!(moving.len() > 20 && moving.iter().any(|frame| frame.contains('━')));
+        assert!(!moving.last().unwrap().contains('━'));
+        let open = proved.replace("\"unproved\":[]", "\"unproved\":[\"Windows\"]");
+        assert_eq!(frames(&[PROMPT, &open, finished], Options::default()).1.len(), 1, "nothing to celebrate");
+    }
+}
+
 mod answering {
     use blinkcode_protocol::{Command, Decision, Event, EventBody};
     use blinkcode_tui::{App, Code, Input, Key, Options, Screen};

@@ -38,6 +38,8 @@ pub struct Transcript {
     items: Vec<Item>,
     /// The first item of the model call that is running, which `MessageAdded` settles.
     live_from: usize,
+    /// The event that is being added.
+    seq: u64,
     /// Bytes of output that are kept, and the item from which on none has been cut yet.
     output: (usize, usize),
     /// Where the view begins, or `None` to follow the newest text.
@@ -56,6 +58,8 @@ struct Anchor {
 
 #[derive(Debug)]
 struct Item {
+    /// The event it came from, so that a rewind knows what to take away.
+    seq: u64,
     body: Body,
     /// Rows, and the width they were made for.
     rows: Option<(usize, Vec<Line>)>,
@@ -68,7 +72,8 @@ enum Body {
     Thinking { text: String, since: u64, took: Option<u64> },
     Tool(Box<Tool>),
     Note { text: String, style: Style },
-    Receipt { receipt: Box<Receipt>, ms: u64 },
+    Receipt { receipt: Box<Receipt>, ms: u64, since: u64 },
+    Counted { count: u64, since: u64 },
 }
 
 #[derive(Debug)]
@@ -124,6 +129,27 @@ pub struct Row<'a> {
     pub since: Option<u64>,
     /// The first row of something the person wrote.
     pub is_prompt: bool,
+    pub moment: Option<Moment>,
+}
+
+/// Something small that happens once, and only when it says something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// Everything of the turn was proved: a light runs along the line of the receipt.
+    Proved { since: u64 },
+    /// Files came back: their number counts up.
+    Counted { count: u64, since: u64 },
+}
+
+/// How long a moment takes.
+pub const MOMENT_MS: u64 = 600;
+
+/// `41,208 files are back`
+pub fn counted(count: u64) -> Line {
+    let mut line = Line::new(&format::thousands(count), TEXT.bold());
+    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+    line.push("   /redo returns to where you were", SOFT);
+    line
 }
 
 impl Transcript {
@@ -132,7 +158,7 @@ impl Transcript {
     }
 
     fn push(&mut self, body: Body) {
-        self.items.push(Item { body, rows: None });
+        self.items.push(Item { seq: self.seq, body, rows: None });
     }
 
     pub fn note(&mut self, text: &str, style: Style) {
@@ -140,8 +166,8 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    pub fn receipt(&mut self, receipt: Receipt, ms: u64) {
-        self.push(Body::Receipt { receipt: Box::new(receipt), ms });
+    pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
+        self.push(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
         self.live_from = self.items.len();
     }
 
@@ -152,7 +178,7 @@ impl Transcript {
 
     pub fn text_delta(&mut self, text: &str, now: u64) {
         self.end_thinking(now);
-        if let Some(Item { body: Body::Answer(document), rows }) = self.live().last_mut() {
+        if let Some(Item { body: Body::Answer(document), rows, .. }) = self.live().last_mut() {
             document.push(text);
             *rows = None;
             return;
@@ -160,6 +186,29 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// What comes next belongs to this event.
+    pub fn at_event(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
+    /// Go back to just before an event. Gives the words of the prompt that was taken back.
+    pub fn rewind(&mut self, to_event: u64) -> Option<String> {
+        let from = self.items.iter().position(|item| item.seq >= to_event)?;
+        let gone = self.items.split_off(from);
+        (self.live_from, self.anchor) = (from, None);
+        self.output.1 = self.output.1.min(from);
+        gone.into_iter().find_map(|item| match item.body {
+            Body::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Files came back. Many of them are counted up in front of the person's eyes.
+    pub fn files_are_back(&mut self, count: u64, now: u64) {
+        self.push(Body::Counted { count, since: now });
+        self.live_from = self.items.len();
     }
 
     /// The answer that was streaming broke off, and will be written again from the start.
@@ -173,7 +222,7 @@ impl Transcript {
             self.push(Body::Tool(Box::new(Tool::new(call, ""))));
         }
         // Its `ToolFinished` still comes, and says no more than this.
-        if let Some(Item { body: Body::Tool(tool), rows }) = self.tool(&call.id) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
             tool.refused = Some(reason.to_owned());
             *rows = None;
         }
@@ -181,7 +230,7 @@ impl Transcript {
     }
 
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
-        if let Some(Item { body: Body::Thinking { text: thought, .. }, rows }) = self.live().last_mut() {
+        if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
             *rows = None;
             return;
@@ -233,6 +282,7 @@ impl Transcript {
 
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
+        let seq = self.seq;
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
@@ -244,18 +294,19 @@ impl Transcript {
                 Part::Text { text } if !text.trim().is_empty() => {
                     let item = take(&|body| matches!(body, Body::Answer(_)));
                     settled.push(match item {
-                        Some(Item { body: Body::Answer(mut document), rows })
+                        Some(Item { body: Body::Answer(mut document), rows, .. })
                             if document.source() == text =>
                         {
                             document.finish();
-                            Item { body: Body::Answer(document), rows }
+                            Item { seq, body: Body::Answer(document), rows }
                         }
-                        _ => Item { body: Body::Answer(Document::new(text)), rows: None },
+                        _ => Item { seq, body: Body::Answer(Document::new(text)), rows: None },
                     });
                 }
                 Part::Reasoning { text, .. } if !text.trim().is_empty() => {
                     let item = take(&|body| matches!(body, Body::Thinking { .. }));
                     settled.push(item.unwrap_or_else(|| Item {
+                        seq,
                         body: Body::Thinking { text: text.clone(), since: now, took: Some(0) },
                         rows: None,
                     }));
@@ -266,7 +317,7 @@ impl Transcript {
                     if let Some(Item { body: Body::Tool(live), .. }) = item {
                         tool.state = live.state;
                     }
-                    settled.push(Item { body: Body::Tool(Box::new(tool)), rows: None });
+                    settled.push(Item { seq, body: Body::Tool(Box::new(tool)), rows: None });
                 }
                 _ => {}
             }
@@ -282,7 +333,7 @@ impl Transcript {
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
         match self.tool(&call.id) {
-            Some(item) => *item = Item { body, rows: None },
+            Some(item) => (item.body, item.rows) = (body, None),
             None => self.push(body),
         }
         self.live_from = self.items.len();
@@ -368,7 +419,7 @@ impl Transcript {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for _ in skip..gap {
-                rows.push(Row { line: &BLANK, since: None, is_prompt: false });
+                rows.push(Row { line: &BLANK, since: None, is_prompt: false, moment: None });
             }
             let item = &self.items[index];
             let since = item.running_since();
@@ -377,6 +428,7 @@ impl Transcript {
                     line,
                     since: since.filter(|_| at == 0),
                     is_prompt: at == 0 && item.body.is_prompt(),
+                    moment: item.moment().filter(|_| at == 0),
                 });
             }
         }
@@ -431,6 +483,14 @@ impl Transcript {
         }
         let last = self.back_from_end(height);
         self.anchor = ((to.item, to.row) < (last.item, last.row)).then_some(to);
+    }
+
+    /// A moment that began at `now` or shortly before is still going on.
+    pub fn has_moment(&self, now: u64) -> bool {
+        self.items.iter().rev().take(4).filter_map(Item::moment).any(|moment| {
+            let (Moment::Proved { since } | Moment::Counted { since, .. }) = moment;
+            now.saturating_sub(since) < MOMENT_MS
+        })
     }
 
     pub fn is_scrolled(&self) -> bool {
@@ -497,6 +557,16 @@ impl Item {
         }
     }
 
+    fn moment(&self) -> Option<Moment> {
+        match &self.body {
+            Body::Receipt { receipt, since, .. } if receipt::is_all_proved(receipt) => {
+                Some(Moment::Proved { since: *since })
+            }
+            Body::Counted { count, since } => Some(Moment::Counted { count: *count, since: *since }),
+            _ => None,
+        }
+    }
+
     fn running_since(&self) -> Option<u64> {
         match &self.body {
             Body::Tool(tool) => match tool.state {
@@ -533,7 +603,8 @@ impl Body {
                 out.push(ledger(verb, SOFT, &gist, SOFT.italic(), &result, width));
             }
             Self::Tool(tool) => tool.rows(width, out),
-            Self::Receipt { receipt, ms } => receipt::rows(receipt, *ms, width, out),
+            Self::Receipt { receipt, ms, .. } => receipt::rows(receipt, *ms, width, out),
+            Self::Counted { count, .. } => out.push(counted(*count)),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
                     wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);

@@ -19,6 +19,19 @@ fn decimal(number: u64, unit: u64, name: &str) -> String {
     }
 }
 
+/// `41,208`.
+pub fn thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// `820 kB`, `4.2 MB`.
 pub fn bytes(number: u64) -> String {
     match number {
@@ -82,6 +95,10 @@ mod tests {
         assert_eq!(
             [0.0, 0.0042, 0.041, 1.5, 230.4].map(dollars),
             ["$0.00", "$0.004", "$0.041", "$1.50", "$230"]
+        );
+        assert_eq!(
+            [7, 999, 1_000, 41_208, 1_234_567].map(thousands),
+            ["7", "999", "1,000", "41,208", "1,234,567"]
         );
         assert_eq!([9_000, 65_000, 7_800_000].map(elapsed), ["9s", "1m 05s", "2h 10m"]);
         assert_eq!([12, 3_140, 12_000].map(took), ["12ms", "3.1s", "12s"]);

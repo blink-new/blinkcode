@@ -120,6 +120,8 @@ pub struct App {
     places: Places,
     tokens_this_turn: u64,
     receipt: Option<Receipt>,
+    /// The rewind that `/redo` takes back.
+    redo: Option<u64>,
     panel: Option<Panel>,
 }
 
@@ -175,7 +177,7 @@ enum What {
 
 impl App {
     pub fn new(options: Options) -> Self {
-        let meter = Meter { budget: options.budget_usd, ..Meter::default() };
+        let meter = Meter::new(options.budget_usd);
         Self {
             model: options.model.clone(),
             options,
@@ -205,6 +207,7 @@ impl App {
             places: Places::default(),
             tokens_this_turn: 0,
             receipt: None,
+            redo: None,
             panel: None,
         }
     }
@@ -225,9 +228,10 @@ impl App {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
+        self.transcript.at_event(event.seq);
         match event.body {
-            EventBody::UsageUpdated { usage, cost, context_window, .. } => {
-                self.meter.add(usage, cost);
+            EventBody::UsageUpdated { model, usage, cost, context_window } => {
+                self.meter.add(event.agent_id.as_deref(), &model, usage, cost);
                 self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
@@ -251,6 +255,9 @@ impl App {
             EventBody::PermissionResolved { request_id, .. } => self.questions.withdraw(&request_id),
             EventBody::AgentStarted { .. } => self.agents_running += 1,
             EventBody::AgentFinished { .. } => self.agents_running = self.agents_running.saturating_sub(1),
+            EventBody::Rewound { to_event, files, conversation } => {
+                self.rewound(event.seq, to_event, files.len() as u64, conversation);
+            }
             body if is_main => self.main_event(body),
             _ => {}
         }
@@ -325,11 +332,22 @@ impl App {
         }
     }
 
+    fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
+        self.redo = Some(seq);
+        if conversation && let Some(prompt) = self.transcript.rewind(to_event) {
+            // The words that led there can be changed and sent again.
+            if self.draft.is_empty() {
+                self.draft.set(&prompt);
+            }
+        }
+        self.transcript.files_are_back(files, self.now);
+    }
+
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.turn = None;
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
-            self.transcript.receipt(receipt, ms);
+            self.transcript.receipt(receipt, ms, self.now);
         }
         match outcome {
             TurnOutcome::Done => {}
@@ -411,6 +429,9 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if !self.options.still && self.transcript.has_moment(self.now) {
+            times.push(after(self.now + 16));
         }
         times.into_iter().flatten().min()
     }

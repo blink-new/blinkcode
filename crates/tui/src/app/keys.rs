@@ -227,6 +227,15 @@ impl App {
                 self.effects.push(Effect::Quit);
             }
             Asked::Copy => self.copy_answer(),
+            Asked::Redo => match self.redo.take() {
+                Some(to_event) => self.commands.push(Command::Rewind {
+                    to_event,
+                    files: true,
+                    conversation: true,
+                    overwrite: Vec::new(),
+                }),
+                None => self.say("Nothing was undone, so there is nothing to return to"),
+            },
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Wrong(_) | Asked::Unknown => {}

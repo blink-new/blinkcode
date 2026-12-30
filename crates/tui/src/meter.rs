@@ -5,7 +5,7 @@ use blinkcode_protocol::{Cost, Usage};
 use crate::{
     format,
     style::{ACCENT, BAD, FAINT, SOFT, TEXT, WARN},
-    text::Line,
+    text::{self, Line},
 };
 
 /// From this share on the conversation is about to be compacted, or the budget to run out.
@@ -22,14 +22,29 @@ pub struct Meter {
     pub context: u64,
     pub window: u64,
     pub budget: Option<f64>,
+    /// The same total by who used it: the agent, or `None` for the main one, and the model.
+    parts: Vec<(Option<String>, String, Usage, f64)>,
 }
 
 impl Meter {
-    pub fn add(&mut self, usage: Usage, cost: Option<Cost>) {
+    pub fn new(budget: Option<f64>) -> Self {
+        Self { budget, ..Self::default() }
+    }
+
+    pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
+        let dollars = cost.map_or(0.0, |cost| cost.usd);
+        let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
+        match known {
+            Some((.., tokens, spent)) => {
+                *tokens += usage;
+                *spent += dollars;
+            }
+            None => self.parts.push((agent.map(str::to_owned), model.to_owned(), usage, dollars)),
+        }
         self.reported =
             cost.is_some_and(|cost| cost.reported) && (self.reported || self.total == Usage::default());
         self.total += usage;
-        self.dollars += cost.map_or(0.0, |cost| cost.usd);
+        self.dollars += dollars;
     }
 
     /// `/usage`: where the tokens and the money went.
@@ -50,6 +65,21 @@ impl Meter {
         page.push_str(&row("Written by the model", output));
         if reasoning > 0 {
             page.push_str(&row("of that, thinking", reasoning));
+        }
+        if self.parts.len() > 1 {
+            let mut parts: Vec<_> = self.parts.iter().collect();
+            parts.sort_by(|a, b| b.3.total_cmp(&a.3));
+            page.push_str("\n| Who | Model | Read | Written | |\n|---|---|--:|--:|--:|\n");
+            for (agent, model, usage, dollars) in parts {
+                page.push_str(&format!(
+                    "| {} | {} | {} | {} | {} |\n",
+                    text::exact(agent.as_deref().unwrap_or("you and the main agent")),
+                    text::exact(model.rsplit('/').next().unwrap_or(model)),
+                    format::count(usage.input),
+                    format::count(usage.output),
+                    format::dollars(*dollars)
+                ));
+            }
         }
         page
     }
@@ -117,7 +147,7 @@ mod tests {
     fn meter() -> Meter {
         let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
         let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
-        meter.add(usage, Some(Cost { usd: 0.041, reported: true }));
+        meter.add(None, "a/one", usage, Some(Cost { usd: 0.041, reported: true }));
         meter
     }
 
@@ -130,12 +160,20 @@ mod tests {
     }
 
     #[test]
+    fn usage_says_who_spent_what() {
+        let mut meter = meter();
+        let usage = Usage { input: 5_000, output: 200, ..Usage::default() };
+        meter.add(Some("reviewer"), "b/two", usage, Some(Cost { usd: 0.5, reported: false }));
+        insta::assert_snapshot!(meter.page());
+    }
+
+    #[test]
     fn an_estimate_stays_an_estimate() {
         let mut meter = meter();
         assert!(meter.reported);
-        meter.add(Usage::default(), None);
+        meter.add(Some("reviewer"), "b/two", Usage::default(), None);
         assert!(!meter.reported);
-        meter.add(Usage::default(), Some(Cost { usd: 1.0, reported: true }));
+        meter.add(None, "a/one", Usage::default(), Some(Cost { usd: 1.0, reported: true }));
         assert!(!meter.reported);
     }
 }
