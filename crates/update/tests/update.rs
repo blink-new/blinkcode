@@ -1,121 +1,15 @@
 //! Real programs replaced on a real disk, with a scripted place for the releases.
 #![allow(clippy::unwrap_used)]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+mod common;
+
+use std::fs;
 
 use blinkcode_net::{Net, Settings};
 use blinkcode_testkit::{FakeModel, Reply};
-use blinkcode_update::{Channel, Releases, Rules, TARGET, UpdateError, Updater, Version};
-use flate2::{Compression, write::GzEncoder};
+use blinkcode_update::{Channel, Releases, Rules, UpdateError, Updater};
+use common::{EXE, Place, Running, package, program, version};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tempfile::TempDir;
-use url::Url;
-
-const EXE: &str = std::env::consts::EXE_SUFFIX;
-
-fn version(text: &str) -> Version {
-    Version::parse(text).unwrap()
-}
-
-/// A program that says a version.
-#[cfg(unix)]
-fn program(says: &str) -> Vec<u8> {
-    format!("#!/bin/sh\n[ \"$1\" = wait ] && read line\necho blinkcode {says}\n").into_bytes()
-}
-
-/// Windows runs no scripts under the name of a program, so this one is compiled.
-#[cfg(windows)]
-fn program(says: &str) -> Vec<u8> {
-    let folder = tempfile::tempdir().unwrap();
-    let source = folder.path().join("p.rs");
-    let text = "fn main() { if std::env::args().nth(1).as_deref() == Some(\"wait\") { let _ = std::io::stdin().read_line(&mut String::new()); } println!(\"blinkcode SAYS\"); }";
-    fs::write(&source, text.replace("SAYS", says)).unwrap();
-    let done = folder.path().join("p.exe");
-    assert!(Command::new("rustc").arg(&source).arg("-o").arg(&done).status().unwrap().success());
-    fs::read(done).unwrap()
-}
-
-fn package(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-    for (name, bytes) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
-        archive.append_data(&mut header, name, *bytes).unwrap();
-    }
-    archive.into_inner().unwrap().finish().unwrap()
-}
-
-struct Place {
-    server: FakeModel,
-    folder: TempDir,
-}
-
-impl Place {
-    /// A computer with version 1.0.0 installed.
-    async fn new() -> Self {
-        let place =
-            Self { server: FakeModel::start([]).await.unwrap(), folder: tempfile::tempdir().unwrap() };
-        fs::create_dir(place.folder.path().join("bin")).unwrap();
-        fs::write(place.program(), program("1.0.0")).unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(place.program(), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        place
-    }
-
-    fn program(&self) -> PathBuf {
-        self.folder.path().join(format!("bin/blinkcode{EXE}"))
-    }
-
-    fn latest(&self, tag: &str) {
-        let to = format!("https://github.com/blink-new/blinkcode/releases/tag/{tag}");
-        self.server.route("/releases/latest", Reply::error(302, Value::Null).with_header("location", &to));
-    }
-
-    fn release(&self, number: &str, says: &str) {
-        let name = format!("blinkcode{EXE}");
-        self.publish(number, &package(&[("README.md", b"hello"), (&name, &program(says))]), None);
-    }
-
-    fn publish(&self, number: &str, package: &[u8], sum: Option<&str>) {
-        let found: String = Sha256::digest(package).iter().map(|byte| format!("{byte:02x}")).collect();
-        let sums = format!(
-            "{}  other.tar.gz\n{}  blinkcode-{TARGET}.tar.gz\n",
-            "0".repeat(64),
-            sum.unwrap_or(&found)
-        );
-        let at = format!("/releases/download/v{number}");
-        self.server.route(&format!("{at}/SHA256SUMS"), Reply::recorded(sums));
-        self.server.route(&format!("{at}/blinkcode-{TARGET}.tar.gz"), Reply::recorded(package));
-    }
-
-    fn updater(&self, current: &str, rules: Rules) -> Updater {
-        let base = Url::parse(&format!("{}/releases", self.server.url())).unwrap();
-        let releases = Releases::at(Net::new(Settings::default()), &base).unwrap();
-        Updater::new(releases, rules, self.folder.path().join("data"), self.program())
-            .with_current(version(current))
-    }
-
-    fn says(&self) -> String {
-        said_by(&self.program())
-    }
-
-    /// The names in the program's folder: nothing may be left behind there.
-    fn beside(&self) -> Vec<String> {
-        let entries = fs::read_dir(self.folder.path().join("bin")).unwrap();
-        entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
-    }
-}
-
-fn said_by(program: &Path) -> String {
-    let output = Command::new(program).arg("--version").output().unwrap();
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
-}
 
 /// STATE-129, AGENT-106
 #[tokio::test]
@@ -130,20 +24,13 @@ async fn an_update_is_installed_when_asked_and_undone_in_one_step() {
     assert_eq!(updater.before(), None);
     assert!(matches!(updater.go_back().await, Err(UpdateError::NothingBefore)));
 
-    let mut running = Command::new(place.program())
-        .arg("wait")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let running = Running::start(&place.program());
     let seen = std::cell::Cell::new(0);
     let changed = updater.install(&offer.version, |bytes, _| seen.set(bytes)).await.unwrap();
     assert_eq!((changed.from, changed.to), (version("1.0.0"), version("1.1.0")));
     assert!(seen.get() > 0);
     assert_eq!(place.says(), "blinkcode 1.1.0");
-    drop(running.stdin.take());
-    let output = running.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "blinkcode 1.0.0", "it runs on as it was");
+    assert_eq!(running.end(), "blinkcode 1.0.0", "it runs on as it was");
 
     let new = place.updater("1.1.0", Rules::default());
     assert_eq!(new.before(), Some(version("1.0.0")));
