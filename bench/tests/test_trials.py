@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -19,7 +21,7 @@ BROKEN = {**OK, "provider_error": "503"}
 
 
 def finished(reward=1.0, exception=None, ran=True) -> Finished:
-    return Finished(reward, exception, "", ran, 10.0, 20.0, None)
+    return Finished(reward, exception, "", ran, 60.0, 10.0, 20.0, None)
 
 
 @pytest.mark.parametrize(
@@ -71,7 +73,9 @@ def test_harbor_knows_no_other_name_for_a_failed_harness():
     assert names(base.NonZeroAgentExitCodeError) == trials.HARNESS_ERRORS
 
 
-ARMS = [Arm(key=key, label=key, agent=key, version="1", format="chat") for key in ("a", "b", "c")]
+ARMS = [
+    Arm(key=key, label=key, agent=key, version="1", unattended="-", format="chat") for key in ("a", "b", "c")
+]
 TASKS = [Task("terminal-bench-2.1", f"t{number}", "sha256:0") for number in range(4)]
 
 
@@ -108,6 +112,10 @@ async def fetch_nothing(package, home):
     pass
 
 
+async def as_it_is(trial, home):
+    return trial.arm
+
+
 def a_bench(folder: Path, start) -> trials.Bench:
     model = prices.model("deepseek-v4.1-flash-1214")
     proxy = Proxy(model, "high", "key", 1.0, folder / "calls.jsonl")
@@ -129,23 +137,41 @@ def test_a_restart_runs_nothing_that_has_a_score(tmp_path):
     assert again.started == []
 
 
-def test_a_trial_that_ended_while_nobody_looked_is_read_and_not_run_again(tmp_path):
-    """The bench died between the end of a trial and the line that says so."""
-    died = Scripted(lambda name: Died() if name.startswith("a--terminal-bench-2.1--t0") else finished())
+@pytest.mark.parametrize(("died_after", "taken_in"), [(61, True), (59, False)])
+def test_a_trial_that_ended_while_nobody_looked(tmp_path, died_after, taken_in):
+    """The bench died before the line that says how the trial ended. If it was there until the harness was
+    done, the result counts and nothing is paid twice. If not, the harness lost its model through us.
+    """
+    died = Scripted(lambda name: Died())
     with pytest.raises((Died, BaseExceptionGroup)):
         asyncio.run(a_bench(tmp_path, died).run(trials.plan(ARMS[:1], TASKS[:1], 1), at_once=1, hours=1))
+    began = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    os.utime(tmp_path / "alive", times=(began.timestamp() + died_after,) * 2)
     result = tmp_path / "jobs" / "a--terminal-bench-2.1--t0--0--1" / "t0__x" / "result.json"
     result.parent.mkdir(parents=True)
     span = {"started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:01:00Z"}
-    result.write_text(
-        json.dumps({**span, "agent_execution": span, "verifier_result": {"rewards": {"reward": 1.0}}})
-    )
-    again = Scripted(lambda name: finished(0.0))
+    grade = {"verifier_result": {"rewards": {"reward": 0.0}}}
+    result.write_text(json.dumps({**span, "agent_execution": span, **grade}))
+    again = Scripted(lambda name: finished(1.0))
     bench = a_bench(tmp_path, again)
     asyncio.run(bench.run(trials.plan(ARMS[:1], TASKS[:1], 1), at_once=1, hours=1))
-    assert again.started == []
-    [[ended]] = bench.ledger.ended.values()
-    assert ended["outcome"] == "solved" and ended["agent_seconds"] == 60
+    [lines] = bench.ledger.ended.values()
+    if taken_in:
+        assert again.started == [] and lines[0]["outcome"] == "failed" and lines[0]["agent_seconds"] == 60
+    else:
+        assert again.started == ["a--terminal-bench-2.1--t0--0--2"]
+        assert [line["outcome"] for line in lines] == ["stopped", "solved"]
+
+
+def test_a_second_crash_doesnt_let_a_broken_result_in(tmp_path):
+    """The first crash broke the trial. The bench lived on for a while and crashed before its turn came."""
+    died = Scripted(lambda name: Died())
+    planned = trials.plan(ARMS[:1], TASKS[:1], 1)
+    with pytest.raises((Died, BaseExceptionGroup)):
+        asyncio.run(a_bench(tmp_path, died).run(planned, at_once=1, hours=1))
+    asyncio.run(a_bench(tmp_path, died).run(planned, at_once=1, hours=0))
+    ledger = a_bench(tmp_path, died).ledger
+    assert ledger.cut_off(planned[0].key) is None and ledger.next_attempt(planned[0].key) == 2
 
 
 def test_a_trial_that_was_cut_off_is_run_again(tmp_path):

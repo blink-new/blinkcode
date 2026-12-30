@@ -38,6 +38,8 @@ AGAIN: frozenset[str] = frozenset({"provider_failed", "machine_failed"})
 ATTEMPTS = 3
 #: So many failures of the provider in a row are an outage. Going on would use up everybody's attempts.
 OUTAGE = 10
+#: Seconds between two signs that the bench is alive.
+SIGN_OF_LIFE = 5
 
 #: Harbor's names for a harness that used up the memory, which is the same for every arm. Harbor doesn't
 #: grade such a trial.
@@ -145,6 +147,16 @@ class Ledger:
 
 Start = Callable[[dict[str, Any], Path, str], Any]
 Fetch = Callable[[str, Path], Any]
+Fit = Callable[["Planned", Path], Any]
+
+
+async def _fit(trial: Planned, home: Path) -> Arm:
+    """The arm as it can be installed in this task's container: where there is no internet, from a kit."""
+    from . import kits
+
+    if not kits.needs_kit(trial.arm) or not kits.is_offline(home, trial.task.package):
+        return trial.arm
+    return await kits.fitted(trial.arm)
 
 
 @dataclass
@@ -159,22 +171,39 @@ class Bench:
     environment: str = "docker"
     #: Seconds before a trial that failed through others is tried again.
     pause: float = 60
-    #: How a job is run and a task is fetched. Only the tests put something else here.
+    #: Runs a job, fetches a task, makes an arm fit for it. Only the tests put something else here.
     start: Start = harbor_job.run
     fetch: Fetch = harbor_job.fetch
+    fit: Fit = _fit
 
     def __post_init__(self) -> None:
         self.ledger = Ledger(self.folder / "trials.jsonl")
         self.halted: str | None = None
         self._provider_failures = 0
+        #: The last sign of life of the bench that worked in this folder before.
+        self._last_seen = self._alive().stat().st_mtime if self._alive().exists() else None
 
     async def run(self, planned: Iterable[Planned], at_once: int, hours: float) -> None:
         """Works through the plan in order. Stops beginning new trials at a limit."""
         until = time.monotonic() + hours * 3600
+        alive = asyncio.create_task(self._sign_of_life())
+        try:
+            await self._work(planned, at_once, until, hours)
+        finally:
+            alive.cancel()
+
+    async def _sign_of_life(self) -> None:
+        """Harbor outlives a bench that is killed. A harness that then loses the proxy fails through us."""
+        while True:
+            self._alive().touch()
+            await asyncio.sleep(SIGN_OF_LIFE)
+
+    async def _work(self, planned: Iterable[Planned], at_once: int, until: float, hours: float) -> None:
+        # What ended while nobody was looking is taken in first.
         due = [trial for trial in planned if self._due(trial) is not None]
         for package in sorted({trial.task.package for trial in due}):
             await self.fetch(package, self._home())
-        waiting = iter(due)
+        waiting = iter([dataclasses.replace(trial, arm=await self.fit(trial, self._home())) for trial in due])
 
         async def worker() -> None:
             for trial in waiting:
@@ -194,8 +223,10 @@ class Bench:
         """The number of the next attempt, after taking in one that ended while nobody was looking."""
         if (attempt := self.ledger.cut_off(trial.key)) is not None:
             finished = harbor_job.read(self._jobs() / self._name(trial, attempt))
-            if finished is not None:
+            if finished is not None and self._was_alive_until(finished):
                 self._end(trial, attempt, finished)
+            else:
+                self._close(trial, attempt)
         return self.ledger.next_attempt(trial.key)
 
     async def _attempt(self, trial: Planned, attempt: int) -> None:
@@ -264,6 +295,22 @@ class Bench:
             },
             **found,
         )
+
+    def _close(self, trial: Planned, attempt: int) -> None:
+        """Written down at once: after a second crash nobody could tell any more what the first one broke."""
+        calls = self.proxy.calls(self._name(trial, attempt))
+        cost = sum(call["cost_usd"] for call in calls)
+        why = "the bench ended before the harness was done"
+        self.ledger.write("ended", trial.key, attempt, outcome="stopped", why=why, score=None, cost_usd=cost)
+
+    def _was_alive_until(self, finished: Finished) -> bool:
+        """Whether the bench, and the proxy with it, was there until the harness was done."""
+        seen = self._last_seen
+        return seen is not None and finished.agent_ended is not None and finished.agent_ended <= seen
+
+    def _alive(self) -> Path:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        return self.folder / "alive"
 
     def _home(self) -> Path:
         return self.folder / "home"

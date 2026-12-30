@@ -40,6 +40,12 @@ impl Toolbox {
         Self::new(ready.into_iter().filter(fits).chain(now).collect(), later)
     }
 
+    /// These too, after the others.
+    pub fn with(self, more: Vec<Arc<dyn Tool>>) -> Self {
+        lock(&self.0).ready.extend(more);
+        self
+    }
+
     pub fn has(&self, name: &str) -> bool {
         let shelves = lock(&self.0);
         shelves.ready.iter().chain(&shelves.later).any(|tool| tool.spec().name == name)

@@ -360,6 +360,7 @@ fn is_urgent(body: &EventBody) -> bool {
         | EventBody::ToolFinished { .. }
         | EventBody::Compacted { .. }
         | EventBody::Rewound { .. }
+        | EventBody::Swarm(_)
         | EventBody::TurnFinished { .. } => true,
         _ => false,
     }

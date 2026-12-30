@@ -382,7 +382,7 @@ impl SessionReader {
             for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
                 for record in self.records(position..position + 1)? {
                     let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    let mut text = message.plain_text();
+                    let mut text = message.words_of_person().collect::<Vec<_>>().join("\n");
                     if text.is_empty() {
                         let pictures =
                             message.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count();
