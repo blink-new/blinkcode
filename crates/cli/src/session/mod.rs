@@ -6,6 +6,7 @@ mod careful;
 mod extensions;
 mod facts;
 mod files;
+pub mod offered;
 mod parts;
 mod stand_ins;
 

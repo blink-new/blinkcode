@@ -3,11 +3,13 @@
 
 mod account;
 mod auth;
+mod doctor;
 mod exit;
 mod headless;
 mod interactive;
 mod login;
 mod logout;
+mod models;
 mod out;
 mod provider_key;
 mod secret_field;
@@ -55,6 +57,10 @@ enum Command {
     Auth(auth::Arguments),
     /// Show your plan, balance and limits, and what was spent
     Usage(usage::Arguments),
+    /// Check the installation, settings, network and sign-in; it changes nothing
+    Doctor(doctor::Arguments),
+    /// List the models you can use, each with its window and price
+    Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
     /// Look for a new version, install it, or go back to the one before
@@ -80,6 +86,8 @@ fn main() -> Exit {
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
         Some(Command::Usage(arguments)) => usage::run(&arguments),
+        Some(Command::Doctor(arguments)) => doctor::run(&arguments),
+        Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
