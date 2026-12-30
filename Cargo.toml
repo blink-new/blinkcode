@@ -14,6 +14,7 @@ publish = false
 blinkcode-api = { path = "crates/api" }
 blinkcode-engine = { path = "crates/engine" }
 blinkcode-protocol = { path = "crates/protocol" }
+blinkcode-store = { path = "crates/store" }
 
 anyhow = "1"
 async-trait = "0.1"
