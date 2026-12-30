@@ -312,6 +312,14 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
     assert_eq!(messages[1].plain_text(), "another way");
     assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    // MODEL-270: what the parent spent is counted there, and only there.
+    let _ = child.append(None, spent("m", 1, Some(0.5))).unwrap();
+    let grandchild = place.store.fork(child.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = grandchild.append(None, spent("m", 1, Some(0.25))).unwrap();
+    let usd = |session: &blinkcode_store::SessionWriter| {
+        session.reader().unwrap().replay(None).unwrap().spent["m"].usd
+    };
+    assert_eq!((usd(&child), usd(&grandchild)), (0.5, 0.25));
     let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
@@ -517,6 +525,22 @@ fn values_json_cannot_hold_do_not_break_the_line() {
     assert!(reader.records(0..9).unwrap().iter().all(|r| r.known().is_some()));
     let state = reader.replay(None).unwrap();
     assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
+}
+
+/// STATE-081, STATE-090, AGENT-103: the folder of the project goes away while it is open.
+#[test]
+fn a_session_outlives_its_project_folder() {
+    let place = Place::new();
+    let session = place.start();
+    let project = place.store.project(&place.project).unwrap();
+    fs::remove_dir(&place.project).unwrap();
+    add(&session, user("still saved"));
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.reader().unwrap().len(), 2);
+    assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
+    assert!(place.store.create(new_in(&place.project)).is_err());
 }
 
 /// CC-058, CC-749, STATE-046.

@@ -35,8 +35,9 @@ pub struct Replay {
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
-    /// Everything that was spent, rewound turns and subagents included, by model. A budget
-    /// goes on counting from here.
+    /// Everything that was spent in this session, rewound turns and subagents included, by
+    /// model. A budget goes on counting from here. What a fork copied was paid for in the
+    /// session it comes from, and is not in it.
     pub spent: BTreeMap<String, Spent>,
 }
 
@@ -94,7 +95,10 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     for at in (0..upto).filter(|&p| matches!(reader.kind(p), Some(EventKind::State | EventKind::Usage))) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
-            state.settle(record.known(), ours);
+            let paid_here = record.seq > reader.header().copied();
+            if paid_here || reader.kind(at) != Some(EventKind::Usage) {
+                state.settle(record.known(), ours);
+            }
         }
     }
 
