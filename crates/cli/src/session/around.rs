@@ -107,7 +107,7 @@ impl Around {
                 FilledPart::Text(part) => text.push_str(part),
                 FilledPart::Shell { command, .. } => {
                     text.push_str(&format!(
-                        "[This version can't run commands yet, so this one was not run: {command}]"
+                        "[Not run yet: {command}. Run it with Bash if you need what it prints.]"
                     ));
                 }
             }

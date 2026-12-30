@@ -63,7 +63,9 @@ async fn every_moment_has_its_hook() {
     stage.model.push(Reply::tool_calls(&[("c3", "Task", task)]));
     stage.model.push(Reply::text("Seven."));
     stage.model.push(Reply::text("Done."));
-    let ended = stage.run(&["-p", "go", "--output-format", "json", "--settings", &settings]).await;
+    let args =
+        ["-p", "go", "--output-format", "json", "--permission-mode", "default", "--settings", &settings];
+    let ended = stage.run(&args).await;
     let id = ended.result()["session_id"].as_str().unwrap().to_owned();
     stage.model.push(Reply::text("A summary."));
     let ended = stage.run(&["-p", "/compact", "--resume", &id, "--settings", &settings]).await;

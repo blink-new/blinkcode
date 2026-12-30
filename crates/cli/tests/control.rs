@@ -221,7 +221,7 @@ async fn another_program_can_steer_a_run() {
     stage.model.push(read_call(&path));
     stage.model.push(write("w1", "two\n"));
     stage.model.push(Reply::text("Written."));
-    let args = [&STREAM[..], &["--attended"]].concat();
+    let args = [&STREAM[..], &["--attended", "--permission-mode", "default"]].concat();
     let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut child);
     talk.say(&said("think long")).await;
@@ -255,7 +255,7 @@ async fn a_question_nobody_can_answer_ends_the_run() {
     let path = stage.write("a.txt", "one\n");
     stage.model.push(read_call(&path));
     stage.model.push(Reply::tool_calls(&[("w", "Write", json!({"file_path": path, "content": "two"}))]));
-    let args = [&STREAM[..], &["--attended"]].concat();
+    let args = [&STREAM[..], &["--attended", "--permission-mode", "default"]].concat();
     let ended = stage.run_with_stdin(&args, &said("change it")).await;
     let result = ended.lines().pop().unwrap();
     assert_eq!((ended.code, stage.read("a.txt").as_str()), (Some(1), "one\n"), "{}", ended.stdout);
@@ -276,7 +276,8 @@ async fn what_nobody_can_see_does_not_reach_the_model() {
 async fn calls_and_refusals_are_events_that_name_each_other() {
     let stage = Stage::new([]).await;
     let path = stage.write("a.txt", "one");
-    let bash = ("c2", "Bash", json!({"command": "rm a.txt", "description": "remove"}));
+    // Outside the sandbox it needs a yes, and nobody is there to give it.
+    let bash = ("c2", "Bash", json!({"command": "rm a.txt", "unconfined_reason": "I want to"}));
     stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path})), bash]));
     stage.model.push(Reply::text("Done."));
     let lines = stage.run(&["-p", "go", "--output-format", "stream-json"]).await.lines();

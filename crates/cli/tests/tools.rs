@@ -11,44 +11,12 @@ use std::{
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
-use support::*;
+use support::{calls::*, *};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     sync::Barrier,
 };
-
-/// One answer of the model for each call, then the end.
-fn plan(stage: &Stage, calls: &[(&str, Value)]) {
-    for (index, (name, input)) in calls.iter().enumerate() {
-        stage.model.push(Reply::tool_calls(&[(&format!("call_{index}"), name, input.clone())]));
-    }
-    stage.model.push(Reply::text("Done."));
-}
-
-const GO: &[&str] = &["-p", "go", "--permission-mode", "bypass"];
-
-/// What the model got back, in the order of the calls.
-fn results(stage: &Stage) -> Vec<String> {
-    let asked = stage.asked();
-    let messages = asked.last().unwrap()["messages"].as_array().unwrap();
-    messages.iter().filter(|message| message["role"] == "tool").map(text_of).collect()
-}
-
-/// Which tools the first request had.
-fn offered(stage: &Stage) -> Vec<String> {
-    let tools = stage.asked()[0]["tools"].as_array().unwrap().clone();
-    tools.iter().map(|tool| tool["function"]["name"].as_str().unwrap().to_owned()).collect()
-}
-
-async fn call(stage: &Stage, calls: &[(&str, Value)]) -> Vec<String> {
-    plan(stage, calls);
-    let ended = stage.run(GO).await;
-    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
-    let results = results(stage);
-    assert_eq!(results.len(), calls.len(), "{results:?}");
-    results
-}
 
 /// F-0531
 #[tokio::test]
