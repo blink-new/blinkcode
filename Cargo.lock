@@ -263,6 +263,7 @@ dependencies = [
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-engine",
+ "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
@@ -287,6 +288,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "url",
 ]
 
@@ -311,6 +313,7 @@ dependencies = [
  "tokio",
  "url",
  "windows-native-keyring-store",
+ "zbus",
  "zbus-secret-service-keyring-store",
 ]
 
@@ -465,6 +468,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.27",
  "zstd",
+]
+
+[[package]]
+name = "blinkcode-swarm"
+version = "0.1.0"
+dependencies = [
+ "blinkcode-config",
+ "blinkcode-protocol",
+ "regex",
+ "tempfile",
 ]
 
 [[package]]

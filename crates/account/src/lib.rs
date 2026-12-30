@@ -18,6 +18,7 @@ mod error;
 mod hosts;
 mod key;
 mod keychain;
+mod long_secret;
 mod profiles;
 mod provider_keys;
 mod service;
