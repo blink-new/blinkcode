@@ -1,9 +1,14 @@
 //! Words that come from outside, made honest.
 
+/// A prompt as it was given on the command line.
+pub fn read(text: &str) -> Result<String, std::convert::Infallible> {
+    Ok(visible(text))
+}
+
 /// The text without characters nobody can see. A prompt that was copied from a web page can hold
 /// orders for the model in them. What gives letters and pictures their form stays: joiners, and
 /// the tags of a flag.
-pub fn visible(text: &str) -> String {
+fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_flag = false;
     for letter in text.chars() {
