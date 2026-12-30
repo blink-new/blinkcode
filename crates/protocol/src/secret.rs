@@ -1,0 +1,238 @@
+//! Keys and tokens, and keeping them off the screen, out of the log and out of the session file.
+
+use std::{borrow::Cow, fmt, ops::Range};
+
+/// A key or a token. It can't be serialised, and printing it shows only its kind and its end,
+/// so it never reaches a file or an error message by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The value itself. Use it only to send or to save the secret.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Enough to tell two keys apart: `blnk_ak_…wxyz`.
+    pub fn hint(&self) -> String {
+        let kind = blink_prefix(&self.0).map_or("", |end| &self.0[..end]);
+        let rest: Vec<char> = self.0[kind.len()..].chars().collect();
+        let end: String =
+            if rest.len() >= 16 { rest[rest.len() - 4..].iter().collect() } else { String::new() };
+        format!("{kind}…{end}")
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Secret({})", self.hint())
+    }
+}
+
+impl fmt::Display for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.hint())
+    }
+}
+
+/// Shorter values are ordinary words; hiding them would only garble text.
+const SHORTEST_KNOWN: usize = 8;
+/// A secret longer than this is found in whole text, and may be missed in a stream.
+const LONGEST_IN_STREAM: usize = 8 * 1024;
+
+/// Takes secrets out of text: every Blink key, and the other values it was told about.
+#[derive(Debug, Clone, Default)]
+pub struct Masker {
+    /// Longest first, so that a key that begins with another one is hidden whole.
+    known: Vec<Secret>,
+}
+
+impl Masker {
+    pub fn new(known: impl IntoIterator<Item = Secret>) -> Self {
+        let mut known: Vec<Secret> =
+            known.into_iter().filter(|secret| secret.expose().len() >= SHORTEST_KNOWN).collect();
+        known.sort_by_key(|secret| std::cmp::Reverse(secret.expose().len()));
+        Self { known }
+    }
+
+    pub fn mask<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let mut out = String::new();
+        let mut done = 0;
+        for span in self.spans(text) {
+            out.push_str(&text[done..span.start]);
+            let kind = blink_prefix(&text[span.start..]).unwrap_or(0);
+            out.push_str(&text[span.start..span.start + kind]);
+            out.push_str("[hidden]");
+            done = span.end;
+        }
+        if done == 0 {
+            return Cow::Borrowed(text);
+        }
+        out.push_str(&text[done..]);
+        Cow::Owned(out)
+    }
+
+    /// For text that arrives in pieces, where a key can be cut in two.
+    pub fn stream(&self) -> MaskStream {
+        MaskStream { masker: self.clone(), held: String::new() }
+    }
+
+    /// Where secrets are, in order and apart from each other.
+    fn spans(&self, text: &str) -> Vec<Range<usize>> {
+        let mut spans: Vec<Range<usize>> =
+            text.match_indices("blnk_").filter_map(|(at, _)| blink_key(text, at)).collect();
+        for secret in &self.known {
+            spans.extend(text.match_indices(secret.expose()).map(|(at, found)| at..at + found.len()));
+        }
+        spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+        for span in spans {
+            match merged.last_mut() {
+                Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+                _ => merged.push(span),
+            }
+        }
+        merged
+    }
+}
+
+/// Masks a stream. It holds back the last unfinished word, because that may be half a key.
+#[derive(Debug, Clone)]
+pub struct MaskStream {
+    masker: Masker,
+    held: String,
+}
+
+impl MaskStream {
+    /// Takes the next piece and gives the text that is safe to show.
+    pub fn push(&mut self, piece: &str) -> String {
+        self.held.push_str(piece);
+        let word_start = self
+            .held
+            .rfind(char::is_whitespace)
+            .map_or(0, |at| at + self.held[at..].chars().next().map_or(0, char::len_utf8));
+        let mut cut = word_start;
+        if self.held.len() - cut > 2 * LONGEST_IN_STREAM {
+            cut = floor_char_boundary(&self.held, self.held.len() - LONGEST_IN_STREAM);
+            if let Some(span) =
+                self.masker.spans(&self.held).into_iter().find(|s| s.start < cut && cut < s.end)
+            {
+                cut = if span.start > word_start { span.start } else { span.end };
+            }
+        }
+        let rest = self.held.split_off(cut);
+        let ready = std::mem::replace(&mut self.held, rest);
+        self.masker.mask(&ready).into_owned()
+    }
+
+    /// The text still held back, once the stream has ended.
+    pub fn finish(self) -> String {
+        self.masker.mask(&self.held).into_owned()
+    }
+}
+
+fn floor_char_boundary(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The length of `blnk_xx_` at the start of the text.
+fn blink_prefix(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let kind = bytes.strip_prefix(b"blnk_")?;
+    (kind.len() >= 3 && kind[..2].iter().all(u8::is_ascii_lowercase) && kind[2] == b'_').then_some(8)
+}
+
+fn blink_key(text: &str, at: usize) -> Option<Range<usize>> {
+    let prefix = blink_prefix(&text[at..])?;
+    let body = text[at + prefix..]
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        .count();
+    (body > 0).then_some(at..at + prefix + body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTwxyz";
+
+    #[test]
+    fn printing_a_secret_shows_only_its_kind_and_end() {
+        let secret = Secret::new(KEY);
+        assert_eq!(secret.to_string(), "blnk_ak_…wxyz");
+        assert_eq!(format!("{secret:?}"), "Secret(blnk_ak_…wxyz)");
+        assert_eq!(Secret::new("hunter2").to_string(), "…");
+        assert_eq!(Secret::new("").to_string(), "…");
+        assert_eq!(Secret::new("пароль-пароль-пароль").to_string(), "…роль");
+    }
+
+    /// MODEL-052, SAFE-080
+    #[test]
+    fn keys_are_taken_out_of_text() {
+        let masker = Masker::new([
+            Secret::new("sk-other-provider"),
+            Secret::new("sk-other-provider-long"),
+            Secret::new("a"),
+        ]);
+        assert_eq!(
+            masker.mask(&format!("Incorrect API key provided: {KEY}. A=sk-other-provider-long;")),
+            "Incorrect API key provided: blnk_ak_[hidden]. A=[hidden];"
+        );
+        assert!(matches!(masker.mask("a blnk_ or blnk_ak_ alone, blnk_AK_x"), Cow::Borrowed(_)));
+        assert_eq!(masker.mask("é blnk_oa_x é"), "é blnk_oa_[hidden] é");
+    }
+
+    #[test]
+    fn overlapping_secrets_are_hidden_as_one() {
+        let masker = Masker::new([Secret::new("abcdefgh"), Secret::new("fghijklm")]);
+        assert_eq!(masker.mask("<abcdefghijklm>"), "<[hidden]>");
+    }
+
+    #[test]
+    fn a_key_cut_anywhere_is_still_hidden() {
+        let masker = Masker::new([Secret::new("sk-other-provider")]);
+        let text = format!("one {KEY}\nпривет sk-other-provider, end");
+        for size in 1..text.len() {
+            let mut stream = masker.stream();
+            let mut out = String::new();
+            let mut pending = Vec::new();
+            for byte in text.bytes() {
+                pending.push(byte);
+                if pending.len() >= size
+                    && let Ok(piece) = std::str::from_utf8(&pending)
+                {
+                    out.push_str(&stream.push(piece));
+                    pending.clear();
+                }
+            }
+            out.push_str(&stream.push(std::str::from_utf8(&pending).unwrap()));
+            out.push_str(&stream.finish());
+            assert_eq!(out, "one blnk_ak_[hidden]\nпривет [hidden], end", "in pieces of {size}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_without_spaces_flows_and_hides_the_key_in_it() {
+        let masker = Masker::new([Secret::new("sk-other-provider")]);
+        let text = format!("{}+sk-other-provider+{}", "é".repeat(20_000), "y".repeat(60_000));
+        let mut stream = masker.stream();
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let cut = floor_char_boundary(rest, rest.len().min(777));
+            out.push_str(&stream.push(&rest[..cut]));
+            assert!(stream.held.len() < 3 * LONGEST_IN_STREAM);
+            rest = &rest[cut..];
+        }
+        out.push_str(&stream.finish());
+        assert_eq!(out, text.replace("sk-other-provider", "[hidden]"));
+    }
+}
