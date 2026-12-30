@@ -12,12 +12,14 @@ use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus,
 };
+use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     ModelInfo, RetryPolicy,
     agent::{Agent, MARGIN, Stop},
+    hooks::Moment,
     host::AgentHost,
     listen::{Call, Heard},
     lock,
@@ -75,6 +77,7 @@ pub(crate) struct Room {
     /// At which model calls it happened.
     at_calls: Vec<u64>,
     pub calls: u64,
+    last_summary: String,
 }
 
 /// Why the conversation has to get smaller.
@@ -133,7 +136,20 @@ impl Agent {
     }
 
     /// Makes the conversation smaller now. On an error it is as it was.
-    pub(crate) async fn shrink(&mut self, why: Why, cancel: &CancellationToken) -> Result<(), Stop> {
+    pub(crate) async fn shrink(&mut self, mut why: Why, cancel: &CancellationToken) -> Result<(), Stop> {
+        let trigger = if matches!(why, Why::Asked(_)) { "manual" } else { "auto" };
+        let wishes = if let Why::Asked(wishes) = &why { wishes.clone() } else { None };
+        let fields = json!({"trigger": trigger, "custom_instructions": wishes});
+        let said = self.host.hooks(Moment::new("PreCompact", trigger, fields), cancel).await;
+        if let Some(reason) = said.block {
+            self.host.emit(EventBody::CompactionFailed { reason: format!("a hook said no: {reason}") });
+            self.room.failed_at = Some(self.context_tokens());
+            return Ok(());
+        }
+        if !said.context.is_empty() {
+            let all = wishes.into_iter().chain(said.context).collect::<Vec<_>>().join("\n");
+            why = Why::Asked(Some(all));
+        }
         let info = self.info();
         let limit = self.compaction.limit(&info);
         let before = self.context_tokens();
@@ -151,6 +167,11 @@ impl Agent {
             )));
         }
         self.room.failed_at = None;
+        let fields = json!({"trigger": trigger, "compact_summary": self.room.last_summary});
+        self.host.hooks_aside("PostCompact", trigger.into(), fields);
+        if self.host.shared.hooks.has("SessionStart") {
+            self.start_hooks = Some(Self::session_start(&self.host, "compact"));
+        }
         self.check_that_it_helped(limit)
     }
 
@@ -226,6 +247,7 @@ impl Agent {
         .write();
         let kept_from = self.history.number_from(job.upto);
         self.history.replace_start(job.upto, Message::user(start.clone()));
+        self.room.last_summary.clone_from(&summary);
         self.host.emit(EventBody::Compacted {
             before_tokens: before,
             after_tokens: self.context_tokens(),
