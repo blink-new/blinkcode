@@ -110,7 +110,7 @@ How to read this list: [parity.md](../parity.md).
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
 | F-0273 | Work in a new Git worktree with `--worktree`, or move there with `/worktree` | Changes are in the new folder on a branch of its own, and the main folder is clean | core | CC-062 CC-558 CC-559 CC-846 CX-016 CX-103 OC-055 |
-| F-0274 | A new worktree has what the project needs, such as `.env` and `node_modules`, without copying it all | `.env` is there, and large folders are cloned or linked | common | CC-562 CC-563 CC-848 |
+| F-0274 | A new worktree has what the project needs: files Git ignores that you listed, such as `.env`, and large folders such as `node_modules` without copying them | A listed `.env` is there with its rights, one that isn't listed is named, and `node_modules` is cloned or linked | common | CC-562 CC-563 CC-848 |
 | F-0275 | Worktrees without changes are removed, and others never without a yes | After leaving a clean one its folder is gone, and one with changes asks | common | CC-847 |
 | F-0276 | A session in a worktree can't change the main folder by mistake | An edit there is refused, and the message names the worktree | common | CC-849 |
 | F-0277 | The agent commits and opens pull requests in the way of the project | The message follows the project's own; the line about us is there, and gone when you switch it off | core | CC-327 CC-328 CC-329 CC-419 CC-972 CC-1054 CC-1106 |
