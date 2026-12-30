@@ -139,6 +139,7 @@ fn unclear(why: &str) -> ModelError {
     ModelError::Unavailable {
         message: format!("The second look gave no clear answer: {why}."),
         retry_after: None,
+        status: None,
     }
 }
 

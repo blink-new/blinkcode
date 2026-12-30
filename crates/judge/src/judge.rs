@@ -191,6 +191,7 @@ impl First {
             return Err(ModelError::Unavailable {
                 message: format!("{} took longer than {} seconds.", self.model, self.patience.as_secs()),
                 retry_after: None,
+                status: None,
             });
         };
         let decided = decided?;

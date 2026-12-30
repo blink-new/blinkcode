@@ -127,10 +127,12 @@ impl Client {
         let answer = answer.await.map_err(|_| ModelError::Unavailable {
             message: format!("{} did not answer in {} ms.", request.model, patience.as_millis()),
             retry_after: None,
+            status: None,
         })??;
         let mut decided = request.read(answer).map_err(|why| ModelError::Unavailable {
             message: format!("{} gave an answer that can't be read: {why}.", request.model),
             retry_after: None,
+            status: None,
         })?;
         if decided.cost.is_none() {
             decided.cost =
