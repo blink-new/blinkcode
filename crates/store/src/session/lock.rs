@@ -21,7 +21,16 @@ impl Lock {
     pub fn take(path: &Path) -> Result<Self> {
         let mut file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))
             .map_err(StoreError::io(path))?;
-        match file.try_lock() {
+        let mut tried = file.try_lock();
+        for _ in 0..5 {
+            if !matches!(tried, Err(TryLockError::WouldBlock)) {
+                break;
+            }
+            // Somebody who only looks whether it is taken holds it for a moment.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            tried = file.try_lock();
+        }
+        match tried {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 let mut holder = String::new();
@@ -42,6 +51,12 @@ impl Lock {
             .and_then(|()| file.rewind())
             .and_then(|()| write!(file, "process {}", std::process::id()));
         Ok(Self { _file: file })
+    }
+
+    /// Whether some program has it. A disk that can't lock says no.
+    pub fn is_held(path: &Path) -> bool {
+        fsio::open_ours(path, fsio::private_file().read(true))
+            .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
     }
 
     /// Wait for a lock that is only ever held for a moment.

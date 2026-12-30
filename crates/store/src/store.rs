@@ -43,7 +43,7 @@ impl Store {
         &self.data
     }
 
-    fn sessions(&self) -> PathBuf {
+    pub(crate) fn sessions(&self) -> PathBuf {
         self.data.join("sessions")
     }
 
@@ -81,6 +81,11 @@ impl Store {
             .chain(project::folders(&self.sessions()).iter().map(place))
             .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
             .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
     }
 
     fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {

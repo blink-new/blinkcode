@@ -375,6 +375,14 @@ impl Index {
         Ok(())
     }
 
+    /// One session, from here or else from its file.
+    pub fn summary(&self, paths: &Paths) -> Option<SessionSummary> {
+        let known = self.known(paths.id()).ok().flatten();
+        // Only what was added since the index was written is read.
+        let now = read_session(paths, known.as_ref()).map(|read| read.summary);
+        now.or(known.map(|known| known.summary))
+    }
+
     pub fn remove(&self, id: &SessionId) -> Result<()> {
         self.with(|db| {
             let transaction = db.transaction()?;
