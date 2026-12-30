@@ -78,7 +78,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `permissions` | Rules, shell parsing, the decision | `protocol` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
-| `tools` | Built-in tools | `api` |
+| `tools` | Built-in tools | `api`, `lsp`, `net` |
+| `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
 | `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
 | `tui` | The screen | `protocol` |
@@ -126,18 +127,18 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
 | `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason` |
 | `BashOutput`, `KillShell` | `shell_id`, `filter`, `input`, `timeout`; `shell_id` |
-| `WebFetch`, `WebSearch` | `url`, `prompt`; `query`, `allowed_domains`, `blocked_domains` |
+| `WebFetch`, `WebSearch` | `url`, `offset`; `query`, `allowed_domains`, `blocked_domains` |
 | `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
 | `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation`, `resume` |
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
-- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them, or to `EditForm::Patch`, where GPT models get `apply_patch` instead of `Edit`.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
-- After an edit the model gets a short diff, and the errors a language server reports, when one is there.
+- After an edit the model gets a short diff and, when `ToolOptions::language_servers` is set, the errors that are new. Only servers the person has installed are used.
 
 ## Permissions
 
@@ -152,9 +153,11 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
-**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
+**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. In the code a start takes a `Cleared`, which only this check can make and which is used up by the start, so a new place that forgets the check doesn't compile. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
 
-**Company policy** is `managed.json`, then `managed.d/*.json` in order of name. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits.
+**In the build of a pull request** its author gives no orders. Settings, `.mcp.json`, instructions, rules, skills, agents, commands and styles of the project are read from the base branch, out of Git and not from the checkout. When the base branch isn't there, they are left out. The output says which it was, and names the files of the pull request that were not used. A hook of the base branch whose script the pull request changed doesn't run, whatever anybody says yes to. The usual CI systems are recognised by their variables; On GitHub a build that a comment starts reads the default branch's commit when something else is checked out. `BLINKCODE_PULL_REQUEST_BASE` names the base branch where nothing says it.
+
+**Company policy** is `managed.json`, then `managed.d/*.json` in order of name. Device management can deliver the same settings: on macOS a configuration profile for the preference domain `new.blink.blinkcode`, with the same keys or with JSON in one key `Settings`; on Windows JSON in the text value `Settings` of `HKLM\SOFTWARE\Policies\Blinkcode`. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits. `BLINKCODE_POLICY` can name one more folder, a program that starts us can pass a policy, and `HKCU\SOFTWARE\Policies\Blinkcode` is read too: of these only the limits count as the company's, and other settings count like environment variables.
 
 ## Files on disk
 
@@ -187,4 +190,4 @@ They are named before the command runs and on the undo screen. Nothing can take 
 
 ## Tests
 
-Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
+Every feature has a row in [parity.md](parity.md), and every known edge case one in [edge-cases.md](edge-cases.md). A test names the rows it proves, and what is proved is worked out from the tests, never typed.

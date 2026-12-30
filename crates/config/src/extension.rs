@@ -238,11 +238,24 @@ impl std::fmt::Debug for McpServer {
 pub struct Hook {
     pub event: String,
     pub matcher: Option<String>,
-    pub handler: HookHandler,
+    pub(crate) handler: HookHandler,
     pub origin: Origin,
     /// The plugin it came with, and the folder `${CLAUDE_PLUGIN_ROOT}` stands for.
     pub plugin: Option<(String, PathBuf)>,
     pub(crate) hashes: Hashes,
+}
+
+impl Hook {
+    /// What it does and how, without the command line. That comes only out of
+    /// [`Config::clear_to_start`](crate::Config::clear_to_start), which looks at what it runs.
+    pub fn handler(&self) -> HookHandler {
+        HookHandler { command: None, args: None, ..self.handler.clone() }
+    }
+
+    /// The command line, to show it to a person. Not to run it: hidden characters are written out.
+    pub fn shown(&self) -> String {
+        crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
+    }
 }
 
 /// One permission rule. Relative paths in it start at `origin.base()`.

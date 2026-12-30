@@ -1,0 +1,122 @@
+//! An update is killed at every moment it has, while the old program runs. Whatever is left must
+//! start by its name, take the next update, and go back.
+#![allow(clippy::unwrap_used)]
+
+use std::process::{Command, Stdio};
+
+use blinkcode_net::{Net, Settings};
+use url::Url;
+
+use crate::{Releases, Rules, Updater, Version};
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+use common::{Place, Running, version};
+
+/// Every moment an update on this system goes through, in order.
+#[cfg(unix)]
+const MOMENTS: [&str; 4] = ["unpacked", "kept", "ready", "placed"];
+#[cfg(windows)]
+const MOMENTS: [&str; 7] =
+    ["unpacked", "kept", "ready", "way back written", "old one moved", "new one moved", "placed"];
+
+/// Not a test of its own: the process that gets killed.
+#[tokio::test]
+async fn victim() {
+    let Ok(url) = std::env::var("BLINKCODE_VICTIM") else { return };
+    let from = |name: &str| std::env::var(name).unwrap();
+    let releases = Releases::at(Net::new(Settings::default()), &Url::parse(&url).unwrap()).unwrap();
+    let updater = Updater::new(releases, Rules::default(), from("FOLDER"), from("PROGRAM"))
+        .with_current(version(&from("CURRENT")));
+    match std::env::var("TO") {
+        Ok(to) => updater.install(&version(&to), |_, _| {}).await.unwrap(),
+        Err(_) => updater.go_back().await.unwrap(),
+    };
+}
+
+/// Runs the victim while the program runs, as it does when it updates itself: Windows then needs
+/// two steps. With a moment the victim must die there; without one it must succeed.
+fn change(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>) {
+    let running = Running::start(&place.program());
+    change_at_rest(place, current, to, moment);
+    assert_eq!(running.end(), format!("blinkcode {current}"), "it runs on as it was");
+}
+
+/// The same while no program runs.
+fn change_at_rest(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>) {
+    let mut victim = Command::new(std::env::current_exe().unwrap());
+    victim.args(["--exact", "crash::victim", "--nocapture"]).stdout(Stdio::null()).stderr(Stdio::piped());
+    victim.env("BLINKCODE_VICTIM", format!("{}/releases", place.server.url()));
+    victim.env("FOLDER", place.folder.path().join("data")).env("PROGRAM", place.program());
+    victim.env("CURRENT", current);
+    to.map(|to| victim.env("TO", to));
+    moment.map(|moment| victim.env("BLINKCODE_DIE_AT", moment));
+    let output = victim.output().unwrap();
+    let words = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.success(), moment.is_none(), "{current} to {to:?} at {moment:?}: {words}");
+    assert!(moment.is_none() || !words.contains("panicked"), "it must die, not fail: {words}");
+}
+
+/// Types the name into each shell of this system and gives the version that answers.
+fn typed(place: &Place) -> Version {
+    let folder = place.folder.path().join("bin");
+    #[cfg(unix)]
+    let shells: [&[&str]; 1] = [&["/bin/sh", "-c", "blinkcode --version"]];
+    #[cfg(windows)]
+    let shells: [&[&str]; 2] = [
+        &["cmd", "/D", "/C", "blinkcode --version"],
+        &["powershell", "-NoProfile", "-Command", "blinkcode --version"],
+    ];
+    let mut said = Vec::new();
+    for shell in shells {
+        let mut path = vec![folder.clone()];
+        path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+        let mut command = Command::new(shell[0]);
+        command
+            .args(&shell[1..])
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .current_dir(std::env::temp_dir());
+        let output = command.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        assert!(output.status.success(), "{shell:?}: {text} {}", String::from_utf8_lossy(&output.stderr));
+        said.push(version(
+            text.strip_prefix("blinkcode ").unwrap_or_else(|| panic!("{shell:?} says {text:?}")),
+        ));
+    }
+    assert!(said.windows(2).all(|pair| pair[0] == pair[1]), "{said:?}");
+    said.remove(0)
+}
+
+async fn killed_at(moment: &str) {
+    let place = Place::new().await;
+    for number in ["1.1.0", "1.2.0"] {
+        place.release(number, number);
+    }
+    change(&place, "1.0.0", Some("1.1.0"), Some(moment));
+    let now = typed(&place);
+    let came_through = ["placed", "new one moved"].contains(&moment);
+    assert_eq!(now, version(if came_through { "1.1.0" } else { "1.0.0" }), "killed at {moment:?}");
+
+    // The next update works, and the step back can be killed too.
+    change(&place, &now.to_string(), Some("1.2.0"), None);
+    assert_eq!(typed(&place), version("1.2.0"), "after {moment:?}");
+    change(&place, "1.2.0", None, Some(moment));
+    let back = typed(&place);
+    assert_eq!(back, if came_through { now.clone() } else { version("1.2.0") }, "back, killed at {moment:?}");
+    let other = if back == now { version("1.2.0") } else { now };
+    change(&place, &back.to_string(), None, None);
+    assert_eq!(typed(&place), other, "the way back is still there after {moment:?}");
+
+    change_at_rest(&place, &other.to_string(), None, None);
+    assert_eq!(typed(&place), back);
+    let name = place.program().file_name().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(place.beside(), [name], "nothing is left beside it after {moment:?}");
+}
+
+/// STATE-131, STATE-129
+#[tokio::test(flavor = "multi_thread")]
+async fn killed_at_any_moment_it_leaves_a_program_that_starts() {
+    for moment in MOMENTS {
+        killed_at(moment).await;
+    }
+}

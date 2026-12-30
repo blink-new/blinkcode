@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::Cleared;
 use blinkcode_net::Net;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
@@ -24,14 +25,14 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, ServerConfig, Transport,
+    Host, Launch, ServerConfig, Transport,
     client::{Client, Progress},
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
     remote::{Site, Trouble},
     text::one_line,
     tokens::TokenPlace,
-    variables::{ReadyLaunch, Variables},
+    variables::Variables,
     wire::{Lines, Stray},
 };
 
@@ -77,6 +78,9 @@ impl Context {
         ))
     }
 }
+
+/// Asks `config` for one start. Each start needs its own.
+pub(crate) type Clear<'a> = &'a (dyn Fn() -> Result<Cleared, String> + Sync);
 
 /// Why a server isn't there. `reason` is for the person and holds no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,18 +140,18 @@ impl Connection {
     pub(crate) async fn open(
         name: &str,
         config: &ServerConfig,
+        clear: Clear<'_>,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
-                let launch = context.variables.launch(launch)?;
-                return Self::open_program(name, &launch, context, era, clues).await;
+                return Self::open_program(name, launch, clear, context, era, clues).await;
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, &context.variables, &context.net, &context.tokens).await?;
+        let site = Site::new(name, remote, clear, &context.variables, &context.net, &context.tokens).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
@@ -174,7 +178,8 @@ impl Connection {
 
     async fn open_program(
         name: &str,
-        launch: &ReadyLaunch,
+        launch: &Launch,
+        clear: Clear<'_>,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
@@ -186,12 +191,7 @@ impl Connection {
         };
         let mut failure = None;
         for mode in modes {
-            let (process, stdout, stdin) = Process::start(launch).map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => {
-                    format!("the program {:?} was not found. Is it installed, and in PATH?", launch.command)
-                }
-                _ => format!("{:?} could not be started: {error}", launch.command),
-            })?;
+            let (process, stdout, stdin) = Process::start(clear()?, launch, &context.variables).await?;
             let stray = Stray::default();
             clues.set(&stray, process.output());
             let transport = Lines::new(stdout, stdin, stray.clone());
