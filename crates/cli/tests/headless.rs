@@ -1,0 +1,433 @@
+//! `blinkcode -p`, as a script uses it: the real program, a scripted model, and what comes out.
+
+mod support;
+
+use std::{process::Stdio, time::Duration};
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+/// CX-041, OC-021
+#[tokio::test]
+async fn the_answer_is_printed_and_nothing_else() {
+    let stage = Stage::new([Reply::text("It is a shop.")]).await;
+    let ended = stage.run(&["-p", "What is this?"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "It is a shop.\n"), "{}", ended.stderr);
+    assert_eq!(ended.stderr, "");
+    let request = &stage.asked()[0];
+    assert_eq!(request["model"], MODEL);
+    assert_eq!(request["stream"], true);
+    let first = &request["messages"][0];
+    assert_eq!(first["role"], "system");
+    assert!(text_of(first).starts_with("You are Blink Code"));
+    let task = last_text(request);
+    assert!(task.contains("Working folder: ") && task.contains("Nobody can answer questions"));
+    assert!(task.ends_with("What is this?"), "{task}");
+}
+
+#[tokio::test]
+async fn it_reads_and_edits_real_files() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("greeting.txt", "hello wrold\n");
+    let path = path.to_str().unwrap();
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("Fixed."));
+    let args = ["-p", "Fix the typo", "--permission-mode", "bypass", "--output-format", "json"];
+    let ended = stage.run(&args).await;
+    let result = ended.result();
+    assert_eq!(ended.code, Some(0), "{}\n{}", ended.stdout, ended.stderr);
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+    assert_eq!((result["result"].as_str(), result["num_turns"].as_u64()), (Some("Fixed."), Some(3)));
+    assert!(last_text(&stage.asked()[1]).contains("hello wrold"));
+}
+
+/// CC-100
+#[tokio::test]
+async fn json_output_has_the_keys_scripts_look_for() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    // With a limit in dollars the price is looked up before the first call.
+    let ended = stage.run(&["-p", "hi", "--output-format", "json", "--max-budget-usd", "1"]).await;
+    assert_eq!(ended.stdout.lines().count(), 1);
+    let result = ended.result();
+    for key in [
+        "type",
+        "subtype",
+        "is_error",
+        "result",
+        "session_id",
+        "total_cost_usd",
+        "usage",
+        "modelUsage",
+        "num_turns",
+        "duration_ms",
+        "duration_api_ms",
+        "permission_denials",
+    ] {
+        assert!(result.get(key).is_some(), "{key} is missing: {result}");
+    }
+    assert_eq!((result["subtype"].as_str(), result["is_error"].as_bool()), (Some("success"), Some(false)));
+    assert_eq!(result["usage"]["input_tokens"], 100);
+    assert_eq!(result["usage"]["output_tokens"], 10);
+    assert_eq!(result["total_cost_usd"], 0.00015, "worked out from the price list");
+    assert_eq!(result["modelUsage"][MODEL]["costIsReported"], false);
+}
+
+/// CC-104, MODEL-306, MODEL-308
+#[tokio::test]
+async fn stream_json_is_one_event_a_line_with_the_result_last() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "two\u{2028}lines\0");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "read", "--output-format", "stream-json"]).await;
+    let lines = ended.lines();
+    assert_eq!(lines[0]["type"], "init");
+    assert_eq!(lines[0]["model"], MODEL);
+    assert!(lines[0]["tools"].as_array().unwrap().contains(&json!("Read")));
+    assert_eq!(lines[0]["key_source"], "BLINK_API_KEY");
+    let kinds: Vec<&str> = lines.iter().map(|line| line["type"].as_str().unwrap()).collect();
+    for kind in
+        ["session_started", "turn_started", "message_added", "tool_started", "tool_finished", "turn_finished"]
+    {
+        assert!(kinds.contains(&kind), "no {kind} in {kinds:?}");
+    }
+    assert!(!kinds.contains(&"text_delta"), "live pieces only when asked for");
+    assert_eq!(ended.result()["result"], "Done.");
+    assert!(!ended.stdout.contains(KEY));
+}
+
+/// CC-044
+#[tokio::test]
+async fn partial_messages_join_to_the_answer() {
+    let stage = Stage::new([Reply::text("One two three 银行 four.")]).await;
+    let args = ["-p", "hi", "--output-format", "stream-json", "--include-partial-messages"];
+    let lines = stage.run(&args).await.lines();
+    let joined: String = lines
+        .iter()
+        .filter(|line| line["type"] == "text_delta")
+        .filter_map(|line| line["text"].as_str())
+        .collect();
+    assert_eq!(joined, "One two three 银行 four.");
+}
+
+/// CX-042, MODEL-311
+#[tokio::test]
+async fn a_pipe_brings_the_task_or_adds_to_it() {
+    let stage = Stage::new([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await;
+    stage.run_with_stdin(&["-p"], "from the pipe").await;
+    stage.run_with_stdin(&["-p", "why?"], "ERROR 42\n").await;
+    stage.run_with_stdin(&["-p", "-"], "with a dash").await;
+    let asked = stage.asked();
+    assert!(last_text(&asked[0]).ends_with("from the pipe"));
+    assert!(last_text(&asked[1]).ends_with("why?\n\n<stdin>\nERROR 42\n\n</stdin>"));
+    assert!(last_text(&asked[2]).ends_with("with a dash"));
+}
+
+/// MODEL-310: cron and parent programs often leave stdin open and never write to it.
+#[tokio::test]
+async fn a_silent_pipe_does_not_hold_the_run() {
+    let stage = Stage::new([Reply::text("Went on.")]).await;
+    let mut command = stage.command(&["-p", "go"]);
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let open = child.stdin.take();
+    let ended = ended(child).await;
+    drop(open);
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Went on.\n"));
+    assert!(ended.stderr.contains("Nothing came through stdin in 3 seconds"));
+}
+
+/// MODEL-307, CC-101, CC-102: every way to fail has its own code and says why.
+#[tokio::test]
+async fn each_failure_has_its_exit_code() {
+    let error = |status, code: &str, message: &str| {
+        Reply::error(status, json!({"error": {"code": code, "message": message}}))
+    };
+    let again = || Reply::tool_calls(&[("c", "TodoWrite", json!({"todos": []}))]);
+    let json_output = ["--output-format", "json"];
+    type Case<'a> = (Vec<Reply>, Vec<&'a str>, i32, &'a str, &'a str);
+    let cases: Vec<Case> = vec![
+        (vec![error(401, "invalid_api_key", "Bad key")], vec![], 3, "sign_in", "error_during_execution"),
+        (vec![error(402, "insufficient_quota", "No money")], vec![], 4, "payment", "error_during_execution"),
+        ((0..5).map(|_| again()).collect(), vec!["--max-turns", "2"], 5, "turn_limit", "error_max_turns"),
+        (
+            vec![again(), again()],
+            vec!["--max-budget-usd", "0.00001"],
+            6,
+            "budget_limit",
+            "error_max_budget_usd",
+        ),
+        (
+            vec![error(403, "CONTENT_POLICY_BLOCKED", "Blocked")],
+            vec![],
+            8,
+            "refused",
+            "error_during_execution",
+        ),
+        (vec![error(400, "invalid_request_error", "Bad")], vec![], 1, "failed", "error_during_execution"),
+        ((0..3).map(|_| Reply::text("")).collect(), vec![], 7, "unavailable", "error_during_execution"),
+    ];
+    for (replies, extra, code, reason, subtype) in cases {
+        let stage = Stage::new(replies).await;
+        let args: Vec<&str> = ["-p", "go"].into_iter().chain(json_output).chain(extra).collect();
+        let ended = stage.run(&args).await;
+        let result = ended.result();
+        assert_eq!(ended.code, Some(code), "{reason}: {result}\n{}", ended.stderr);
+        assert_eq!((result["reason"].as_str(), result["subtype"].as_str()), (Some(reason), Some(subtype)));
+        assert_eq!(
+            (result["is_error"].as_bool(), result["exit_code"].as_i64()),
+            (Some(true), Some(code.into()))
+        );
+        assert!(!result["error"]["message"].as_str().unwrap().is_empty());
+        assert!(!ended.stdout.contains(KEY) && !ended.stderr.contains(KEY));
+    }
+}
+
+#[tokio::test]
+async fn in_text_a_failure_goes_to_stderr() {
+    let stage = Stage::new([Reply::error(
+        402,
+        json!({"error": {"code": "insufficient_quota", "message": "No money"}}),
+    )])
+    .await;
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(4), ""));
+    assert!(!ended.stderr.trim().is_empty());
+}
+
+/// CC-107, MODEL-306
+#[tokio::test]
+async fn a_busy_provider_is_asked_again() {
+    let busy = Reply::error(503, json!({"error": {"code": "SERVER_BUSY", "message": "Busy"}}));
+    let stage = Stage::new([busy.clone(), Reply::text("Here.")]).await;
+    let ended = stage.run(&["-p", "go", "--output-format", "stream-json"]).await;
+    let retries: Vec<Value> = ended.lines().into_iter().filter(|line| line["type"] == "retrying").collect();
+    assert_eq!((retries.len(), retries[0]["attempt"].as_u64()), (1, Some(1)));
+    assert_eq!(ended.result()["result"], "Here.");
+    let stage = Stage::new([busy, Reply::text("Here.")]).await;
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!(ended.stdout, "Here.\n");
+    assert!(ended.stderr.contains("(1 of 10)"), "{}", ended.stderr);
+}
+
+/// CC-110, CC-117, MODEL-312
+#[tokio::test]
+async fn what_needs_a_person_is_refused_and_listed() {
+    let stage = Stage::new([]).await;
+    let path = stage.project.path().join("new.txt");
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", json!({"file_path": path, "content": "x"}))]));
+    stage.model.push(Reply::text("I could not write it."));
+    let ended = stage.run(&["-p", "write", "--output-format", "json"]).await;
+    let denied = &ended.result()["permission_denials"];
+    assert_eq!(ended.code, Some(0));
+    assert_eq!(
+        (denied[0]["tool_name"].as_str(), denied[0]["tool_input"]["content"].as_str()),
+        (Some("Write"), Some("x"))
+    );
+    assert!(!path.exists());
+    assert!(last_text(&stage.asked()[1]).contains("nobody is here to give it"));
+}
+
+/// CC-048, CC-124, CX-048, MODEL-315
+#[tokio::test]
+async fn an_answer_is_held_to_a_schema() {
+    let schema = r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}"#;
+    let stage = Stage::new([
+        Reply::text("It is Ada."),
+        Reply::text(r#"{"name": 7}"#),
+        Reply::text(r#"{"name": "Ada"}"#),
+    ])
+    .await;
+    let ended = stage.run(&["-p", "who?", "--output-schema", schema, "--output-format", "json"]).await;
+    let result = ended.result();
+    assert_eq!((ended.code, &result["structured_output"]), (Some(0), &json!({"name": "Ada"})));
+    let asked = stage.asked();
+    assert!(last_text(&asked[0]).contains("fits this JSON Schema"));
+    assert!(last_text(&asked[1]).contains("not one JSON value"));
+    assert!(last_text(&asked[2]).contains("does not fit the schema"));
+
+    let stage = Stage::new((0..6).map(|_| Reply::text("no"))).await;
+    let ended = stage.run(&["-p", "who?", "--json-schema", schema, "--output-format", "json"]).await;
+    assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(9), Some("schema")));
+
+    let stage = Stage::new([]).await;
+    let ended = stage.run(&["-p", "who?", "--output-schema", r#"{"type":"nope"}"#]).await;
+    assert_eq!(ended.code, Some(2));
+    assert!(stage.asked().is_empty(), "nothing is paid for a wrong schema");
+}
+
+/// CC-043, CC-116
+#[tokio::test]
+async fn a_program_can_drive_it_line_by_line() {
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+    let input = concat!(
+        r#"{"type":"prompt","parts":[{"type":"text","text":"first"}]}"#,
+        "\n\n",
+        r#"{"type":"set_permission_mode","mode":"plan"}"#,
+        "\n",
+    );
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let ended = stage.run_with_stdin(&args, input).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(
+        ended.lines().iter().any(|line| line["type"] == "permission_mode_changed" && line["mode"] == "plan")
+    );
+    let ended =
+        stage.run_with_stdin(&args, r#"{"type":"user","message":{"role":"user","content":"second"}}"#).await;
+    assert_eq!(ended.result()["result"], "Two.");
+    let ended = stage.run_with_stdin(&args, "not json\n").await;
+    assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(2), Some("usage")));
+}
+
+/// CC-049, CC-051, CC-052, CC-034, CC-039, CC-040
+#[tokio::test]
+async fn options_reach_the_request() {
+    let stage = Stage::new((0..3).map(|_| Reply::text("ok"))).await;
+    let file = stage.write("extra.md", "From the file.\n");
+    let args = [
+        "-p",
+        "go",
+        "--append-system-prompt-file",
+        file.to_str().unwrap(),
+        "--append-system-prompt",
+        "Inline.",
+    ];
+    stage.run(&args).await;
+    stage.run(&["-p", "go", "--system-prompt", "Only this.", "--effort", "low"]).await;
+    stage.run(&["-p", "go", "--tools", "Read,Edit", "--disallowed-tools", "Edit"]).await;
+    let asked = stage.asked();
+    assert!(text_of(&asked[0]["messages"][0]).ends_with("From the file.\n\nInline."));
+    assert_eq!(text_of(&asked[1]["messages"][0]), "Only this.");
+    assert_eq!(asked[1]["reasoning"]["effort"], "low");
+    let tools: Vec<&str> = asked[2]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert_eq!(tools, ["Read"]);
+}
+
+/// The project's own words reach the model, once and in front of the first task.
+#[tokio::test]
+async fn instruction_files_come_first() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    stage.write("AGENTS.md", "Always use tabs.\n@docs/style.md\n");
+    stage.write("docs/style.md", "Names are short.\n");
+    stage.run(&["-p", "go"]).await;
+    let request = &stage.asked()[0];
+    let task = last_text(request);
+    let place = |text: &str| task.find(text).unwrap_or_else(|| panic!("no {text:?} in {task}"));
+    assert!(place("Working folder") < place("Always use tabs.") && place("Names are short.") < place("\ngo"));
+    assert!(
+        !text_of(&request["messages"][0]).contains("tabs"),
+        "the system prompt stays the same everywhere"
+    );
+}
+
+/// CC-057, CC-058, CX-050, CX-051, MODEL-213, MODEL-270
+#[tokio::test]
+async fn a_session_goes_on_where_it_stopped() {
+    let stage = Stage::new(["one", "two", "three", "four"].map(Reply::text)).await;
+    let json_output = ["--output-format", "json"];
+    let run = async |args: &[&str]| stage.run(&[args, &json_output[..]].concat()).await;
+    let first = run(&["-p", "first", "--session-id", "my-session"]).await.result();
+    assert_eq!(first["session_id"], "my-session");
+    let second = run(&["-p", "second", "--resume", "my-session"]).await.result();
+    assert_eq!(second["session_id"], "my-session");
+    assert_eq!((first["num_turns"].as_u64(), second["usage"]["output_tokens"].as_u64()), (Some(1), Some(20)));
+    let fork = run(&["-p", "third", "--resume", "my-session", "--fork-session"]).await.result();
+    assert_ne!(fork["session_id"], "my-session");
+    let asked = stage.asked();
+    let (one, two) = (asked[0]["messages"].as_array().unwrap(), asked[1]["messages"].as_array().unwrap());
+    assert_eq!(one[..], two[..one.len()], "the start of the request is the same, so the cache works");
+    assert_eq!(text_of(&two[two.len() - 2]), "one");
+    assert_eq!(asked[2]["messages"].as_array().unwrap().len(), two.len() + 2);
+    assert_eq!(asked[0]["session_id"], asked[1]["session_id"]);
+
+    let ended = run(&["-p", "x", "--resume", "no-such-session"]).await;
+    assert_eq!(ended.code, Some(2));
+    run(&["-p", "fourth", "--no-session-persistence", "--session-id", "nothing-left"]).await;
+    let ended = run(&["-p", "x", "--resume", "nothing-left"]).await;
+    assert_eq!(ended.code, Some(2), "it left no session behind");
+}
+
+/// CC-053, MODEL-305
+#[tokio::test]
+async fn a_reader_that_leaves_ends_the_run() {
+    let long = Reply::text(&"word ".repeat(400)).with_pause(Duration::from_millis(20));
+    let stage = Stage::new([long]).await;
+    let args = ["-p", "go", "--output-format", "stream-json", "--include-partial-messages"];
+    let mut child = stage.command(&args).spawn().unwrap();
+    drop(child.stdout.take());
+    let ended = ended(child).await;
+    assert_eq!(ended.code, Some(141), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("panicked"));
+}
+
+/// MODEL-036
+#[tokio::test]
+async fn a_run_ends_when_its_time_is_up() {
+    let slow = Reply::text(&"word ".repeat(400)).with_pause(Duration::from_millis(100));
+    let stage = Stage::new([slow]).await;
+    let ended = stage.run(&["-p", "go", "--max-time", "1s", "--output-format", "json"]).await;
+    let result = ended.result();
+    assert_eq!((ended.code, result["reason"].as_str()), (Some(10), Some("out_of_time")));
+    assert!(result["result"].as_str().unwrap().starts_with("word word"), "the words so far are kept");
+}
+
+/// CC-119, MODEL-308
+#[cfg(unix)]
+#[tokio::test]
+async fn signals_end_a_run_with_one_result() {
+    for (signal, code, reason) in [("INT", 130, "interrupted"), ("TERM", 143, "terminated")] {
+        let slow = Reply::text(&"word ".repeat(400)).with_pause(Duration::from_millis(50));
+        let stage = Stage::new([slow]).await;
+        let child = stage.command(&["-p", "go", "--output-format", "json"]).spawn().unwrap();
+        let id = child.id().unwrap().to_string();
+        let asked = async {
+            while stage.asked().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), asked).await.unwrap();
+        std::process::Command::new("kill").args([&format!("-{signal}"), &id]).status().unwrap();
+        let ended = ended(child).await;
+        assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(code), Some(reason)));
+    }
+}
+
+/// CC-083, CC-123
+#[tokio::test]
+async fn broken_settings_and_wrong_options_are_said() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    std::fs::create_dir_all(stage.home.path().join("blinkcode")).unwrap();
+    let ended = stage.run(&["-p", "go", "--settings", r#"{"modle": "x"}"#]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ok\n"));
+    assert!(ended.stderr.contains("modle"), "{}", ended.stderr);
+    for args in [
+        &["-p", "x", "--effort", "huge"][..],
+        &["-p"],
+        &["-p", ""],
+        &["-p", "x", "--add-dir", "/no/such"],
+        &["--nonsense"],
+    ] {
+        assert_eq!(stage.run(args).await.code, Some(2), "{args:?}");
+    }
+    let ended = stage.run(&["--version"]).await;
+    assert_eq!((ended.code, ended.stdout.starts_with("blinkcode ")), (Some(0), true));
+    assert_eq!(stage.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn without_a_sign_in_it_says_what_to_do() {
+    let stage = Stage::new([]).await;
+    let mut command = stage.command(&["-p", "go", "--output-format", "json"]);
+    command.env_remove("BLINK_API_KEY");
+    let ended = stage.end(command, None).await;
+    let result = ended.result();
+    assert_eq!((ended.code, result["reason"].as_str()), (Some(3), Some("sign_in")));
+    assert!(result["error"]["message"].as_str().unwrap().contains("blinkcode login"));
+}
