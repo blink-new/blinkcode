@@ -477,24 +477,28 @@ impl Client {
     ) -> Result<Response, Refused> {
         let endpoint = &self.0.endpoint;
         let http = self.0.net.client(&prepared.url).await.map_err(|error| place.unreachable(error))?;
+        let started = Instant::now();
         // Room for all of it from the start; growing would copy megabytes again and again.
         let mut body = Vec::with_capacity(prepared.size);
         serde_json::to_writer(&mut body, &prepared.body).map_err(|error| ModelError::BadRequest {
             message: format!("The request can't be written: {error}."),
         })?;
+        let bytes = body.len();
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
-        let sent = body.len();
         let request = http
             .post(&prepared.url)
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
             .body(body);
         let request = self.with_headers(request, key, prepared.format)?;
+        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, "asking");
         let response = match tokio::time::timeout(patience, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
                 self.0.net.renew().await;
-                return Err(place.unreachable(self.0.net.explain(&prepared.url, &error)).into());
+                let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
+                tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
+                return Err(error.into());
             }
             Err(_) => {
                 self.0.net.renew().await;
@@ -509,6 +513,8 @@ impl Client {
                 );
             }
         };
+        let status = response.status().as_u16();
+        tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, status, "first sign of life");
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error).into());
         }
@@ -518,7 +524,7 @@ impl Client {
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
-        refusal.sent = sent;
+        refusal.sent = bytes;
         let mut error = place.refused(&refusal);
         if is_without_tools(&refusal) {
             error = self.needs_tools(&place.model);

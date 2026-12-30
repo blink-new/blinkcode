@@ -1,0 +1,100 @@
+//! The models a person can use right now: those of every provider they have a key for.
+
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+use blinkcode_api::ModelError;
+use blinkcode_config::Config;
+use blinkcode_models::{Endpoint, ModelInfo};
+
+use super::{Notes, connect};
+use crate::{exit::Exit, headless::args::RunArgs};
+
+const BLINK: &str = "blink";
+/// A server on this computer answers at once.
+const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
+
+pub struct Offered {
+    pub provider: String,
+    /// What `--model` takes, and what is known about it.
+    pub models: Vec<(String, ModelInfo)>,
+    /// Why the list is empty or may be old.
+    pub problem: Option<String>,
+}
+
+/// Asks every provider at once. One without a key is not there.
+pub async fn offered(cli: &RunArgs, config: &Config) -> Vec<Offered> {
+    let own = config.settings().providers.keys().cloned();
+    let known = Endpoint::presets().iter().map(|preset| preset.id.clone());
+    let mut names: BTreeSet<String> = own.chain(known).collect();
+    names.remove(BLINK);
+    let (cli, config) = (Arc::new(cli.clone()), Arc::new(config.clone()));
+    let asked: Vec<_> = std::iter::once(BLINK.to_owned())
+        .chain(names)
+        .filter(|name| config.policy().provider(name).is_ok())
+        .map(|name| {
+            let (cli, config) = (Arc::clone(&cli), Arc::clone(&config));
+            tokio::spawn(async move { of(&cli, &config, name).await })
+        })
+        .collect();
+    let mut all = Vec::new();
+    for answer in asked {
+        all.extend(answer.await.ok().flatten());
+    }
+    all
+}
+
+async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
+    let own = config.settings().providers.get(&provider);
+    let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
+    // What is said about a key is for a session, not for a list.
+    let notes = Notes { attended: true, kept: Mutex::default() };
+    let client = match connect(cli, config, &prefix, &notes).await {
+        Ok(connected) => connected.client,
+        Err(failure) if failure.exit == Exit::SignIn => return None,
+        Err(failure) => {
+            return Some(Offered { provider, models: Vec::new(), problem: Some(failure.message) });
+        }
+    };
+    let asked = client.refresh_models();
+    let problem = if provider != BLINK && own.is_none() && client.endpoint().is_local() {
+        // A server nobody named may not be there, or be something else.
+        tokio::time::timeout(LOCAL_PATIENCE, asked).await.ok()?.ok()?;
+        None
+    } else {
+        asked.await.err()
+    };
+    let refused = matches!(problem, Some(ModelError::SignIn { .. }));
+    let mut known: Vec<ModelInfo> = client
+        .catalog()
+        .list()
+        .iter()
+        .map(|model| (*client.model(&model.id)).clone())
+        .filter(|_| !refused)
+        .collect();
+    for id in own.iter().flat_map(|own| &own.models) {
+        if !refused && !known.iter().any(|model| model.id == *id) {
+            known.push((*client.model(id)).clone());
+        }
+    }
+    let now = SystemTime::now();
+    known.retain(|model| {
+        model.tools != Some(false)
+            && model.unavailable.is_none()
+            && !model.is_retired(now)
+            && config.policy().model(&provider, &model.id).is_ok()
+    });
+    for model in &mut known {
+        let own = config.settings().models.get(&model.id);
+        model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
+    }
+    let problem = problem.map(|error| error.to_string());
+    if known.is_empty() && problem.is_none() {
+        return None;
+    }
+    let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
+    Some(Offered { provider, models, problem })
+}
