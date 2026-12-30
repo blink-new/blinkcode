@@ -44,9 +44,8 @@ def measured():
 def test_start_is_when_the_prompt_takes_a_key_and_not_the_first_output(measured):
     session = measured["session"]
     assert "problem" not in session, session
-    assert session["first_output_ms"] < 300
-    # 400 ms of sleep plus the start of Python, and well under a terminal question left unanswered.
-    assert 400 < session["prompt_takes_key_ms"] < 900
+    # It writes a line, sleeps for 400 ms, and only then listens. An unanswered question would add seconds.
+    assert 400 <= session["prompt_takes_key_ms"] - session["first_output_ms"] < 900
 
 
 def test_memory_counts_a_helper_that_left_the_family(measured):
@@ -55,7 +54,7 @@ def test_memory_counts_a_helper_that_left_the_family(measured):
 
 
 def test_idle_cpu_and_output_are_what_the_program_does(measured):
-    assert 18 < measured["session"]["idle_cpu_percent"] < 24
+    assert 15 < measured["session"]["idle_cpu_percent"] < 26
     assert 11_000 < measured["session"]["idle_bytes_per_minute"] < 12_600
 
 

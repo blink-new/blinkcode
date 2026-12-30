@@ -21,7 +21,6 @@ def program(label, samples, **more):
     return {
         "label": label,
         "version": "1",
-        "note": "",
         "download_bytes": None,
         "samples": samples,
         "summary": {},
@@ -37,13 +36,15 @@ def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
             result(
                 a=program("A", [*lost, {"version_ms": 1.0}]),
                 b=program("B", [], summary=ran, download_bytes=5_400_000),
-            )
+            ),
+            {"A": "It is young."},
         )
     )
     assert "| `--version`, ms | — | **12** (11 to 20) |" in text
     assert "| Memory after start, MB | — | — |" in text
     assert "| Download for 64-bit Linux, MB | — | 5 |" in text
     assert text.count("it ended during start") == 1
+    assert "**A:** It is young." in text
     assert "**A, 2 of 3 runs without a number:**" in text
 
 

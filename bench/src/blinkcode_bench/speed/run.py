@@ -410,7 +410,6 @@ def main() -> None:
             program.key: {
                 "label": program.label,
                 "version": program.version,
-                "note": program.note,
                 "download_bytes": None if program.from_source else download_bytes(program),
                 "summary": summary(samples[program.key]),
                 "samples": samples[program.key],

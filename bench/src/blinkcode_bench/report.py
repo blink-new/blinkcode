@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tomllib
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -51,7 +53,12 @@ def _row(cells: list[str]) -> str:
     return f"| {' | '.join(cells)} |"
 
 
-def speed_section(result: dict[str, Any]) -> list[str]:
+def _notes() -> dict[str, str]:
+    listed = tomllib.loads((BENCH / "harnesses" / "programs.toml").read_text())
+    return {entry["label"]: entry["note"] for entry in listed.values() if "note" in entry}
+
+
+def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]:
     programs = list(result["programs"].values())
     machine = result["machine"]
     lines = [
@@ -71,7 +78,7 @@ def speed_section(result: dict[str, Any]) -> list[str]:
     ]
     lines += [_row(["Download for 64-bit Linux, MB", *sizes]), ""]
     for program in programs:
-        if note := program["note"]:
+        if note := notes.get(program["label"]):
             lines += [f"**{program['label']}:** {note}", ""]
         reasons = Counter(sample["problem"] for sample in program["samples"] if "problem" in sample)
         for reason, times in reasons.items():
@@ -97,7 +104,7 @@ def document() -> str:
         return text.replace("{speed}", "**Not measured yet.**")
     result = json.loads(newest.read_text())
     parts = {
-        "{speed}": "\n".join(speed_section(result)),
+        "{speed}": "\n".join(speed_section(result, _notes())),
         "{source}": f"[`bench/results/speed/{newest.name}`](../bench/results/speed/{newest.name})",
         "{idle}": f"{result['idle_seconds']:g}",
         "{tokenizer}": f"`{result['tokenizer']}`",
