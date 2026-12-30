@@ -75,14 +75,14 @@ impl App {
         // Better nothing than a mode that turns out to be another.
         let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
         let mut left = Line::new(mode, mode_style(self.mode));
-        if self.has_no_sandbox {
-            left.push("   no sandbox", SOFT);
-        }
         let model = self.model.rsplit('/').next().unwrap_or(&self.model);
         left.push("   ", TEXT);
         left.push(&text::exact(model), TEXT);
         if let Some(effort) = self.effort {
             left.push(&format!(" {}", effort_name(effort)), SOFT);
+        }
+        if self.has_no_sandbox {
+            left.push("   no sandbox", SOFT);
         }
         let agents = self.agents.running();
         if agents > 0 {

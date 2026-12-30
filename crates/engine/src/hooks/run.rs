@@ -63,8 +63,7 @@ pub(super) async fn command(
     env: Vec<(String, String)>,
     input: &str,
     time: Duration,
-    exported: &Arc<Mutex<Vec<(String, String)>>>,
-) -> Done {
+) -> (Done, Vec<(String, String)>) {
     let env_file = tempfile::NamedTempFile::new().ok();
     let env_path = env_file.as_ref().map(|file| file.path().to_owned());
     let start = move |line: CommandLine| {
@@ -88,10 +87,8 @@ pub(super) async fn command(
         Err(_) => Done::failed(format!("it took longer than {} s and was ended", time.as_secs_f32())),
     };
     drop(group);
-    if let Some(text) = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok()) {
-        lock(exported).extend(read_exports(&text));
-    }
-    done
+    let exports = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok());
+    (done, exports.map(|text| read_exports(&text)).unwrap_or_default())
 }
 
 /// A hook that runs. Dropping it ends the program and what that started.

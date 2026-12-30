@@ -23,8 +23,7 @@ pub struct ToolOptions {
     /// Bytes of one command's output the model reads: a third from its start, two thirds
     /// from its end.
     pub output_limit: usize,
-    /// Variables for every command, from the settings.
-    pub env: Vec<(String, String)>,
+    pub variables: Variables,
     /// How long `Bash` waits when the model names no time. The command then goes on in the
     /// background.
     pub command_time: Duration,
@@ -56,7 +55,7 @@ impl ToolOptions {
             output_folder: output_folder.into(),
             room: Arc::new(disk_has_room),
             output_limit: 30_000,
-            env: Vec::new(),
+            variables: Variables::default(),
             command_time: Duration::from_secs(300),
             background_limit: None,
             keep_running: false,
@@ -69,6 +68,16 @@ impl ToolOptions {
             search: Vec::new(),
         }
     }
+}
+
+/// Variables for commands, from the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Variables {
+    /// Of the person or the company: for every command.
+    pub own: Vec<(String, String)>,
+    /// Of a file of the project: only in the sandbox. A value can name a script or a folder of
+    /// programs, and the agent can change both after the person has looked at them.
+    pub of_project: Vec<(String, String)>,
 }
 
 /// How many more bytes of this file there is room for, or why there is none.

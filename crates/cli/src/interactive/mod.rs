@@ -248,7 +248,8 @@ async fn relay(
     inbox.hold(held);
     let unheld = inbox.clone();
     tokio::task::spawn_blocking(move || {
-        if matches!(held_by(), Held::Outside(_)) {
+        // Whatever the mode is now: another one is one key away.
+        if held_by() != Held::Sandbox {
             unheld.without_sandbox();
         }
     });

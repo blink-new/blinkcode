@@ -62,6 +62,17 @@ pub struct Hook {
     pub status: Option<String>,
     /// More variables, such as `CLAUDE_PLUGIN_ROOT`.
     pub env: Vec<(String, String)>,
+    /// The person or the company wrote it. What another hook exports counts only for commands in
+    /// the sandbox, because the agent can change what lies behind it.
+    pub is_own: bool,
+}
+
+/// Variables hooks wrote for later commands.
+#[derive(Debug, Default)]
+pub(crate) struct Exports {
+    pub own: Vec<(String, String)>,
+    /// Those of a project's or a plugin's hooks. They never leave the sandbox.
+    pub inside: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -149,8 +160,7 @@ pub(crate) struct HookSet {
     done_once: Mutex<HashSet<String>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
     pub aside: TaskTracker,
-    /// Variables hooks wrote for later commands.
-    pub exported: Arc<Mutex<Vec<(String, String)>>>,
+    pub exported: Arc<Mutex<Exports>>,
 }
 
 /// One moment at which hooks may run.
@@ -342,8 +352,11 @@ impl AgentHost {
         let time = set.time_for(hook);
         let done = match &hook.action {
             HookAction::Command(command) => {
-                run::command(&**command, &self.place.cwd, self.hook_env(hook), input, time, &set.exported)
-                    .await
+                let env = self.hook_env(hook);
+                let (done, exports) = run::command(&**command, &self.place.cwd, env, input, time).await;
+                let mut exported = lock(&set.exported);
+                if hook.is_own { &mut exported.own } else { &mut exported.inside }.extend(exports);
+                done
             }
             HookAction::Http { url, headers } => match &set.setup.net {
                 Some(net) => run::http(net, url, headers, input, time).await,

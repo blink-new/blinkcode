@@ -180,7 +180,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         language_servers: walls.language_servers(),
         helpers: walls.helpers(),
         room: outputs::room(&config.paths().data),
-        env: variables.clone(),
+        variables: variables.clone(),
         formatters: walls.formatters(&config),
         ..ToolOptions::new(walls.outputs())
     });
@@ -206,7 +206,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, &variables, &notes);
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, &variables.own, &notes);
     hooks.transcript = Some(saved.writer.path());
     hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;

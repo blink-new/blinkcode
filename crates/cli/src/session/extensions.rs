@@ -16,6 +16,7 @@ use blinkcode_engine::{
 use blinkcode_models::{Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, PermissionMode};
+use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
 use super::Notes;
@@ -43,18 +44,21 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
+///
+/// `own` are the variables of the person and the company. A hook runs outside the sandbox, so what
+/// a file of the project sets reaches none, not even the project's own.
 pub fn hooks(
     config: &Config,
     extensions: &Extensions,
     folder: &Path,
     net: Net,
-    variables: &Variables,
+    own: &Variables,
     notes: &Notes,
 ) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
-    env.retain(|(name, _)| !variables.iter().any(|(own, _)| own == name));
-    env.extend_from_slice(variables);
+    env.retain(|(name, _)| !own.iter().any(|(known, _)| known == name));
+    env.extend_from_slice(own);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
         env.retain(|(known, _)| known != name);
@@ -87,7 +91,10 @@ pub fn hooks(
             _ => action(&handler, &everything),
         };
         match action {
-            Ok(action) => list.push(hook(found.event, found.matcher, handler, action, own)),
+            Ok(action) => {
+                let is_own = is_own(found.origin.level);
+                list.push(Hook { is_own, ..hook(found.event, found.matcher, handler, action, own) });
+            }
             Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
@@ -113,6 +120,7 @@ fn hook(
         once: from.once,
         status: from.status_message,
         env,
+        is_own: false,
     }
 }
 
@@ -221,22 +229,35 @@ fn environment() -> Variables {
     std::env::vars_os().filter_map(|(name, value)| Some((text(name)?, text(value)?))).collect()
 }
 
-/// The variables of the settings, for commands and hooks. `${NAME}` takes the value from the
-/// person's environment, also of a variable that commands don't get otherwise. So only the
-/// person and the company can write that, and no file of the project, trusted or not.
-pub fn variables(config: &Config, notes: &Notes) -> Variables {
+/// Whether the person or the company wrote it. The agent can't have changed what it leads to
+/// without a question.
+fn is_own(level: Level) -> bool {
+    matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company)
+}
+
+/// The variables of the settings. `${NAME}` takes the value from the person's environment, also
+/// of a variable that commands don't get otherwise. So only the person and the company can write
+/// that, and no file of the project, trusted or not.
+pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
     let values = without_keys(config, &environment());
-    let mut all = Variables::new();
-    for (name, text) in &config.settings().env {
-        let level = config.origin_at(&["env", name]).unwrap_or_default().level;
-        let may_fill =
-            matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company);
-        let value_of = |wanted: &str| values.iter().find(|(known, _)| known == wanted).filter(|_| may_fill);
-        match filled(text, |wanted| value_of(wanted).map(|(_, value)| value.as_str())) {
-            Ok(value) => all.push((name.clone(), value)),
-            Err(wanted) if may_fill => {
-                notes.add(format!("env.{name} is left out, because {wanted} isn't set."));
+    let value_of = |name: &str| values.iter().find(|(known, _)| known == name).map(|(_, value)| &**value);
+    let mut all = CommandVariables::default();
+    for (name, value) in &config.settings().env {
+        // The project's may stand before the person's, which still counts outside the sandbox.
+        let own = config.explain_at(&["env", name]).into_iter().find(|found| is_own(found.origin.level));
+        if let Some(own) = own {
+            match filled(own.value.as_str().unwrap_or_default(), value_of) {
+                Ok(value) => all.own.push((name.clone(), value)),
+                Err(missing) => {
+                    notes.add(format!("env.{name} is left out, because {missing} isn't set."));
+                }
             }
+        }
+        if is_own(config.origin_at(&["env", name]).unwrap_or_default().level) {
+            continue;
+        }
+        match filled(value, |_| None) {
+            Ok(value) => all.of_project.push((name.clone(), value)),
             Err(_) => notes.add(format!(
                 "env.{name} is left out: a file of the project can't take values from your environment."
             )),

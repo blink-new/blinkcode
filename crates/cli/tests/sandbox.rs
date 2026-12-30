@@ -341,8 +341,10 @@ async fn a_run_says_what_holds_its_commands() {
         assert_eq!(made, held != "none", "what it says is what happens");
     }
 
+    // Also in a plan, where no command runs without walls: the next mode is one key away.
     let off = ["--settings", r#"{"sandbox": {"enabled": false}}"#];
-    for (args, is_shown) in [(&off[..], true), (&[], false)] {
+    let plans = [&off[..], &["--permission-mode", "plan"]].concat();
+    for (args, is_shown) in [(&off[..], true), (&plans, true), (&[], false)] {
         stage.model.push(Reply::text("Hello."));
         let terminal = open(&stage, args);
         say(&terminal, "hi");
@@ -509,24 +511,23 @@ async fn a_long_output_is_kept_whole() {
     assert!(got[2].contains("[exit code") && !got[2].contains("SECRET"), "{}", got[2]);
 }
 
-/// All saved outputs together have a limit, and the oldest go first.
+/// All saved outputs together have a limit, counted by the room they take. A command can write
+/// there too, and a length without content must not cost other sessions theirs.
 #[tokio::test]
-async fn old_outputs_make_room_for_new_ones() {
+async fn a_length_without_content_moves_no_saved_output() {
     let stage = stage().await;
-    let old = |name: &str, days: u64| {
-        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/old.out/commands/{name}"), "");
+    let old = |name: &str, length: u64, days: u64| {
+        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/old.out/commands/{name}"), "kept\n");
         let file = std::fs::File::options().write(true).open(&path).unwrap();
-        // They have the size and take no space.
-        file.set_len(3 << 30).unwrap();
+        file.set_len(length).unwrap();
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
         std::path::PathBuf::from(path)
     };
-    let (older, newer) = (old("a.txt", 9), old("b.txt", 2));
-    call(&stage, &[run("echo short")]).await;
-    assert!(older.exists() && newer.exists(), "a short output is not saved and moves nothing");
+    let (older, newer) = (old("a.txt", 5, 9), old("b.txt", 5, 2));
+    let long = old("c.txt", 1 << 40, 1);
     let got = call(&stage, &[run("for i in $(seq 1 5000); do echo \"row $i\"; done")]).await;
     assert!(got[0].contains("The whole output is in "), "{}", got[0]);
-    assert!(!older.exists() && newer.exists());
+    assert!(older.exists() && newer.exists() && long.exists());
 }
 
 /// A disk that is almost full: the saved part stops growing, and the result says so. The command

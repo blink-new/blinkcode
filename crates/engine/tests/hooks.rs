@@ -47,6 +47,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         once: false,
         status: None,
         env: Vec::new(),
+        is_own: true,
     }
 }
 
