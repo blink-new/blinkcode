@@ -11,9 +11,23 @@ publish.workspace = true
 [dependencies]
 blinkcode-api.workspace = true
 blinkcode-protocol.workspace = true
+blake3 = "1.8"
+getrandom = "0.4"
+memchr = "2.8"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+zstd = { version = "0.14", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+memchr = "2.8"
+tempfile = "3"
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+file-id = "0.2"

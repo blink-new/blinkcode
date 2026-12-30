@@ -1,0 +1,26 @@
+{
+  "family": "glm",
+  "match": ["glm", "chatglm", "zai/glm"],
+  "sources": [
+    "https://docs.z.ai/guides/capabilities/thinking-mode (2026-12-30): reasoning goes back whole and unedited; thinking of 5.3 and 5.4 can't be switched off",
+    "https://docs.z.ai/guides/llm/glm-5.4 (2026-12-30): low, high, max",
+    "https://docs.z.ai/guides/capabilities/function-calling (2026-12-30): tool_choice is auto only"
+  ],
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": ["low", "high", "max"], "instead": { "minimal": "low", "medium": "high", "xhigh": "max" } },
+  "thinking": "always",
+  "temperature": "send",
+  "replay": "keep",
+  "parallel_tool_calls": false,
+  "edit": "replace",
+  "output_tokens": 131072,
+  "system_midway": false,
+  "review": true,
+  "tool_call_marks": ["<tool_call>"],
+  "think_tags": true,
+  "variants": [
+    { "match": ["glm-4", "glm-5", "glm-5-1", "glm-5-2"], "thinking": "optional" },
+    { "match": ["glm-5-3", "glm-5-4"], "thinking": "always" },
+    { "match": ["glm-4"], "effort": { "values": [] }, "output_tokens": 65536 }
+  ]
+}

@@ -1,0 +1,543 @@
+//! Every key of `settings.json`. The comment on a key is what the person reads about it.
+
+use std::collections::BTreeMap;
+
+use blinkcode_protocol::{PermissionMode, model::Effort};
+use serde_json::Value;
+
+use crate::{
+    policy::Policy,
+    shape::{settings, words},
+};
+
+settings! {
+    /// Settings of all levels together, or of one file.
+    pub struct Settings {
+        /// The model a new session starts with.
+        model "model": Option<String> = Replace, Trusted;
+        /// A cheaper model for titles, summaries and other small work.
+        small_model "smallModel": Option<String> = Replace, Trusted;
+        /// Models to try, in order, when the first one is not available.
+        fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
+        /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
+        effort "effort": Option<Effort> = Replace, Trusted;
+        /// Settings for one model, by its name.
+        models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
+        /// The models the picker shows, in this order. Empty shows all of them.
+        model_picker "modelPicker": Vec<String> = Replace, Person;
+        /// Places to get models from, by a name of your choice.
+        providers "providers": BTreeMap<String, Provider> = Join, Person;
+        /// A command that prints an API key.
+        api_key_helper "apiKeyHelper": Option<String> = Replace, Person;
+
+        /// What tools may do.
+        permissions "permissions": Permissions = Join, Anyone;
+        /// What commands may touch.
+        sandbox "sandbox": Sandbox = Join, Anyone;
+        /// Commands to run at certain moments, by event.
+        hooks "hooks": BTreeMap<String, Vec<HookGroup>> = Join, Trusted;
+        /// Run no hooks at all, except the company's.
+        disable_all_hooks "disableAllHooks": bool = TrueWins, Trusted;
+        /// Environment variables for commands, hooks and MCP servers.
+        env "env": BTreeMap<String, String> = Join, Trusted;
+        /// How shell commands run.
+        commands "commands": Commands = Join, Anyone;
+
+        /// MCP servers, by name.
+        mcp_servers "mcpServers": BTreeMap<String, McpEntry> = Join, Trusted;
+        /// What is switched on and off, by kind and name. The name `*` means all others.
+        enabled "enabled": Enabled = Join, Anyone;
+        /// Places to install plugins from, by name.
+        marketplaces "marketplaces": BTreeMap<String, Marketplace> = Join, Trusted;
+        /// The exact version of each plugin a project uses, so that everybody gets the same.
+        plugin_pins "pluginPins": BTreeMap<String, PluginPin> = Join, Trusted;
+        /// Answers to the questions a plugin asks when it is set up.
+        plugin_options "pluginOptions": BTreeMap<String, BTreeMap<String, Value>> = Join, Person;
+
+        /// Which instruction files are read.
+        instructions "instructions": InstructionSettings = Join, Anyone;
+        /// Notes the agent keeps between sessions.
+        memory "memory": MemorySettings = Join, Anyone;
+        /// Read settings, skills, agents and instructions from `.claude` folders too.
+        claude_files "claudeFiles": Option<bool> = Replace, Person;
+        /// The name of the output style.
+        output_style "outputStyle": Option<String> = Replace, Trusted;
+        /// The language of answers, such as `japanese`.
+        language "language": Option<String> = Replace, Anyone;
+        /// Lines added to commits and pull requests.
+        attribution "attribution": Attribution = Join, Anyone;
+        /// Tell the model how to write commits and pull requests.
+        git_instructions "gitInstructions": Option<bool> = Replace, Anyone;
+
+        /// Limits on what is spent. The smallest limit of all levels counts.
+        budget "budget": Budget = Join, Anyone;
+        /// When a long conversation is summarised.
+        compaction "compaction": Compaction = Join, Anyone;
+        /// Limits and defaults for agents started by the agent.
+        agents "agents": AgentLimits = Join, Anyone;
+        /// How saved sessions are kept.
+        sessions "sessions": Sessions = Join, Person;
+        /// How Git worktrees are made.
+        worktree "worktree": Worktree = Join, Trusted;
+        /// Where plans are saved, relative to the project.
+        plans_directory "plansDirectory": Option<String> = Replace, Trusted;
+
+        /// How the screen looks and behaves.
+        screen "screen": Screen = Join, Person;
+        /// A command that prints the status line.
+        status_line "statusLine": Option<StatusLine> = Replace, Trusted;
+        /// New versions of the program.
+        updates "updates": Updates = Join, Person;
+        /// Messages shown at the start.
+        announcements "announcements": Vec<String> = Join, Person;
+        /// Where to send records of what happened. Nothing is sent when this is empty.
+        telemetry "telemetry": Telemetry = Join, Person;
+
+        /// Rules nobody can change.
+        policy "policy": Policy = Replace, Company;
+    }
+
+    /// Settings for one model.
+    pub struct ModelSettings {
+        /// How hard this model thinks.
+        effort "effort": Option<Effort> = Replace, Trusted;
+        /// The size of the context window in tokens, when the provider doesn't say.
+        context_window "contextWindow": Option<u64> = Replace, Trusted;
+        /// Summarise the conversation at this many tokens.
+        compact_at "compactAt": Option<u64> = Replace, Trusted;
+        /// The longest answer in tokens.
+        max_output_tokens "maxOutputTokens": Option<u64> = Replace, Trusted;
+        /// How much answers vary. Zero is the least.
+        temperature "temperature": Option<f64> = Replace, Trusted;
+    }
+
+    /// A place to get models from.
+    pub struct Provider {
+        /// Where requests go, such as `http://localhost:8000/v1`.
+        base_url "baseUrl": Option<String> = Replace, Person;
+        /// The form of requests: chat, responses or messages.
+        protocol "protocol": Option<Protocol> = Replace, Person;
+        /// The environment variable that holds the key. Never write the key itself here.
+        api_key_env "apiKeyEnv": Option<String> = Replace, Person;
+        /// Headers sent with each request.
+        headers "headers": BTreeMap<String, String> = Join, Person;
+        /// A command that prints headers as JSON, for tokens that change.
+        headers_helper "headersHelper": Option<String> = Replace, Person;
+        /// The names of the models it has.
+        models "models": Vec<String> = Join, Person;
+    }
+
+    /// What tools may do. A rule looks like `Bash(git status:*)` or `Read(./secrets/**)`.
+    pub struct Permissions {
+        /// Done without a question.
+        allow "allow": Vec<String> = Join, Trusted;
+        /// Always asked about.
+        ask "ask": Vec<String> = Join, Anyone;
+        /// Never done. A refusal at any level wins.
+        deny "deny": Vec<String> = Join, Anyone;
+        /// The mode a new session starts in.
+        default_mode "defaultMode": Option<PermissionMode> = Replace, Trusted;
+        /// Folders outside the project that may be used like the project.
+        additional_directories "additionalDirectories": Vec<String> = Join, Trusted;
+        /// Nobody can use the mode that never asks.
+        disable_bypass "disableBypass": bool = TrueWins, Anyone;
+    }
+
+    /// What commands may touch. The system enforces it.
+    pub struct Sandbox {
+        /// Run commands in the sandbox. This is on unless you switch it off.
+        enabled "enabled": Option<bool> = Replace, Trusted;
+        /// Run nothing when the sandbox can't be enforced here.
+        required "required": bool = TrueWins, Anyone;
+        /// Run sandboxed commands without a question.
+        auto_allow "autoAllow": Option<bool> = Replace, Trusted;
+        /// Let a command that fails in the sandbox ask to run outside it.
+        allow_unconfined "allowUnconfined": Option<bool> = Replace, Trusted;
+        /// Commands that always run outside the sandbox.
+        excluded_commands "excludedCommands": Vec<String> = Join, Trusted;
+        /// More places commands may write to.
+        writable "writable": Vec<String> = Join, Trusted;
+        /// Places inside the project that commands may not write to.
+        read_only "readOnly": Vec<String> = Join, Anyone;
+        /// Places commands may not read.
+        unreadable "unreadable": Vec<String> = Join, Anyone;
+        /// Places that may be read although they are hidden by default.
+        readable "readable": Vec<String> = Join, Trusted;
+        /// What commands may reach on the network.
+        network "network": SandboxNetwork = Join, Anyone;
+    }
+
+    /// What commands may reach on the network.
+    pub struct SandboxNetwork {
+        /// Domains commands may reach, such as `*.crates.io`.
+        allowed_domains "allowedDomains": Vec<String> = Join, Trusted;
+        /// Domains commands may never reach.
+        denied_domains "deniedDomains": Vec<String> = Join, Anyone;
+        /// Let commands open ports on this computer and connect to them.
+        local "local": Option<bool> = Replace, Trusted;
+        /// Unix sockets commands may use.
+        unix_sockets "unixSockets": Vec<String> = Join, Trusted;
+    }
+
+    /// Hooks for calls that match.
+    pub struct HookGroup {
+        /// The tools or events it is for, such as `Edit|Write`. Empty means all.
+        matcher "matcher": Option<String> = Replace, Trusted;
+        /// What to run.
+        hooks "hooks": Vec<HookHandler> = Join, Trusted;
+    }
+
+    /// One thing a hook runs.
+    pub struct HookHandler {
+        /// The kind: command, http, prompt, agent or mcp_tool.
+        kind "type": HookKind = Replace, Trusted;
+        /// The command line, or the program when `args` is there.
+        command "command": Option<String> = Replace, Trusted;
+        /// Arguments. With them no shell is used.
+        args "args": Option<Vec<String>> = Replace, Trusted;
+        /// The shell: bash or powershell.
+        shell "shell": Option<String> = Replace, Trusted;
+        /// Where an http hook is sent.
+        url "url": Option<String> = Replace, Trusted;
+        /// Headers of an http hook.
+        headers "headers": BTreeMap<String, String> = Replace, Trusted;
+        /// Environment variables that may be used in headers.
+        allowed_env_vars "allowedEnvVars": Vec<String> = Replace, Trusted;
+        /// What a prompt or agent hook asks.
+        prompt "prompt": Option<String> = Replace, Trusted;
+        /// The model for a prompt or agent hook.
+        model "model": Option<String> = Replace, Trusted;
+        /// The MCP server of an mcp_tool hook.
+        server "server": Option<String> = Replace, Trusted;
+        /// The tool of an mcp_tool hook.
+        tool "tool": Option<String> = Replace, Trusted;
+        /// The input of an mcp_tool hook.
+        input "input": Option<Value> = Replace, Trusted;
+        /// A permission rule. The hook runs only for calls it matches.
+        condition "if": Option<String> = Replace, Trusted;
+        /// Seconds until it is stopped.
+        timeout "timeout": Option<u64> = Replace, Trusted;
+        /// Don't wait for it.
+        run_async "async": bool = Replace, Trusted;
+        /// Don't wait for it, and wake the agent when it ends with code 2.
+        async_rewake "asyncRewake": bool = Replace, Trusted;
+        /// `block` stops the action when the hook itself fails.
+        on_failure "onFailure": Option<String> = Replace, Trusted;
+        /// What the screen shows while it runs.
+        status_message "statusMessage": Option<String> = Replace, Trusted;
+        /// Run it only the first time.
+        once "once": bool = Replace, Trusted;
+    }
+
+    /// How shell commands run.
+    pub struct Commands {
+        /// Milliseconds until a command is stopped, unless the model asks for another limit.
+        timeout_ms "timeoutMs": Option<u64> = Replace, Trusted;
+        /// How many characters of output the model gets.
+        max_output "maxOutput": Option<u64> = Replace, Anyone;
+        /// The shell for commands you type.
+        shell "shell": Option<String> = Replace, Person;
+    }
+
+    /// An MCP server, in the form `.mcp.json` uses.
+    pub struct McpEntry {
+        /// How to talk to it: stdio, http or sse.
+        transport "type": Option<Transport> = Replace, Trusted;
+        /// The program to start.
+        command "command": Option<String> = Replace, Trusted;
+        /// Its arguments.
+        args "args": Vec<String> = Replace, Trusted;
+        /// Its environment variables.
+        env "env": BTreeMap<String, String> = Replace, Trusted;
+        /// The folder it starts in.
+        cwd "cwd": Option<String> = Replace, Trusted;
+        /// Its address.
+        url "url": Option<String> = Replace, Trusted;
+        /// Headers sent to it.
+        headers "headers": BTreeMap<String, String> = Replace, Trusted;
+        /// A command that prints headers as JSON.
+        headers_helper "headersHelper": Option<String> = Replace, Trusted;
+        /// Settings for its sign-in.
+        oauth "oauth": Option<Value> = Replace, Trusted;
+        /// Milliseconds until a call is stopped.
+        timeout "timeout": Option<u64> = Replace, Trusted;
+        /// Milliseconds it may take to start.
+        startup_timeout "startupTimeout": Option<u64> = Replace, Trusted;
+        /// The only tools to take from it.
+        enabled_tools "enabledTools": Option<Vec<String>> = Replace, Trusted;
+        /// Tools to leave out.
+        disabled_tools "disabledTools": Vec<String> = Replace, Trusted;
+        /// Give the model all its tools from the start.
+        always_load "alwaysLoad": bool = Replace, Trusted;
+    }
+
+    /// What is switched on and off. A person's `off` beats a project's `on`.
+    pub struct Enabled {
+        /// Skills.
+        skills "skills": BTreeMap<String, Switch> = Join, Trusted;
+        /// Agents.
+        agents "agents": BTreeMap<String, Switch> = Join, Trusted;
+        /// Custom commands.
+        commands "commands": BTreeMap<String, Switch> = Join, Trusted;
+        /// Output styles.
+        output_styles "outputStyles": BTreeMap<String, Switch> = Join, Trusted;
+        /// MCP servers.
+        mcp_servers "mcpServers": BTreeMap<String, Switch> = Join, Trusted;
+        /// Plugins, as `name@marketplace`.
+        plugins "plugins": BTreeMap<String, Switch> = Join, Trusted;
+    }
+
+    /// A place to install plugins from.
+    pub struct Marketplace {
+        /// `owner/repo`, a Git address or a folder.
+        source "source": Option<Value> = Replace, Trusted;
+        /// Look for new versions by itself.
+        auto_update "autoUpdate": bool = Replace, Trusted;
+    }
+
+    /// The exact version of a plugin.
+    pub struct PluginPin {
+        /// The Git commit.
+        commit "commit": Option<String> = Replace, Trusted;
+        /// The hash of its files.
+        sha256 "sha256": String = Replace, Trusted;
+    }
+
+    /// Which instruction files are read.
+    pub struct InstructionSettings {
+        /// More files to read. A pattern such as `docs/*.md` is fine.
+        extra "extra": Vec<String> = Join, Trusted;
+        /// Files to skip, as patterns.
+        exclude "exclude": Vec<String> = Join, Anyone;
+        /// The most bytes taken from one file.
+        max_file_bytes "maxFileBytes": Option<u64> = Replace, Person;
+        /// The most bytes of all files together.
+        max_total_bytes "maxTotalBytes": Option<u64> = Replace, Person;
+    }
+
+    /// Notes the agent keeps between sessions.
+    pub struct MemorySettings {
+        /// Keep and read notes. This is on unless you switch it off.
+        enabled "enabled": Option<bool> = Replace, Anyone;
+        /// The folder for notes.
+        directory "directory": Option<String> = Replace, Person;
+    }
+
+    /// Lines added to commits and pull requests. Empty text adds nothing.
+    pub struct Attribution {
+        /// Added to commit messages.
+        commit "commit": Option<String> = Replace, Anyone;
+        /// Added to descriptions of pull requests.
+        pull_request "pullRequest": Option<String> = Replace, Anyone;
+    }
+
+    /// Limits on what is spent, in dollars.
+    pub struct Budget {
+        /// One session, its agents included.
+        session_usd "sessionUsd": Option<f64> = Smallest, Anyone;
+        /// One day.
+        day_usd "dayUsd": Option<f64> = Smallest, Anyone;
+        /// One month.
+        month_usd "monthUsd": Option<f64> = Smallest, Anyone;
+        /// The most model calls in one turn.
+        turn_steps "turnSteps": Option<u64> = Smallest, Anyone;
+    }
+
+    /// When a long conversation is summarised.
+    pub struct Compaction {
+        /// Summarise by itself when the context is nearly full.
+        auto "auto": Option<bool> = Replace, Anyone;
+        /// How full the context gets first, in percent.
+        at_percent "atPercent": Option<u64> = Replace, Anyone;
+        /// What a summary should keep.
+        instructions "instructions": Option<String> = Replace, Anyone;
+    }
+
+    /// Limits and defaults for agents started by the agent.
+    pub struct AgentLimits {
+        /// How many run at the same time.
+        parallel "parallel": Option<u64> = Smallest, Anyone;
+        /// How deep agents may start agents.
+        depth "depth": Option<u64> = Smallest, Anyone;
+        /// The model they use when nothing else says.
+        model "model": Option<String> = Replace, Trusted;
+        /// How hard they think.
+        effort "effort": Option<Effort> = Replace, Trusted;
+        /// Ask before starting more than this many at once.
+        ask_above "askAbove": Option<u64> = Smallest, Anyone;
+    }
+
+    /// How saved sessions are kept.
+    pub struct Sessions {
+        /// Days until an unused session is deleted. Empty keeps them all.
+        keep_days "keepDays": Option<u64> = Replace, Person;
+        /// Save what files were like, so that changes can be undone.
+        undo "undo": Option<bool> = Replace, Person;
+        /// The most disk space for undo, in megabytes.
+        undo_megabytes "undoMegabytes": Option<u64> = Replace, Person;
+    }
+
+    /// How Git worktrees are made.
+    pub struct Worktree {
+        /// `fresh` starts from the remote's main branch, `head` from where you are.
+        base "base": Option<String> = Replace, Trusted;
+        /// Large folders to link instead of copying, such as `node_modules`.
+        link "link": Vec<String> = Join, Trusted;
+        /// Check out only these folders.
+        only "only": Vec<String> = Join, Trusted;
+    }
+
+    /// How the screen looks and behaves.
+    pub struct Screen {
+        /// The colors: `auto`, or the name of a theme.
+        theme "theme": Option<String> = Replace, Person;
+        /// How keys work in the prompt: normal or vim.
+        editor_mode "editorMode": Option<EditorMode> = Replace, Person;
+        /// Use the whole window. Off keeps to the terminal's own scrollback.
+        full_screen "fullScreen": Option<bool> = Replace, Person;
+        /// How much is shown: normal, verbose or focus.
+        view "view": Option<View> = Replace, Person;
+        /// Hold everything still.
+        reduced_motion "reducedMotion": Option<bool> = Replace, Person;
+        /// Plain output for a screen reader.
+        screen_reader "screenReader": Option<bool> = Replace, Person;
+        /// Show the model's thinking.
+        reasoning "reasoning": Option<bool> = Replace, Person;
+        /// Color code.
+        syntax_colors "syntaxColors": Option<bool> = Replace, Person;
+        /// Follow new text to the bottom.
+        auto_scroll "autoScroll": Option<bool> = Replace, Person;
+        /// Copy text when it is selected with the mouse.
+        copy_on_select "copyOnSelect": Option<bool> = Replace, Person;
+        /// The widest a line of an answer gets, in columns.
+        prose_width "proseWidth": Option<u64> = Replace, Person;
+        /// Tell you when a turn ends or a question waits: auto, bell, desktop or off.
+        notify "notify": Option<Notify> = Replace, Person;
+        /// Show tips while the agent works.
+        tips "tips": Option<bool> = Replace, Person;
+        /// Your own words for working, such as `Baking`.
+        working_words "workingWords": Vec<String> = Replace, Person;
+        /// Show how long a turn took.
+        turn_time "turnTime": Option<bool> = Replace, Person;
+        /// Name the terminal's window after the session.
+        terminal_title "terminalTitle": Option<bool> = Replace, Person;
+        /// Suggest what to type next.
+        suggestions "suggestions": Option<bool> = Replace, Person;
+        /// Leave files that Git ignores out of the `@` list.
+        respect_gitignore "respectGitignore": Option<bool> = Replace, Person;
+        /// The time in the program: auto, 12-hour or 24-hour.
+        time_format "timeFormat": Option<TimeFormat> = Replace, Person;
+    }
+
+    /// A command that prints the status line.
+    pub struct StatusLine {
+        /// The command line.
+        command "command": String = Replace, Trusted;
+        /// Empty columns on the left and right.
+        padding "padding": Option<u64> = Replace, Trusted;
+        /// Seconds between runs. Empty runs it after each answer.
+        refresh_seconds "refreshSeconds": Option<u64> = Replace, Trusted;
+    }
+
+    /// New versions of the program. Nothing installs itself.
+    pub struct Updates {
+        /// Look for a new version and tell you.
+        check "check": Option<bool> = Replace, Person;
+        /// Which versions to follow: stable or latest.
+        channel "channel": Option<Channel> = Replace, Person;
+        /// Stay on exactly this version, such as `0.4.2`.
+        version "version": Option<String> = Replace, Person;
+    }
+
+    /// Records for a company's own collector, over OpenTelemetry.
+    pub struct Telemetry {
+        /// The address of the collector.
+        endpoint "endpoint": Option<String> = Replace, Person;
+        /// Headers sent to it.
+        headers "headers": BTreeMap<String, String> = Join, Person;
+        /// A command that prints headers as JSON.
+        headers_helper "headersHelper": Option<String> = Replace, Person;
+        /// Include what was typed and answered. Off unless you switch it on.
+        content "content": bool = Replace, Person;
+    }
+}
+
+words! {
+    /// Whether something is used, and by whom.
+    pub enum Switch {
+        /// The person and the model can use it.
+        #[default]
+        On = "on",
+        /// The model sees the name without the description.
+        NameOnly = "name-only",
+        /// Only the person can start it.
+        PersonOnly = "person-only" | "user-only" | "user-invocable-only",
+        /// Nobody can use it, and the model never hears of it.
+        Off = "off",
+    }
+
+    /// The form of requests to a provider.
+    pub enum Protocol {
+        #[default]
+        Chat = "chat" | "chat-completions",
+        Responses = "responses",
+        Messages = "messages",
+    }
+
+    /// How to talk to an MCP server.
+    pub enum Transport {
+        #[default]
+        Stdio = "stdio",
+        Http = "http" | "streamable-http" | "streamableHttp",
+        Sse = "sse",
+    }
+
+    /// What a hook runs.
+    pub enum HookKind {
+        #[default]
+        Command = "command",
+        Http = "http",
+        Prompt = "prompt",
+        Agent = "agent",
+        McpTool = "mcp_tool",
+    }
+
+    /// How keys work in the prompt.
+    pub enum EditorMode {
+        #[default]
+        Normal = "normal",
+        Vim = "vim",
+    }
+
+    /// How much is shown.
+    pub enum View {
+        #[default]
+        Normal = "normal" | "default",
+        Verbose = "verbose",
+        Focus = "focus",
+    }
+
+    /// How the program calls for attention.
+    pub enum Notify {
+        #[default]
+        Auto = "auto",
+        Bell = "bell",
+        Desktop = "desktop",
+        Off = "off",
+    }
+
+    /// How times are written.
+    pub enum TimeFormat {
+        #[default]
+        Auto = "auto",
+        Hours12 = "12-hour",
+        Hours24 = "24-hour",
+    }
+
+    /// Which versions to follow.
+    pub enum Channel {
+        #[default]
+        Stable = "stable",
+        Latest = "latest",
+    }
+}

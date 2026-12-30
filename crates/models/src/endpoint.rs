@@ -1,0 +1,420 @@
+//! Where models are, how to sign in there, and which words that place understands.
+
+use std::{collections::BTreeMap, sync::OnceLock};
+
+use blinkcode_protocol::Secret;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The three forms of request and answer that nearly every provider speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// OpenAI Chat Completions.
+    Chat,
+    /// OpenAI Responses.
+    Responses,
+    /// Anthropic Messages.
+    Messages,
+}
+
+/// Where the key comes from. A key is tied to its endpoint and never sent anywhere else.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Key {
+    /// A server that asks for none, such as one on this machine.
+    #[default]
+    None,
+    /// The value itself. It can't come from a settings file, only from the program.
+    #[serde(skip)]
+    Value(Secret),
+    /// The first of these environment variables that is set and not empty.
+    Env(Vec<String>),
+    /// What this program prints, for tokens that expire. It is asked again after a while and
+    /// when the server refuses the token.
+    Command(Vec<String>),
+}
+
+/// How a server wants to be told about reasoning, outside the Messages form.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningStyle {
+    /// Nothing is sent: a server we know nothing about may refuse a field it doesn't know.
+    #[default]
+    None,
+    /// `"reasoning": {"effort": "high"}`, in all three forms.
+    Object,
+    /// `"reasoning_effort": "high"`.
+    Effort,
+    /// `"thinking": {"type": "enabled"}` beside `"reasoning_effort": "high"`.
+    Thinking,
+}
+
+/// What a server understands beyond the common core. The default is the core alone.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dialect {
+    pub reasoning: ReasoningStyle,
+    /// The field in which an assistant message carries its reasoning when it came without one.
+    pub reasoning_field: String,
+    /// The field that names the conversation, if there is one.
+    pub conversation_field: Option<String>,
+    pub max_tokens_field: String,
+    /// Whether token counts of a stream must be asked for.
+    pub ask_for_usage: bool,
+    pub parallel_tool_calls: bool,
+    /// Whether an answer can be held to a JSON Schema.
+    pub output_schema: bool,
+    /// Whether `cache_control` marks are understood in the Messages form.
+    pub cache_marks: bool,
+    /// Whether long tool arguments can be asked for as they are written, instead of whole.
+    pub eager_tools: bool,
+    /// Google and Amazon want the version of the Messages form in the body.
+    pub version_in_body: Option<String>,
+    /// Added to every request as it is.
+    pub body: Map<String, Value>,
+}
+
+impl Default for Dialect {
+    fn default() -> Self {
+        Self {
+            reasoning: ReasoningStyle::None,
+            reasoning_field: "reasoning_content".into(),
+            conversation_field: None,
+            max_tokens_field: "max_tokens".into(),
+            ask_for_usage: true,
+            parallel_tool_calls: false,
+            output_schema: true,
+            cache_marks: true,
+            eager_tools: false,
+            version_in_body: None,
+            body: Map::new(),
+        }
+    }
+}
+
+/// One place that runs models. Everything here can be written in a settings file.
+///
+/// `${NAME}` and `${NAME:-default}` in an address or a header are filled in from the
+/// environment when the first request is made.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Endpoint {
+    /// Short and stable: it names the cache file and marks whose reasoning is whose.
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    /// What it speaks. A model's profile chooses among these.
+    pub formats: Vec<Format>,
+    /// Whole addresses for forms that are not below `base_url`. `{model}` is filled in, and
+    /// then the body doesn't name the model.
+    pub urls: BTreeMap<Format, String>,
+    /// Whole address of the model list, or empty when there is none.
+    pub models_url: Option<String>,
+    pub key: Key,
+    /// The header for the key. Without one it is `Authorization: Bearer …`.
+    pub key_header: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    /// Which account pays, when that is known. Encrypted reasoning is bound to it.
+    pub account: Option<String>,
+    /// The address that tells what one call cost, with `{id}` for the call.
+    pub generation_url: Option<String>,
+    /// How long to wait for the first sign of life. The time to send the request is added.
+    pub first_byte_seconds: u64,
+    /// How long a stream may be silent. A comment counts as life.
+    pub idle_seconds: u64,
+    pub dialect: Dialect,
+}
+
+impl Default for Endpoint {
+    fn default() -> Self {
+        Self {
+            id: "custom".into(),
+            name: String::new(),
+            base_url: String::new(),
+            formats: vec![Format::Chat],
+            urls: BTreeMap::new(),
+            models_url: None,
+            key: Key::None,
+            key_header: None,
+            headers: BTreeMap::new(),
+            account: None,
+            generation_url: None,
+            first_byte_seconds: 300,
+            idle_seconds: 90,
+            dialect: Dialect::default(),
+        }
+    }
+}
+
+const PRESETS: &str = include_str!("endpoints.json");
+
+impl Endpoint {
+    /// The built-in endpoints, Blink's gateway first.
+    pub fn presets() -> &'static [Endpoint] {
+        static LIST: OnceLock<Vec<Endpoint>> = OnceLock::new();
+        // The file is part of the program, and a test reads all of it.
+        LIST.get_or_init(|| serde_json::from_str(PRESETS).unwrap_or_default())
+    }
+
+    /// A built-in endpoint by its id: `blink`, `anthropic`, `openai`, `ollama` and so on.
+    pub fn preset(id: &str) -> Option<Self> {
+        Self::presets().iter().find(|preset| preset.id == id).cloned()
+    }
+
+    /// Blink's gateway, which is the default.
+    pub fn blink() -> Self {
+        Self::preset("blink").unwrap_or_default()
+    }
+
+    /// Any server that speaks Chat Completions. Only the common core of the form is sent.
+    pub fn openai_compatible(id: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self { id: id.into(), base_url: base_url.into(), ..Self::default() }
+    }
+
+    /// Any server that speaks Anthropic Messages.
+    pub fn anthropic_compatible(id: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            base_url: base_url.into(),
+            formats: vec![Format::Messages],
+            key_header: Some("x-api-key".into()),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_key(mut self, key: Secret) -> Self {
+        self.key = Key::Value(key);
+        self
+    }
+
+    /// The name for messages to a person.
+    pub fn title(&self) -> &str {
+        if self.name.is_empty() { &self.id } else { &self.name }
+    }
+
+    /// Every address this endpoint sends to. A project's settings must not add one before the
+    /// project is trusted.
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.base_url.as_str())
+            .chain(self.urls.values().map(String::as_str))
+            .chain(self.models_url.as_deref())
+            .filter(|address| !address.is_empty())
+    }
+
+    /// Whether it runs on this machine, as far as its address says.
+    pub fn is_local(&self) -> bool {
+        self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
+    }
+
+    /// The first form of `preferred` that this endpoint speaks, else its own first.
+    pub fn format_for(&self, preferred: &[Format]) -> Format {
+        let speaks = |format: &&Format| self.formats.contains(format) || self.urls.contains_key(format);
+        preferred
+            .iter()
+            .find(speaks)
+            .or_else(|| self.formats.first())
+            .or_else(|| self.urls.keys().next())
+            .copied()
+            .unwrap_or(Format::Chat)
+    }
+
+    /// Where a request of this form goes, before variables are filled in.
+    pub fn url(&self, format: Format) -> String {
+        if let Some(url) = self.urls.get(&format) {
+            return url.clone();
+        }
+        let base = self.root();
+        let path = match format {
+            Format::Chat => "chat/completions",
+            Format::Responses => "responses",
+            // Anthropic's own base address has no version, everybody else's has one.
+            Format::Messages if ends_with_version(&base) || self.id == "blink" => "messages",
+            Format::Messages => "v1/messages",
+        };
+        match format {
+            Format::Chat | Format::Responses if has_no_path(&base) => format!("{base}/v1/{path}"),
+            _ => format!("{base}/{path}"),
+        }
+    }
+
+    /// The address to send to, with variables and the model filled in. The error is the name of
+    /// a variable that is not set.
+    pub fn resolve(
+        &self,
+        url: &str,
+        model: &str,
+        variables: impl Fn(&str) -> Option<String>,
+    ) -> Result<String, String> {
+        let url = self.expand(url, variables)?.replace("{model}", model);
+        // `OLLAMA_HOST` is usually written without a scheme.
+        Ok(if url.contains("://") { url } else { format!("http://{url}") })
+    }
+
+    /// Fills in `${NAME}` and `${NAME:-default}`, as in an address or a header.
+    pub fn expand(&self, text: &str, variables: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+        expand(text, variables)
+    }
+
+    /// Where the model list is, or `None` when there is none.
+    pub fn list_url(&self) -> Option<String> {
+        match &self.models_url {
+            Some(url) => (!url.is_empty()).then(|| url.clone()),
+            None => {
+                let base = self.root();
+                let versioned = !has_no_path(&base) && self.formats.first() != Some(&Format::Messages);
+                Some(if versioned || ends_with_version(&base) {
+                    format!("{base}/models")
+                } else {
+                    format!("{base}/v1/models")
+                })
+            }
+        }
+    }
+
+    /// The base address, also when somebody pasted the address of a route or left a slash.
+    fn root(&self) -> String {
+        let mut base = self.base_url.trim().trim_end_matches('/');
+        for route in ["/chat/completions", "/responses", "/messages", "/models"] {
+            base = base.strip_suffix(route).unwrap_or(base).trim_end_matches('/');
+        }
+        base.to_owned()
+    }
+}
+
+fn after_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.find('/').map_or("", |at| &rest[at..])
+}
+
+fn has_no_path(url: &str) -> bool {
+    after_host(url).is_empty()
+}
+
+fn ends_with_version(url: &str) -> bool {
+    let last = after_host(url).rsplit('/').next().unwrap_or_default();
+    last.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Fills in `${NAME}` and `${NAME:-default}`. The error is the name of the missing variable.
+fn expand(text: &str, lookup: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let Some(length) = rest[start..].find('}') else { break };
+        out.push_str(&rest[..start]);
+        let inside = &rest[start + 2..start + length];
+        let (name, default) = inside.split_once(":-").map_or((inside, None), |(n, d)| (n, Some(d)));
+        match lookup(name).filter(|value| !value.trim().is_empty()) {
+            Some(value) => out.push_str(value.trim()),
+            None => out.push_str(default.ok_or_else(|| name.to_owned())?),
+        }
+        rest = &rest[start + length + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_can_be_read_and_used() {
+        let all: Vec<Endpoint> = serde_json::from_str(PRESETS).unwrap();
+        assert_eq!(all[0].id, "blink");
+        for id in [
+            "anthropic",
+            "openai",
+            "openrouter",
+            "deepseek",
+            "moonshot",
+            "zai",
+            "google",
+            "bedrock",
+            "foundry",
+            "vertex",
+            "ollama",
+            "lmstudio",
+            "llamacpp",
+            "vllm",
+        ] {
+            assert!(Endpoint::preset(id).is_some(), "{id}");
+        }
+        for preset in &all {
+            assert!(!preset.name.is_empty() && !preset.formats.is_empty(), "{}", preset.id);
+            for format in &preset.formats {
+                let set = |_: &str| Some("x".to_owned());
+                let url = preset.resolve(&preset.url(*format), "m", set).unwrap();
+                assert!(url.starts_with("http") && !url.contains(['$', '{']), "{url}");
+            }
+            assert_eq!(all.iter().filter(|other| other.id == preset.id).count(), 1);
+        }
+    }
+
+    /// MODEL-063
+    #[test]
+    fn a_base_address_works_in_every_form_people_write_it() {
+        for base in [
+            "https://host/v1",
+            "https://host/v1/",
+            "https://host/v1/chat/completions",
+            "https://host",
+            "https://host/v1 ",
+        ] {
+            let endpoint = Endpoint::openai_compatible("x", base);
+            assert_eq!(endpoint.url(Format::Chat), "https://host/v1/chat/completions", "{base}");
+            assert_eq!(endpoint.list_url().unwrap(), "https://host/v1/models", "{base}");
+        }
+        for base in ["https://host", "https://host/v1", "https://host/v1/messages"] {
+            let endpoint = Endpoint::anthropic_compatible("x", base);
+            assert_eq!(endpoint.url(Format::Messages), "https://host/v1/messages", "{base}");
+            assert_eq!(endpoint.list_url().unwrap(), "https://host/v1/models", "{base}");
+        }
+        let deep = Endpoint::anthropic_compatible("x", "https://host/anthropic");
+        assert_eq!(deep.url(Format::Messages), "https://host/anthropic/v1/messages");
+    }
+
+    #[test]
+    fn the_gateway_speaks_all_three_forms() {
+        let blink = Endpoint::blink();
+        let base = "https://core.blink.new/api/v1/ai";
+        assert_eq!(blink.url(Format::Chat), format!("{base}/chat/completions"));
+        assert_eq!(blink.url(Format::Responses), format!("{base}/responses"));
+        assert_eq!(blink.url(Format::Messages), format!("{base}/messages"));
+        assert_eq!(blink.list_url().unwrap(), format!("{base}/models"));
+        assert_eq!(blink.format_for(&[Format::Messages, Format::Chat]), Format::Messages);
+        assert_eq!(Endpoint::preset("ollama").unwrap().format_for(&[Format::Messages]), Format::Chat);
+    }
+
+    #[test]
+    fn a_local_address_may_come_without_a_scheme() {
+        let ollama = Endpoint::preset("ollama").unwrap();
+        let at = |host: Option<&str>| {
+            ollama.resolve(&ollama.url(Format::Chat), "m", |_| host.map(str::to_owned)).unwrap()
+        };
+        assert_eq!(at(None), "http://127.0.0.1:11434/v1/chat/completions");
+        assert_eq!(at(Some("10.0.0.5:11434")), "http://10.0.0.5:11434/v1/chat/completions");
+    }
+
+    #[test]
+    fn variables_are_filled_in_and_a_missing_one_is_named() {
+        let lookup = |name: &str| (name == "REGION").then(|| " eu-west-1 ".to_owned());
+        assert_eq!(
+            expand("https://a.${REGION}.b/${X:-global}", lookup).unwrap(),
+            "https://a.eu-west-1.b/global"
+        );
+        assert_eq!(expand("${PROJECT}", lookup).unwrap_err(), "PROJECT");
+        assert_eq!(expand("a ${ b", lookup).unwrap(), "a ${ b");
+    }
+
+    /// MODEL-300: a key can't be written into a settings file, only where to find it.
+    #[test]
+    fn settings_say_where_a_key_is_and_never_hold_one() {
+        let read = |json: &str| serde_json::from_str::<Endpoint>(json);
+        let endpoint = read(r#"{"id":"corp","base_url":"https://llm.corp/v1","key":{"env":["CORP_KEY"]}}"#);
+        assert_eq!(endpoint.unwrap().key, Key::Env(vec!["CORP_KEY".into()]));
+        assert!(read(r#"{"id":"corp","key":{"value":"sk-1"}}"#).is_err());
+        assert!(read(r#"{"id":"corp","bas_url":"x"}"#).unwrap_err().to_string().contains("bas_url"));
+    }
+}

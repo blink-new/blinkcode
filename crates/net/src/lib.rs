@@ -12,6 +12,8 @@
 //! ```
 
 mod failure;
+#[cfg(target_os = "linux")]
+mod mozilla;
 mod settings;
 
 use std::{fs, sync::Arc, time::Duration};
@@ -91,6 +93,11 @@ impl Net {
     }
 }
 
+/// The cause at the bottom of an error, for a sentence about an answer that broke off.
+pub fn describe(error: &reqwest::Error) -> String {
+    failure::innermost(error)
+}
+
 fn is_this_machine(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.');
     host == "localhost"
@@ -114,7 +121,11 @@ fn build(settings: &Settings, direct: bool) -> Result<Client, NetError> {
             builder = builder.proxy(proxy);
         }
     }
-    builder = builder.tls_certs_merge(extra_roots(settings)?);
+    #[allow(unused_mut, reason = "only Linux adds to it")]
+    let mut roots = extra_roots(settings)?;
+    #[cfg(target_os = "linux")]
+    roots.extend(mozilla::roots_when_missing(&openssl_probe::probe()));
+    builder = builder.tls_certs_merge(roots);
     if let Some(path) = &settings.client_certificate {
         let pem = fs::read(path).map_err(|e| NetError::file("client certificate", path, &e))?;
         builder = builder.identity(Identity::from_pem(&pem).map_err(|_| {
