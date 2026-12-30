@@ -121,7 +121,7 @@ fn asks_for_a_file(terminal: &Terminal) -> bool {
 }
 
 /// A pasted example has a key in it, and that is nowhere but in the key's own place: not on the
-/// screen, in the settings, the prompts that are kept, the session, the log, or what the line gives
+/// screen, in the settings, the prompts that are kept, the session, the log, a report, or what the line gives
 /// back with undo. Also when the address doesn't answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pasted_example_leaves_its_key_nowhere_else() {
@@ -150,10 +150,17 @@ async fn a_pasted_example_leaves_its_key_nowhere_else() {
     ready(&terminal);
     say(&terminal, "hello");
     terminal.wait_for("Hello.").unwrap();
+    // An error, so that the report has something to say about this session.
+    stage.model.push(Reply::error(400, json!({"error": {"message": "a strange request"}})));
+    say(&terminal, "once more");
+    terminal.wait_for("a strange request").unwrap();
     let shown = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     assert_eq!(leave(terminal), 0);
 
     assert!(!shown.contains(SECRET));
+    let report = stage.run(&["report", "--save", "report.txt"]).await;
+    assert_eq!(report.code, Some(0), "{}", report.stderr);
+    assert!(stage.read("report.txt").contains("a strange request"), "{}", stage.read("report.txt"));
     let own: &[&str] = if in_file { &["provider-keys.json"] } else { &[] };
     assert_eq!(holding(&stage, SECRET), own);
     // The search finds what is there: the prompt is in the session and among the kept ones.
