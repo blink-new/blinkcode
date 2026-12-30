@@ -263,6 +263,7 @@ dependencies = [
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-engine",
+ "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
@@ -288,6 +289,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "url",
 ]
 
