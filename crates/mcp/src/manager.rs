@@ -465,7 +465,7 @@ impl Inner {
             for (name, entry) in entries {
                 let part = parts[&name].clone();
                 let server = match before.remove(&part) {
-                    Some(server) if server.fingerprint == Server::fingerprint_of(&entry) => server,
+                    Some(server) if server.fingerprint == entry.fingerprint() => server,
                     other => {
                         ended.extend(other);
                         Server::new(entry, part.clone(), Arc::clone(&self.shared))
