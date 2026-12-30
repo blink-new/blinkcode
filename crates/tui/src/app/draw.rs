@@ -21,7 +21,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
-        let place = Place::new(screen.cols(), screen.rows());
+        let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(MAX_TEXT).max(20));
         if place.width == 0 || screen.rows() == 0 {
             return;
         }
@@ -35,6 +35,11 @@ impl App {
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
+            Some(Panel { what: What::Trust(question), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
@@ -326,7 +331,12 @@ impl App {
         if let Some(safety) = &self.options.safety {
             fact("Sandbox", safety, None);
         }
-        fact("Undo", "/undo takes back every change, also what commands did", None);
+        if !self.held.things.is_empty() {
+            fact("Trust", &trust::notice(&self.held), None);
+        }
+        if self.options.can_undo {
+            fact("Undo", "/undo takes back every change, also what commands did", None);
+        }
         for (index, idea) in self.options.ideas.iter().enumerate() {
             fact(if index == 0 { "Try" } else { "" }, idea, None);
         }
@@ -404,9 +414,9 @@ pub(super) struct Place {
 }
 
 impl Place {
-    fn new(cols: usize, _rows: usize) -> Self {
+    fn new(cols: usize, widest: usize) -> Self {
         let margin = if cols < 60 { 2 } else { MARGIN };
-        let width = cols.saturating_sub(margin * 2).min(MAX_TEXT);
+        let width = cols.saturating_sub(margin * 2).min(widest);
         let left = (cols - width) / 2;
         Self { mark: left.saturating_sub(2), left, right: left + width, width }
     }

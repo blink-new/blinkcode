@@ -13,7 +13,7 @@ use blinkcode_account::{
     choose_key,
 };
 use blinkcode_api::Tool;
-use blinkcode_config::{Behavior, Config, Instructions, Options, Paths, Severity};
+use blinkcode_config::{Behavior, Config, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
     Unrecorded,
@@ -67,6 +67,9 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    pub config: Config,
+    /// What the project brings and the person has not said yes to. It is off.
+    pub held: Vec<HeldBack>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -170,7 +173,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             resume: saved.resume,
         },
     );
-    Ok(Assembled { session, session_id, start })
+    let held = config.held_back().iter().chain(instructions.held_back()).cloned().collect();
+    Ok(Assembled { session, session_id, start, config, held })
 }
 
 fn failed(error: StoreError) -> Failure {

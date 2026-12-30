@@ -32,6 +32,8 @@ use headless::args::RunArgs;
 struct Arguments {
     #[command(flatten)]
     run: RunArgs,
+    #[command(flatten)]
+    screen: interactive::ScreenArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -59,7 +61,7 @@ fn main() -> Exit {
     let arguments = Arguments::parse();
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
-        None => interactive::run(),
+        None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),

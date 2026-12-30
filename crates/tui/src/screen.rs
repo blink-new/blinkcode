@@ -25,6 +25,9 @@ struct Cell {
     link: u16,
 }
 
+/// Whatever the terminal shows there, it isn't what we want.
+const UNKNOWN: Cell = Cell { symbol: TAIL, ..BLANK };
+
 const BLANK: Cell = Cell {
     symbol: SPACE,
     style: Style {
@@ -243,8 +246,10 @@ impl Screen {
         out.extend_from_slice(if abilities.whole_frames { b"\x1b[?2026h\x1b[?25l" } else { b"\x1b[?25l" });
         let body = out.len();
         if self.stale {
-            out.extend_from_slice(b"\x1b[0m\x1b[2J");
-            self.shown.fill(BLANK);
+            theme.write(Style::default(), out);
+            out.extend_from_slice(b"\x1b[2J");
+            // Not every terminal clears with the color of the ground.
+            self.shown.fill(if theme.paints() { UNKNOWN } else { BLANK });
         }
         let mut pen = Pen { style: Some(Style::default()), link: 0, at: None };
         if !self.stale {
@@ -282,7 +287,11 @@ impl Screen {
             return;
         }
         // From here to the end the row is blank, which one short code can say.
-        let end = next.iter().rposition(|cell| *cell != BLANK).map_or(0, |last| last + 1);
+        let end = if theme.paints() {
+            self.cols
+        } else {
+            next.iter().rposition(|cell| *cell != BLANK).map_or(0, |last| last + 1)
+        };
         let mut symbol = String::new();
         let mut force = false;
         let mut col = 0;
