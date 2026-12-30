@@ -261,6 +261,7 @@ fn files_are_found_by_a_few_letters() {
     let folder = played.home.path().join("src/deep");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("retry_policy.rs"), "x").unwrap();
+    fs::write(folder.join("My Plan (1).md"), "x").unwrap();
     let terminal = &played.terminal;
     terminal.wait_for("Ask for anything").unwrap();
     terminal.type_text("fix @retpol").unwrap();
@@ -270,6 +271,13 @@ fn files_are_found_by_a_few_letters() {
     terminal.type_text("now").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix @src/deep/retry_policy.rs now");
+    // AGENT-398
+    terminal.type_text("read @").unwrap();
+    terminal.wait_for("› read @").unwrap();
+    terminal.type_text("myplan").unwrap();
+    terminal.wait_for("› src/deep/My Plan (1).md").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› read @\"src/deep/My Plan (1).md\"").unwrap();
 }
 
 /// TUI-186, TUI-194, TUI-199, TUI-230
