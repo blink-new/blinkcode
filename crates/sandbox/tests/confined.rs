@@ -35,13 +35,13 @@ fn connect(kind: &str, address: &str) -> String {
     )
 }
 
-/// A program outside, with a secret among its variables. It ends with the test.
+/// A program outside, with a secret among its variables and its arguments. It ends with the test.
 struct Outsider(Child);
 
 impl Outsider {
     fn new() -> Self {
         let mut child = Command::new("python3")
-            .args(["-c", "print('up', flush=True); input()"])
+            .args(["-c", "print('up', flush=True); input()", "ARGUMENT-SECRET"])
             .env("OUTSIDER", "SECRET")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -416,6 +416,7 @@ async fn other_programs_are_out_of_reach() {
     {
         ground.only_seen_without(&format!("tr '\\0' '\\n' < /proc/{pid}/environ")).await;
         ground.only_seen_without("cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'").await;
+        ground.only_seen_without("cat /proc/[0-9]*/cmdline | tr '\\0' '\\n' | grep ARGUMENT").await;
         let key = write(&ground.home.join(".ssh/id_test"), "SECRET");
         ground.only_seen_without(&format!("cat /proc/{pid}/root{}", key.display())).await;
     }

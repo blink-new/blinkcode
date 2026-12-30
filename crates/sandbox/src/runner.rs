@@ -254,10 +254,11 @@ mod unix {
             program: command.next().unwrap_or_default().into(),
             args: command.collect(),
             environment: environment(&request.env, &request.cwd, None),
+            folder: request.cwd.clone(),
             keep: vec![],
             terminal: request.terminal.map(|_| 0),
         };
-        Ok(Running::new(launch.start(&request.cwd, theirs)?, ends, None))
+        Ok(Running::new(launch.start(theirs)?, ends, None))
     }
 
     /// Builds the walls and waits until the command starts behind them. What goes wrong before
@@ -277,7 +278,7 @@ mod unix {
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
 
-        let child = launch.start(Path::new("/"), stdio).map_err(system)?;
+        let child = launch.start(stdio).map_err(system)?;
         let first = child.id().and_then(|id| i32::try_from(id).ok());
         let slow = |_| Err(std::io::Error::other("it was not ready in time"));
         let entered = timeout(LONGEST_SETUP, setup.enter(first)).await.unwrap_or_else(slow);

@@ -237,6 +237,17 @@ async fn a_command_that_is_too_long_fails_clearly() {
 /// SAFE-004, SAFE-145: the memory of a crashed program is not written to the disk.
 #[tokio::test]
 async fn no_core_files() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: reads and sets a limit of this process, which is only this test.
+    unsafe {
+        libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit);
+        limit.rlim_cur = limit.rlim_max;
+        libc::setrlimit(libc::RLIMIT_CORE, &raw const limit);
+    }
+    let plain = std::process::Command::new("bash").args(["-c", "ulimit -c"]).output().unwrap();
+    if plain.stdout == b"0\n" {
+        assert!(std::env::var_os("CI").is_none(), "this proves nothing where nothing may write one");
+    }
     let ground = Ground::new();
     for confinement in both(&ground) {
         let done = finish(ground.start("ulimit -c", confinement).await).await;

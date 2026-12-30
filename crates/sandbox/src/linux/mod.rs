@@ -56,10 +56,6 @@ pub struct Walls {
     _placeholders: Option<Placeholders>,
 }
 
-/// How long to wait for the end of a killed sandbox before its placeholders are cleared away.
-/// If it takes longer, the next command does that.
-const LONGEST_END: i32 = 200;
-
 impl Walls {
     pub fn group(&self) -> Option<i32> {
         Some(self.space.group)
@@ -71,7 +67,6 @@ impl Walls {
 
     pub fn kill(&self) {
         self.space.kill();
-        self.space.ends_within(LONGEST_END);
     }
 }
 
@@ -140,7 +135,14 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let mut args = vec!["--args".into(), number.to_string().into(), "--".into()];
     args.extend(crate::spawn::entrance("/bin/sh", command));
     // Its own variables are none: `LD_PRELOAD` would bring code in before the walls are up.
-    let launch = Launch { program: PathBuf::from(bwrap), args, environment: vec![], keep, terminal: None };
+    let launch = Launch {
+        program: PathBuf::from(bwrap),
+        args,
+        environment: vec![],
+        folder: "/".into(),
+        keep,
+        terminal: None,
+    };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
     Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
 }

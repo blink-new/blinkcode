@@ -107,6 +107,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         program: SANDBOX_EXEC.into(),
         args,
         environment: confined.environment.clone(),
+        folder: confined.cwd.to_owned(),
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };

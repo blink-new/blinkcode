@@ -7,7 +7,7 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::process::CommandExt,
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
 };
 
@@ -24,6 +24,8 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
+    /// Where it starts.
+    pub folder: PathBuf,
     /// Files the program finds under these numbers.
     pub keep: Vec<(OwnedFd, i32)>,
     /// Under which number it finds its terminal, if it should take it on as its own.
@@ -33,8 +35,8 @@ pub struct Launch {
 impl Launch {
     /// Everything else we have open stays with us. A folder that somebody left open would
     /// otherwise be a way around every wall.
-    pub fn start(self, folder: &Path, stdio: [OwnedFd; 3]) -> io::Result<Child> {
-        let Self { program, args, environment, keep, terminal } = self;
+    pub fn start(self, stdio: [OwnedFd; 3]) -> io::Result<Child> {
+        let Self { program, args, environment, folder, keep, terminal } = self;
         // One that has the number of another, or already its own, would be lost on the way.
         let keep = keep.into_iter().map(|(ours, theirs)| Ok((high(ours)?, theirs)));
         let keep = keep.collect::<io::Result<Vec<_>>>()?;
@@ -162,11 +164,12 @@ mod tests {
             args: ["-c".into(), format!("cat <&{bt} <&{at}; cat <&{at}; cat <&{bt}; cat <&{ct}").into()]
                 .into(),
             environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            folder: "/".into(),
             // The first two change places, and the third stays where it is.
             keep: vec![(a, bt), (b, at), (c, ct)],
             terminal: None,
         };
-        let mut child = launch.start(Path::new("/"), [nothing(), output.into(), nothing()]).unwrap();
+        let mut child = launch.start([nothing(), output.into(), nothing()]).unwrap();
         assert!(child.wait().await.unwrap().success());
         let mut all = String::new();
         said.read_to_string(&mut all).unwrap();
