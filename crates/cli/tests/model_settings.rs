@@ -72,7 +72,7 @@ async fn settings_of_a_model_are_for_that_model_alone() {
     assert_eq!(body["reasoning"]["effort"], "high");
 }
 
-/// F-0360: a short name is the newest one that was tested, and the screen has the full name.
+/// CC-755: a short name is the newest one that was tested, and the screen has the full name.
 #[tokio::test(flavor = "multi_thread")]
 async fn short_names_reach_the_newest_tested_model() {
     let full = [
