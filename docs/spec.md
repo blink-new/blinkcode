@@ -43,6 +43,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 |---|---|---|
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
+| `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
 | `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
@@ -55,7 +56,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
-A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
+Everything that talks to the network does it through `net`, so a proxy or a company certificate is set once. A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
 
 **One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
 
@@ -131,19 +132,3 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 ## Tests
 
 Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
-
-## Headless benchmark invocation
-
-The benchmark and Harbor adapter use this fixed command shape. The prompt is the
-private task instruction supplied by the task runner, never a benchmark name or
-answer.
-
-```text
-blinkcode -p <instruction> --output-format stream-json --model <model> --effort <effort> --permission-mode bypass --max-budget-usd <dollars>
-```
-
-The command emits one JSON event per line. The benchmark records every event,
-usage block, cost, finish status, and the exact configuration hash in an ATIF
-trajectory. A missing finish event, timeout, provider error, or malformed
-trajectory is a failure or infrastructure failure and is never treated as a
-successful completion.
