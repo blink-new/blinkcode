@@ -76,11 +76,11 @@ async fn every_folder_down_to_the_work_has_its_say() {
 async fn a_file_that_is_too_long_is_cut_and_both_are_told() {
     let stage = Stage::new([]).await;
     let long: String = (0..9000).map(|line| format!("rule {line}\n")).collect();
-    let path = stage.write("AGENTS.md", &long);
+    stage.write("AGENTS.md", &long);
     let (told, said) = hear(&stage, "").await;
     assert!(told.contains("rule 0\n") && !told.contains("rule 8999"));
     assert!(
-        told.contains("Read the file for the rest") && told.contains(&path.display().to_string()),
+        told.contains("Read the file for the rest") && told.contains("AGENTS.md\" from=\"project\""),
         "{said}"
     );
     assert!(said.contains("AGENTS.md") && said.contains("Only the first"), "{said}");
