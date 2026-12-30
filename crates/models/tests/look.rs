@@ -78,7 +78,8 @@ impl Host {
 async fn look(address: &str, key: bool, format: Option<Format>) -> Result<Seen, Trouble> {
     let base_url = read_address(address)?;
     let key = key.then(|| Secret::new(KEY));
-    let asked = Asked { base_url, key, headers: BTreeMap::new(), format };
+    let asked =
+        Asked { base_url, key, key_header: None, headers: BTreeMap::new(), query: BTreeMap::new(), format };
     look_at(&asked, &Net::new(Settings::default())).await
 }
 
@@ -157,6 +158,67 @@ async fn a_wrong_key_and_a_missing_one_are_told_apart() {
     let missing = host.look("/v1", false, None).await.unwrap_err();
     assert_eq!((&wrong.kind, &missing.kind), (&Kind::WrongKey, &Kind::NeedsKey));
     assert!(!wrong.message.contains(KEY) && wrong.message.contains("doesn't take this key"), "{wrong}");
+}
+
+/// A gateway that fails with JSON for every address it doesn't know. The key is what's wrong, and
+/// none of the three forms is there.
+#[tokio::test]
+async fn a_gateway_that_fails_everywhere_proves_nothing() {
+    let failure = || json!({"error": {"message": "bad gateway"}}).to_string();
+    let refusal = || json!({"error": {"message": "no such key"}}).to_string();
+    let mut places = vec![("GET /v1/models", 401, refusal())];
+    for place in [
+        "GET /api/v1/models",
+        "GET /openai/v1/models",
+        "GET /models",
+        "POST /api/v1/chat/completions",
+        "POST /api/v1/responses",
+        "POST /api/v1/messages",
+        "POST /chat/completions",
+        "POST /responses",
+        "POST /anthropic/v1/messages",
+    ] {
+        places.push((place, 502, failure()));
+    }
+    let host = Host::start(places.clone(), None).await;
+    // With the version in it that is the address they meant, and nothing else is asked.
+    assert_eq!(host.look("/v1", true, None).await.unwrap_err().kind, Kind::WrongKey);
+    assert_eq!(host.asked.lock().unwrap().len(), 2, "one for each header a key can be in");
+    assert_eq!(host.look("", true, None).await.unwrap_err().kind, Kind::WrongKey);
+    // Nor does somebody who takes every empty request make up for a refused key.
+    places.push(("POST /openai/v1/chat/completions", 400, missing()));
+    let host = Host::start(places, None).await;
+    assert_eq!(host.look("", true, None).await.unwrap_err().kind, Kind::WrongKey);
+}
+
+/// Azure's older addresses: a header of their own for the key, and a version behind each address.
+#[tokio::test]
+async fn a_named_header_and_a_query_go_along() {
+    let answers = vec![
+        ("GET /openai/v1/models?api-version=2026-10", 200, list()),
+        ("POST /openai/v1/chat/completions?api-version=2026-10", 400, missing()),
+    ];
+    let host = Host::start(answers, Some("api-key: sk-test")).await;
+    let ask = async |key: &str, typed: &str, query: &[(&str, &str)]| {
+        let asked = Asked {
+            base_url: read_address(&format!("{}{typed}", host.url)).unwrap(),
+            key: Some(Secret::new(key)),
+            key_header: Some("api-key".into()),
+            headers: BTreeMap::new(),
+            query: query.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            format: None,
+        };
+        look_at(&asked, &Net::new(Settings::default())).await
+    };
+    let said = ask(KEY, "/openai/v1", &[("api-version", "2026-10")]).await.unwrap();
+    let pasted = ask(KEY, "/openai/v1/chat/completions?api-version=2026-10", &[]).await.unwrap();
+    for seen in [said, pasted] {
+        assert_eq!(seen.endpoint.key_header.as_deref(), Some("api-key"));
+        assert_eq!(seen.endpoint.query["api-version"], "2026-10");
+        assert_eq!((seen.endpoint.formats.as_slice(), seen.models.len()), (&[Format::Chat][..], 1));
+    }
+    let wrong = ask("sk-of-somebody-else", "/openai/v1", &[]).await.unwrap_err();
+    assert_eq!(wrong.kind, Kind::WrongKey, "it is not said to be missing");
 }
 
 /// It says Chat Completions and speaks Messages.
@@ -364,7 +426,7 @@ async fn a_slow_server_is_waited_for() {
     let slow = Reply::json(json!({"data": [{"id": "small"}]})).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([]).await.unwrap();
     server.route("/v1/models", slow);
-    // What nobody planned for is answered with an error, which is what a form says to an empty request.
+    server.route("/v1/chat/completions", Reply::error(400, json!({"error": "`model` is required"})));
     let seen = look(&format!("{}/v1", server.url()), false, None).await.unwrap();
     assert_eq!(seen.models[0].id, "small");
 }

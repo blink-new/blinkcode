@@ -1,12 +1,14 @@
 //! Fits the crates of the program to what the engine asks for.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_config::ModelSettings;
+use blinkcode_config::{Config, ModelSettings};
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
+
+use super::other_provider;
 
 use crate::debug_log;
 
@@ -16,14 +18,30 @@ pub struct Models {
     pub settings: BTreeMap<String, ModelSettings>,
     /// Names of the person's own, and what the provider calls those models.
     pub names: BTreeMap<String, String>,
+    /// What the company allows.
+    pub config: Arc<Config>,
+    /// The provider of this session. It stays the same until the end.
+    pub provider: String,
 }
 
 impl ModelCatalog for Models {
     fn find(&self, name: &str) -> Result<String, String> {
-        // `/model work:quick` in a session with `work`.
-        let here = name.strip_prefix(&self.client.endpoint().id).and_then(|rest| rest.strip_prefix(':'));
-        let name = here.unwrap_or(name);
-        Ok(self.names.get(name).cloned().unwrap_or_else(|| self.client.full_name(name)))
+        let (provider, model) = match name.split_once(':') {
+            Some((provider, model)) if other_provider(&self.config, provider).is_some() => (provider, model),
+            _ => (self.provider.as_str(), name),
+        };
+        // A name of the person's own is only known for this session's provider.
+        let own = self.names.get(model).filter(|_| provider == self.provider);
+        let model = own.cloned().unwrap_or_else(|| self.client.full_name(model));
+        let there = if provider == self.provider { self.client.name_there(&model) } else { &model };
+        self.config.policy().model(provider, there).map_err(|refused| format!("{refused}."))?;
+        if provider != self.provider {
+            return Err(format!(
+                "This session is with {}. For {provider}, start another one with --model {name}.",
+                self.provider
+            ));
+        }
+        Ok(model)
     }
 
     fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {

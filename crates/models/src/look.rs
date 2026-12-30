@@ -38,7 +38,12 @@ pub struct Asked {
     pub base_url: Url,
     /// It goes to the host of this address and nowhere else, and never unprotected over a network.
     pub key: Option<Secret>,
+    /// The header for the key, when somebody knows it, such as Azure's `api-key`. Absent, it is
+    /// found by trying.
+    pub key_header: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// For every request, such as Azure's `api-version`. What stands behind the address counts too.
+    pub query: BTreeMap<String, String>,
     /// The form it is said to speak, if anybody said so.
     pub format: Option<Format>,
 }
@@ -107,6 +112,10 @@ pub enum Kind {
 }
 
 impl Trouble {
+    fn is_about_the_key(&self) -> bool {
+        matches!(self.kind, Kind::WrongKey | Kind::NeedsKey)
+    }
+
     fn new(kind: Kind, message: impl Into<String>) -> Self {
         Self { kind, message: message.into() }
     }
@@ -131,7 +140,14 @@ pub async fn look_at(asked: &Asked, net: &Net) -> Result<Seen, Trouble> {
     let mut last = None;
     for base in candidates(&typed) {
         match visitor.visit(&base).await? {
+            // With a refusal behind us, only a list is a proof. Whatever else answers there may be a
+            // gateway that has something to say about every address.
+            Visit::Here { models: None, .. } if last.is_some() => {}
             Visit::Here { endpoint, models } => return Ok(visitor.found(&typed, *endpoint, models)),
+            // This is the address they meant, and the key is what's wrong with it.
+            Visit::Refused(problem) if problem.is_about_the_key() && has_version(&base) && base == typed => {
+                return Err(problem);
+            }
             Visit::Refused(problem) => last = last.or(Some(problem)),
             Visit::Nothing => {}
         }
@@ -157,6 +173,8 @@ enum Visit {
 /// How the key goes along. Servers that speak Messages want their own header.
 #[derive(Clone, Copy, PartialEq)]
 enum KeyIn {
+    /// Where the caller said.
+    Named,
     Bearer,
     Header,
 }
@@ -247,11 +265,19 @@ impl Visitor<'_> {
         }
         let mut endpoint = preset.clone();
         endpoint.headers.extend(self.asked.headers.clone());
+        endpoint.query.extend(self.query());
+        if self.asked.key_header.is_some() {
+            endpoint.key_header.clone_from(&self.asked.key_header);
+        }
         let mut notes = Vec::new();
         let models = match endpoint.list_url() {
             None => None,
             Some(url) => {
-                let key_in = if endpoint.key_header.is_some() { KeyIn::Header } else { KeyIn::Bearer };
+                let key_in = match (&self.asked.key_header, &endpoint.key_header) {
+                    (Some(_), _) => KeyIn::Named,
+                    (None, Some(_)) => KeyIn::Header,
+                    (None, None) => KeyIn::Bearer,
+                };
                 let heard = self.get(&url, key_in).await?;
                 match self.judge(&heard) {
                     Some(problem) => return Err(problem),
@@ -275,9 +301,10 @@ impl Visitor<'_> {
     /// Looks for models and forms below one base address.
     async fn visit(&self, base: &Url) -> Result<Visit, Trouble> {
         let base = base.as_str().trim_end_matches('/').to_owned();
-        let mut key_in = KeyIn::Bearer;
+        let is_named = self.asked.key_header.is_some();
+        let mut key_in = if is_named { KeyIn::Named } else { KeyIn::Bearer };
         let mut heard = self.get(&format!("{base}/models"), key_in).await?;
-        if self.asked.key.is_some() && is_about_the_key(heard.status) {
+        if self.asked.key.is_some() && !is_named && is_about_the_key(heard.status) {
             let other = self.get(&format!("{base}/models"), KeyIn::Header).await?;
             if !is_about_the_key(other.status) {
                 (heard, key_in) = (other, KeyIn::Header);
@@ -285,9 +312,7 @@ impl Visitor<'_> {
         }
         let models = heard.body.as_ref().filter(|_| heard.status.is_success()).and_then(models_in);
         let refusal = self.judge(&heard);
-        if models.is_none()
-            && refusal.as_ref().is_some_and(|problem| matches!(problem.kind, Kind::WrongKey | Kind::NeedsKey))
-        {
+        if models.is_none() && refusal.as_ref().is_some_and(Trouble::is_about_the_key) {
             // The forms would only say the same.
             return Ok(Visit::Refused(refusal.unwrap_or_else(|| no_list_at(&base))));
         }
@@ -322,9 +347,12 @@ impl Visitor<'_> {
         if endpoint.formats.is_empty() && endpoint.urls.is_empty() {
             return Ok(refusal.map_or(Visit::Nothing, Visit::Refused));
         }
-        if key_in == KeyIn::Header {
-            endpoint.key_header = Some("x-api-key".into());
-        }
+        endpoint.key_header = match key_in {
+            KeyIn::Bearer => None,
+            KeyIn::Header => Some("x-api-key".into()),
+            KeyIn::Named => self.asked.key_header.clone(),
+        };
+        endpoint.query = self.query();
         endpoint.headers.clone_from(&self.asked.headers);
         let mut models = models;
         if models.as_ref().is_some_and(|all| {
@@ -383,9 +411,15 @@ impl Visitor<'_> {
         // LM Studio answers everything with 200, and says so in its words.
         let no_such_place =
             ["unexpected endpoint", "no route", "not found", "unknown url", "invalid url", "cannot post"];
-        Ok(!matches!(heard.status.as_u16(), 401 | 403 | 404 | 405 | 501)
-            && (heard.status.as_u16() >= 400 || is_failure("", &body))
-            && !no_such_place.iter().any(|words| says.contains(words)))
+        let is_told = match heard.status.as_u16() {
+            401 | 403 | 404 | 405 | 429 => false,
+            400..500 => true,
+            // A gateway fails like this for every address. Older llama.cpp does it for a request
+            // without messages, and names them.
+            500.. => ["messages", "`input`", "'input'"].iter().any(|field| says.contains(field)),
+            _ => is_failure("", &body),
+        };
+        Ok(is_told && !no_such_place.iter().any(|words| says.contains(words)))
     }
 
     async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Trouble> {
@@ -402,9 +436,14 @@ impl Visitor<'_> {
             Trouble::new(kind, self.masker.mask(&error.message))
         };
         let http = self.net.client(url).await.map_err(told)?;
+        let query = self.query();
+        let mut full = Url::parse(url).map_err(|_| Trouble::new(Kind::NoAddress, "That is no address."))?;
+        if !query.is_empty() {
+            full.query_pairs_mut().extend_pairs(&query);
+        }
         let request = match body {
-            Some(body) => http.post(url).header("content-type", "application/json").body(body),
-            None => http.get(url),
+            Some(body) => http.post(full).header("content-type", "application/json").body(body),
+            None => http.get(full),
         };
         let slow =
             || Trouble::new(Kind::Slow, format!("{place} did not answer in {} seconds.", PATIENCE.as_secs()));
@@ -420,6 +459,12 @@ impl Visitor<'_> {
         tokio::time::timeout(PATIENCE, answered).await.map_err(|_| slow())?
     }
 
+    /// What was said and what stands behind the address.
+    fn query(&self) -> BTreeMap<String, String> {
+        let behind = self.asked.base_url.query_pairs().into_owned();
+        behind.chain(self.asked.query.clone()).collect()
+    }
+
     fn headers(&self, key_in: KeyIn) -> Result<HeaderMap, Trouble> {
         let mut headers = HeaderMap::new();
         let bad =
@@ -428,11 +473,14 @@ impl Visitor<'_> {
             let (name, value) = match key_in {
                 KeyIn::Bearer => ("authorization", format!("Bearer {}", key.expose().trim())),
                 KeyIn::Header => ("x-api-key", key.expose().trim().to_owned()),
+                KeyIn::Named => {
+                    (self.asked.key_header.as_deref().unwrap_or_default(), key.expose().trim().to_owned())
+                }
             };
             let mut value = HeaderValue::try_from(value)
                 .map_err(|_| Trouble::new(Kind::WrongKey, "The key has letters a key can't have."))?;
             value.set_sensitive(true);
-            headers.insert(HeaderName::from_static(name), value);
+            headers.insert(HeaderName::try_from(name).map_err(|_| bad(name))?, value);
         }
         if key_in == KeyIn::Header {
             headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
@@ -495,15 +543,17 @@ fn no_list_at(place: &str) -> Trouble {
     )
 }
 
+fn has_version(url: &Url) -> bool {
+    let last = url.path().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    last.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Where the base address can be, likeliest first. All of them are on the host that was named.
 fn candidates(typed: &Url) -> Vec<Url> {
     let path = typed.path().trim_end_matches('/').to_owned();
-    let has_version = path.rsplit('/').next().is_some_and(|last| {
-        last.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-    });
     let paths: Vec<String> = if path.is_empty() {
         ["/v1", "", "/api/v1", "/openai/v1"].map(str::to_owned).to_vec()
-    } else if has_version {
+    } else if has_version(typed) {
         vec![path, "/v1".into(), "/api/v1".into()]
     } else {
         vec![path.clone(), format!("{path}/v1"), "/v1".into()]

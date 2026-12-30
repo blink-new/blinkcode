@@ -303,6 +303,51 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Until a session can change its provider, somebody who tries is told how to, and the first one is
+/// not asked for a model of the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_of_another_provider_needs_another_session() {
+    let stage = Stage::new([Reply::text("Hi there.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "/model openai:gpt-6-luna");
+    terminal.wait_for("This session is with blink. For openai, start another one").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Hi there.").unwrap();
+    assert_eq!(asked(&stage)[0].body["model"], MODEL);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// A name of one's own is no way around the company's rules: they are about what is really asked.
+#[tokio::test]
+async fn the_company_decides_about_the_model_behind_a_name() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(
+        company.join("managed.json"),
+        json!({"policy": {"allowedModels": ["good/*"]}}).to_string(),
+    )
+    .unwrap();
+    settings(
+        &stage,
+        &json!({"models": {"good/one": {"nameAtProvider": "bad/one"}, "mine": {"nameAtProvider": "good/two"}}}),
+    );
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(&[&["-p", "go"], args].concat());
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+        stage.end(command, None).await
+    };
+    let refused = run(&["--model", "good/one"]).await;
+    assert_ne!(refused.code, Some(0));
+    assert!(refused.stderr.contains("bad/one"), "{}", refused.stderr);
+    assert!(asked(&stage).is_empty());
+    let ended = run(&["--model", "mine", "--fallback-model", "good/one"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("good/one can't stand in"), "{}", ended.stderr);
+    assert_eq!(asked(&stage)[0].body["model"], "good/two");
+}
+
 /// F-0398: a model with a million tokens is kept at the size somebody chose, and the summary
 /// comes there.
 #[tokio::test]

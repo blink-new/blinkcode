@@ -138,7 +138,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, &config, &named, &notes).await?;
     let model = provider.model.clone();
-    config.policy().model(&provider.name, &model).map_err(usage)?;
+    config.policy().model(&provider.name, provider.client.name_there(&model)).map_err(usage)?;
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
@@ -225,6 +225,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             client: client.clone(),
             settings: own_models::settings(&config, &provider.name),
             names: own_providers::names(&config, &provider.name),
+            config: Arc::new(config.clone()),
+            provider: provider.name,
         }),
         tools,
         later_tools,

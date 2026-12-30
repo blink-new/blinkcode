@@ -29,16 +29,19 @@ pub async fn ask(here: &Here, endpoint: &Endpoint, key: Option<&Secret>) -> Resu
     for (name, value) in &endpoint.headers {
         headers.insert(name.clone(), endpoint.expand(value, variable).map_err(unset)?);
     }
-    let own = endpoint.key_header.as_ref().filter(|name| !USUAL.contains(&name.to_lowercase().as_str()));
-    let mut key = key.cloned();
-    if let Some(name) = own
-        && let Some(key) = key.take()
-    {
-        headers.insert(name.clone(), key.expose().to_owned());
+    let mut query = BTreeMap::new();
+    for (name, value) in &endpoint.query {
+        query.insert(name.clone(), endpoint.expand(value, variable).map_err(unset)?);
     }
+    // The usual ones are both tried.
+    let key_header = own_header(endpoint);
     let format = (!endpoint.formats.is_empty()).then(|| endpoint.format_for(&[]));
-    look::look_at(&Asked { base_url, key, headers, format }, &Net::new(blinkcode_net::Settings::from_env()))
-        .await
+    let asked = Asked { base_url, key: key.cloned(), key_header, headers, query, format };
+    look::look_at(&asked, &Net::new(blinkcode_net::Settings::from_env())).await
+}
+
+fn own_header(endpoint: &Endpoint) -> Option<String> {
+    endpoint.key_header.clone().filter(|name| !USUAL.contains(&name.to_lowercase().as_str()))
 }
 
 /// Takes what the address said into the entry. One we know by heart has none.
@@ -62,8 +65,7 @@ pub fn correct(plan: &mut Plan, endpoint: &Endpoint, seen: &Seen) {
         plan.entry.insert("baseUrl".into(), json!(base));
     }
     plan.entry.insert("protocol".into(), json!(word(format)));
-    let own = endpoint.key_header.as_ref().is_some_and(|name| !USUAL.contains(&name.to_lowercase().as_str()));
-    if own {
+    if own_header(endpoint).is_some() {
         return;
     }
     // Without a word the Messages form uses its maker's header, and the others `Authorization`.
