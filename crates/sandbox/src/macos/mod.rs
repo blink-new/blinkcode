@@ -10,6 +10,7 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use crate::{
@@ -59,6 +60,10 @@ impl Walls {
 
     pub fn is_alive(&self) -> Option<bool> {
         None
+    }
+
+    pub fn pause(&self, longest: Duration) {
+        std::thread::sleep(crate::running::PAUSE.min(longest));
     }
 
     pub fn kill(&self) {}

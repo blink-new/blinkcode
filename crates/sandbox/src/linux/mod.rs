@@ -16,6 +16,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use placeholders::Placeholders;
@@ -63,6 +64,16 @@ impl Walls {
 
     pub fn is_alive(&self) -> Option<bool> {
         Some(self.space.is_alive())
+    }
+
+    /// Until something may have ended. The system says when, so this is never too long.
+    pub fn pause(&self, longest: Duration) {
+        if self.space.is_alive() {
+            self.space.is_alive_after(longest);
+        } else {
+            // Bubblewrap itself is on its way out.
+            std::thread::sleep(crate::running::PAUSE);
+        }
     }
 
     pub fn kill(&self) {
