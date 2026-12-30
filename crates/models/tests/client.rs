@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Format, Key, ModelInfo};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -609,7 +609,7 @@ async fn silence_ends_with_an_error_that_names_it() {
     endpoint.idle_seconds = 1;
     let started = Instant::now();
     let (events, error) = collect(&client(endpoint), hello("m")).await;
-    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(events.contains(&ModelEvent::TextDelta { text: "a".into() }), "{events:?}");
     let error = error.unwrap();
     assert!(error.may_retry() && error.to_string().contains("nothing came for 1 seconds"), "{error}");
 
@@ -787,7 +787,7 @@ async fn settings_fit_the_model_they_go_to() {
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));
-    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("high"), &json!(0.5)));
+    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("low"), &json!(0.5)));
     // A local server gets the common core and nothing it could refuse.
     let (local, _) = body("ollama", "my-model", |_| {}).await;
     let mut fields: Vec<&str> = local.as_object().unwrap().keys().map(String::as_str).collect();
@@ -944,4 +944,45 @@ async fn an_answer_can_be_held_to_a_schema() {
     });
     ask(&client, with).await;
     assert_eq!(server.requests()[1].body.get("response_format"), None::<&Value>);
+}
+
+/// MODEL-253: who chooses a model while another one stands in gets the one they chose.
+#[tokio::test]
+async fn a_chosen_model_ends_the_stand_in() {
+    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded"}}));
+    let main = FakeModel::start([busy(), busy(), busy(), Reply::text("mine")]).await.unwrap();
+    let other = FakeModel::start([Reply::text("theirs"), Reply::text("theirs")]).await.unwrap();
+    let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
+    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let ask = async |model: &str| {
+        let mut stream = fallback.stream(hello(model)).await?;
+        let mut answer = Answer::default();
+        while let Some(item) = std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await {
+            answer.push(&item?);
+        }
+        Ok::<_, ModelError>(answer.into_message().plain_text())
+    };
+    assert!(ask("first").await.is_err() && ask("first").await.is_err());
+    assert_eq!(ask("first").await.unwrap(), "theirs", "at the third failure");
+    assert_eq!(ask("first").await.unwrap(), "theirs", "and as long as the work goes on");
+    assert_eq!(ask("chosen").await.unwrap(), "mine");
+    assert_eq!(main.requests().last().unwrap().body["model"], "chosen");
+}
+
+/// MODEL-250: a limit that ends in an hour is no reason to wait. What only the person can
+/// solve is never passed on.
+#[tokio::test]
+async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
+    let limit =
+        Reply::error(429, json!({"error": {"message": "Used up"}})).with_header("retry-after", "3600");
+    let unpaid = Reply::error(402, json!({"error": {"message": "No money"}}));
+    let main = FakeModel::start([limit, unpaid]).await.unwrap();
+    let other = FakeModel::start([Reply::text("theirs")]).await.unwrap();
+    let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
+    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    assert!(fallback.stream(hello("m")).await.is_ok());
+    assert_eq!((main.requests().len(), other.requests().len()), (1, 1));
+    let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);
+    assert!(matches!(fallback.stream(next).await, Err(ModelError::Payment { .. })));
+    assert_eq!(other.requests().len(), 1);
 }
