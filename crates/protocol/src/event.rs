@@ -3,11 +3,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Access, Cost, Message, PermissionMode, ToolCall, ToolResult, Usage, model::Effort};
+use crate::{Access, Cost, Message, Part, PermissionMode, ToolCall, ToolResult, Usage, model::Effort};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
-    /// Counts up by one inside a session.
+    /// Counts up by one for each recorded event. A live piece carries the number of the
+    /// recorded event before it.
     pub seq: u64,
     /// Milliseconds since 1970.
     pub at: u64,
@@ -37,6 +38,11 @@ pub enum EventBody {
     MessageAdded {
         message: Message,
     },
+    /// The turn was interrupted before the model read these. They belong to the person again,
+    /// and nothing of them is sent.
+    PromptsReturned {
+        prompts: Vec<Vec<Part>>,
+    },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
         text: String,
@@ -58,6 +64,8 @@ pub enum EventBody {
         call_id: String,
         text: String,
     },
+    /// Comes exactly once for every call, also for one that never started because it was
+    /// refused, unreadable or interrupted.
     ToolFinished {
         call_id: String,
         result: ToolResult,
@@ -80,6 +88,12 @@ pub enum EventBody {
         allowed: bool,
         by: String,
     },
+    /// A rule refused a call, or it needed a person and nobody was there.
+    PermissionDenied {
+        call: ToolCall,
+        access: Access,
+        reason: String,
+    },
     QuestionAsked {
         request_id: String,
         questions: Vec<Question>,
@@ -91,6 +105,7 @@ pub enum EventBody {
     TodosChanged {
         todos: Vec<Todo>,
     },
+    /// What one model call used. The total of a session is the sum of these, over all agents.
     UsageUpdated {
         model: String,
         usage: Usage,
@@ -98,8 +113,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The call failed and is sent again after `delay_ms`. Whatever this answer had streamed so
+    /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
+        max_attempts: u32,
         delay_ms: u64,
         reason: String,
     },
@@ -138,12 +156,24 @@ pub enum EventBody {
         ok: bool,
         summary: String,
     },
+    /// A command that goes on after its tool call returned.
+    BackgroundStarted {
+        id: String,
+        title: String,
+    },
+    BackgroundFinished {
+        id: String,
+        note: String,
+    },
     Notice {
         text: String,
     },
     Error {
+        kind: ErrorKind,
         message: String,
-        retryable: bool,
+        /// Where the person can solve it, such as the page that adds money.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     TurnFinished {
         turn: u64,
@@ -166,6 +196,31 @@ impl EventBody {
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
         )
+    }
+}
+
+/// What a front end offers next: signing in, adding money, trying again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    SignIn,
+    Payment,
+    RateLimited,
+    ContextTooLong,
+    Refused,
+    BadRequest,
+    Unavailable,
+    /// The model said nothing, more than once.
+    EmptyAnswer,
+    /// The session could not be saved.
+    Storage,
+    Internal,
+}
+
+impl ErrorKind {
+    /// Whether sending the same thing again later can work.
+    pub fn may_pass(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Unavailable | Self::EmptyAnswer | Self::Storage)
     }
 }
 
@@ -211,7 +266,7 @@ pub enum TodoStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Part, Role};
+    use crate::Role;
 
     fn round_trip(body: EventBody) -> serde_json::Value {
         let event = Event { seq: 7, at: 1, agent_id: None, body };
