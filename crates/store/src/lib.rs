@@ -28,7 +28,10 @@
 mod changes;
 mod error;
 pub mod foreign;
+mod fsio;
 mod index;
+mod meta;
+mod project;
 mod session;
 mod store;
 
@@ -38,8 +41,9 @@ pub use changes::{
 };
 pub use error::{Result, StoreError};
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
+pub use project::{Project, ProjectId};
 pub use session::{
     Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record, RecordBody,
-    Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter,
+    Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
 };
-pub use store::{CleanReport, CleanRules, ExportFormat, ExportOptions, Project, ProjectId, Store};
+pub use store::{CleanReport, CleanRules, ExportFormat, ExportOptions, Store};

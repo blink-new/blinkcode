@@ -1,6 +1,8 @@
 //! The client against a real server on this machine: what it sends, and what it makes of
 //! every way a server can misbehave.
 
+mod support;
+
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -8,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Answer, Client, ClientOptions, Endpoint, Format, Key, ModelInfo};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Format, Key, ModelInfo};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -16,6 +18,7 @@ use blinkcode_protocol::{
 };
 use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
+use support::Answer;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
