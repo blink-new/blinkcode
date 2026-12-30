@@ -3,7 +3,6 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use blinkcode_protocol::{Event, EventBody};
@@ -23,49 +22,41 @@ pub(crate) struct Outbox {
 
 #[derive(Default)]
 struct State {
-    seq: u64,
+    /// The last recorded event: its number and its time.
+    last: (u64, u64),
     queue: VecDeque<Event>,
     /// How many events were ever taken out, so that a place in the queue has a fixed number.
     taken: u64,
     /// The unread live event of each agent that the next piece can be added to.
     open: HashMap<Option<String>, u64>,
-    /// Events the log refused, oldest first.
-    unsaved: VecDeque<Event>,
-    storage_error: Option<String>,
     reader_gone: bool,
     finished: bool,
 }
 
 impl Outbox {
-    /// `last_seq` is the number of the last event already in the session file.
-    pub fn new(log: Arc<dyn SessionLog>, last_seq: u64) -> Self {
-        Self {
-            log,
-            state: Mutex::new(State { seq: last_seq, ..State::default() }),
-            arrived: Notify::new(),
-            drained: Notify::new(),
-        }
+    pub fn new(log: Arc<dyn SessionLog>) -> Self {
+        Self { log, state: Mutex::default(), arrived: Notify::new(), drained: Notify::new() }
     }
 
     pub fn emit(&self, agent_id: Option<&str>, body: EventBody) {
+        // Held over the call to the log, so that the file and the front end see one order.
         let mut state = lock(&self.state);
         let agent = agent_id.map(str::to_owned);
-        if body.is_recorded() {
-            state.seq += 1;
+        let event = if body.is_recorded() {
+            let event = self.log.append(agent_id, body);
+            state.last = (event.seq, event.at);
             state.open.remove(&agent);
-        } else if state.reader_gone || state.merge(&agent, &body) {
-            return;
-        }
-        let event = Event { seq: state.seq, at: now_ms(), agent_id: agent, body };
-        if event.body.is_recorded() {
-            state.save(&*self.log, &event);
-        }
+            event
+        } else {
+            if state.reader_gone || state.merge(&agent, &body) {
+                return;
+            }
+            let place = state.taken + state.queue.len() as u64;
+            state.open.insert(agent.clone(), place);
+            Event { seq: state.last.0, at: state.last.1, agent_id: agent, body }
+        };
         if state.reader_gone {
             return;
-        }
-        if !event.body.is_recorded() {
-            let place = state.taken + state.queue.len() as u64;
-            state.open.insert(event.agent_id.clone(), place);
         }
         state.queue.push_back(event);
         drop(state);
@@ -113,11 +104,9 @@ impl Outbox {
         }
     }
 
-    /// Why the session can't be saved at the moment, after trying once more.
+    /// Why the session can't be saved at the moment.
     pub fn storage_error(&self) -> Option<String> {
-        let mut state = lock(&self.state);
-        state.flush(&*self.log);
-        state.storage_error.clone()
+        self.log.unsaved()
     }
 
     pub fn finish(&self) {
@@ -140,22 +129,6 @@ impl State {
         let Some(place) = self.open.get(agent) else { return false };
         let index = (place - self.taken) as usize;
         self.queue.get_mut(index).is_some_and(|event| append(&mut event.body, body))
-    }
-
-    fn save(&mut self, log: &dyn SessionLog, event: &Event) {
-        self.unsaved.push_back(event.clone());
-        self.flush(log);
-    }
-
-    fn flush(&mut self, log: &dyn SessionLog) {
-        while let Some(event) = self.unsaved.front() {
-            if let Err(error) = log.append(event) {
-                self.storage_error = Some(error);
-                return;
-            }
-            self.unsaved.pop_front();
-        }
-        self.storage_error = None;
     }
 }
 
@@ -185,28 +158,13 @@ fn append(last: &mut EventBody, next: &EventBody) -> bool {
     }
 }
 
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Unrecorded;
 
-    #[derive(Default)]
-    struct Disk {
-        full: Mutex<bool>,
-        lines: Mutex<Vec<u64>>,
-    }
-
-    impl SessionLog for Disk {
-        fn append(&self, event: &Event) -> Result<(), String> {
-            if *lock(&self.full) {
-                return Err("no space left on the disk".into());
-            }
-            lock(&self.lines).push(event.seq);
-            Ok(())
-        }
+    fn outbox() -> Outbox {
+        Outbox::new(Arc::new(Unrecorded::default()))
     }
 
     fn text(text: &str) -> EventBody {
@@ -220,7 +178,7 @@ mod tests {
     /// MODEL-019, MODEL-317: pieces of many agents merge, and never into another agent's.
     #[tokio::test]
     async fn unread_pieces_of_one_agent_become_one_event() {
-        let outbox = Outbox::new(Arc::new(Disk::default()), 0);
+        let outbox = outbox();
         for _ in 0..10_000 {
             outbox.emit(None, text("a"));
             outbox.emit(Some("x"), text("b"));
@@ -245,32 +203,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_piece_that_was_read_is_never_added_to() {
-        let outbox = Outbox::new(Arc::new(Disk::default()), 0);
+        let outbox = outbox();
         outbox.emit(None, text("a"));
         assert_eq!(outbox.next().await.unwrap().body, text("a"));
         outbox.emit(None, text("b"));
         assert_eq!(outbox.next().await.unwrap().body, text("b"));
     }
 
-    /// MODEL-325: nothing is lost while the disk is full, and the order stays.
-    #[test]
-    fn events_wait_for_a_full_disk() {
-        let disk = Arc::new(Disk::default());
-        let outbox = Outbox::new(disk.clone(), 41);
-        *lock(&disk.full) = true;
-        outbox.emit(None, notice("a"));
-        outbox.emit(None, text("live"));
-        outbox.emit(None, notice("b"));
-        assert_eq!(outbox.storage_error().as_deref(), Some("no space left on the disk"));
-        *lock(&disk.full) = false;
-        assert_eq!(outbox.storage_error(), None);
-        assert_eq!(*lock(&disk.lines), [42, 43]);
-    }
-
     /// MODEL-304: a slow reader holds the agents back instead of losing events.
     #[tokio::test]
     async fn agents_wait_for_a_slow_reader() {
-        let outbox = Arc::new(Outbox::new(Arc::new(Disk::default()), 0));
+        let outbox = Arc::new(outbox());
         for _ in 0..HIGH_WATER {
             outbox.emit(None, notice("n"));
         }

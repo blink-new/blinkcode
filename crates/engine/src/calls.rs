@@ -65,7 +65,8 @@ impl AgentHost {
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
         let mut at = 0;
         while at < plans.len() {
-            let together = plans[at..].iter().take_while(|plan| matches!(plan, Plan::Run(r) if r.only_reads)).count();
+            let together =
+                plans[at..].iter().take_while(|plan| matches!(plan, Plan::Run(r) if r.only_reads)).count();
             if together > 1 {
                 self.run_side_by_side(&plans[at..at + together], &mut results[at..], cancel).await;
                 at += together;
@@ -83,7 +84,8 @@ impl AgentHost {
             .zip(&plans)
             .zip(results)
             .map(|((call, plan), result)| {
-                let result = result.unwrap_or_else(|| ToolResult::error(&call.id, "The tool stopped by itself."));
+                let result =
+                    result.unwrap_or_else(|| ToolResult::error(&call.id, "The tool stopped by itself."));
                 hinted(result, plan, guard)
             })
             .collect();
@@ -111,8 +113,11 @@ impl AgentHost {
     fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
         let tool = self.find_tool(&call.name)?;
         let name = tool.spec().name.clone();
-        let input = parse_arguments(&call.arguments)
-            .map_err(|error| format!("The call was not run, because its arguments can't be read: {error}. Send one JSON object."))?;
+        let input = parse_arguments(&call.arguments).map_err(|error| {
+            format!(
+                "The call was not run, because its arguments can't be read: {error}. Send one JSON object."
+            )
+        })?;
         let input = tool.prepare(input).map_err(|error| error.to_string())?;
         let only_reads = tool.runs_in_parallel(&input);
         let call = ToolCall { id: call.id.clone(), name, arguments: input.to_string() };
@@ -132,7 +137,11 @@ impl AgentHost {
             return Ok(Arc::clone(tool));
         }
         let names: Vec<&str> = self.tools.iter().map(|tool| tool.spec().name.as_str()).collect();
-        let what = if bare.is_empty() { "The call has no tool name.".into() } else { format!("There is no tool named {bare}.") };
+        let what = if bare.is_empty() {
+            "The call has no tool name.".into()
+        } else {
+            format!("There is no tool named {bare}.")
+        };
         Err(format!("{what} The tools are: {}.", names.join(", ")))
     }
 
@@ -173,13 +182,19 @@ impl AgentHost {
             cancel: cancel.child_token(),
             live,
             commands: Arc::clone(&self.shared.parts.commands),
-            confinement: Confinement::Sandbox { writable: Vec::new(), unreadable: Vec::new(), network: false },
+            confinement: Confinement::Sandbox {
+                writable: Vec::new(),
+                unreadable: Vec::new(),
+                network: false,
+            },
             files: Arc::clone(&self.shared.parts.files),
             session: Arc::clone(&self) as Arc<dyn blinkcode_api::SessionHost>,
         };
         let access = match ready.tool.access(&ready.input, &context) {
             Ok(access) => access,
-            Err(error) => return self.finish(&id, ToolResult::error(&id, error.to_string()), Duration::ZERO, None),
+            Err(error) => {
+                return self.finish(&id, ToolResult::error(&id, error.to_string()), Duration::ZERO, None);
+            }
         };
         match self.permit(&ready, &access, &cancel).await {
             Ok(confinement) => context.confinement = confinement,
@@ -241,18 +256,25 @@ impl AgentHost {
     ) -> Result<Confinement, ToolResult> {
         let id = &ready.call.id;
         let mode = *lock(&self.shared.mode);
-        let check =
-            PermissionCheck { tool: &ready.call.name, input: &ready.input, access, mode, cwd: &self.shared.cwd };
+        let check = PermissionCheck {
+            tool: &ready.call.name,
+            input: &ready.input,
+            access,
+            mode,
+            cwd: &self.shared.cwd,
+        };
         let (reason, suggested_rule, confinement) = match self.shared.parts.permissions.check(&check) {
             Verdict::Allow { confinement, .. } => return Ok(confinement),
             Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
             Verdict::Ask { reason, .. } if !self.shared.attended => {
-                let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
+                let reason =
+                    format!("It needs a person's permission, and nobody is here to give it. {reason}");
                 return Err(self.deny(ready, access, reason));
             }
             Verdict::Ask { reason, suggested_rule, confinement } => (reason, suggested_rule, confinement),
         };
-        let question = PermissionQuestion { call: &ready.call, input: &ready.input, access, reason, suggested_rule };
+        let question =
+            PermissionQuestion { call: &ready.call, input: &ready.input, access, reason, suggested_rule };
         match self.shared.ask_permission(self.id.as_deref(), question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
@@ -260,10 +282,14 @@ impl AgentHost {
                 Decision::Deny { feedback } => Err(ToolResult::error(
                     id,
                     match feedback.filter(|text| !text.trim().is_empty()) {
-                        Some(words) => format!("The person said no to this call, so it was not run. They said: {words}"),
-                        None => "The person said no to this call, so it was not run. Don't try the same thing in \
+                        Some(words) => {
+                            format!("The person said no to this call, so it was not run. They said: {words}")
+                        }
+                        None => {
+                            "The person said no to this call, so it was not run. Don't try the same thing in \
                                  another way. Ask what they want instead, or go on with something else."
-                            .into(),
+                                .into()
+                        }
                     },
                 )),
             },
@@ -286,7 +312,8 @@ impl AgentHost {
     fn repeat(&self, call: &ToolCall, first: Option<&ToolResult>) -> ToolResult {
         let mut result = first.cloned().unwrap_or_else(|| ToolResult::error(&call.id, "It was not run."));
         result.call_id.clone_from(&call.id);
-        let note = "This was the same call as an earlier one in this answer, so it ran only once. Its result:";
+        let note =
+            "This was the same call as an earlier one in this answer, so it ran only once. Its result:";
         result.content.insert(0, ToolContent::Text { text: note.into() });
         self.finish(&call.id, result, Duration::ZERO, None)
     }
@@ -308,7 +335,11 @@ fn not_run(id: &str) -> ToolResult {
     ToolResult::error(id, "Interrupted by the user before it ran.")
 }
 
-fn to_result(id: &str, outcome: Result<ToolOutput, ToolError>, interrupted: bool) -> (ToolResult, Option<Value>) {
+fn to_result(
+    id: &str,
+    outcome: Result<ToolOutput, ToolError>,
+    interrupted: bool,
+) -> (ToolResult, Option<Value>) {
     match outcome {
         Ok(output) => {
             let mut content = output.content;
@@ -364,7 +395,9 @@ fn masked(value: Value, masker: &Masker) -> Value {
     match value {
         Value::String(text) => Value::String(masker.mask(&text).into_owned()),
         Value::Array(items) => items.into_iter().map(|item| masked(item, masker)).collect(),
-        Value::Object(fields) => fields.into_iter().map(|(name, item)| (name, masked(item, masker))).collect(),
+        Value::Object(fields) => {
+            fields.into_iter().map(|(name, item)| (name, masked(item, masker))).collect()
+        }
         other => other,
     }
 }

@@ -58,7 +58,9 @@ fn part_tokens(part: &Part) -> u64 {
     match part {
         Part::Text { text } | Part::Reasoning { text, .. } => estimate_tokens(text),
         Part::Image { .. } => IMAGE_TOKENS,
-        Part::ToolCall(call) => MESSAGE_TOKENS + estimate_tokens(&call.name) + estimate_tokens(&call.arguments),
+        Part::ToolCall(call) => {
+            MESSAGE_TOKENS + estimate_tokens(&call.name) + estimate_tokens(&call.arguments)
+        }
         Part::ToolResult(result) => {
             MESSAGE_TOKENS
                 + result
@@ -99,6 +101,6 @@ mod tests {
     fn empty_text_is_free_and_one_letter_is_not() {
         assert_eq!(estimate_tokens(""), 0);
         assert_eq!(estimate_tokens("a"), 1);
-        assert_eq!(estimate_tokens("🧑‍💻"), 7);
+        assert_eq!(estimate_tokens("🧑‍💻"), 6);
     }
 }

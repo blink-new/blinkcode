@@ -93,21 +93,6 @@ impl History {
         }
         messages
     }
-
-    /// Calls of the last assistant message that have no result, as after a crash.
-    pub fn unanswered(&self) -> Vec<ToolCall> {
-        let mut open: Vec<ToolCall> = Vec::new();
-        for entry in &self.entries {
-            for part in &entry.message.parts {
-                match part {
-                    Part::ToolCall(call) => open.push(call.clone()),
-                    Part::ToolResult(result) => open.retain(|call| call.id != result.call_id),
-                    _ => {}
-                }
-            }
-        }
-        open
-    }
 }
 
 /// Text that isn't JSON would make a provider refuse this and every later request.
@@ -144,7 +129,8 @@ mod tests {
     #[test]
     fn what_is_sent_is_always_valid_json() {
         let mut history = History::default();
-        let parts = vec![call("a", "{\"p\":1,}"), call("b", "{broken"), call("c", ""), call("d", "{\"p\": 1}")];
+        let parts =
+            vec![call("a", "{\"p\":1,}"), call("b", "{broken"), call("c", ""), call("d", "{\"p\": 1}")];
         history.push(Message { role: Role::Assistant, parts }, Some("m"));
         let sent: Vec<String> =
             history.messages_for("m", true)[0].tool_calls().map(|call| call.arguments.clone()).collect();
@@ -178,10 +164,14 @@ mod tests {
 
         let other = history.messages_for("deepseek", false);
         assert_eq!(other[0].parts, [Part::Text { text: "hi".into() }]);
-        assert!(matches!(&other[1].parts[0], Part::ToolResult(r) if r.content == [ToolContent::Text { text: NO_IMAGE.into() }]));
+        assert!(
+            matches!(&other[1].parts[0], Part::ToolResult(r) if r.content == [ToolContent::Text { text: NO_IMAGE.into() }])
+        );
         let same = history.messages_for("claude", true);
         assert_eq!(same[0].parts[0], thinking);
-        assert!(matches!(&same[1].parts[0], Part::ToolResult(r) if matches!(r.content[0], ToolContent::Image { .. })));
+        assert!(
+            matches!(&same[1].parts[0], Part::ToolResult(r) if matches!(r.content[0], ToolContent::Image { .. }))
+        );
     }
 
     /// MODEL-187

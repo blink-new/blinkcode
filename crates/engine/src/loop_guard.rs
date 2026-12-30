@@ -23,7 +23,13 @@ pub(crate) struct LoopGuard {
 
 impl LoopGuard {
     /// Records a finished call. Returns the hint to add to its result, if it is due.
-    pub fn record(&mut self, tool: &str, input: &Value, result: &ToolResult, only_reads: bool) -> Option<String> {
+    pub fn record(
+        &mut self,
+        tool: &str,
+        input: &Value,
+        result: &ToolResult,
+        only_reads: bool,
+    ) -> Option<String> {
         if !only_reads && !result.is_error {
             // A command counts as a write too, so its own repeats are kept.
             let key = key(tool, input, result);

@@ -3,10 +3,7 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::AtomicU64,
-    },
+    sync::{Arc, Mutex, atomic::AtomicU64},
     time::Duration,
 };
 
@@ -33,6 +30,9 @@ const SHUTDOWN: Duration = Duration::from_secs(5);
 
 pub struct SessionOptions {
     pub session_id: String,
+    /// One random value for the conversation, also after a resume. It keeps a provider's
+    /// cache warm.
+    pub conversation: Option<String>,
     pub cwd: PathBuf,
     pub model: String,
     /// `None` leaves the choice to the model's own default.
@@ -65,7 +65,7 @@ impl Session {
     /// the first prompt.
     pub fn start(parts: Parts, options: SessionOptions) -> Self {
         let shared = Arc::new(Shared {
-            outbox: Outbox::new(Arc::clone(&parts.log), 0),
+            outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, Spent::default()),
             masker: options.masker,
             retry: options.retry,
@@ -99,7 +99,8 @@ impl Session {
             background: Mutex::default(),
             turn: Mutex::new(CancellationToken::new()),
         });
-        let agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
+        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
+        agent.conversation = options.conversation;
         let (commands, received) = mpsc::channel(COMMAND_QUEUE);
         let task = tokio::spawn(Desk { host, received, running: None, resting: Some(agent) }.run());
         Self { commands, shared, task }

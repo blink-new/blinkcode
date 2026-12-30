@@ -52,6 +52,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-engine"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blinkcode-api",
+ "blinkcode-protocol",
+ "futures-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "blinkcode-protocol"
 version = "0.1.0"
 dependencies = [

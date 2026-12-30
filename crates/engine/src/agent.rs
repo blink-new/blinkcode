@@ -11,14 +11,15 @@ use std::{
 
 use blinkcode_api::{ModelError, ModelStream};
 use blinkcode_protocol::{
-    Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Todo,
+    TodoStatus, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo, estimate_tokens,
+    Limits, ModelInfo,
     answer::{Answer, Draft},
+    estimate_tokens,
     history::History,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -46,6 +47,7 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    pub conversation: Option<String>,
     pub limits: Limits,
     pub using: Wanted,
     pub turn: u64,
@@ -53,6 +55,7 @@ pub(crate) struct Agent {
     /// Tokens of the prompt and the tools.
     fixed_tokens: u64,
     guard: LoopGuard,
+    answered_by: Option<String>,
     /// Told to the model with the next message.
     notes: Vec<String>,
 }
@@ -102,11 +105,13 @@ impl Agent {
             history: History::default(),
             system,
             opening,
+            conversation: None,
             limits,
             using,
             turn: 0,
             specs,
             guard: LoopGuard::default(),
+            answered_by: None,
             notes: Vec::new(),
         }
     }
@@ -208,7 +213,8 @@ impl Agent {
         let mut failures = Failures::default();
         loop {
             if let Some(error) = shared.outbox.storage_error() {
-                let message = format!("The session can't be saved: {error}. Nothing more is sent until it can.");
+                let message =
+                    format!("The session can't be saved: {error}. Nothing more is sent until it can.");
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
             let input = self.history.context_tokens(self.fixed_tokens);
@@ -258,6 +264,7 @@ impl Agent {
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: self.using.model.clone(),
+            conversation: self.conversation.clone(),
             system: self.system.clone(),
             messages: self.history.messages_for(&self.using.model, info.accepts_images),
             tools: self.specs.clone(),
@@ -288,13 +295,14 @@ impl Agent {
             },
         };
         let began = Instant::now();
-        let mut bill = Bill { usage: None, cost: None };
+        let mut bill = Bill::default();
         let end = self.read(&mut stream, &mut draft, &mut bill, cancel).await;
         drop(stream);
         for body in draft.end_of_words() {
             self.host.emit(body);
         }
         let counted = bill.usage;
+        let bill_model = bill.model.take();
         let usd = self.pay(bill, info, input, draft.written_tokens(), reservation);
         match end {
             End::Interrupted => Heard::Interrupted(draft),
@@ -302,6 +310,7 @@ impl Agent {
                 Heard::Failed { error, draft: Some(draft), lasted: Some(began.elapsed()), lost_usd: usd }
             }
             End::Finished(reason) => {
+                self.say_who_answered(bill_model);
                 let answer = draft.finish(reason, &mut self.history.used_ids);
                 self.add_answer(&answer, counted);
                 Heard::Answer(answer)
@@ -331,6 +340,7 @@ impl Agent {
                 (None, None) => return End::Failed(cut("The answer ended in the middle.")),
                 (Some(Err(error)), None) => return End::Failed(error),
                 (Some(Ok(event)), _) => match event {
+                    ModelEvent::Start { model, .. } => bill.model = model,
                     ModelEvent::Usage { usage, cost } => {
                         bill.usage = Some(usage);
                         bill.cost = cost.or(bill.cost);
@@ -359,6 +369,16 @@ impl Agent {
                 },
             }
         }
+    }
+
+    /// Tells the person once when another model answers than the one they chose.
+    fn say_who_answered(&mut self, model: Option<String>) {
+        let Some(model) = model else { return };
+        if model != self.using.model && self.answered_by.as_ref() != Some(&model) {
+            let text = format!("{} was asked, and {model} answered.", self.using.model);
+            self.host.emit(EventBody::Notice { text });
+        }
+        self.answered_by = Some(model);
     }
 
     /// Counts a call that was made, however it ended. A count that never came is guessed, so
@@ -411,9 +431,10 @@ impl Agent {
         match answer.finish {
             FinishReason::ContentFilter => Step::Stop(Stop::Failed {
                 kind: ErrorKind::Refused,
-                message: "The provider's content rules stopped this answer. Change your last message, or go back \
+                message:
+                    "The provider's content rules stopped this answer. Change your last message, or go back \
                           to an earlier one."
-                    .into(),
+                        .into(),
                 url: None,
             }),
             FinishReason::Length if answer.has_text() || !answer.cut_calls.is_empty() => {
@@ -484,7 +505,11 @@ impl Agent {
             } else {
                 "The model gave no answer, three times in a row."
             };
-            return Step::Stop(Stop::Failed { kind: ErrorKind::EmptyAnswer, message: message.into(), url: None });
+            return Step::Stop(Stop::Failed {
+                kind: ErrorKind::EmptyAnswer,
+                message: message.into(),
+                url: None,
+            });
         }
         self.host.emit(EventBody::Retrying {
             attempt: tries.empty,
@@ -493,7 +518,9 @@ impl Agent {
             reason: "The model gave no answer.".into(),
         });
         if limit || answer.has_reasoning() {
-            self.notes.push("You thought, but gave no answer and made no call. Think less, then act or answer.".into());
+            self.notes.push(
+                "You thought, but gave no answer and made no call. Think less, then act or answer.".into(),
+            );
         } else if tries.empty == EMPTY_AGAIN {
             self.notes.push("Your last answer was empty. Go on with the task, or say what you found.".into());
         }
@@ -520,7 +547,11 @@ impl Agent {
     }
 }
 
+/// What the provider says about a call beside its answer.
+#[derive(Default)]
 struct Bill {
+    /// The model that really answers.
+    model: Option<String>,
     usage: Option<Usage>,
     cost: Option<Cost>,
 }
@@ -588,9 +619,13 @@ fn unfinished(text: &str, todos: &[Todo]) -> Option<String> {
     if last.contains('?') {
         return None;
     }
-    const ANNOUNCES: [&str; 6] = ["Let me ", "Now let me ", "I'll now ", "Now I'll ", "Now I will ", "I will now "];
+    const ANNOUNCES: [&str; 6] =
+        ["Let me ", "Now let me ", "I'll now ", "Now I'll ", "Now I will ", "I will now "];
     if last.ends_with(':') || ANNOUNCES.iter().any(|start| last.starts_with(start)) {
-        return Some("You announced a next step but made no call. Take that step now, or say that you are done.".into());
+        return Some(
+            "You announced a next step but made no call. Take that step now, or say that you are done."
+                .into(),
+        );
     }
     let open: VecDeque<&str> =
         todos.iter().filter(|todo| todo.status != TodoStatus::Done).map(|todo| todo.text.as_str()).collect();
@@ -620,7 +655,10 @@ mod tests {
         let todos = [todo("a", TodoStatus::Done), todo("b", TodoStatus::Pending)];
         assert!(unfinished("All done.", &todos).unwrap().contains(": b."));
         assert!(unfinished("Should I also delete the branch?", &todos).is_none());
-        assert!(unfinished("Here is the plan.", &[todo("a", TodoStatus::Pending)]).is_none(), "not begun yet");
+        assert!(
+            unfinished("Here is the plan.", &[todo("a", TodoStatus::Pending)]).is_none(),
+            "not begun yet"
+        );
     }
 
     /// MODEL-118, MODEL-119, MODEL-121, MODEL-125

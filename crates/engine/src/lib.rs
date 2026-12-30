@@ -27,7 +27,7 @@ mod tokens;
 pub use arguments::parse_arguments;
 pub use meter::{Limits, Spent};
 pub use ports::{
-    ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Verdict,
+    ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,
 };
 pub use retry::RetryPolicy;
 pub use session::{Session, SessionOptions};

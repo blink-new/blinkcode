@@ -96,7 +96,9 @@ impl Shared {
     /// The person answered a permission question. An answer to one that is gone is ignored,
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else { return };
+        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else {
+            return;
+        };
         let rule = match &decision {
             Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
             _ => None,
@@ -236,7 +238,8 @@ impl SessionHost for AgentHost {
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         if !self.shared.attended {
             return Err(ToolError::Failed(
-                "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed.".into(),
+                "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed."
+                    .into(),
             ));
         }
         let cancel = lock(&self.turn).clone();
@@ -249,7 +252,8 @@ impl SessionHost for AgentHost {
             answers = answered => answers.ok(),
         };
         lock(&self.shared.open).remove(&id);
-        let answers = answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
+        let answers =
+            answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
         self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
         Ok(answers)
     }

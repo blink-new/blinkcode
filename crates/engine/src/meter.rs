@@ -59,7 +59,12 @@ impl Meter {
 
     /// Sets aside the least a call will cost. Waits when only running calls stand in the way,
     /// and refuses when the limit is reached. The text of the error is for the person.
-    pub async fn reserve(self: &Arc<Self>, info: &ModelInfo, input: u64, cached: u64) -> Result<Reservation, String> {
+    pub async fn reserve(
+        self: &Arc<Self>,
+        info: &ModelInfo,
+        input: u64,
+        cached: u64,
+    ) -> Result<Reservation, String> {
         let nano = self.least_cost(info, input, cached)?;
         loop {
             let settled = self.settled.notified();
@@ -187,7 +192,10 @@ mod tests {
     async fn a_call_that_can_not_fit_is_not_made() {
         let meter = Meter::new(dollars_limit(1.0), Spent { usd: 0.69, ..Spent::default() });
         let error = meter.reserve(&info(3.0, 15.0), 190_000, 0).await.err().unwrap();
-        assert_eq!(error, "The limit of $1.00 is reached: $0.69 is spent, and the next call costs at least $0.60.");
+        assert_eq!(
+            error,
+            "The limit of $1.00 is reached: $0.69 is spent, and the next call costs at least $0.60."
+        );
         assert!(meter.reserve(&info(3.0, 15.0), 190_000, 180_000).await.is_ok(), "cached tokens are cheaper");
     }
 
@@ -231,14 +239,17 @@ mod tests {
         assert_eq!(reservation.settle(Usage { input: 10, ..Usage::default() }, None, None), None);
         assert!(free_run.spent().incomplete);
         let limited = Meter::new(dollars_limit(1.0), Spent::default());
-        assert!(limited.reserve(&ModelInfo::default(), 10, 0).await.err().unwrap().contains("no known price"));
+        assert!(
+            limited.reserve(&ModelInfo::default(), 10, 0).await.err().unwrap().contains("no known price")
+        );
     }
 
     #[tokio::test]
     async fn a_dropped_call_gives_its_money_back() {
         let meter = Meter::new(dollars_limit(1.0), Spent::default());
         let first = meter.reserve(&info(3.0, 0.0), 300_000, 0).await.unwrap();
-        let second = tokio::time::timeout(Duration::from_millis(20), meter.reserve(&info(3.0, 0.0), 300_000, 0)).await;
+        let second =
+            tokio::time::timeout(Duration::from_millis(20), meter.reserve(&info(3.0, 0.0), 300_000, 0)).await;
         assert!(second.is_err(), "the second call waits for the first");
         drop(first);
         assert!(meter.reserve(&info(3.0, 0.0), 300_000, 0).await.is_ok());

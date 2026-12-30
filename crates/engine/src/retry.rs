@@ -79,7 +79,8 @@ impl Failures {
             self.dear += 1;
             if self.dear >= 2 {
                 return Next::GiveUp(Some(
-                    "Two long answers were lost and paid for, so it was not sent a third time by itself.".into(),
+                    "Two long answers were lost and paid for, so it was not sent a third time by itself."
+                        .into(),
                 ));
             }
         }
@@ -96,7 +97,8 @@ impl Failures {
     /// Spread out, so that two hundred agents refused in the same moment don't come back in
     /// the same moment.
     fn wait(&self, policy: &RetryPolicy, asked: Option<Duration>) -> Duration {
-        let doubled = policy.first_wait.saturating_mul(1 << (self.count - 1).min(20)).min(policy.longest_wait);
+        let doubled =
+            policy.first_wait.saturating_mul(1 << (self.count - 1).min(20)).min(policy.longest_wait);
         match asked {
             None => doubled / 2 + doubled.mul_f64(random()),
             Some(asked) => {
@@ -109,7 +111,7 @@ impl Failures {
     fn same_cut(&self) -> Option<u64> {
         let last = self.cuts.last_chunk::<SAME_CUTS>()?;
         let (least, most) = (last.iter().min()?, last.iter().max()?);
-        (*most - *least <= *most / 10).then(|| most.as_secs())
+        (*most - *least <= *most / 10).then_some(most.as_secs())
     }
 }
 
@@ -208,7 +210,9 @@ mod tests {
         };
         assert!(matches!(cut(&mut failures, 60, 0.0), Next::Wait(_)));
         assert!(matches!(cut(&mut failures, 61, 0.0), Next::Wait(_)));
-        assert!(matches!(cut(&mut failures, 60, 0.0), Next::GiveUp(Some(text)) if text.contains("61 seconds")));
+        assert!(
+            matches!(cut(&mut failures, 60, 0.0), Next::GiveUp(Some(text)) if text.contains("61 seconds"))
+        );
         let mut failures = Failures::default();
         assert!(matches!(cut(&mut failures, 300, 1.2), Next::Wait(_)));
         assert!(matches!(cut(&mut failures, 100, 1.1), Next::GiveUp(Some(_))));

@@ -95,7 +95,10 @@ impl Draft {
                 }
                 Vec::new()
             }
-            ModelEvent::Usage { .. } | ModelEvent::Notice { .. } | ModelEvent::Finish { .. } => Vec::new(),
+            ModelEvent::Start { .. }
+            | ModelEvent::Usage { .. }
+            | ModelEvent::Notice { .. }
+            | ModelEvent::Finish { .. } => Vec::new(),
         }
     }
 
@@ -296,7 +299,8 @@ mod tests {
     /// MODEL-102, MODEL-103
     #[test]
     fn a_call_cut_by_the_output_limit_is_taken_out_even_if_it_is_valid() {
-        let (draft, _) = draft(vec![start(0, "a"), arguments(0, "{}"), end(0), start(1, "b"), arguments(1, "{}")]);
+        let (draft, _) =
+            draft(vec![start(0, "a"), arguments(0, "{}"), end(0), start(1, "b"), arguments(1, "{}")]);
         let answer = draft.finish(FinishReason::Length, &mut HashSet::new());
         assert_eq!(calls(&answer), [("a", "{}")]);
         assert_eq!(answer.cut_calls.len(), 1);
@@ -309,14 +313,14 @@ mod tests {
         let ids = |ids: &[&str], used: &mut HashSet<String>| -> Vec<String> {
             ids.iter().map(|id| unique_id((*id).to_owned(), used)).collect()
         };
-        assert_eq!(ids(&["functions.Bash:0", "functions.Read:1"], &mut used), ["functions.Bash:0", "functions.Read:1"]);
-        assert_eq!(ids(&["functions.Bash:0", "x", "x", "", ""], &mut used), [
-            "functions.Bash:1",
-            "x",
-            "x_2",
-            "call_1",
-            "call_2"
-        ]);
+        assert_eq!(
+            ids(&["functions.Bash:0", "functions.Read:1"], &mut used),
+            ["functions.Bash:0", "functions.Read:1"]
+        );
+        assert_eq!(
+            ids(&["functions.Bash:0", "x", "x", "", ""], &mut used),
+            ["functions.Bash:1", "x", "x_2", "call_1", "call_2"]
+        );
     }
 
     /// MODEL-142, MODEL-143, MODEL-145
@@ -333,7 +337,8 @@ mod tests {
             text("done"),
         ]);
         let answer = draft.finish(FinishReason::Stop, &mut HashSet::new());
-        let reasoning = |text: &str, opaque| Part::Reasoning { text: text.into(), opaque: Some(json!(opaque)) };
+        let reasoning =
+            |text: &str, opaque| Part::Reasoning { text: text.into(), opaque: Some(json!(opaque)) };
         assert_eq!(
             answer.message.parts,
             [

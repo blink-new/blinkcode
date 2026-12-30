@@ -1,9 +1,16 @@
 //! What the engine needs from the rest of the program.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
-use blinkcode_protocol::{Access, Event, PermissionMode, RuleScope};
+use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope};
 use serde_json::Value;
 
 /// Everything a session is assembled from.
@@ -86,7 +93,28 @@ pub enum Verdict {
 
 /// Where recorded events go. The order of the calls is the order of the file.
 pub trait SessionLog: Send + Sync {
-    /// An error means the event is not safe. The engine keeps it and tries again before it
-    /// pays for another model call.
-    fn append(&self, event: &Event) -> Result<(), String>;
+    /// Gives the event its number and its time, and saves it.
+    fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// Why some events are only in memory at the moment, after trying once more to save them.
+    /// No paid call is made while there is a reason.
+    fn unsaved(&self) -> Option<String>;
+}
+
+/// Numbers events and keeps nothing, for a run that leaves no session behind.
+#[derive(Debug, Default)]
+pub struct Unrecorded {
+    seq: AtomicU64,
+}
+
+impl SessionLog for Unrecorded {
+    fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        Event { seq, at, agent_id: agent_id.map(str::to_owned), body }
+    }
+
+    fn unsaved(&self) -> Option<String> {
+        None
+    }
 }
