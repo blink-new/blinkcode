@@ -6,6 +6,8 @@
 mod environment;
 mod grant;
 mod runner;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(unix)]
 mod folders;
