@@ -8,7 +8,6 @@ mod facts;
 mod files;
 mod parts;
 mod servers;
-mod stand_ins;
 mod start;
 
 use std::{
@@ -137,7 +136,6 @@ pub async fn assemble(
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
-    let stand_ins = stand_ins::choose(cli, &config, &provider.name, &notes);
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -275,7 +273,6 @@ pub async fn assemble(
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            stand_ins,
             masker: Masker::new(provider.key),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,

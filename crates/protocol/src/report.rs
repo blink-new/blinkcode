@@ -82,6 +82,56 @@ pub struct Uncovered {
     pub reason: String,
 }
 
+/// What fills the context window. The parts add up to `used`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextReport {
+    pub model: String,
+    /// How much this model can read, in tokens.
+    pub window: u64,
+    /// The older part is summarised at this size. Absent when that is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_at: Option<u64>,
+    pub used: u64,
+    /// The largest first.
+    pub parts: Vec<ContextPart>,
+    /// What would make room, the most useful first. Empty when nothing stands out.
+    pub advice: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextPart {
+    pub kind: ContextKind,
+    /// A file, a tool with what it was asked for, a server. Empty for what there is only one of.
+    pub name: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextKind {
+    /// Our own instructions.
+    Program,
+    /// The description of one of our tools.
+    Tool,
+    /// The descriptions of all tools of an MCP server.
+    Server,
+    /// An instruction file such as `AGENTS.md`.
+    Instructions,
+    Skill,
+    /// Facts about the place, lists of skills and agents, notes, and notices.
+    Facts,
+    Attachment,
+    /// What the person wrote.
+    Prompts,
+    Answers,
+    Thinking,
+    /// A tool call and its result.
+    Result,
+    Pictures,
+    /// The record of an earlier part of the conversation.
+    Summary,
+}
+
 /// How a finished turn ends: what was proved, what wasn't, and what it cost.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {

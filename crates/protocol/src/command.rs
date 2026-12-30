@@ -13,6 +13,8 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// Say what fills the context window, with `EventBody::Context`. Asks no model.
+    Context,
     /// Don't wait any longer to send a failed call again.
     RetryNow,
     Permission {

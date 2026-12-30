@@ -60,8 +60,6 @@ pub struct SessionOptions {
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
     pub retry: RetryPolicy,
-    /// Models of the same provider that answer when the chosen one isn't there or stays busy.
-    pub stand_ins: Vec<String>,
     /// Takes keys out of everything that is shown, saved or sent.
     pub masker: Masker,
     /// The program's version, for the session file.
@@ -141,7 +139,6 @@ impl Session {
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
-            stand_ins: options.stand_ins,
             refused: Mutex::default(),
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
@@ -319,6 +316,11 @@ impl Desk {
             }
             Command::Interrupt => {}
             Command::RetryNow => shared.try_now(),
+            Command::Context => match &self.resting {
+                Some(agent) => agent.show_filling(),
+                // It looks before its next request.
+                None => self.host.deliver(Input::Look),
+            },
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
@@ -430,7 +432,9 @@ impl Desk {
         let only_compact = {
             let inbox = lock(&self.host.inbox);
             inbox.iter().any(|input| matches!(input, Input::Compact(_)))
-                && inbox.iter().all(|input| matches!(input, Input::Compact(_) | Input::Aside(_)))
+                && inbox
+                    .iter()
+                    .all(|input| matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Look))
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -441,6 +445,9 @@ impl Desk {
 
     fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        if self.host.has_look() {
+            agent.show_filling();
+        }
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
         match outcome {

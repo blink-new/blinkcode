@@ -61,7 +61,7 @@ impl Default for Compaction {
 
 impl Compaction {
     /// The size at which it begins, with room left for an answer.
-    fn limit(&self, info: &ModelInfo) -> u64 {
+    pub(crate) fn limit(&self, info: &ModelInfo) -> u64 {
         let window = info.context_window;
         let answer = info.max_output_tokens.map_or(8_000, u64::from).min(20_000).min(window / 4);
         let share = window * self.at_percent.unwrap_or(90).clamp(10, 95) / 100;

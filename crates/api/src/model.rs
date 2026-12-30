@@ -31,9 +31,6 @@ pub enum ModelError {
     Refused { message: String },
     #[error("{message}")]
     BadRequest { message: String },
-    /// Nobody has this model, or nobody who may be used.
-    #[error("{message}")]
-    NoModel { message: String },
     /// The provider is down or busy, or the network failed before or during the answer.
     #[error("{message}")]
     Unavailable {

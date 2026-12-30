@@ -75,8 +75,6 @@ pub(crate) struct Agent {
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
-    /// The place in the person's list of the model that answers for the chosen one.
-    pub stand_in: Option<usize>,
     /// Told to the model with the next message.
     notes: Vec<String>,
     /// Whether the model was told that plan mode is on.
@@ -145,7 +143,6 @@ impl Agent {
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
-            stand_in: None,
             notes: Vec::new(),
             is_planning: false,
             has_begun: false,
@@ -209,7 +206,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review, self.stand_in) = (Some(mark), None, None);
+        (self.began, self.review) = (Some(mark), None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -274,6 +271,9 @@ impl Agent {
         self.get_ready(cancel).await?;
         self.notes.extend(self.host.tools.update());
         loop {
+            if self.host.has_look() {
+                self.show_filling();
+            }
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
@@ -591,6 +591,7 @@ impl Agent {
                     parts.extend(prompt);
                 }
                 Input::Compact(wishes) => compact.push(wishes),
+                Input::Look => {}
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -663,9 +664,6 @@ impl Agent {
                     overflows += 1;
                     self.shrink(Why::Refused, cancel).await?;
                 }
-                Heard::Failed { error, .. } if self.let_another_answer(&error, &failures, input) => {
-                    failures = Failures::default();
-                }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
@@ -719,7 +717,7 @@ impl Agent {
     }
 
     pub fn info(&self) -> ModelInfo {
-        self.host.shared.parts.catalog.info(self.model())
+        self.host.shared.parts.catalog.info(&self.using.model)
     }
 
     pub fn context_tokens(&self) -> u64 {
@@ -729,7 +727,7 @@ impl Agent {
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
-            model: self.model().to_owned(),
+            model: self.using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
             messages: self.history.messages(),
@@ -744,8 +742,8 @@ impl Agent {
     /// Tells the person once when another model answers than the one they chose.
     fn say_who_answered(&mut self, model: Option<String>) {
         let Some(model) = model else { return };
-        if model != self.model() && self.answered_by.as_ref() != Some(&model) {
-            let text = format!("{} was asked, and {model} answered.", self.model());
+        if model != self.using.model && self.answered_by.as_ref() != Some(&model) {
+            let text = format!("{} was asked, and {model} answered.", self.using.model);
             self.host.emit(EventBody::Notice { text });
         }
         self.answered_by = Some(model);
@@ -925,7 +923,7 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::RateLimited { .. } => (ErrorKind::RateLimited, None),
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
-        ModelError::BadRequest { .. } | ModelError::NoModel { .. } => (ErrorKind::BadRequest, None),
+        ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
         ModelError::Unavailable { .. } => (ErrorKind::Unavailable, None),
     };
     Stop::Failed { kind, message, url }

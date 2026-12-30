@@ -7,7 +7,7 @@ use blinkcode_protocol::{Command, Part};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::compact;
+use super::own_command;
 
 /// One line, understood.
 #[derive(Debug, PartialEq)]
@@ -98,6 +98,7 @@ fn is_urgent(command: &Command) -> bool {
         command,
         Command::Interrupt
             | Command::Prompt { .. }
+            | Command::Context
             | Command::Permission { .. }
             | Command::Answer { .. }
             | Command::AnswerPlan { .. }
@@ -115,8 +116,8 @@ fn read(line: &str) -> Result<(Order, bool), String> {
         return Ok((Order { command, line }, false));
     }
     let command = match &line["message"]["content"] {
-        Value::String(text) => match compact(text) {
-            Some(instructions) => Command::Compact { instructions },
+        Value::String(text) => match own_command(text) {
+            Some(command) => command,
             None => Command::Prompt { parts: vec![Part::Text { text: text.clone() }] },
         },
         Value::Array(blocks) => {

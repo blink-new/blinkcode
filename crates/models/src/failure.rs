@@ -161,7 +161,6 @@ impl Place {
             Kind::TooLong => ModelError::ContextTooLong { message },
             Kind::Refused => ModelError::Refused { message },
             Kind::BadRequest => ModelError::BadRequest { message },
-            Kind::NoModel => ModelError::NoModel { message },
             Kind::Unavailable => ModelError::Unavailable { message, retry_after, status },
         }
     }
@@ -239,7 +238,6 @@ enum Kind {
     TooLong,
     Refused,
     BadRequest,
-    NoModel,
     Unavailable,
 }
 
@@ -290,8 +288,6 @@ const CODES: &[(&str, Kind)] = &[
     ("admission_unavailable", Kind::Unavailable),
     ("server_busy", Kind::Unavailable),
     ("server_is_overloaded", Kind::Unavailable),
-    ("model_not_found", Kind::NoModel),
-    ("no_eligible_provider", Kind::NoModel),
     ("invalid_request_error", Kind::BadRequest),
 ];
 
@@ -445,7 +441,6 @@ mod tests {
             ModelError::ContextTooLong { .. } => "too long",
             ModelError::Refused { .. } => "refused",
             ModelError::BadRequest { .. } => "bad request",
-            ModelError::NoModel { .. } => "no model",
             ModelError::Unavailable { .. } => "unavailable",
         }
     }
@@ -469,8 +464,8 @@ mod tests {
             (403, "CONTENT_POLICY_BLOCKED", "refused"),
             (403, "key_paused", "refused"),
             (403, "KEY_CREATOR_NOT_PERMITTED", "refused"),
-            (404, "model_not_found", "no model"),
-            (404, "no_eligible_provider", "no model"),
+            (404, "model_not_found", "bad request"),
+            (404, "no_eligible_provider", "bad request"),
             (408, "REQUEST_TIMEOUT", "unavailable"),
             (413, "PAYLOAD_TOO_LARGE", "too long"),
             (429, "credits_on_hold", "rate"),

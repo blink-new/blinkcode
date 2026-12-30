@@ -261,51 +261,31 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(!look.contains("days() works."));
 }
 
-/// F-0389, MODEL-251, MODEL-252, MODEL-253: the next model of the list answers this prompt, and
-/// the chosen one is asked again with the next.
+/// F-0225: nothing is asked of a model for it, and the parts add up.
 #[tokio::test]
-async fn another_model_answers_while_the_chosen_one_is_overloaded() {
+async fn the_person_sees_what_fills_the_context() {
     let stage = Stage::new([]).await;
-    stage.has_models(&[(MODEL, 200_000), ("test/tiny", 1_000), ("test/spare", 100_000)]);
-    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded"}}));
-    for reply in [busy(), busy(), busy(), Reply::text("From the spare one."), Reply::text("I am back.")] {
-        stage.model.push(reply);
-    }
-    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
-    let spare = ["--fallback-model", "test/tiny,test/spare"];
-    let input = [said("first"), said("second")].join("\n");
-    let ended = stage.run_with_stdin(&[&args[..], &spare].concat(), &input).await;
-    let answers: Vec<Value> = ended.lines().iter().filter(|line| line["type"] == "result").cloned().collect();
-    let words: Vec<&str> = answers.iter().map(|line| line["result"].as_str().unwrap()).collect();
-    assert_eq!(words, ["From the spare one.", "I am back."], "{}", ended.stderr);
-    let asked = stage.asked();
-    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
-    assert_eq!(models, [MODEL, MODEL, MODEL, "test/spare", MODEL], "one that is too small is passed over");
-    assert_eq!(asked[3]["messages"], asked[0]["messages"], "the prompt is there once");
-    let said = ended.lines().iter().any(|line| {
-        line["type"] == "notice" && line["text"] == "test/spare answers now, until your next prompt."
-    });
-    assert!(said, "{}", ended.stdout);
-    assert!(answers[0]["modelUsage"]["test/spare"].is_object(), "{}", answers[0]);
-}
-
-/// F-0389: one that isn't there is asked once, and an agent has the same way out.
-#[tokio::test]
-async fn an_agent_goes_on_with_another_model_when_its_own_is_gone() {
-    let stage = Stage::new([]).await;
-    let gone = json!({"error": {"message": "No such model.", "code": "model_not_found"}});
-    let agents =
-        json!({"old": {"description": "x", "prompt": "You look.", "model": "test/gone"}}).to_string();
-    let task = json!({"description": "look", "prompt": "Look around.", "subagent_type": "old"});
-    stage.model.push(Reply::tool_calls(&[("c1", "Task", task)]));
-    stage.model.push(Reply::error(404, gone));
-    stage.model.push(Reply::text("All is well."));
-    stage.model.push(Reply::text("Done."));
-    let args = ["-p", "go", "--fallback-model", "test/spare", "--agents", &agents];
-    let ended = stage.run(&args).await;
-    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
-    let asked = stage.asked();
-    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
-    assert_eq!(models, [MODEL, "test/gone", "test/spare", MODEL]);
-    assert!(last_text(&asked[3]).contains("All is well."));
+    stage.has_models(&[(MODEL, 60_000)]);
+    stage.write("AGENTS.md", &"Name every function after what it gives back. ".repeat(900));
+    stage.write("long.txt", &"one more line of the log that nobody reads twice\n".repeat(1_500));
+    stage.model.push(read_call(&stage, "c1", "long.txt"));
+    stage.model.push(Reply::text("Read."));
+    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await;
+    let id = first.result()["session_id"].as_str().unwrap().to_owned();
+    let ended = stage.run(&["-p", "/context", "--resume", &id, "--output-format", "stream-json"]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2), "{}", ended.stderr);
+    let shown = ended.lines().into_iter().find(|line| line["type"] == "context").unwrap();
+    let report = &shown["report"];
+    let parts = report["parts"].as_array().unwrap();
+    let sum: u64 = parts.iter().map(|part| part["tokens"].as_u64().unwrap()).sum();
+    assert_eq!((sum, &report["window"]), (report["used"].as_u64().unwrap(), &json!(60_000)));
+    let has = |kind: &str, name: &str| {
+        parts.iter().any(|part| part["kind"] == kind && part["name"].as_str().unwrap().contains(name))
+    };
+    assert!(has("instructions", "AGENTS.md") && has("tool", "Read") && has("program", ""), "{report}");
+    assert!(has("result", "long.txt") && has("prompts", ""), "{report}");
+    let advice = report["advice"].to_string();
+    assert!(advice.contains("AGENTS.md") && advice.contains("long.txt"), "{advice}");
+    let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
+    assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
 }

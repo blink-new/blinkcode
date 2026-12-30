@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, SwarmStep, Takeover, ToolCall,
-    ToolResult, Usage, model::Effort,
+    ToolResult, Usage, model::Effort, report::ContextReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +119,10 @@ pub enum EventBody {
     PlanAnswered {
         request_id: String,
         approved: bool,
+    },
+    /// The answer to `Command::Context`.
+    Context {
+        report: ContextReport,
     },
     TodosChanged {
         todos: Vec<Todo>,

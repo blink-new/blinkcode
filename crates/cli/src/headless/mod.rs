@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub mod args;
+mod context;
 mod lines;
 mod schema;
 pub mod stdin;
@@ -184,8 +185,8 @@ async fn drive(
     match input {
         Input::Task(task, attached) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            let command = match compact(&task) {
-                Some(instructions) => Command::Compact { instructions },
+            let command = match own_command(&task) {
+                Some(command) => command,
                 None => Command::Prompt {
                     parts: std::iter::once(task + &schema.unwrap_or_default())
                         .chain(attached)
@@ -326,12 +327,17 @@ fn check(file: &Path, as_picture: bool) -> Result<(), String> {
     }
 }
 
-/// `/compact` makes room, and what stands behind it says what matters.
-fn compact(task: &str) -> Option<Option<String>> {
-    let rest = task.trim().strip_prefix("/compact")?;
-    let wishes = rest.trim();
-    (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        .then(|| (!wishes.is_empty()).then(|| wishes.to_owned()))
+/// `/compact` makes room, and what stands behind it says what matters. `/context` says what
+/// fills the window.
+fn own_command(task: &str) -> Option<Command> {
+    let task = task.trim();
+    let (name, rest) = task.split_once(char::is_whitespace).unwrap_or((task, ""));
+    match (name, rest.trim()) {
+        ("/compact", "") => Some(Command::Compact { instructions: None }),
+        ("/compact", wishes) => Some(Command::Compact { instructions: Some(wishes.to_owned()) }),
+        ("/context", "") => Some(Command::Context),
+        _ => None,
+    }
 }
 
 fn prompt(text: String) -> Command {
@@ -424,6 +430,7 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
+            EventBody::Context { report } => self.answer = context::table(report),
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
