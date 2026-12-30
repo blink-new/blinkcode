@@ -187,7 +187,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// STATE-148, STATE-149: private whatever the umask or an earlier program left.
+    /// STATE-148, STATE-149, AGENT-478: private whatever the umask or an earlier program left.
     #[cfg(unix)]
     #[test]
     fn our_files_are_private() {
