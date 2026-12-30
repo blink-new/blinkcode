@@ -164,6 +164,23 @@ async fn any_address_works_from_the_settings() {
     }
 }
 
+/// F-0011: `blinkcode login corp` was a sign-in that nothing used.
+#[tokio::test]
+async fn a_key_saved_for_an_address_of_ones_own_is_used_there() {
+    let stage = Stage::new([]).await;
+    let server = provider([Reply::text("one"), Reply::text("two")]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", server.url())}}}));
+    let saved = stage.run_with_stdin(&["login", "corp", "--with-key", "--in-file"], "sk-of-the-corp").await;
+    assert_eq!(saved.code, Some(0), "{}", saved.stderr);
+    let run = async || stage.run(&["-p", "go", "--model", "corp:our-model"]).await;
+    assert_eq!(run().await.stdout, "one\n");
+    assert_eq!(stage.run(&["logout", "corp"]).await.code, Some(0));
+    assert_eq!(run().await.stdout, "two\n", "without a key it goes on without one");
+    let requests = asked(&server);
+    let keys: Vec<_> = requests.iter().map(|request| request.header("authorization")).collect();
+    assert_eq!(keys, [Some("Bearer sk-of-the-corp"), None]);
+}
+
 /// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.
 #[tokio::test]
 async fn thinking_goes_back_over_ten_calls_and_a_resume() {
