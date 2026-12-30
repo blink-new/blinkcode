@@ -1,13 +1,15 @@
 //! Runs the tool calls of one answer and gives back exactly one result for each, in order.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, Decision, EventBody, Masker, ToolCall, ToolContent, ToolResult};
-use serde_json::Value;
+use blinkcode_protocol::{
+    Access, Decision, EventBody, Masker, PermissionMode, ToolCall, ToolContent, ToolResult,
+};
+use serde_json::{Value, json};
 use tokio::{
     sync::{Semaphore, mpsc},
     task::JoinSet,
@@ -17,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     PermissionCheck, Verdict,
     arguments::parse_arguments,
+    hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
     lock,
     loop_guard::LoopGuard,
@@ -79,6 +82,7 @@ impl AgentHost {
             });
             at += 1;
         }
+        self.after_batch(&plans, cancel).await;
         let results = calls
             .iter()
             .zip(&plans)
@@ -169,34 +173,38 @@ impl AgentHost {
         }
     }
 
-    async fn run_one(self: Arc<Self>, ready: Ready, cancel: CancellationToken) -> ToolResult {
+    async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
         let id = ready.call.id.clone();
+        let refused = |text: String| ToolResult::error(&id, text);
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
         let (live, mut pieces) = mpsc::unbounded_channel();
-        let mut context = ToolContext {
-            call_id: id.clone(),
-            agent_id: self.id.clone(),
-            cwd: self.shared.cwd.clone(),
-            cancel: cancel.child_token(),
-            live,
-            commands: Arc::clone(&self.shared.parts.commands),
-            confinement: Confinement::Sandbox {
-                writable: Vec::new(),
-                unreadable: Vec::new(),
-                network: false,
-            },
-            files: Arc::clone(&self.shared.parts.files),
-            session: Arc::clone(&self) as Arc<dyn blinkcode_api::SessionHost>,
-        };
-        let access = match ready.tool.access(&ready.input, &context) {
+        let mut context = self.context(&id, live, &cancel);
+        let mut access = match ready.tool.access(&ready.input, &context) {
             Ok(access) => access,
-            Err(error) => {
-                return self.finish(&id, ToolResult::error(&id, error.to_string()), Duration::ZERO, None);
-            }
+            Err(error) => return self.finish(&id, refused(error.to_string()), Duration::ZERO, None),
         };
-        match self.permit(&ready, &access, &cancel).await {
+        let mut before = self.before_call(&ready, &access, &cancel).await;
+        if let Some(reason) = before.block {
+            let text = format!("A hook of the person refused this call, so it was not run. {reason}");
+            return self.finish(&id, refused(text), Duration::ZERO, None);
+        }
+        if let Some(input) = before.updated_input.take() {
+            // The changed call goes the whole way again, so what is asked is what runs.
+            let changed = ready.with_input(input).and_then(|ready| {
+                let access = ready.tool.access(&ready.input, &context).map_err(|error| error.to_string())?;
+                Ok((ready, access))
+            });
+            match changed {
+                Ok(changed) => (ready, access) = changed,
+                Err(error) => {
+                    let text = format!("A hook changed this call into one that can't run: {error}");
+                    return self.finish(&id, refused(text), Duration::ZERO, None);
+                }
+            }
+        }
+        match self.permit(&ready, &access, before.permission, &cancel).await {
             Ok(confinement) => context.confinement = confinement,
             Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
         }
@@ -205,11 +213,131 @@ impl AgentHost {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
+        self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access, title });
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
-        let (result, display) = to_result(&id, outcome, cancel.is_cancelled());
-        self.finish(&id, result, started.elapsed(), display)
+        let took = started.elapsed();
+        let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
+        let after = self.after_call(&ready, &result, took, &cancel).await;
+        add_words(&mut result, before.context, after);
+        self.finish(&id, result, took, display)
+    }
+
+    fn context(
+        self: &Arc<Self>,
+        id: &str,
+        live: mpsc::UnboundedSender<String>,
+        cancel: &CancellationToken,
+    ) -> ToolContext {
+        ToolContext {
+            call_id: id.to_owned(),
+            agent_id: self.id.clone(),
+            cwd: self.shared.cwd.clone(),
+            cancel: cancel.child_token(),
+            live,
+            commands: Arc::clone(&self.shared.parts.commands),
+            // Nothing, until the permission engine has spoken.
+            confinement: Confinement::Sandbox {
+                writable: Vec::new(),
+                unreadable: Vec::new(),
+                network: false,
+            },
+            files: Arc::clone(&self.shared.parts.files),
+            session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
+        }
+    }
+
+    async fn before_call(
+        self: &Arc<Self>,
+        ready: &Ready,
+        access: &Access,
+        cancel: &CancellationToken,
+    ) -> Said {
+        if !self.shared.hooks.has("PreToolUse") {
+            return Said::default();
+        }
+        let said = self.call_hooks("PreToolUse", ready, access, json!({}), cancel).await;
+        self.stop_if_wanted(&said);
+        said
+    }
+
+    async fn after_call(
+        self: &Arc<Self>,
+        ready: &Ready,
+        result: &ToolResult,
+        took: Duration,
+        cancel: &CancellationToken,
+    ) -> Said {
+        let event = if result.is_error { "PostToolUseFailure" } else { "PostToolUse" };
+        if !self.shared.hooks.has(event) {
+            return Said::default();
+        }
+        let text = text_of(result);
+        let millis = took.as_millis() as u64;
+        let more = if result.is_error {
+            json!({"error": text, "is_interrupt": cancel.is_cancelled(), "duration_ms": millis})
+        } else {
+            json!({"tool_response": {"content": text}, "duration_ms": millis})
+        };
+        // A failed call touched what it touched; for the rule of a hook its access is enough.
+        let said = self.call_hooks(event, ready, &Access::None, more, cancel).await;
+        self.stop_if_wanted(&said);
+        said
+    }
+
+    /// Runs the hooks of an event about one call, with the fields all such events have.
+    async fn call_hooks(
+        self: &Arc<Self>,
+        event: &str,
+        ready: &Ready,
+        access: &Access,
+        more: Value,
+        cancel: &CancellationToken,
+    ) -> Said {
+        let mut fields = json!({
+            "tool_name": ready.call.name,
+            "tool_input": ready.input,
+            "tool_use_id": ready.call.id,
+        });
+        if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
+            fields.extend(more);
+        }
+        let check = PermissionCheck {
+            tool: &ready.call.name,
+            input: &ready.input,
+            access,
+            mode: self.mode(),
+            cwd: &self.shared.cwd,
+        };
+        let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
+        self.hooks(Moment { event, subject: &ready.call.name, fields, fits: &fits }, cancel).await
+    }
+
+    /// Once for all calls of an answer.
+    async fn after_batch(self: &Arc<Self>, plans: &[Plan], cancel: &CancellationToken) {
+        if !self.shared.hooks.has("PostToolBatch") {
+            return;
+        }
+        let calls: Vec<Value> = plans
+            .iter()
+            .filter_map(|plan| match plan {
+                Plan::Run(ready) => Some(json!({
+                    "tool_name": ready.call.name,
+                    "tool_input": ready.input,
+                    "tool_use_id": ready.call.id,
+                })),
+                Plan::SameAs(_) | Plan::Refused(_) => None,
+            })
+            .collect();
+        let said = self.hooks(Moment::new("PostToolBatch", "", json!({"tool_calls": calls})), cancel).await;
+        self.stop_if_wanted(&Said { stop: said.stop.or(said.block), ..Said::default() });
+    }
+
+    fn stop_if_wanted(&self, said: &Said) {
+        if let Some(text) = &said.stop {
+            *lock(&self.stopped) = Some(text.clone());
+        }
     }
 
     /// Runs the tool, passes its live output on, and ends it soon after an interrupt.
@@ -249,13 +377,14 @@ impl AgentHost {
     }
 
     async fn permit(
-        &self,
+        self: &Arc<Self>,
         ready: &Ready,
         access: &Access,
+        hook: Option<Permission>,
         cancel: &CancellationToken,
     ) -> Result<Confinement, ToolResult> {
         let id = &ready.call.id;
-        let mode = *lock(&self.shared.mode);
+        let mode = self.mode();
         let check = PermissionCheck {
             tool: &ready.call.name,
             input: &ready.input,
@@ -265,17 +394,42 @@ impl AgentHost {
         };
         let (reason, suggested_rule, destructive, confinement) =
             match self.shared.parts.permissions.check(&check) {
+                Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
+                    ("A hook wants you to decide.".into(), None, false, confinement)
+                }
                 Verdict::Allow { confinement, .. } => return Ok(confinement),
                 Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
-                Verdict::Ask { reason, .. } if !self.shared.attended => {
-                    let reason =
-                        format!("It needs a person's permission, and nobody is here to give it. {reason}");
-                    return Err(self.deny(ready, access, reason));
+                // The yes of a hook answers a question. It never beats a rule that says no.
+                Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
+                    return Ok(confinement);
                 }
                 Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
                     (reason, suggested_rule, destructive, confinement)
                 }
             };
+        if self.shared.hooks.has("PermissionRequest") {
+            let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
+            let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
+            if let Some(reason) = said.block {
+                return Err(self.deny(ready, access, format!("A hook of the person said no. {reason}")));
+            }
+            if said.permission == Some(Permission::Allow) {
+                return Ok(confinement);
+            }
+        }
+        if !self.shared.attended {
+            let reason = format!("It needs a person's permission, and nobody is here to give it. {reason}");
+            return Err(self.deny(ready, access, reason));
+        }
+        // What the person refused holds for every agent below, without a new question.
+        let same = format!("{} {}", ready.call.name, ready.call.arguments);
+        if self.id.is_some() && lock(&self.shared.refused).contains(&same) {
+            let reason = "The person already said no to exactly this call in this session.".into();
+            return Err(self.deny(ready, access, reason));
+        }
+        let title = format!("{} needs your permission", ready.call.name);
+        let fields = json!({"notification_type": "permission_prompt", "message": reason, "title": title});
+        self.hooks_aside("Notification", "permission_prompt".into(), fields);
         let question = PermissionQuestion {
             call: &ready.call,
             input: &ready.input,
@@ -284,28 +438,28 @@ impl AgentHost {
             suggested_rule,
             destructive,
         };
-        match self.shared.ask_permission(self.id.as_deref(), question, cancel).await {
+        match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {
                 Decision::Allow | Decision::AllowAlways { .. } => Ok(confinement),
-                Decision::Deny { feedback } => Err(ToolResult::error(
-                    id,
-                    match feedback.filter(|text| !text.trim().is_empty()) {
-                        Some(words) => {
-                            format!("The person said no to this call, so it was not run. They said: {words}")
-                        }
-                        None => {
-                            "The person said no to this call, so it was not run. Don't try the same thing in \
-                                 another way. Ask what they want instead, or go on with something else."
-                                .into()
-                        }
-                    },
-                )),
+                Decision::Deny { feedback } => {
+                    lock(&self.shared.refused).insert(same);
+                    Err(ToolResult::error(id, words_of_refusal(feedback)))
+                }
             },
         }
     }
 
-    fn deny(&self, ready: &Ready, access: &Access, reason: String) -> ToolResult {
+    fn deny(self: &Arc<Self>, ready: &Ready, access: &Access, reason: String) -> ToolResult {
+        if self.mode() == PermissionMode::Auto {
+            let fields = json!({
+                "tool_name": ready.call.name,
+                "tool_input": ready.input,
+                "tool_use_id": ready.call.id,
+                "reason": reason,
+            });
+            self.hooks_aside("PermissionDenied", ready.call.name.clone(), fields);
+        }
         self.emit(EventBody::PermissionDenied {
             call: ready.call.clone(),
             access: access.clone(),
@@ -337,6 +491,49 @@ impl AgentHost {
             display: display.map(|value| masked(value, &self.shared.masker)),
         });
         result
+    }
+}
+
+impl Ready {
+    /// The same call with other arguments, checked like the model's own.
+    fn with_input(&self, input: Value) -> Result<Self, String> {
+        let input = self.tool.prepare(input).map_err(|error| error.to_string())?;
+        let call = ToolCall { arguments: input.to_string(), ..self.call.clone() };
+        Ok(Self { call, tool: Arc::clone(&self.tool), only_reads: self.tool.runs_in_parallel(&input), input })
+    }
+}
+
+/// Adds what hooks said about a call to its result.
+fn add_words(result: &mut ToolResult, before: Vec<String>, after: Said) {
+    if let Some(output) = after.updated_output {
+        result.content = vec![ToolContent::Text { text: output }];
+    }
+    let mut add = |text: String| result.content.push(ToolContent::Text { text });
+    before
+        .into_iter()
+        .chain(after.context)
+        .for_each(|text| add(format!("From a hook of the person: {text}")));
+    if let Some(reason) = after.block {
+        add(format!("A hook of the person objects to what this call did: {reason}"));
+    }
+}
+
+fn text_of(result: &ToolResult) -> String {
+    let texts = result.content.iter().filter_map(|content| match content {
+        ToolContent::Text { text } => Some(text.as_str()),
+        ToolContent::Image { .. } => None,
+    });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+fn words_of_refusal(feedback: Option<String>) -> String {
+    match feedback.filter(|text| !text.trim().is_empty()) {
+        Some(words) => format!("The person said no to this call, so it was not run. They said: {words}"),
+        None => {
+            "The person said no to this call, so it was not run. Don't try the same thing in another way. \
+                 Ask what they want instead, or go on with something else."
+                .into()
+        }
     }
 }
 

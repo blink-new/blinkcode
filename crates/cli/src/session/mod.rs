@@ -4,19 +4,21 @@
 mod facts;
 mod parts;
 mod plain_files;
+mod rules;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_account::{Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key};
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand, Tool};
-use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
+use blinkcode_api::{CommandRunner, Tool};
+use blinkcode_config::{Config, Instructions, Options, Paths, Settings, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
-    Unrecorded,
+    Compaction, Hooks, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent,
+    SystemPrompt, Unrecorded,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
+use blinkcode_sandbox::{NetworkPolicy, SandboxOptions, SandboxRunner};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
@@ -26,8 +28,9 @@ use crate::{
     headless::args::{RunArgs, split_rules},
     out::note,
 };
-use parts::{CarefulPermissions, Log, Models};
+use parts::{Log, Models};
 use plain_files::PlainFiles;
+use rules::Rules;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -125,13 +128,26 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "version": env!("CARGO_PKG_VERSION"),
     });
 
+    let commands = SandboxRunner::with_options(SandboxOptions {
+        output_dir: config.paths().data.join("outputs").join(&session_id),
+        network_policy: network_policy(settings),
+        ..SandboxOptions::default()
+    });
+    let mut rules = Rules::new(&config.permission_rules(), settings.sandbox.clone(), roots);
+    rules.home = config.paths().home.clone();
+    rules.own_folders = vec![config.paths().config.clone(), config.paths().data.clone()];
+    rules.can_confine = commands.can_confine();
+    rules.cautious = config.cautious();
+    for rule in rules.unread() {
+        note(&format!("A permission rule can't be read, so it allows nothing: {rule}"));
+    }
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
-        commands: Arc::new(NoCommands),
+        commands: Arc::new(commands),
         files: Arc::new(PlainFiles::default()),
-        permissions: Arc::new(CarefulPermissions { roots }),
+        permissions: Arc::new(rules),
         log: saved.log,
     };
     let compaction = Compaction {
@@ -162,6 +178,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             masker: Masker::new(provider.key),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
+            hooks: Hooks::default(),
         },
     );
     Ok(Assembled { session, session_id, start })
@@ -386,16 +403,8 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
     Ok(SystemPrompt { replace, for_model, append })
 }
 
-/// Stands in until the sandbox is part of the program.
-struct NoCommands;
-
-#[async_trait::async_trait]
-impl CommandRunner for NoCommands {
-    async fn start(&self, _: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        Err(CommandError::Start("running commands is not part of this build yet".into()))
-    }
-
-    fn can_confine(&self) -> bool {
-        false
-    }
+/// Domains commands may reach. Without any, commands in the sandbox have no network.
+fn network_policy(settings: &Settings) -> Option<NetworkPolicy> {
+    let network = &settings.sandbox.network;
+    (!network.allowed_domains.is_empty()).then(|| NetworkPolicy::new(network.allowed_domains.clone()))
 }

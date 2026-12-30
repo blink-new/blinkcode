@@ -16,7 +16,9 @@ blinkcode-config = { path = "../config" }
 blinkcode-engine.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
+blinkcode-permissions = { path = "../permissions" }
 blinkcode-protocol.workspace = true
+blinkcode-sandbox = { path = "../sandbox" }
 blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }

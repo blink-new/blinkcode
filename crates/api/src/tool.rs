@@ -59,11 +59,14 @@ pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     /// What only the screen shows, such as a diff.
     pub display: Option<Value>,
+    /// How the command ended that this call ran to its end. Set only by a tool that ran one:
+    /// the receipt of a turn is made from it, and never from what the model says.
+    pub exit_code: Option<i32>,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
-        Self { content: vec![ToolContent::Text { text: text.into() }], display: None }
+        Self { content: vec![ToolContent::Text { text: text.into() }], ..Self::default() }
     }
 }
 

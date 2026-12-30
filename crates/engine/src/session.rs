@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
 };
@@ -17,8 +18,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Limits, Parts, RetryPolicy, Spent,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, Spent,
     agent::Agent,
+    crew::Crew,
+    hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
@@ -56,6 +59,20 @@ pub struct SessionOptions {
     pub version: String,
     /// Go on with an earlier session instead of starting one.
     pub resume: Option<Resume>,
+    pub hooks: Hooks,
+    pub agents: Agents,
+}
+
+/// Agents this session may start.
+#[derive(Debug, Clone, Default)]
+pub struct Agents {
+    /// Those of the person, their projects and plugins. The built-in kinds are added.
+    pub definitions: Vec<AgentDefinition>,
+    pub limits: CrewLimits,
+    /// The model for agents that name none. Absent, it is the model of the one who starts them.
+    pub model: Option<String>,
+    /// Like `opening`, without the instruction files, for agents that leave them out.
+    pub facts: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -80,7 +97,18 @@ pub struct Session {
 impl Session {
     /// Starts the session on the running Tokio runtime. Nothing is sent to a model before
     /// the first prompt.
-    pub fn start(parts: Parts, options: SessionOptions) -> Self {
+    pub fn start(mut parts: Parts, options: SessionOptions) -> Self {
+        let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
+        let crew = Crew::new(options.agents.definitions, options.agents.limits);
+        // The model learns the kinds of agents here, and the tool list stays the same.
+        let has_task = parts.tools.iter().any(|tool| tool.spec().name == "Task");
+        let kinds = has_task.then(|| crew.describe());
+        let opening = match (options.opening, kinds) {
+            (Some(opening), Some(kinds)) => Some(format!("{opening}\n\n{kinds}")),
+            (opening, kinds) => opening.or(kinds),
+        };
+        parts.commands =
+            Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
         let resume = options.resume;
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
@@ -88,6 +116,15 @@ impl Session {
             meter: Meter::new(options.limits, spent),
             masker: options.masker,
             retry: options.retry,
+            hooks,
+            crew,
+            opening: opening.clone(),
+            facts: options.agents.facts,
+            conversation: options.conversation.clone(),
+            compaction: options.compaction.clone(),
+            agent_model: options.agents.model,
+            refused: Mutex::default(),
+            quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
             mode: Mutex::new(options.permission_mode),
@@ -109,18 +146,11 @@ impl Session {
                 },
             );
         }
-        let host = Arc::new(AgentHost {
-            id: None,
-            tools: shared.parts.tools.clone(),
-            shared: Arc::clone(&shared),
-            inbox: Mutex::default(),
-            woken: Notify::new(),
-            todos: Mutex::default(),
-            wanted: Mutex::new(Wanted { model: options.model, effort: options.effort }),
-            background: Mutex::default(),
-            turn: Mutex::new(CancellationToken::new()),
-        });
-        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
+        let wanted = Wanted { model: options.model, effort: options.effort };
+        let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
+        let source = if resume.is_some() { "resume" } else { "startup" };
+        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
+        agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         if let Some(resume) = resume {
@@ -153,6 +183,11 @@ impl Session {
         self.shared.outbox.next().await
     }
 
+    /// The settings changed: these hooks count from now on.
+    pub fn set_hooks(&self, hooks: Vec<Hook>) {
+        self.shared.hooks.replace(hooks);
+    }
+
     /// The next event, if one is waiting to be read.
     pub fn try_next_event(&self) -> Option<Event> {
         self.shared.outbox.take()
@@ -167,7 +202,27 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.outbox.reader_gone();
+        self.shared.crew.stop("*");
         self.task.abort();
+    }
+}
+
+/// Gives every command the variables that hooks wrote for it.
+struct WithExports {
+    inner: Arc<dyn CommandRunner>,
+    exported: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for WithExports {
+    async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        let mut env = lock(&self.exported).clone();
+        env.append(&mut request.env);
+        self.inner.start(CommandRequest { env, ..request }).await
+    }
+
+    fn can_confine(&self) -> bool {
+        self.inner.can_confine()
     }
 }
 
@@ -201,7 +256,7 @@ impl Drop for Running {
 impl Desk {
     async fn run(mut self) {
         loop {
-            if self.running.is_none() && (self.held || lock(&self.host.inbox).is_empty()) {
+            if self.running.is_none() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
                     waiting.send(()).ok();
@@ -235,7 +290,7 @@ impl Desk {
                 self.give_back(prompts);
             }
             Command::Interrupt => {}
-            Command::RetryNow => shared.retry_now.notify_waiters(),
+            Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
@@ -243,7 +298,7 @@ impl Desk {
                 lock(&self.host.wanted).model = model;
                 self.take_over_settings();
                 // A call that waits to be sent again goes to the new model now.
-                self.host.shared.retry_now.notify_waiters();
+                self.host.shared.try_now();
             }
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
@@ -253,11 +308,13 @@ impl Desk {
                 self.host.deliver(Input::Compact(instructions));
                 self.start_if_needed();
             }
-            Command::Rewind { .. }
-            | Command::PlanRewind { .. }
-            | Command::TakeOver { .. }
-            | Command::AgentMessage { .. }
-            | Command::AgentStop { .. } => {
+            Command::AgentMessage { agent_id, text } => self.host.message_agent(&agent_id, text),
+            Command::AgentStop { agent_id } => {
+                if !shared.crew.stop(&agent_id) {
+                    self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
+                }
+            }
+            Command::Rewind { .. } | Command::PlanRewind { .. } | Command::TakeOver { .. } => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
@@ -273,7 +330,7 @@ impl Desk {
     }
 
     fn start_if_needed(&mut self) {
-        if !lock(&self.host.inbox).is_empty() {
+        if self.host.has_work() {
             self.start();
         }
     }
@@ -286,7 +343,8 @@ impl Desk {
         // Between two turns a wish to make room is no turn of its own.
         let only_compact = {
             let inbox = lock(&self.host.inbox);
-            !inbox.is_empty() && inbox.iter().all(|input| matches!(input, Input::Compact(_)))
+            inbox.iter().any(|input| matches!(input, Input::Compact(_)))
+                && inbox.iter().all(|input| matches!(input, Input::Compact(_) | Input::Aside(_)))
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -324,6 +382,8 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.host.shared.crew.stop("*");
+        self.host.end_hooks("other").await;
         self.host.shared.outbox.finish();
     }
 }

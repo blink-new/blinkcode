@@ -1,0 +1,393 @@
+//! Programs of the person that run at certain moments of a session.
+//!
+//! The format is the public one of Claude Code's hooks: the same events, the same JSON on
+//! standard input, the same exit codes and JSON answers, so scripts written for it work here.
+//! The caller hands in only hooks that may run: none of a project the person doesn't trust.
+
+mod answer;
+mod run;
+
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use blinkcode_net::Net;
+use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
+use regex::Regex;
+use serde_json::{Map, Value, json};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use answer::read;
+pub(crate) use answer::{Permission, Said};
+
+use crate::{
+    host::{AgentHost, Input},
+    lock,
+};
+
+/// The usual limit for one hook.
+const NORMAL_TIME: Duration = Duration::from_secs(600);
+/// While one of these runs the person waits, so it gets less.
+const SHORT_TIME: Duration = Duration::from_secs(30);
+/// All hooks at the end of a session together. Nobody waits longer for a program to close.
+const END_TIME: Duration = Duration::from_millis(1_500);
+/// Longer text for the model goes to a file, and the model gets the path.
+const LONGEST_CONTEXT: usize = 10_000;
+
+/// One hook, ready to run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hook {
+    /// Such as `PreToolUse`.
+    pub event: String,
+    /// Which tools or other values it is for. A list such as `Edit|Write` means exactly
+    /// these; anything with other signs is a regular expression. Absent or `*` means all.
+    pub matcher: Option<String>,
+    /// A permission rule. The hook runs only for calls it matches.
+    pub condition: Option<String>,
+    pub action: HookAction,
+    pub timeout: Option<Duration>,
+    /// Don't wait for it. What it says reaches the model with a later message.
+    pub in_background: bool,
+    /// In the background, and an exit code of 2 wakes the model.
+    pub wakes: bool,
+    /// When the hook itself fails, the action is blocked.
+    pub must_work: bool,
+    pub once: bool,
+    /// Shown while it runs.
+    pub status: Option<String>,
+    /// More variables, such as `CLAUDE_PLUGIN_ROOT`.
+    pub env: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HookAction {
+    Command {
+        /// A line for the shell, or the program when `args` is there.
+        command: String,
+        args: Option<Vec<String>>,
+        /// `bash` or `powershell`. Absent, the system's own shell.
+        shell: Option<String>,
+    },
+    /// The JSON is posted there, and the answer is read like standard output.
+    Http { url: String, headers: Vec<(String, String)> },
+}
+
+impl HookAction {
+    /// What the screen and the log call it.
+    fn name(&self) -> String {
+        match self {
+            Self::Command { command, args: Some(args), .. } => format!("{command} {}", args.join(" ")),
+            Self::Command { command, .. } => command.clone(),
+            Self::Http { url, .. } => url.clone(),
+        }
+    }
+}
+
+/// The hooks of a session and what they run with.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    pub list: Vec<Hook>,
+    /// The whole environment of a hook. No key of ours or of a provider belongs in it.
+    pub env: Vec<(String, String)>,
+    /// The session file, for hooks that read it.
+    pub transcript: Option<PathBuf>,
+    /// For hooks that are web addresses. Without it they fail.
+    pub net: Option<Net>,
+    /// Where long texts for the model go.
+    pub scratch: PathBuf,
+}
+
+pub(crate) struct HookSet {
+    hooks: Mutex<Arc<Vec<Hook>>>,
+    setup: Hooks,
+    session_id: String,
+    done_once: Mutex<HashSet<String>>,
+    /// Variables hooks wrote for later commands.
+    pub exported: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+/// One moment at which hooks may run.
+pub(crate) struct Moment<'a> {
+    pub event: &'a str,
+    /// What the matcher is compared with, such as the tool's name.
+    pub subject: &'a str,
+    /// The fields of this event, beside those every event has.
+    pub fields: Value,
+    /// Whether a rule in `if` fits. Asked only for hooks that have one.
+    pub fits: &'a (dyn Fn(&str) -> bool + Sync),
+}
+
+impl<'a> Moment<'a> {
+    pub fn new(event: &'a str, subject: &'a str, fields: Value) -> Self {
+        Self { event, subject, fields, fits: &|_| true }
+    }
+}
+
+impl HookSet {
+    pub fn new(mut setup: Hooks, session_id: String) -> Self {
+        let hooks = Mutex::new(Arc::new(std::mem::take(&mut setup.list)));
+        Self { hooks, setup, session_id, done_once: Mutex::default(), exported: Arc::default() }
+    }
+
+    /// Settings changed. Hooks that run now go on to their end.
+    pub fn replace(&self, list: Vec<Hook>) {
+        *lock(&self.hooks) = Arc::new(list);
+    }
+
+    /// A folder for texts that are too long for the conversation.
+    pub fn scratch(&self) -> &std::path::Path {
+        &self.setup.scratch
+    }
+
+    pub fn has(&self, event: &str) -> bool {
+        lock(&self.hooks).iter().any(|hook| hook.event == event)
+    }
+
+    /// The hooks for a moment. The same action in two files runs once.
+    fn matching(&self, moment: &Moment<'_>) -> Vec<Hook> {
+        let hooks = Arc::clone(&lock(&self.hooks));
+        let mut found: Vec<Hook> = Vec::new();
+        for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
+            let fits = matches(hook.matcher.as_deref(), moment.subject)
+                && hook.condition.as_deref().is_none_or(moment.fits)
+                && !found.iter().any(|other| other.action == hook.action);
+            let first =
+                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()));
+            if fits && first {
+                found.push(hook.clone());
+            }
+        }
+        found
+    }
+
+    fn time_for(&self, hook: &Hook) -> Duration {
+        hook.timeout.unwrap_or(match hook.event.as_str() {
+            "UserPromptSubmit"
+            | "UserPromptExpansion"
+            | "Interrupt"
+            | "PreModelSwitch"
+            | "PostModelSwitch" => SHORT_TIME,
+            _ => NORMAL_TIME,
+        })
+    }
+}
+
+/// `Edit|Write` and `Edit, Write` are lists of exact names. Anything else is a pattern.
+fn matches(matcher: Option<&str>, subject: &str) -> bool {
+    let Some(matcher) = matcher.map(str::trim).filter(|text| !text.is_empty() && *text != "*") else {
+        return true;
+    };
+    let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '|' | ',' | ' ');
+    if matcher.chars().all(plain) {
+        return matcher.split(['|', ',']).any(|name| name.trim() == subject);
+    }
+    // A pattern that can't be read guards nothing. It counts as fitting, so that a guard
+    // with a typing mistake is noticed and not skipped.
+    Regex::new(matcher).map_or(true, |pattern| pattern.is_match(subject))
+}
+
+/// The names scripts for Claude Code know.
+fn mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default => "default",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Plan => "plan",
+        PermissionMode::Auto => "auto",
+        PermissionMode::DontAsk => "dontAsk",
+        PermissionMode::Bypass => "bypassPermissions",
+    }
+}
+
+impl AgentHost {
+    /// Runs the hooks for a moment side by side and puts together what they said. Hooks in
+    /// the background are started and not waited for.
+    pub async fn hooks(self: &Arc<Self>, moment: Moment<'_>, cancel: &CancellationToken) -> Said {
+        let set = Arc::clone(&self.shared.hooks);
+        let hooks = set.matching(&moment);
+        if hooks.is_empty() {
+            return Said::default();
+        }
+        let input = Arc::new(self.hook_input(&moment).to_string());
+        let mut running = JoinSet::new();
+        for (place, hook) in hooks.into_iter().enumerate() {
+            let (host, input) = (Arc::clone(self), Arc::clone(&input));
+            if hook.in_background || hook.wakes {
+                tokio::spawn(async move { host.run_in_background(hook, &input).await });
+            } else {
+                running.spawn(async move { (place, host.run_hook(&hook, &input).await) });
+            }
+        }
+        let mut answers = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                done = running.join_next() => match done {
+                    Some(Ok(answer)) => answers.push(answer),
+                    Some(Err(_)) => {}
+                    None => break,
+                },
+            }
+        }
+        // In the order of the settings, whichever was faster.
+        answers.sort_by_key(|(place, _)| *place);
+        let mut said = Said::default();
+        for (_, answer) in answers {
+            said.add(answer);
+        }
+        for text in said.messages.drain(..) {
+            self.emit(EventBody::Notice { text });
+        }
+        self.limit_context(&mut said);
+        said
+    }
+
+    /// For moments nobody waits for, such as a notification.
+    pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
+        if self.shared.hooks.has(event) {
+            let host = Arc::clone(self);
+            tokio::spawn(async move {
+                host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
+            });
+        }
+    }
+
+    /// The last hooks of a session, all of them within a short time.
+    pub async fn end_hooks(self: &Arc<Self>, reason: &str) {
+        if self.shared.hooks.has("SessionEnd") {
+            let moment = Moment::new("SessionEnd", reason, json!({"reason": reason}));
+            tokio::time::timeout(END_TIME, self.hooks(moment, &CancellationToken::new())).await.ok();
+        }
+    }
+
+    async fn run_in_background(self: Arc<Self>, hook: Hook, input: &str) {
+        let wakes = hook.wakes;
+        let said = {
+            let mut said = Said::default();
+            said.add(self.run_hook(&hook, input).await);
+            said
+        };
+        if let Some(reason) = said.block.filter(|_| wakes) {
+            self.deliver(Input::Note(format!("A hook in the background reports: {reason}")));
+        }
+        for text in said.context.into_iter().chain(said.messages) {
+            self.deliver(Input::Aside(format!("A hook in the background says: {text}")));
+        }
+    }
+
+    async fn run_hook(self: &Arc<Self>, hook: &Hook, input: &str) -> Said {
+        let set = &self.shared.hooks;
+        let name = self.shared.masker.mask(&hook.action.name()).into_owned();
+        let status = hook.status.clone();
+        self.emit(EventBody::HookStarted { event: hook.event.clone(), name: name.clone(), status });
+        let began = Instant::now();
+        let time = set.time_for(hook);
+        let done = match &hook.action {
+            HookAction::Command { command, args, shell } => {
+                let program = run::Program { command, args: args.as_deref(), shell: shell.as_deref() };
+                run::command(&program, &self.shared.cwd, self.hook_env(hook), input, time, &set.exported)
+                    .await
+            }
+            HookAction::Http { url, headers } => match &set.setup.net {
+                Some(net) => run::http(net, url, headers, input, time).await,
+                None => run::Done::failed("there is no network for hooks here"),
+            },
+        };
+        let exit_code = done.exit_code;
+        let said = read(done, hook);
+        let outcome = match (&said.block, &said.trouble) {
+            (Some(_), _) => HookOutcome::Blocked,
+            (None, Some(_)) => HookOutcome::Failed,
+            (None, None) => HookOutcome::Success,
+        };
+        self.emit(EventBody::HookFinished {
+            event: hook.event.clone(),
+            name,
+            outcome,
+            exit_code,
+            message: said.block.clone().or(said.trouble.clone()),
+            duration_ms: began.elapsed().as_millis() as u64,
+        });
+        said
+    }
+
+    fn hook_env(&self, hook: &Hook) -> Vec<(String, String)> {
+        let cwd = self.shared.cwd.display().to_string();
+        let mut env = self.shared.hooks.setup.env.clone();
+        env.push(("CLAUDE_PROJECT_DIR".into(), cwd.clone()));
+        env.push(("BLINKCODE_PROJECT_DIR".into(), cwd));
+        env.extend(hook.env.iter().cloned());
+        env
+    }
+
+    fn hook_input(&self, moment: &Moment<'_>) -> Value {
+        let set = &self.shared.hooks;
+        let using = lock(&self.wanted).clone();
+        let effort: Option<Effort> = using.effort;
+        let mut input = Map::new();
+        input.insert("session_id".into(), json!(set.session_id));
+        input.insert("transcript_path".into(), json!(set.setup.transcript));
+        input.insert("cwd".into(), json!(self.shared.cwd));
+        input.insert("hook_event_name".into(), json!(moment.event));
+        input.insert("permission_mode".into(), json!(mode_name(self.mode())));
+        input.insert("model".into(), json!(using.model));
+        if let Some(effort) = effort {
+            input.insert("effort".into(), json!(effort));
+        }
+        if let Some(id) = &self.id {
+            input.insert("agent_id".into(), json!(id));
+        }
+        if let Value::Object(fields) = &moment.fields {
+            input.extend(fields.clone());
+        }
+        Value::Object(input)
+    }
+
+    /// Puts very long texts into files, so that a hook can't fill the context.
+    fn limit_context(&self, said: &mut Said) {
+        for (at, text) in said.context.iter_mut().enumerate() {
+            if text.chars().count() <= LONGEST_CONTEXT {
+                continue;
+            }
+            let name = format!("hook-{}-{at}.txt", self.shared.outbox.last_number());
+            let path = self.shared.hooks.setup.scratch.join(name);
+            let start: String = text.chars().take(LONGEST_CONTEXT / 5).collect();
+            let saved = path.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
+                && std::fs::write(&path, text.as_bytes()).is_ok();
+            *text = if saved {
+                format!("{start}\n[This text is long. All of it is in {}.]", path.display())
+            } else {
+                format!("{start}\n[The rest is left out, because it is very long.]")
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CC-611
+    #[test]
+    fn names_are_exact_and_patterns_are_not() {
+        for (matcher, subject, expected) in [
+            (None, "Edit", true),
+            (Some("*"), "Edit", true),
+            (Some(""), "Edit", true),
+            (Some("Edit|Write"), "Edit", true),
+            (Some("Edit, Write"), "Write", true),
+            (Some("Edit|Write"), "NotebookEdit", false),
+            (Some("mcp__a__.*"), "mcp__a__read", true),
+            (Some("mcp__a__.*"), "mcp__b__read", false),
+            (Some("Edit.*"), "NotebookEdit", true),
+            (Some("^Edit$"), "NotebookEdit", false),
+            (Some("(broken"), "Edit", true),
+        ] {
+            assert_eq!(matches(matcher, subject), expected, "{matcher:?} on {subject}");
+        }
+    }
+}

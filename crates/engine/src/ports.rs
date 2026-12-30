@@ -29,6 +29,12 @@ pub struct Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
+    /// the company doesn't allow it.
+    fn find(&self, name: &str) -> Result<String, String> {
+        Ok(name.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +64,12 @@ pub struct Price {
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
 pub trait Permissions: Send + Sync {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict;
+
+    /// Whether a call is one a rule such as `Bash(git *)` speaks about. Used for the `if` of a
+    /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
+    fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
+        true
+    }
 
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;
