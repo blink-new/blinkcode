@@ -16,15 +16,31 @@
 //! hidden characters and limited in size, and none of it can grant a permission.
 
 mod admin;
+mod client;
 mod config;
+mod connection;
+mod content;
 mod error;
 mod host;
 mod manager;
+mod memory;
+mod names;
+mod oauth_http;
+mod offer;
+mod process;
+mod remote;
+mod schema;
 mod serve;
+mod server;
 mod settings;
 mod sign_in;
 mod status;
+mod text;
+mod tokens;
+mod tool;
 mod toolset;
+mod variables;
+mod wire;
 
 pub use admin::{NewServer, add, add_json, remove, reset};
 pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
@@ -34,7 +50,8 @@ pub use host::{
 };
 pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
 pub use serve::{Toolbox, serve_stdio};
-pub use settings::{Choices, Policy, PolicyRule, Scope, ServerEntry, Settings};
+pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;
 pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};
+pub use tokens::Vault;
 pub use toolset::{ToolSearch, Toolset};

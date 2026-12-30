@@ -1,0 +1,151 @@
+//! `blinkcode login`
+
+use std::io::{self, IsTerminal, Read};
+
+use blinkcode_account::{
+    Account, AccountError, Place, Profiles, SignInKind, SignedIn, clean_pasted_key, open_browser,
+};
+
+use crate::{
+    account::{self, Failure, Here},
+    exit::Exit,
+    out, provider_key,
+    secret_field::{Input, SecretField},
+};
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    /// Save the key of another provider, such as `openai`, instead of signing in to Blink
+    #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
+    provider: Option<String>,
+    /// Keep that provider's key in a private file, for a computer without a keychain
+    #[arg(long, requires = "provider")]
+    in_file: bool,
+    /// Make a key that runs AI and nothing else, with a monthly limit you set on the page
+    #[arg(long)]
+    ai_only: bool,
+    /// Dollars a month to suggest for that limit
+    #[arg(long, value_name = "DOLLARS", requires = "ai_only")]
+    limit: Option<u32>,
+    /// Save it under a name of your own, beside other sign-ins
+    #[arg(long, value_name = "NAME")]
+    profile: Option<String>,
+    /// Read a key from standard input instead: `printenv KEY | blinkcode login --with-key`
+    #[arg(long, conflicts_with = "ai_only")]
+    with_key: bool,
+    /// Only show the address
+    #[arg(long, conflicts_with = "with_key")]
+    no_browser: bool,
+}
+
+pub fn run(arguments: Arguments) -> Exit {
+    account::run(|here| login(here, arguments))
+}
+
+async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
+    if let Some(provider) = &arguments.provider {
+        return provider_key::save(&here, provider, arguments.with_key, arguments.in_file).await;
+    }
+    if let Some(name) = &arguments.profile {
+        // Asked first: a new key must not be lost because its name can't be used.
+        Profiles::check_name(name)?;
+        if arguments.ai_only && name == Profiles::DEFAULT {
+            return Err(AccountError::NotForTheSharedProfile.into());
+        }
+    }
+    let done = if arguments.with_key {
+        Some(from_input(&here.account).await?)
+    } else {
+        in_browser(&here, &arguments).await?
+    };
+    let Some(done) = done else {
+        out::error("Cancelled. Nothing was changed.");
+        return Ok(Exit::Failed);
+    };
+    save(&here, &arguments, &done)?;
+    Ok(Exit::Done)
+}
+
+async fn from_input(account: &Account) -> Result<SignedIn, Failure> {
+    if io::stdin().is_terminal() {
+        let words = "--with-key reads the key from a pipe. To paste one, run `blinkcode login`.";
+        return Err(Failure::new(words, Exit::Usage));
+    }
+    let mut text = String::new();
+    io::stdin().take(64 * 1024).read_to_string(&mut text)?;
+    Ok(account.sign_in_with_key(&clean_pasted_key(&text)?).await?)
+}
+
+/// `None` when the person cancelled.
+async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedIn>, Failure> {
+    let kind = if arguments.ai_only {
+        SignInKind::AiOnly { monthly_limit: arguments.limit, life: None }
+    } else {
+        SignInKind::Workspace
+    };
+    let place = Place::detect(&here.environment);
+    let sign_in = here.account.sign_in(kind, place.patience()).await?;
+    out::note(&format!("Open this address to sign in:\n\n{}\n", sign_in.address()));
+    let opened =
+        place == Place::Here && !arguments.no_browser && open_browser(sign_in.address(), &here.environment);
+    let can_type = io::stdin().is_terminal() && io::stderr().is_terminal();
+    out::note(match (opened, can_type) {
+        (true, true) => "Your browser should open now. You can also paste a key here.",
+        (true, false) => "Your browser should open now.",
+        (false, true) => {
+            "If the browser is on another computer, its last page will not load. That is fine: copy the \
+             address of that page and paste it here. You can also paste a key."
+        }
+        (false, false) => "Waiting for the browser.",
+    });
+    if !can_type {
+        return Ok(Some(sign_in.finish().await?));
+    }
+
+    let paste = sign_in.paste();
+    let mut field = SecretField::open()?;
+    let finish = sign_in.finish();
+    tokio::pin!(finish);
+    loop {
+        tokio::select! {
+            done = &mut finish => return Ok(Some(done?)),
+            input = field.next() => match input {
+                Input::Text(text) => {
+                    if let Err(problem) = paste.submit(&text).await {
+                        field.say(&problem.to_string());
+                    }
+                }
+                Input::Cancel => return Ok(None),
+            },
+        }
+    }
+}
+
+fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failure> {
+    // A company that names its workspaces means: no others, also none we can't name.
+    here.config.policy().workspace(done.workspace_id.as_deref().unwrap_or("of this key"))?;
+    let profile = done.profile(arguments.profile.as_deref());
+    here.profiles.save(&profile)?;
+    here.active.set(Some(profile.name.as_str()).filter(|name| *name != Profiles::DEFAULT))?;
+
+    let to = done.workspace_name.as_deref().unwrap_or("your workspace");
+    let who = done.email.as_deref().map(|email| format!(" as {email}")).unwrap_or_default();
+    out::line(&format!("Signed in to {to}{who}."));
+    if profile.name != Profiles::DEFAULT {
+        out::line(&format!("Blink Code uses this sign-in, \"{}\", from now on.", profile.name));
+    }
+    if here.environment.get("BLINK_API_KEY").is_some() {
+        out::note("BLINK_API_KEY is set and wins over this sign-in. Unset it to use the new one.");
+    }
+    match &done.standing {
+        Ok(standing) => {
+            if let Some(step) = standing.next_step(here.account.hosts()) {
+                out::note(&step.to_string());
+            } else if let Some(advice) = standing.advice(here.account.hosts()) {
+                out::note(&advice);
+            }
+        }
+        Err(error) => out::note(&format!("Your plan could not be checked: {error}")),
+    }
+    Ok(())
+}

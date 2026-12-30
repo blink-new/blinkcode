@@ -1,0 +1,257 @@
+//! Everything the screen reacts to arrives here: events, keys, signals.
+//!
+//! Text that comes faster than it can be drawn is joined, so the queue stays short however
+//! fast a model writes or a command prints.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use blinkcode_protocol::{Event, EventBody};
+
+use super::clipboard::Copied;
+use crate::attach::Dropped;
+
+/// Of what a running command prints, only the end is shown; its result has the whole.
+const MAX_LIVE_OUTPUT: usize = 64 * 1024;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    Resized,
+    Suspend,
+    Continued,
+    Signal(i32),
+    /// The last frame has been written.
+    Written,
+    /// There is no terminal any more.
+    Gone,
+    /// Files for the list that asked. Later answers to the same question aren't the first.
+    Found {
+        asked: u64,
+        files: Vec<String>,
+        is_first: bool,
+    },
+    /// Earlier prompts have been read.
+    History(Vec<String>),
+    Copied {
+        what: String,
+        how: Copied,
+    },
+    /// For the terminal itself, such as text for its clipboard.
+    Codes(Vec<u8>),
+    /// Something happened that the person should know.
+    Said(String),
+    /// What dropped files turned out to be, or `None` when they don't exist.
+    Dropped {
+        text: String,
+        files: Option<Vec<Dropped>>,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct Batch {
+    pub bytes: Vec<Vec<u8>>,
+    pub system: Vec<Message>,
+    pub events: VecDeque<Event>,
+    /// Lines from a person who doesn't use the full screen.
+    pub lines: Vec<String>,
+    /// The engine will send nothing more.
+    pub closed: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    batch: Mutex<Batch>,
+    changed: Condvar,
+}
+
+/// The way in for events. Clones lead to the same screen.
+#[derive(Clone, Default)]
+pub struct Inbox(Arc<Shared>);
+
+impl Inbox {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hand an event to the screen. Never waits.
+    pub fn send(&self, event: Event) {
+        let mut batch = self.lock();
+        if let Some(last) = batch.events.back_mut()
+            && last.agent_id == event.agent_id
+            && join(&mut last.body, &event.body)
+        {
+            (last.seq, last.at) = (event.seq, event.at);
+        } else {
+            batch.events.push_back(event);
+        }
+        self.0.changed.notify_one();
+    }
+
+    /// Nothing more will come: the screen may close.
+    pub fn close(&self) {
+        self.lock().closed = true;
+        self.0.changed.notify_one();
+    }
+
+    pub fn line(&self, line: String) {
+        self.lock().lines.push(line);
+        self.0.changed.notify_one();
+    }
+
+    /// The input has ended, and with it the program.
+    pub fn no_more_lines(&self) {
+        self.close();
+    }
+
+    /// Events and lines, at the latest after `wait`.
+    pub fn take_plain(&self, wait: Duration) -> Batch {
+        self.take(Some(wait))
+    }
+
+    pub(super) fn bytes(&self, bytes: &[u8]) {
+        self.lock().bytes.push(bytes.to_vec());
+        self.0.changed.notify_one();
+    }
+
+    pub(super) fn system(&self, message: Message) {
+        self.lock().system.push(message);
+        self.0.changed.notify_one();
+    }
+
+    /// Everything that has arrived, at the latest after `wait`.
+    pub(super) fn take(&self, wait: Option<Duration>) -> Batch {
+        let deadline = wait.map(|wait| Instant::now() + wait);
+        let mut batch = self.lock();
+        loop {
+            if !batch.is_empty() || (batch.closed && deadline.is_some()) {
+                let closed = batch.closed;
+                return std::mem::replace(&mut *batch, Batch { closed, ..Batch::default() });
+            }
+            batch = match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
+                None => self.0.changed.wait(batch).unwrap_or_else(PoisonError::into_inner),
+                Some(Duration::ZERO) => return Batch { closed: batch.closed, ..Batch::default() },
+                Some(left) => {
+                    self.0.changed.wait_timeout(batch, left).unwrap_or_else(PoisonError::into_inner).0
+                }
+            };
+        }
+    }
+
+    /// Put events back that there was no time for.
+    pub(super) fn give_back(&self, mut events: VecDeque<Event>) {
+        let mut batch = self.lock();
+        events.append(&mut batch.events);
+        batch.events = events;
+    }
+
+    /// Wait until the terminal has answered its last question, throwing away what comes before.
+    pub(super) fn wait_for_last_answer(&self, most: Duration) {
+        let deadline = Instant::now() + most;
+        let mut seen = Vec::new();
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            let batch = self.take(Some(left));
+            seen.extend(batch.bytes.concat());
+            let is_answer = |part: &[u8]| {
+                part.starts_with(b"\x1b[?")
+                    && part[3..].iter().find(|byte| byte.is_ascii_alphabetic()) == Some(&b'c')
+            };
+            if (0..seen.len()).any(|at| is_answer(&seen[at..])) {
+                return;
+            }
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Batch> {
+        self.0.batch.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Batch {
+    fn is_empty(&self) -> bool {
+        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty() && self.lines.is_empty()
+    }
+}
+
+/// Add text to text of the same kind.
+fn join(last: &mut EventBody, next: &EventBody) -> bool {
+    match (last, next) {
+        (EventBody::TextDelta { text }, EventBody::TextDelta { text: more })
+        | (EventBody::ReasoningDelta { text }, EventBody::ReasoningDelta { text: more }) => {
+            text.push_str(more);
+            true
+        }
+        (
+            EventBody::ToolOutputDelta { call_id, text },
+            EventBody::ToolOutputDelta { call_id: same, text: more },
+        ) if call_id == same => {
+            text.push_str(more);
+            keep_end(text, MAX_LIVE_OUTPUT);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Cut the start off a text that got longer than twice `most`.
+pub fn keep_end(text: &mut String, most: usize) {
+    if text.len() > most * 2 {
+        let mut cut = text.len() - most;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text.drain(..cut);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delta(seq: u64, agent: Option<&str>, text: &str) -> Event {
+        Event {
+            seq,
+            at: seq,
+            agent_id: agent.map(Into::into),
+            body: EventBody::TextDelta { text: text.into() },
+        }
+    }
+
+    /// TUI-092, TUI-097
+    #[test]
+    fn text_is_joined_and_never_mixed_or_lost() {
+        let inbox = Inbox::new();
+        for seq in 0..1_000 {
+            inbox.send(delta(seq, None, "a"));
+        }
+        inbox.send(delta(1_000, Some("x"), "b"));
+        inbox.send(delta(1_001, None, "c"));
+        let texts: Vec<_> = inbox
+            .take(None)
+            .events
+            .into_iter()
+            .map(|event| match event.body {
+                EventBody::TextDelta { text } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(texts, ["a".repeat(1_000), "b".into(), "c".into()]);
+    }
+
+    /// TUI-072
+    #[test]
+    fn a_command_that_never_stops_printing_costs_bounded_memory() {
+        let inbox = Inbox::new();
+        let text = "y\n".repeat(4_096);
+        for seq in 0..5_000 {
+            let body = EventBody::ToolOutputDelta { call_id: "c".into(), text: text.clone() };
+            inbox.send(Event { seq, at: 0, agent_id: None, body });
+        }
+        let batch = inbox.take(None);
+        assert_eq!(batch.events.len(), 1);
+        let EventBody::ToolOutputDelta { text, .. } = &batch.events[0].body else { panic!() };
+        assert!(text.len() <= MAX_LIVE_OUTPUT * 2 && text.ends_with("y\n"));
+    }
+}

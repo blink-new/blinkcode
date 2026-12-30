@@ -20,6 +20,8 @@ const OPTIONS: Options =
 /// Columns narrower than this can't be read; the table becomes a list of records.
 const MIN_COLUMN: usize = 8;
 const COLUMN_GAP: usize = 3;
+/// Deeper lists and quotes look like this level.
+const MAX_NESTING: usize = 24;
 /// Text in deep lists and quotes keeps at least this many cells.
 const MIN_TEXT: usize = 16;
 
@@ -32,9 +34,32 @@ pub struct Document {
     /// The blocks after `sealed`, cut again whenever text arrives.
     open_blocks: usize,
     links: HashMap<String, Arc<str>>,
+    /// The last block is code whose end hasn't come.
+    fence: Option<Fence>,
     finished: bool,
     dirty: bool,
 }
+
+/// An open code block. It can grow for a long time, so each of its lines is read, colored
+/// and laid out once.
+#[derive(Debug)]
+struct Fence {
+    mark: u8,
+    length: usize,
+    /// Spaces before the fence, which are taken off every line.
+    indent: usize,
+    language: Option<&'static Language>,
+    /// Up to here the end has been looked for.
+    looked: usize,
+    /// Up to here lines are laid out for `width`, as `rows` rows, and what they left open.
+    drawn: usize,
+    width: usize,
+    rows: usize,
+    open: Open,
+}
+
+/// A paragraph longer than this is cut where a word ends, so that its end stays quick.
+const MAX_PARAGRAPH: usize = 16 * 1024;
 
 #[derive(Debug)]
 struct Block {
@@ -67,6 +92,31 @@ impl Document {
         &self.source
     }
 
+    /// The content of all code blocks, exactly as written.
+    pub fn code(&self) -> Option<String> {
+        let mut out = String::new();
+        let mut is_code = false;
+        for event in Parser::new_ext(&self.source, OPTIONS) {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    is_code = true;
+                }
+                Event::End(TagEnd::CodeBlock) => is_code = false,
+                Event::Text(text) if is_code => out.push_str(&text),
+                _ => {}
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The addresses in the text, in order.
+    pub fn links(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.drawn().flat_map(|line| line.runs.iter().filter_map(|run| run.link.as_ref()))
+    }
+
     #[cfg(test)]
     fn rows(&mut self, width: usize) -> impl Iterator<Item = &Line> {
         self.layout(width);
@@ -90,6 +140,10 @@ impl Document {
         }
         let count = self.blocks.len();
         for (index, block) in self.blocks.iter_mut().enumerate() {
+            if let Some(fence) = self.fence.as_mut().filter(|_| index + 1 == count) {
+                fence.draw(&self.source, block, width);
+                continue;
+            }
             if block.rows.as_ref().is_some_and(|(made_for, _)| *made_for == width) {
                 continue;
             }
@@ -108,6 +162,9 @@ impl Document {
     /// Cut the text after `sealed` into blocks. A block is final once a complete line after
     /// it belongs to another one: half a line can still turn out to be part of the last block.
     fn cut(&mut self) {
+        if !self.grow_fence() {
+            return;
+        }
         self.blocks.truncate(self.blocks.len() - self.open_blocks);
         self.collect_links();
         let complete = self.source.rfind('\n').map_or(0, |at| at + 1);
@@ -119,9 +176,86 @@ impl Document {
                 self.sealed = base + last.start;
             }
         }
-        let open = find_blocks(&self.source[self.sealed..]);
+        let mut open = find_blocks(&self.source[self.sealed..]);
+        while let [.., (last, Kind::Text)] = open.as_slice()
+            && last.len() > MAX_PARAGRAPH
+        {
+            let start = self.sealed + last.start;
+            let Some(space) =
+                self.source[start..start + floor(&self.source[start..], MAX_PARAGRAPH / 2)].rfind(' ')
+            else {
+                break;
+            };
+            let count = open.len() - 1;
+            let base = self.sealed;
+            self.add(base, open.drain(..count).collect());
+            self.add(start, vec![(0..space, Kind::Text)]);
+            self.sealed = start + space + 1;
+            open = vec![(0..self.source.len() - self.sealed, Kind::Text)];
+        }
         self.open_blocks = open.len();
         self.add(self.sealed, open);
+        self.open_fence();
+    }
+
+    /// Is the last block code that is still being written?
+    fn open_fence(&mut self) {
+        let Some(block) = self.blocks.last().filter(|_| self.open_blocks == 1 && !self.finished) else {
+            return;
+        };
+        let start = block.source.start;
+        let Some(line_end) = self.source[start..].find('\n').map(|at| start + at) else { return };
+        let line = &self.source[start..line_end];
+        let (indent, text) = (line.len() - line.trim_start_matches(' ').len(), line.trim_start_matches(' '));
+        let mark = text.bytes().next().unwrap_or(0);
+        let length = text.bytes().take_while(|byte| *byte == mark).count();
+        if !matches!(mark, b'`' | b'~') || length < 3 || indent > 3 {
+            return;
+        }
+        let after = line_end + 1;
+        self.fence = Some(Fence {
+            mark,
+            length,
+            indent,
+            language: Language::named(text[length..].trim()),
+            looked: after,
+            drawn: after,
+            width: 0,
+            rows: 0,
+            open: Open::default(),
+        });
+        // The text may already hold the end.
+        self.grow_fence();
+    }
+
+    /// Give new text to the open code block. True when there is none, or it has just ended.
+    fn grow_fence(&mut self) -> bool {
+        let Some(fence) = &mut self.fence else { return true };
+        let Some(block) = self.blocks.last_mut() else { return true };
+        let ends = |line: &str| {
+            let text = line.trim_start_matches(' ');
+            let count = text.bytes().take_while(|byte| *byte == fence.mark).count();
+            line.len() - text.len() <= 3 && count >= fence.length && text[count..].trim().is_empty()
+        };
+        while let Some(length) = self.source[fence.looked..].find('\n') {
+            let line = fence.looked..fence.looked + length;
+            if ends(&self.source[line.clone()]) {
+                block.source.end = line.end;
+                // Laid out once more as a finished block, together with what follows.
+                (block.rows, self.fence) = (None, None);
+                self.sealed = line.end + 1;
+                self.open_blocks = 0;
+                return true;
+            }
+            fence.looked = line.end + 1;
+        }
+        block.source.end = self.source.len();
+        if self.finished {
+            (block.rows, self.fence) = (None, None);
+            self.open_blocks = 1;
+            return true;
+        }
+        false
     }
 
     fn add(&mut self, base: usize, found: Vec<(Range<usize>, Kind)>) {
@@ -162,6 +296,67 @@ impl Document {
             }
         }
     }
+}
+
+impl Fence {
+    /// Lay out the lines that aren't yet, and the unfinished one at the end.
+    fn draw(&mut self, source: &str, block: &mut Block, width: usize) {
+        let mut rows = block.rows.take().map(|(_, rows)| rows).unwrap_or_default();
+        if self.width != width {
+            let start = block.source.start;
+            self.drawn = start + source[start..].find('\n').map_or(0, |at| at + 1);
+            (self.width, self.open) = (width, Open::default());
+            rows.clear();
+            if block.gap {
+                rows.push(Line::default());
+            }
+            self.rows = rows.len();
+        }
+        rows.truncate(self.rows);
+        while let Some(length) = source[self.drawn..].find('\n') {
+            let line = &source[self.drawn..self.drawn + length];
+            let line = strip(line, self.indent);
+            code_row(self.language, &mut self.open, line, width, &mut rows);
+            self.drawn += length + 1;
+        }
+        self.rows = rows.len();
+        let rest = &source[self.drawn..];
+        let may_be_the_end = rest.trim().bytes().all(|byte| byte == self.mark);
+        if !may_be_the_end {
+            let mut open = self.open;
+            code_row(self.language, &mut open, strip(rest, self.indent), width, &mut rows);
+        }
+        block.rows = Some((width, rows));
+    }
+}
+
+/// Code in an indented block loses the spaces that the fence has too.
+fn strip(line: &str, indent: usize) -> &str {
+    &line[line.bytes().take(indent).take_while(|byte| *byte == b' ').count()..]
+}
+
+fn code_row(
+    language: Option<&'static Language>,
+    open: &mut Open,
+    line: &str,
+    width: usize,
+    rows: &mut Vec<Line>,
+) {
+    let paper = TEXT.on(Paper::Panel);
+    let line = text::prose(line.strip_suffix('\r').unwrap_or(line));
+    let mut out = Line::default().with_fill(paper);
+    code::color(language, open, &line, Paper::Panel, &mut out);
+    let prefix = Line::new("  ", paper);
+    wrap(&out, width.saturating_sub(1), &prefix, &prefix, rows);
+}
+
+/// The nearest place at or before `at` where a character begins.
+fn floor(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,7 +652,9 @@ impl Renderer<'_> {
 
     fn open(&mut self, first: Line, rest: Line) {
         // Deep nesting stops indenting before there is no room left for text.
-        let prefix = if self.room() >= MIN_TEXT + rest.width() {
+        let prefix = if self.prefixes.len() >= MAX_NESTING {
+            Prefix { first: Line::default(), rest: Line::default(), used: true }
+        } else if self.room() >= MIN_TEXT + rest.width() {
             Prefix { first, rest, used: false }
         } else {
             Prefix { first, rest: Line::default(), used: false }
@@ -671,7 +868,7 @@ mod tests {
     /// TUI-064, TUI-350: the same rows, however the text was cut.
     #[test]
     fn streaming_ends_with_the_same_rows() {
-        let source = "Title\n---\n\nSome **bold text** and\n\n- a\n- b\n\n  more\n\n```sh\nls\n```\n\n| a | b |\n|-|-|\n| 1 | 2 |\n\nlast `x`";
+        let source = "Title\n---\n\n```js\nlet a = `x\n  y`;\n\n```\n~~~\n```\n~~~\nSome **bold text** and\n\n- a\n- b\n\n  more\n\n  ```sh\n  ls\n```\n\n| a | b |\n|-|-|\n| 1 | 2 |\n\nlast `x`";
         for size in [1, 2, 3, 7, 50] {
             let mut document = Document::default();
             let letters: Vec<char> = source.chars().collect();
@@ -682,6 +879,32 @@ mod tests {
             document.finish();
             assert_eq!(rows_of(&mut document, 30), draw(source, 30), "pieces of {size}");
         }
+    }
+
+    /// TUI-063, TUI-077
+    #[test]
+    fn deep_nesting_and_long_runs_end_soon() {
+        let quotes: String = (1..3_000).map(|n| format!("{} x\n", ">".repeat(n))).collect();
+        for source in
+            [quotes, "[".repeat(10_000), "*a ".repeat(10_000), "\n".repeat(500_000), "-".repeat(500_000)]
+        {
+            let begun = std::time::Instant::now();
+            Document::new(&source).height(80);
+            assert!(begun.elapsed().as_secs() < 4, "{:?} for {:?}", begun.elapsed(), &source[..10]);
+        }
+    }
+
+    #[test]
+    fn a_very_long_paragraph_loses_nothing() {
+        let text = "one two three ".repeat(6_000);
+        let mut document = Document::default();
+        for piece in text.as_bytes().chunks(5_000) {
+            document.push(std::str::from_utf8(piece).unwrap());
+            document.height(80);
+        }
+        document.finish();
+        let shown: Vec<_> = document.rows(80).flat_map(|line| line.text.split_whitespace()).collect();
+        assert_eq!(shown.join(" "), text.trim());
     }
 
     /// TUI-051

@@ -19,11 +19,6 @@ pub fn parse_arguments(raw: &str) -> Result<Value, String> {
     read(&mend(text)).map_err(|_| first_error)
 }
 
-/// Whether a provider that parses what it is sent would accept this text.
-pub(crate) fn is_json_object(raw: &str) -> bool {
-    matches!(serde_json::from_str(raw), Ok(Value::Object(_)))
-}
-
 fn read(text: &str) -> Result<Value, String> {
     let mut objects: Vec<Value> = Vec::new();
     for value in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
