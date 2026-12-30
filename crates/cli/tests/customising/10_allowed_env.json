@@ -1,0 +1,1 @@
+{"hooks":{"SessionStart":[{"hooks":[{"type":"http","url":"https://hooks.example.test","headers":{"X-Trace":"$TRACE","X-Secret":"$SECRET"},"allowedEnvVars":["TRACE"]}]}]}}

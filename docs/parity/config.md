@@ -137,6 +137,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0185 | Code of a plugin never runs inside the program; its hooks and servers are processes of their own, with the rights you saw | A plugin that contains a program to load has no effect beyond its hooks and servers, which are listed | core | OC-109 |
 | F-0186 | A plugin can watch something and tell the agent | The first line it prints reaches the model | niche | CC-892 |
 | F-0187 | Get a plugin suggested when a tool or a file shows it would help | Reading a `.tf` file with a matching plugin shows one tip, once | niche | CC-450 CC-899 CC-915 |
+| F-0702 | A plugin of OpenCode brings its tools and hooks, in a process of its own | A plugin from `.opencode/plugin/` offers a tool and stops a call after your yes, and nothing before it; when it hangs or crashes the work goes on, and the message names it | common | ours |
 
 ## The company's policy
 

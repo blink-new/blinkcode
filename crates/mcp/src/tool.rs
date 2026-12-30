@@ -20,11 +20,17 @@ pub(crate) struct McpTool {
     spec: ToolSpec,
     def: Arc<ToolDef>,
     mcp: Weak<Inner>,
+    /// Whoever calls it needs the answer itself, however long that takes.
+    is_awaited: bool,
 }
 
 impl McpTool {
     pub(crate) fn new(def: Arc<ToolDef>, mcp: Weak<Inner>) -> Self {
-        Self { spec: def.spec(), def, mcp }
+        Self { spec: def.spec(), def, mcp, is_awaited: false }
+    }
+
+    pub(crate) fn awaited(self) -> Self {
+        Self { is_awaited: true, ..self }
     }
 }
 
@@ -68,7 +74,7 @@ impl Tool for McpTool {
             def: Arc::clone(&self.def),
             cancel: cancel.clone(),
             live: context.live.clone(),
-            background_after: mcp.background_after,
+            background_after: mcp.background_after.filter(|_| !self.is_awaited),
             server,
             mcp,
         };

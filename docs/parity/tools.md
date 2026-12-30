@@ -42,6 +42,7 @@ How to read this list: [parity.md](../parity.md).
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
 | F-0547 | The agent asks a language server for definitions, uses, types and symbols | With a scripted server, the places of a definition and of its uses, a type and the symbols of a file come back | common | CC-285 |
+| F-0700 | Name a language server of your own in the settings, for the endings of the files it is for | An error that only this server finds is in the result of an edit; one from a project starts only after your yes | common | ours |
 | F-0548 | Get the plugin for a language offered when its server is installed | With a `gopls` in the path, editing a `.go` file shows one offer | common | CC-891 CC-914 |
 
 ## The web
@@ -79,6 +80,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0568 | The agent can send you a notice on this computer | One notice appears when the window isn't in front | niche | CC-296 CC-1120 |
 | F-0569 | The agent makes pictures with a model that can, and saves them where you say | The file is there, and its price is on the receipt | niche | CX-139 OC-077 |
 | F-0570 | Publish a page the agent made to your Blink account and get a link | With a scripted account service the link shows the page; without a sign-in it says so | niche | CC-297 |
+| F-0701 | A tool of your own is one file in any language, for you or the project; those of OpenCode work | A script in `.blinkcode/tools/` is offered after your yes, gets its arguments as JSON, runs in the sandbox and is refused by a rule with its name; a changed one asks again; one from `.opencode/tool/` gives the same answer as there | core | ours |
 
 ## For open models
 

@@ -37,6 +37,10 @@ impl Done {
     }
 }
 
+pub(super) fn too_slow(time: Duration) -> String {
+    format!("it took longer than {} s and was ended", time.as_secs_f32())
+}
+
 impl CommandLine {
     fn command(&self) -> Command {
         if let Some(args) = &self.args {
@@ -85,7 +89,7 @@ pub(super) async fn command(
     };
     let done = match tokio::time::timeout(time, talk(child, input)).await {
         Ok(done) => done,
-        Err(_) => Done::failed(format!("it took longer than {} s and was ended", time.as_secs_f32())),
+        Err(_) => Done::failed(too_slow(time)),
     };
     drop(group);
     if let Some(text) = env_file.and_then(|file| std::fs::read_to_string(file.path()).ok()) {

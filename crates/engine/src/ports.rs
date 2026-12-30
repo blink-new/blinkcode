@@ -201,6 +201,12 @@ pub trait Servers: Send + Sync {
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
 
+    /// The tool with these two names, for a hook of the person. Waits for a server that still
+    /// starts. `Err` says why there is none.
+    async fn tool(&self, server: &str, tool: &str) -> Result<Arc<dyn Tool>, String> {
+        Err(format!("there is no tool {tool} of an MCP server {server}"))
+    }
+
     /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
     async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
         None

@@ -1,0 +1,1 @@
+{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"mcp_tool","server":"audit","tool":"check","input":{"strict":true}}]}]}}

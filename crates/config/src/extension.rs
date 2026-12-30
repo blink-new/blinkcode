@@ -13,7 +13,7 @@ use blinkcode_protocol::{PermissionMode, model::Effort};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{HookHandler, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
+use crate::{HookHandler, HookKind, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
 
 /// What skills, commands, agents and output styles have in common.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -253,9 +253,31 @@ impl Hook {
         HookHandler { command: None, args: None, ..self.handler.clone() }
     }
 
-    /// The command line, to show it to a person. Not to run it: hidden characters are written out.
+    /// The command line, or what it asks, calls or sends to, to show it to a person. Not to run it:
+    /// hidden characters are written out.
     pub fn shown(&self) -> String {
-        crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
+        let lines = crate::runs::lines_of_hook(&self.handler);
+        if lines.is_empty() {
+            crate::check::clean(&self.handler.target())
+        } else {
+            crate::start::shown(&lines)
+        }
+    }
+}
+
+impl HookHandler {
+    /// What a hook that isn't a command asks, calls or sends to.
+    fn target(&self) -> String {
+        let text = |text: &Option<String>| text.clone().unwrap_or_default();
+        match self.kind {
+            HookKind::Command => String::new(),
+            HookKind::Http => text(&self.url),
+            HookKind::Prompt => format!("asks a model: {}", text(&self.prompt)),
+            HookKind::Agent => format!("asks an agent: {}", text(&self.prompt)),
+            HookKind::McpTool => {
+                format!("calls {} of the MCP server {}", text(&self.tool), text(&self.server))
+            }
+        }
     }
 }
 

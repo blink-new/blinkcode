@@ -3,7 +3,7 @@
 use blinkcode_protocol::Masker;
 use serde_json::Value;
 
-use super::{Hook, run::Done};
+use super::{Hook, HookAction, judge::Verdict, run::Done};
 
 /// What one hook, or all hooks of a moment together, said.
 #[derive(Debug, Default, PartialEq)]
@@ -68,6 +68,40 @@ fn join(all: &mut Option<String>, more: Option<String>) {
 /// Moments at which plain output, without JSON, is meant for the model.
 const PLAIN_OUTPUT_IS_CONTEXT: [&str; 3] = ["UserPromptSubmit", "UserPromptExpansion", "SessionStart"];
 
+/// Moments at which a no sends the agent back to work. It can't mend a hook, so one that doesn't
+/// work never holds it there.
+const NO_IS_MORE_WORK: [&str; 4] = ["Stop", "SubagentStop", "TaskCompleted", "TeammateIdle"];
+
+/// What the answer of a model means at this moment. A yes only means that nothing speaks against
+/// it: the rules are asked all the same. No answer is a hook that did not work.
+pub(super) fn judged(answer: Result<Verdict, String>, hook: &Hook, goes_on: bool) -> Said {
+    let verdict = match answer {
+        Ok(verdict) => verdict,
+        Err(trouble) => return read(Done::failed(trouble), hook),
+    };
+    let mut said = Said::default();
+    if verdict.ok {
+        return said;
+    }
+    let name = hook.action.name();
+    let reason = verdict.reason.unwrap_or_else(|| format!("the answer to “{name}” is no"));
+    match hook.event.as_str() {
+        "Stop" | "SubagentStop" if verdict.impossible => {
+            said.messages.push(format!("The hook `{name}` says that this can't be reached: {reason}"));
+        }
+        // The question goes to the person all the same, who should know.
+        "PermissionRequest" => said.messages.push(format!("The hook `{name}` speaks against it: {reason}")),
+        // It was refused already.
+        "PermissionDenied" => {}
+        "PreToolUse" | "PostToolUse" if !goes_on => {
+            said.stop = Some(format!("A hook ended the turn: {reason}"));
+            said.block = Some(reason);
+        }
+        _ => said.block = Some(reason),
+    }
+    said
+}
+
 pub(super) fn read(done: Done, hook: &Hook) -> Said {
     let mut said = Said::default();
     let first_line = |text: &str| text.trim().lines().next().unwrap_or_default().to_owned();
@@ -80,6 +114,10 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
                 _ if output.starts_with('{') => {
                     said.trouble = Some("its answer starts like JSON and can't be read".into());
                 }
+                _ if !output.is_empty() && needs_json(hook) => {
+                    said.trouble = Some("its answer is no JSON object".into());
+                }
+                _ if matches!(hook.action, HookAction::Tool { .. }) => {}
                 _ if hook.event == "PreCompact" || PLAIN_OUTPUT_IS_CONTEXT.contains(&hook.event.as_str()) => {
                     said.context.extend((!output.is_empty()).then(|| output.to_owned()));
                 }
@@ -97,7 +135,7 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
     };
     if let Some(trouble) = trouble {
         let name = hook.action.name();
-        if hook.must_work {
+        if hook.must_work && !NO_IS_MORE_WORK.contains(&hook.event.as_str()) {
             said.block = Some(format!("The hook `{name}` must work for this, and it failed: {trouble}"));
         } else {
             said.messages.push(format!("The hook `{name}` for {} did not work: {trouble}", hook.event));
@@ -105,6 +143,16 @@ pub(super) fn read(done: Done, hook: &Hook) -> Said {
         said.trouble = Some(trouble);
     }
     said
+}
+
+/// Whether words that are no JSON are no answer. What a tool says to a model may be anything, so
+/// that counts only where the hook has to work.
+fn needs_json(hook: &Hook) -> bool {
+    match hook.action {
+        HookAction::Http { .. } => true,
+        HookAction::Tool { .. } => hook.must_work,
+        _ => false,
+    }
 }
 
 /// Reads the JSON answer. Fields that mean nothing at this moment are left alone.
@@ -149,15 +197,29 @@ fn understand(answer: &Value, hook: &Hook, said: &mut Said) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HookAction;
+    use crate::{HookCommand, StartHook, Started};
     use serde_json::json;
+    use std::sync::Arc;
+
+    struct Check;
+
+    #[async_trait::async_trait]
+    impl HookCommand for Check {
+        fn shown(&self) -> String {
+            "check".into()
+        }
+
+        async fn start(&self, _: StartHook<'_>) -> Result<Started, String> {
+            Err("only its answers are read here".into())
+        }
+    }
 
     fn hook(event: &str) -> Hook {
         Hook {
             event: event.into(),
             matcher: None,
             condition: None,
-            action: HookAction::Http { url: "check".into(), headers: Vec::new() },
+            action: HookAction::Command(Arc::new(Check)),
             timeout: None,
             in_background: false,
             wakes: false,
@@ -191,6 +253,58 @@ mod tests {
         assert!(read(Done::failed("it took longer than 1 s"), &strict).block.is_some());
         assert!(read(ended(0, "{broken", ""), &strict).block.is_some());
         assert!(read(ended(0, "{broken", ""), &hook("PreToolUse")).block.is_none());
+        // The agent can't mend a hook, so it isn't sent back to work for one.
+        let at_the_end = Hook { must_work: true, ..hook("Stop") };
+        let said = read(ended(127, "", "not found"), &at_the_end);
+        assert_eq!((said.block, said.messages.len()), (None, 1));
+    }
+
+    /// CC-614, CC-617: what a web address says must be JSON. What a tool says may be anything, and
+    /// means nothing then.
+    #[test]
+    fn words_of_an_address_or_a_tool_are_no_answer() {
+        let http = HookAction::Http { url: "check".into(), headers: Vec::new() };
+        let tool = HookAction::Tool { server: "s".into(), tool: "t".into(), input: Value::Null };
+        let of = |action: &HookAction, must_work| Hook {
+            action: action.clone(),
+            must_work,
+            ..hook("UserPromptSubmit")
+        };
+        let said = |hook: Hook| read(ended(0, "all fine", ""), &hook);
+        assert!(said(of(&http, false)).trouble.is_some() && said(of(&http, true)).block.is_some());
+        assert_eq!(said(of(&tool, false)), Said::default());
+        assert!(said(of(&tool, true)).block.is_some());
+        assert_eq!(read(ended(0, "", ""), &of(&http, true)), Said::default());
+    }
+
+    /// CC-615, CC-616: what a no means depends on the moment. A yes never lets anything through
+    /// that the rules hold back.
+    #[test]
+    fn a_no_means_what_the_moment_makes_of_it() {
+        let no = |impossible| Verdict { ok: false, reason: Some("not yet".into()), impossible };
+        let at = |event: &str, verdict: Verdict, goes_on| judged(Ok(verdict), &hook(event), goes_on);
+        let yes = Verdict { ok: true, reason: Some("fine".into()), impossible: false };
+        assert_eq!(at("PreToolUse", yes, false), Said::default());
+
+        let ends = at("PreToolUse", no(false), false);
+        assert!(ends.block.as_deref() == Some("not yet") && ends.stop.is_some());
+        let goes_on = at("PostToolUse", no(false), true);
+        assert!(goes_on.block.is_some() && goes_on.stop.is_none());
+        assert!(at("PostToolUseFailure", no(false), false).stop.is_none());
+
+        assert!(at("Stop", no(false), false).block.is_some());
+        let never = at("Stop", no(true), false);
+        assert_eq!((never.block, never.messages.len()), (None, 1), "going on would be of no use");
+        assert!(at("PreToolUse", no(true), false).block.is_some());
+
+        let asked = at("PermissionRequest", no(false), false);
+        assert_eq!((asked.block, asked.permission, asked.messages.len()), (None, None, 1));
+        assert_eq!(at("PermissionDenied", no(false), false), Said::default());
+
+        let unclear =
+            |must_work| judged(Err("unclear".into()), &Hook { must_work, ..hook("PreToolUse") }, true);
+        assert!(unclear(true).block.is_some());
+        assert_eq!((unclear(false).block, unclear(false).messages.len()), (None, 1));
     }
 
     /// CC-620, CC-629, CC-630

@@ -212,6 +212,8 @@ settings! {
         prompt "prompt": Option<String> = Replace, Trusted;
         /// The model for a prompt or agent hook.
         model "model": Option<String> = Replace, Trusted;
+        /// After a no from a prompt hook the work goes on, and the model hears why. Otherwise the turn ends there.
+        continue_on_block "continueOnBlock": bool = Replace, Trusted;
         /// The MCP server of an mcp_tool hook.
         server "server": Option<String> = Replace, Trusted;
         /// The tool of an mcp_tool hook.

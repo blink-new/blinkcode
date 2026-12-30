@@ -1503,20 +1503,9 @@ struct Parts {
     problems: Vec<Problem>,
 }
 
-fn line_of(handler: &crate::HookHandler) -> String {
-    let words =
-        handler.command.iter().chain(handler.args.iter().flatten()).cloned().collect::<Vec<_>>().join(" ");
-    [words]
-        .into_iter()
-        .chain(handler.url.clone())
-        .chain(handler.prompt.clone())
-        .find(|text| !text.is_empty())
-        .unwrap_or_default()
-}
-
 fn hook_line(of: Option<&str>, hook: &Hook) -> String {
     let of = of.map(|of| format!("{of}, ")).unwrap_or_default();
-    format!("{of}hook {}: {}", hook.event, clean(&line_of(&hook.handler)))
+    format!("{of}hook {}: {}", hook.event, hook.shown())
 }
 
 fn server_line(of: Option<&str>, name: &str, entry: &McpEntry) -> String {

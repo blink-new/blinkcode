@@ -344,6 +344,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// A hook started it to judge something. No other hook judges it in turn.
+    pub is_judge: AtomicBool,
     me: Weak<AgentHost>,
 }
 
@@ -385,6 +387,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                is_judge: AtomicBool::new(false),
                 me: me.clone(),
             };
             set(&mut host);

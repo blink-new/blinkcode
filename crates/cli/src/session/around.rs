@@ -37,6 +37,8 @@ struct Around {
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
+    /// The name of the provider that answers.
+    provider: String,
     beginning: Beginning,
     /// The day the model knows of.
     day: Mutex<String>,
@@ -52,6 +54,7 @@ impl Around {
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
+            provider: ground.provider.name.clone(),
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
@@ -180,7 +183,7 @@ impl Surroundings for Around {
             notes.add(problem.to_string());
         }
         let net = Net::new(blinkcode_net::Settings::from_env());
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &notes);
+        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &self.provider, &notes);
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
         Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
     }

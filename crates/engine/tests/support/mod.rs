@@ -819,6 +819,10 @@ impl Servers for FakeServers {
         Arc::new(FakeSource::default())
     }
 
+    async fn tool(&self, _: &str, _: &str) -> Result<Arc<dyn Tool>, String> {
+        Ok(Arc::new(FakeTool::new("mcp__git__log", |_, _| Ok(ToolOutput::text("{}")))))
+    }
+
     async fn end(&self) {
         self.calls.lock().unwrap().push("end");
     }

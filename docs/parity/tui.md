@@ -96,6 +96,7 @@ How to read this list: [parity.md](../parity.md).
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
 | F-0643 | Colors for dark and light screens, chosen by themselves, with a preview in `/theme` | On a light screen each text has enough contrast; a choice is seen at once and kept | core | CC-206 CC-544 CC-868 CC-1076 CC-1290 CX-171 |
+| F-0699 | Colors of your own in a theme file, for you or the project | A file with three colors changes these three and leaves the others; one with a mistake is named with its line | common | ours |
 | F-0644 | Make colors of your own in a file | A changed color is on screen without a restart | common | CC-869 OC-097 |
 | F-0645 | Nothing is said by color alone | With `NO_COLOR` every state still has its word or sign | core | ours |
 | F-0646 | Change every shortcut in a file, or in a list that shows them | A changed one works at once; two that collide are refused with a message | core | CC-208 CC-870 CC-871 CX-077 OC-044 |

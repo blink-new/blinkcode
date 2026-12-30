@@ -315,6 +315,15 @@ impl Crew {
         lock(&self.members).clear();
     }
 
+    pub fn host_of(&self, id: &str) -> Option<Arc<AgentHost>> {
+        lock(&self.members).get(id).map(|member| Arc::clone(&member.host))
+    }
+
+    /// Lets go of an agent that is done, when nobody will go on with it.
+    pub fn forget(&self, id: &str) {
+        lock(&self.members).remove(id);
+    }
+
     pub fn no_agent(&self, id: &str) -> String {
         let known = lock(&self.members).keys().cloned().collect::<Vec<_>>().join(", ");
         let known =

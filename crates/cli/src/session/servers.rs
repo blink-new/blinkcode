@@ -81,6 +81,13 @@ impl blinkcode_engine::Servers for SessionServers {
         Arc::new(OfAgent(self.0.mcp.toolset(context_window)))
     }
 
+    async fn tool(&self, server: &str, tool: &str) -> Result<Arc<dyn Tool>, String> {
+        // Hooks for Claude Code write `plugin:name:server` for what is called `name:server` here.
+        let is_known = self.0.mcp.servers().iter().any(|known| known.name == server);
+        let server = server.strip_prefix("plugin:").filter(|_| !is_known).unwrap_or(server);
+        self.0.mcp.tool(server, tool).await.map_err(|error| error.to_string())
+    }
+
     async fn read(&self, mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
         let read = self.0.mcp.read_mention(mention).await?;
         Some(read.map_err(|error| error.to_string()))
