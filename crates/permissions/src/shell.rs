@@ -254,7 +254,10 @@ fn facts_for_command(text: &str) -> CommandFacts {
             facts.read_only = args.is_empty();
             facts.unknown = !args.is_empty();
         }
-        "command" => facts.read_only = args.first().is_some_and(|a| a == "-v" || a == "-V" || a == "--help"),
+        "command" => {
+            facts.read_only = args.first().is_some_and(|a| a == "-v" || a == "-V" || a == "--help");
+            facts.unknown = !facts.read_only;
+        }
         "cd" | "pushd" | "popd" => facts.read_only = true,
         "source" | "." | "eval" | "exec" | "export" | "set" | "unset" | "alias" | "unalias" | "trap"
         | "wait" | "read" => facts.unknown = true,
