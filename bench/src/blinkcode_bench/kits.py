@@ -124,8 +124,10 @@ async def fitted(arm: Arm) -> Arm:
 async def _make(arm: Arm) -> None:
     kit, folder = kit_file(_CLASSES[arm.agent].name(), arm.version), FOLDER
     folder.mkdir(parents=True, exist_ok=True)
+    # Harbor's own adapter, without our settings for the model: they have no part in an installation.
+    plain = dataclasses.replace(arm, agent=_CLASSES[arm.agent].name(), kwargs={}, env={})
     job = harbor_job.config(
-        arm, name=f"install-{arm.key}", folder=folder / "jobs", task={"path": str(EMPTY_TASK)},
+        plain, name=f"install-{arm.key}", folder=folder / "jobs", task={"path": str(EMPTY_TASK)},
         model="none", effort="high", address="http://127.0.0.1:9", environment="docker",
     )  # fmt: skip
     job |= {"install_only": True, "environment": {"type": "docker", "kwargs": {"keep_containers": True}}}
