@@ -15,6 +15,7 @@ mod servers;
 mod session;
 mod uninstall;
 mod update;
+mod usage;
 
 use std::path::PathBuf;
 
@@ -52,6 +53,8 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Show your plan, balance and limits, and what was spent
+    Usage(usage::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
     /// Look for a new version, install it, or go back to the one before
@@ -76,6 +79,7 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Usage(arguments)) => usage::run(&arguments),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
