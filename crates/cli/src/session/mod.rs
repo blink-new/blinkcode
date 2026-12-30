@@ -126,7 +126,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
-    let trial = Trial::start(&paths.data);
+    let trial = Trial::start(&paths.data, !cli.no_session_persistence);
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();

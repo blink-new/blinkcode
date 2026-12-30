@@ -76,9 +76,16 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
          `sudo apt install bubblewrap`",
     )?;
     let locks = crate::folders::cache().join("locks");
-    // Which places are missing, and that they stay so, is settled in one go.
-    let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
-    turn.sweep();
+    // Which places are missing, and that they stay so, is settled in one go. A command that can
+    // write nowhere can make none of them, and then no file of ours is needed.
+    let turn = if confined.writable.is_empty() {
+        None
+    } else {
+        Some(Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?)
+    };
+    if let Some(turn) = &turn {
+        turn.sweep();
+    }
     let mut hidden = confined.hidden.to_vec();
     hidden.push(locks.clone());
     // Nothing can be laid over what isn't there, and most of the list isn't.
@@ -92,9 +99,13 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         ours: confined.ours,
         homes: confined.homes,
         kept: &[crate::folders::cache()],
-        is_placeholder: &|place| turn.is_placeholder(place),
+        is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
     })?;
-    let placeholders = turn.hold(&plan.missing)?;
+    let placeholders = match turn {
+        Some(turn) => turn.hold(&plan.missing)?,
+        None if plan.missing.is_empty() => Placeholders::default(),
+        None => return Err("a place has to be kept from being made, and nothing is writable".into()),
+    };
 
     let mut options = Options::default();
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);

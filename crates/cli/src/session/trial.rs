@@ -33,8 +33,9 @@ pub struct Trial {
 }
 
 impl Trial {
-    /// Starts it beside whatever comes next. `data` is our own folder, hidden from commands.
-    pub fn start(data: &Path) -> Self {
+    /// Starts it beside whatever comes next. `data` is our own folder, hidden from commands. A
+    /// run that is to leave nothing behind doesn't `keep` the answer.
+    pub fn start(data: &Path, keep: bool) -> Self {
         let file = data.join("cache").join("sandbox-works");
         let parts = parts();
         let worked = fs::read_to_string(&file).is_ok_and(|last| last == parts);
@@ -43,7 +44,7 @@ impl Trial {
         std::thread::spawn(move || {
             // Without the file the next start waits for the trial. Nothing else changes.
             let _ = match runner.why_unconfined() {
-                None if worked => Ok(()),
+                None if worked || !keep => Ok(()),
                 None => remember(&file, &parts),
                 Some(_) => fs::remove_file(&file),
             };
