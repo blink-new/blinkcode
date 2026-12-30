@@ -142,6 +142,24 @@ impl ChosenEffort {
     }
 }
 
+/// Tells the person when a model works at another effort than they asked for.
+pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) -> Option<String> {
+    let asked_word = name(asked);
+    match chosen {
+        ChosenEffort::Off => None,
+        ChosenEffort::Level(word) if word == asked_word => None,
+        ChosenEffort::Level(word) if asked == Effort::Off => {
+            Some(format!("{model} can't stop thinking. It thinks as little as it can: {word}."))
+        }
+        ChosenEffort::Level(word) => {
+            Some(format!("{model} has no effort level {asked_word}, so it works at {word}."))
+        }
+        ChosenEffort::Unset => {
+            Some(format!("{model} has no setting for effort that we know, so {asked_word} changes nothing."))
+        }
+    }
+}
+
 struct Family {
     patterns: Vec<String>,
     base: Map<String, Value>,
@@ -243,8 +261,9 @@ impl Profile {
     /// Maps what a person asked for to a word this model knows. `listed` are the words the
     /// provider lists for exactly this model; they win over the family's.
     ///
-    /// A missing level becomes the one its maker names, else the next stronger one, else the
-    /// strongest. `Off` becomes the weakest level where thinking can't be switched off.
+    /// A missing level becomes the one its maker says it means, else the next lower one, so
+    /// that nobody pays for more than they asked for. Where there is none below, and for `Off`
+    /// where thinking can't be switched off, it is the weakest one.
     pub fn choose_effort(&self, asked: Option<Effort>, listed: Option<&[String]>) -> ChosenEffort {
         let Some(asked) = asked.or(self.effort.default) else { return ChosenEffort::Unset };
         let words = listed.unwrap_or(&self.effort.values);
@@ -261,8 +280,8 @@ impl Profile {
         let instead = self.effort.instead.get(name(asked)).and_then(|word| named(word));
         let word = named(name(asked))
             .or(instead)
-            .or_else(|| levels.iter().find(|(level, _)| *level >= asked).map(|(_, word)| *word))
-            .or_else(|| levels.last().map(|(_, word)| *word));
+            .or_else(|| levels.iter().rfind(|(level, _)| *level < asked).map(|(_, word)| *word))
+            .or_else(|| levels.first().map(|(_, word)| *word));
         word.map_or(ChosenEffort::Unset, |word| ChosenEffort::Level(word.to_owned()))
     }
 
@@ -359,12 +378,16 @@ mod tests {
     fn effort_becomes_a_word_the_model_knows() {
         let sent = |model: &str, effort| Profile::of(model).choose_effort(Some(effort), None);
         let is = |word: &str| ChosenEffort::Level(word.into());
-        assert_eq!(sent("zai/glm-5.4", Effort::Medium), is("high"));
+        assert_eq!(sent("zai/glm-5.4", Effort::Medium), is("low"));
+        assert_eq!(sent("zai/glm-5.4", Effort::Minimal), is("low"));
+        assert_eq!(sent("zai/glm-5.4", Effort::Xhigh), is("high"));
+        // Its maker documents both: medium and xhigh mean high.
+        assert_eq!(sent("deepseek-v4.1-flash", Effort::Medium), is("high"));
         assert_eq!(sent("deepseek-v4.1-flash", Effort::Xhigh), is("high"));
         assert_eq!(sent("deepseek-v4.1-flash", Effort::Off), ChosenEffort::Off);
         assert_eq!(sent("kimi-k3.2-flash", Effort::Off), is("low"));
         assert_eq!(sent("kimi-k3.2-flash", Effort::Medium), is("medium"));
-        assert_eq!(sent("kimi-k3.1-pro", Effort::Medium), is("high"));
+        assert_eq!(sent("kimi-k3.1-pro", Effort::Medium), is("low"));
         assert_eq!(sent("gemini-4-neon", Effort::Max), is("xhigh"));
         assert_eq!(sent("my-model", Effort::High), ChosenEffort::Unset);
     }

@@ -881,16 +881,33 @@ mod tests {
         }
     }
 
-    /// TUI-063, TUI-077
+    /// TUI-063, TUI-077: four times the text takes about four times as long, not sixteen times.
     #[test]
-    fn deep_nesting_and_long_runs_end_soon() {
-        let quotes: String = (1..3_000).map(|n| format!("{} x\n", ">".repeat(n))).collect();
-        for source in
-            [quotes, "[".repeat(10_000), "*a ".repeat(10_000), "\n".repeat(500_000), "-".repeat(500_000)]
-        {
-            let begun = std::time::Instant::now();
-            Document::new(&source).height(80);
-            assert!(begun.elapsed().as_secs() < 4, "{:?} for {:?}", begun.elapsed(), &source[..10]);
+    fn the_work_grows_with_the_text_and_not_with_its_square() {
+        let quotes = |lines: usize| (1..lines).map(|n| format!("{} x\n", ">".repeat(n))).collect();
+        // The size that makes a text, and the one that makes it four times as long.
+        type Made<'a> = (&'a dyn Fn(usize) -> String, usize, usize);
+        let texts: [Made<'_>; 5] = [
+            (&quotes, 400, 800),
+            (&|size| "[".repeat(size), 2_500, 10_000),
+            (&|size| "*a ".repeat(size), 2_500, 10_000),
+            (&|size| "\n".repeat(size), 50_000, 200_000),
+            (&|size| "-".repeat(size), 50_000, 200_000),
+        ];
+        for (text, small, large) in texts {
+            let (small, large) = (text(small), text(large));
+            // The fastest of a few: a machine that stands still for a moment doesn't count.
+            let time = |source: &str| {
+                let once = || {
+                    let begun = std::time::Instant::now();
+                    Document::new(source).height(80);
+                    begun.elapsed()
+                };
+                (0..5).map(|_| once()).min().unwrap()
+            };
+            let (short, long) = (time(&small), time(&large));
+            let most = short * 10 + std::time::Duration::from_millis(5);
+            assert!(long < most, "{short:?}, then {long:?} for {:?}", &small[..10]);
         }
     }
 
