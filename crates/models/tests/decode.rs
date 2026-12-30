@@ -14,6 +14,13 @@ type Items = Vec<Result<ModelEvent, ModelError>>;
 const DEEPSEEK: &[u8] = include_bytes!("recorded/deepseek-v4.1-flash-1214.sse");
 const GLM: &[u8] = include_bytes!("recorded/glm-5.4.sse");
 const KIMI: &[u8] = include_bytes!("recorded/kimi-k3.2-flash.sse");
+const LIVE_FIXTURES: &[&[u8]] = &[
+    include_bytes!("recorded/live-check/deepseek-v4.1-flash-1214.jsonl"),
+    include_bytes!("recorded/live-check/kimi-k3.2-flash.jsonl"),
+    include_bytes!("recorded/live-check/glm-5.4.jsonl"),
+    include_bytes!("recorded/live-check/claude-haiku-5.5.jsonl"),
+    include_bytes!("recorded/live-check/gpt-6-luna.jsonl"),
+];
 
 fn stream(events: &[Value]) -> Vec<u8> {
     let mut text: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
@@ -140,6 +147,20 @@ fn recorded_answers_of_three_models_are_read_whole() {
         assert_eq!(opaque["details"], json!([{"type": "reasoning.text", "format": "unknown", "index": 0}]));
         let call = message.tool_calls().next().unwrap();
         assert_eq!((call.name.as_str(), call.arguments.as_str()), ("read_file", arguments));
+    }
+}
+
+/// MODEL-052: live-check fixtures contain normalized events without provider ids or credentials.
+#[test]
+fn live_check_fixtures_are_sanitized() {
+    for fixture in LIVE_FIXTURES {
+        let text = std::str::from_utf8(fixture).unwrap();
+        assert!(!text.is_empty());
+        for line in text.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            assert!(value.get("id").is_none(), "{value}");
+            assert!(!line.contains("blnk_") && !line.contains("api_key") && !line.contains("sk-"), "{line}");
+        }
     }
 }
 
