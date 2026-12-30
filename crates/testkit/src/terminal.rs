@@ -179,11 +179,12 @@ impl Terminal {
         thread::spawn(move || {
             for (due, answer) in to_say {
                 thread::sleep(due.saturating_duration_since(Instant::now()));
+                // Held for the whole answer: bytes of one key never land inside it, however
+                // slow the link is.
+                let mut writer = lock(&voice);
                 for part in answer.chunks(if pause.is_some() { 1 } else { answer.len().max(1) }) {
                     // The program may be gone by now.
-                    let mut writer = lock(&voice);
                     writer.write_all(part).and_then(|()| writer.flush()).ok();
-                    drop(writer);
                     thread::sleep(pause.unwrap_or_default());
                 }
             }

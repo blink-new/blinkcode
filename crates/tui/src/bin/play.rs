@@ -34,7 +34,7 @@ struct Arguments {
     commands: Option<String>,
     /// The file of earlier prompts.
     history: Option<String>,
-    /// Break on purpose after the last event, on the drawing thread or another one.
+    /// Break on purpose at the first command: `drawing` or `other-thread`.
     panic: Option<String>,
 }
 
@@ -128,7 +128,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
 
 fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode, String> {
     let inbox = Inbox::new();
-    let (feed, speed, panic) = (inbox.clone(), arguments.speed, arguments.panic.clone());
+    let (feed, speed) = (inbox.clone(), arguments.speed);
     thread::spawn(move || {
         let offset = now().saturating_sub(events.last().map_or(0, |event| event.at));
         let mut before = events.first().map_or(0, |event| event.at);
@@ -141,7 +141,6 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             event.at = if speed > 0.0 { now() } else { event.at + offset };
             feed.send(event);
         }
-        assert!(panic.as_deref() != Some("other-thread"), "broken on purpose, on another thread");
     });
     let mut log = match &arguments.commands {
         Some(path) => Some(File::create(path).map_err(|error| format!("{path}: {error}"))?),
@@ -152,7 +151,11 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     setup.history = arguments.history.as_deref().map(Into::into);
     setup.host = Arc::new(ThisFolder);
     let ended = run(app, &setup, &inbox, |command| {
-        assert!(panic.as_deref() != Some("drawing"), "broken on purpose, on the drawing thread");
+        match panic.as_deref() {
+            Some("drawing") => panic!("broken on purpose, on the drawing thread"),
+            Some(_) => drop(thread::spawn(|| panic!("broken on purpose, on another thread"))),
+            None => {}
+        }
         if let Some(log) = &mut log {
             let line = serde_json::to_string(&command).unwrap_or_default();
             // A demo without its log is still a demo.

@@ -272,13 +272,14 @@ fn a_terminal_that_stops_reading_stops_nothing() {
 mod leaving {
     use super::*;
 
-    /// Runs the program from a shell that shows the terminal's settings before and after.
+    /// Runs the program from a shell that compares the terminal's settings before and after.
+    /// `pendin` is no setting: the kernel of macOS turns it on when keys are waiting.
     fn from_shell(arguments: &str) -> Played {
         let home = tempfile::tempdir().unwrap();
         let script = format!(
-            "stty -a > before; echo shell-line; \
+            "settings() {{ stty -a | sed 's/-*pendin//'; }}; settings > before; echo shell-line; \
              /bin/sh -c 'echo $$ > pid; exec \"$0\" \"$@\"' {} {SESSIONS}/{arguments}; \
-             echo \"code=$?\"; stty -a > after; cmp before after && echo same settings; read line; echo \"line=[$line]\"",
+             echo \"code=$?\"; settings > after; diff before after && echo same settings; read line; echo \"line=[$line]\"",
             program().display()
         );
         let options = TerminalOptions {
@@ -350,15 +351,14 @@ mod leaving {
     /// TUI-305, TUI-088: also in the release build, where a panic runs no destructor.
     #[test]
     fn by_a_panic_on_any_thread() {
-        let other = from_shell("working-turn.jsonl --speed 0 --panic other-thread");
-        assert_restored(&other, "code=101");
-        assert!(other.terminal.screen().contains("broken on purpose, on another thread"));
-
-        let drawing = from_shell("first-start.jsonl --panic drawing");
-        drawing.terminal.wait_for("Ask for anything").unwrap();
-        drawing.terminal.type_text("go").unwrap();
-        drawing.terminal.press(Key::Enter).unwrap();
-        assert_restored(&drawing, "code=101");
+        for thread in ["drawing", "other-thread"] {
+            let played = from_shell(&format!("first-start.jsonl --panic {thread}"));
+            played.terminal.wait_for("Ask for anything").unwrap();
+            played.terminal.type_text("go").unwrap();
+            played.terminal.press(Key::Enter).unwrap();
+            assert_restored(&played, "code=101");
+            assert!(played.terminal.screen().contains("broken on purpose"), "{thread}");
+        }
     }
 
     /// TUI-307: after SIGKILL nothing can clean up, so the next start does.
