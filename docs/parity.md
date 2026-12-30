@@ -21,7 +21,7 @@ A feature comes from the documentation of Claude Code (`CC`), Codex CLI (`CX`), 
 Nobody writes that down. It is worked out from the tests:
 
 ```sh
-cargo run -p xtask -- ledger         # counts, what is begun, the 50 most used features still missing
+cargo run -p xtask -- ledger         # counts, and the 50 most used features still missing
 cargo run -p xtask -- ledger --all   # and every row with its state and its tests
 ```
 
@@ -35,9 +35,9 @@ CI prints the same on the page of each run, under the job `lint`.
 async fn a_subfolder_speaks_when_work_gets_there() {
 ```
 
-- A **feature** is proved by a test that starts the real program: one in `crates/cli/tests/`, or in `bench/`. A test inside a crate is worth having, and the report shows it, but the feature stays missing.
+- A **feature** is proved by a test that starts the real program and names the feature: one in `crates/cli/tests/`, or in `bench/`. Read what the row says a test must see, and name the feature when yours sees all of it.
+- A test inside a crate, or one that names only a source such as `CC-005`, shows that a feature is **begun**. For a person it is still missing.
 - An **edge case** is proved by any test.
-- A test can name a source, such as `CC-005`, for a part of a feature. The feature is proved when all of its sources are named, or when a test names the feature itself.
 - Name an id only when the test would fail without it. The report lists every test that names more than five.
 
 ## Changing the lists

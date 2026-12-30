@@ -107,9 +107,9 @@ fn show(place: &Place) -> String {
 /// What the tests say about a row.
 pub enum State<'a> {
     Proved(Vec<&'a Test>),
-    /// Tested inside its crate, but by no test that starts the program. For a person the feature is
-    /// still missing.
-    Inside(Vec<&'a Test>),
+    /// Tests name the feature or one of its sources, but none that starts the program names the
+    /// feature. For a person it is still missing.
+    Begun(Vec<&'a Test>),
     Missing,
 }
 
@@ -128,42 +128,19 @@ impl<'a> Proofs<'a> {
         Self { by_id }
     }
 
-    /// Any test can prove an edge case. A feature needs one that starts the program.
+    /// Any test can prove an edge case. A feature needs one that starts the program and names the
+    /// feature itself: who names it has read what its test must see.
     pub fn state(&self, row: &Row) -> State<'a> {
+        let naming = |id: &String| self.by_id.get(id.as_str()).into_iter().flatten().copied();
         let feature = !row.tier.is_empty();
-        if let Some(tests) = self.naming(row, feature) {
-            State::Proved(tests)
-        } else if let Some(tests) = self.naming(row, false) {
-            State::Inside(tests)
-        } else {
-            State::Missing
+        let proving: Vec<&Test> = naming(&row.id).filter(|test| test.program || !feature).collect();
+        if !proving.is_empty() {
+            return State::Proved(proving);
         }
-    }
-
-    /// The tests that name a row. Naming one source of a feature proves that part of it, so the
-    /// feature is proved once all of its sources are named.
-    fn naming(&self, row: &Row, program: bool) -> Option<Vec<&'a Test>> {
-        let naming = |id: &str| -> Vec<&'a Test> {
-            let tests = self.by_id.get(id).into_iter().flatten().copied();
-            tests.filter(|test| test.program || !program).collect()
-        };
-        let own = naming(&row.id);
-        if !own.is_empty() {
-            return Some(own);
-        }
-        let parts: Vec<_> = row.sources.iter().map(|id| naming(id)).collect();
-        if parts.is_empty() || parts.iter().any(Vec::is_empty) {
-            return None;
-        }
-        let mut tests: Vec<&Test> = parts.into_iter().flatten().collect();
-        tests.sort_by_key(|test| (&test.place.file, test.place.line));
-        tests.dedup_by_key(|test| (&test.place.file, test.place.line));
-        Some(tests)
-    }
-
-    /// How many sources of a feature some test names.
-    pub fn named(&self, row: &Row) -> usize {
-        row.sources.iter().filter(|id| self.by_id.contains_key(id.as_str())).count()
+        let mut begun: Vec<&Test> = std::iter::once(&row.id).chain(&row.sources).flat_map(naming).collect();
+        begun.sort_by_key(|test| (&test.place.file, test.place.line));
+        begun.dedup_by_key(|test| (&test.place.file, test.place.line));
+        if begun.is_empty() { State::Missing } else { State::Begun(begun) }
     }
 }
 
@@ -260,26 +237,25 @@ mod tests {
     fn state(row: &Row, tests: &[Test]) -> &'static str {
         match Proofs::new(tests).state(row) {
             State::Proved(_) => "proved",
-            State::Inside(_) => "inside",
+            State::Begun(_) => "begun",
             State::Missing => "missing",
         }
     }
 
     #[test]
-    fn a_feature_is_proved_by_its_own_id_or_by_all_of_its_sources() {
+    fn only_its_own_id_in_a_test_that_starts_the_program_proves_a_feature() {
         let feature = &sound().features[0];
         assert_eq!(state(feature, &[test(&["F-0001"])]), "proved");
-        assert_eq!(state(feature, &[test(&["CC-001"])]), "missing");
-        assert_eq!(state(feature, &[test(&["CC-001"]), test(&["CX-001"])]), "proved");
+        assert_eq!(state(feature, &[test(&["CC-001", "CX-001"])]), "begun");
+        assert_eq!(state(feature, &[Test { program: false, ..test(&["F-0001"]) }]), "begun");
         assert_eq!(state(feature, &[Test { skipped: true, ..test(&["F-0001"]) }]), "missing");
+        assert_eq!(state(feature, &[test(&["F-0002"])]), "missing");
     }
 
     #[test]
-    fn a_feature_needs_a_test_that_starts_the_program_and_an_edge_case_doesnt() {
-        let ledger = sound();
-        let inside = |ids: &[&str]| Test { program: false, ..test(ids) };
-        assert_eq!(state(&ledger.features[0], &[inside(&["F-0001"])]), "inside");
-        assert_eq!(state(&ledger.features[0], &[inside(&["CC-001"]), test(&["CX-001"])]), "inside");
-        assert_eq!(state(&ledger.edges[0], &[inside(&["TUI-001"])]), "proved");
+    fn any_test_proves_an_edge_case() {
+        let edge = &sound().edges[0];
+        assert_eq!(state(edge, &[Test { program: false, ..test(&["TUI-001"]) }]), "proved");
+        assert_eq!(state(edge, &[test(&["TUI-002"])]), "missing");
     }
 }

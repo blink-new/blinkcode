@@ -18,7 +18,6 @@ pub fn report(ledger: &Ledger, tests: &[Test], proofs: &Proofs, all: bool) -> St
     // Writing into a text can't fail.
     let _ = summary(&mut out, ledger, proofs);
     let _ = per_crate(&mut out, tests);
-    let _ = partly(&mut out, ledger, proofs);
     let _ = most_used(&mut out, ledger, proofs);
     if all {
         let _ = every_row(&mut out, ledger, proofs);
@@ -27,9 +26,13 @@ pub fn report(ledger: &Ledger, tests: &[Test], proofs: &Proofs, all: bool) -> St
 }
 
 fn summary(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Result {
-    writeln!(out, "Proved of all, by the crate that owns the row. A test that starts the program proves a")?;
-    writeln!(out, "feature; any test proves an edge case.\n")?;
-    writeln!(out, "| Owner | Core | Common | Niche | Tested only inside the crate | Edge cases |")?;
+    writeln!(out, "Proved of all, by the crate that owns the row. A feature is proved by a test")?;
+    writeln!(
+        out,
+        "that starts the program and names it, an edge case by any test. Begun means that tests name"
+    )?;
+    writeln!(out, "the feature or a source of it, but none proves it for a person.\n")?;
+    writeln!(out, "| Owner | Core | Common | Niche | Begun | Edge cases |")?;
     writeln!(out, "|---|---:|---:|---:|---:|---:|")?;
     let proved = |rows: &[&Row]| {
         let proved = rows.iter().filter(|row| matches!(proofs.state(row), State::Proved(_))).count();
@@ -42,9 +45,9 @@ fn summary(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Resu
         let (features, edges) = (of(&ledger.features), of(&ledger.edges));
         let tiers =
             TIERS.map(|tier| proved(&features.iter().filter(|row| row.tier == tier).collect::<Vec<_>>()));
-        let inside = features.iter().filter(|row| matches!(proofs.state(row), State::Inside(_))).count();
+        let begun = features.iter().filter(|row| matches!(proofs.state(row), State::Begun(_))).count();
         let edges = proved(&edges.iter().collect::<Vec<_>>());
-        writeln!(out, "| {} | {} | {inside} | {edges} |", owner.unwrap_or("**all**"), tiers.join(" | "))?;
+        writeln!(out, "| {} | {} | {begun} | {edges} |", owner.unwrap_or("**all**"), tiers.join(" | "))?;
     }
     Ok(())
 }
@@ -82,20 +85,6 @@ fn per_crate(out: &mut String, tests: &[Test]) -> std::fmt::Result {
     Ok(())
 }
 
-fn partly(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Result {
-    let begun = |row: &&Row| matches!(proofs.state(row), State::Missing) && proofs.named(row) > 0;
-    let rows: Vec<&Row> = ledger.features.iter().filter(begun).collect();
-    if !rows.is_empty() {
-        writeln!(out, "\n## Begun\n\nTests name some of the sources, not all. When a test proves the whole")?;
-        writeln!(out, "feature, let it name the feature.\n")?;
-    }
-    for row in rows {
-        let (named, all) = (proofs.named(row), row.sources.len());
-        writeln!(out, "- {} ({}) {}: {named} of {all}", row.id, row.owner, row.what)?;
-    }
-    Ok(())
-}
-
 fn most_used(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Result {
     let by_id: BTreeMap<&str, &Row> = ledger.features.iter().map(|row| (row.id.as_str(), row)).collect();
     let missing = ledger
@@ -106,11 +95,8 @@ fn most_used(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Re
         .take(MOST_USED);
     writeln!(out, "\n## The most used features that are still missing\n")?;
     for (number, row) in missing.enumerate() {
-        let inside = match proofs.state(row) {
-            State::Inside(_) => " *(tested inside its crate)*",
-            _ => "",
-        };
-        writeln!(out, "{}. {} ({}) {}{inside}", number + 1, row.id, row.owner, row.what)?;
+        let begun = if matches!(proofs.state(row), State::Begun(_)) { " *(begun)*" } else { "" };
+        writeln!(out, "{}. {} ({}) {}{begun}", number + 1, row.id, row.owner, row.what)?;
     }
     Ok(())
 }
@@ -127,7 +113,7 @@ fn every_row(out: &mut String, ledger: &Ledger, proofs: &Proofs) -> std::fmt::Re
             for row in rows {
                 let (word, tests) = match proofs.state(row) {
                     State::Proved(tests) => ("proved", tests),
-                    State::Inside(tests) => ("missing, tested inside the crate", tests),
+                    State::Begun(tests) => ("missing, begun", tests),
                     State::Missing => ("missing", Vec::new()),
                 };
                 let tests: Vec<String> = tests.iter().map(|test| format!("`{}`", test.name)).collect();

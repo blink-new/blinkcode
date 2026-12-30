@@ -104,7 +104,7 @@ fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// CC-010, CC-011, CC-012, CX-027, CX-028, MODEL-294
+/// F-0003, CC-010, CC-011, CC-012, CX-028, MODEL-294
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_from_a_pipe_signs_in_and_out() {
     let computer = Computer::new("starter").await;
