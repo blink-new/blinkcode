@@ -205,7 +205,7 @@ fn an_agent_keeps_all_its_settings() {
     assert!(agent.mcp_servers["github"].is_none());
     let db = agent.mcp_servers["db"].as_ref().unwrap();
     assert_eq!((db.command.as_deref(), db.timeout), (Some("x"), Some(5)));
-    assert_eq!(agent.hooks[0].handler.command.as_deref(), Some("./done.sh"));
+    assert_eq!(agent.hooks[0].shown(), "./done.sh");
     assert_eq!(agent.prompt, "You review.");
 }
 
