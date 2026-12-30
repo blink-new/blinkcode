@@ -116,6 +116,7 @@ fn load(top: &Path) -> Config {
         data: top.join("data"),
         home: Some(top.join("home")),
         company: vec![top.join("company")],
+        managed: Vec::new(),
     };
     std::fs::create_dir_all(top.join("home")).unwrap();
     std::fs::create_dir_all(top.join("project/.git")).unwrap();
