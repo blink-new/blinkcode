@@ -157,7 +157,7 @@ mod tests {
             event: event.into(),
             matcher: None,
             condition: None,
-            action: HookAction::Command { command: "check".into(), args: None, shell: None },
+            action: HookAction::Http { url: "check".into(), headers: Vec::new() },
             timeout: None,
             in_background: false,
             wakes: false,

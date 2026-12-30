@@ -4,15 +4,34 @@
 
 mod support;
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use blinkcode_api::ToolOutput;
-use blinkcode_engine::{Hook, HookAction, Hooks};
+use blinkcode_engine::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
+
+/// A command that may always start.
+struct Line(String);
+
+#[async_trait::async_trait]
+impl HookCommand for Line {
+    fn shown(&self) -> String {
+        self.0.clone()
+    }
+
+    async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
+        start(CommandLine { command: self.0.clone(), ..CommandLine::default() })
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn line(command: &str) -> HookAction {
+    HookAction::Command(Arc::new(Line(command.into())))
+}
 
 /// A hook that runs a line of shell.
 fn hook(event: &str, matcher: &str, command: &str) -> Hook {
@@ -20,7 +39,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         event: event.into(),
         matcher: Some(matcher.into()),
         condition: None,
-        action: HookAction::Command { command: command.into(), args: None, shell: None },
+        action: line(command),
         timeout: None,
         in_background: false,
         wakes: false,

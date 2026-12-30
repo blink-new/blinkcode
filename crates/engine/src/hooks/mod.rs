@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use answer::read;
 pub(crate) use answer::{Permission, Said};
+pub use run::Started;
 
 use crate::{
     host::{AgentHost, Input},
@@ -63,27 +64,67 @@ pub struct Hook {
     pub env: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone)]
 pub enum HookAction {
-    Command {
-        /// A line for the shell, or the program when `args` is there.
-        command: String,
-        args: Option<Vec<String>>,
-        /// `bash` or `powershell`. Absent, the system's own shell.
-        shell: Option<String>,
-    },
+    Command(Arc<dyn HookCommand>),
     /// The JSON is posted there, and the answer is read like standard output.
-    Http { url: String, headers: Vec<(String, String)> },
+    Http {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+/// The command of a hook. It may run a file of the project, which can change between two starts,
+/// so the command line is given out only at the moment it is started.
+#[async_trait::async_trait]
+pub trait HookCommand: Send + Sync {
+    /// What the screen and the log call it. The same words mean the same command.
+    fn shown(&self) -> String;
+
+    /// Makes sure that it may start now, calls `start` once with the command line, and makes
+    /// sure that nothing was swapped meanwhile. Dropping what `start` gave ends the program. An
+    /// error says to the person why it did not run.
+    async fn start(&self, start: StartHook<'_>) -> Result<Started, String>;
+}
+
+/// Starts a command line, in the folder and with the variables of a hook.
+pub type StartHook<'a> = Box<dyn FnOnce(CommandLine) -> std::io::Result<Started> + Send + 'a>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandLine {
+    /// A line for the shell, or the program when `args` is there.
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    /// `bash` or `powershell`. Absent, the system's own shell.
+    pub shell: Option<String>,
 }
 
 impl HookAction {
     /// What the screen and the log call it.
     fn name(&self) -> String {
         match self {
-            Self::Command { command, args: Some(args), .. } => format!("{command} {}", args.join(" ")),
-            Self::Command { command, .. } => command.clone(),
+            Self::Command(command) => command.shown(),
             Self::Http { url, .. } => url.clone(),
         }
+    }
+}
+
+impl PartialEq for HookAction {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Command(one), Self::Command(other)) => one.shown() == other.shown(),
+            (Self::Http { url, headers }, Self::Http { url: other, headers: others }) => {
+                url == other && headers == others
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Headers may hold secrets.
+impl std::fmt::Debug for HookAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HookAction({:?})", self.name())
     }
 }
 
@@ -287,9 +328,8 @@ impl AgentHost {
         let began = Instant::now();
         let time = set.time_for(hook);
         let done = match &hook.action {
-            HookAction::Command { command, args, shell } => {
-                let program = run::Program { command, args: args.as_deref(), shell: shell.as_deref() };
-                run::command(&program, &self.shared.cwd, self.hook_env(hook), input, time, &set.exported)
+            HookAction::Command(command) => {
+                run::command(&**command, &self.shared.cwd, self.hook_env(hook), input, time, &set.exported)
                     .await
             }
             HookAction::Http { url, headers } => match &set.setup.net {

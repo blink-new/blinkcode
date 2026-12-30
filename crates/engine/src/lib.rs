@@ -34,7 +34,7 @@ mod toolbox;
 pub use arguments::parse_arguments;
 pub use compaction::Compaction;
 pub use crew::{AgentDefinition, CrewLimits};
-pub use hooks::{Hook, HookAction, Hooks};
+pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use ports::{
     Files, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded,
