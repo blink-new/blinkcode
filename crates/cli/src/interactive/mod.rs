@@ -3,6 +3,7 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod blink_page;
 mod changes;
 mod commands;
 mod connecting;

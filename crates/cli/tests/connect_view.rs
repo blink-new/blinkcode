@@ -291,3 +291,97 @@ async fn it_works_in_a_small_window() {
         assert_eq!(leave(terminal), 0);
     }
 }
+
+/// Waits for a sentence, also when it goes over several rows.
+fn reads(terminal: &Terminal, words: &str) {
+    let has = |screen: &str| screen.split_whitespace().collect::<Vec<_>>().join(" ").contains(words);
+    terminal.wait_until(words, has).unwrap();
+}
+
+/// Blink answers with this plan, this balance and this price of one model.
+fn blink(stage: &Stage, plan: &str, balance: f64, dollars: f64) {
+    let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+    route("/api/v1/ai/key", json!({"data": {"plan": plan, "is_free_tier": plan == "free"}}));
+    route("/api/v1/ai/credits", json!({"data": {"remaining": balance, "plan_credits": 74.5}}));
+    route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
+    let price = |unit: &str| json!({"unit": unit, "per": 1_000_000, "usd": dollars});
+    let model = json!({"id": "maker/live-model", "type": "language", "context_window": 200_000,
+        "supported_parameters": ["tools"], "prices": [price("input_token"), price("output_token")]});
+    route("/api/v1/ai/models", json!({"data": [model]}));
+}
+
+fn open_blink(terminal: &Terminal) {
+    say(terminal, "/connect");
+    terminal.wait_for("All others").unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
+/// F-0698: the prices, the balance and the workspace on the page are those Blink says at this
+/// moment, also after it changed them.
+#[tokio::test(flavor = "multi_thread")]
+async fn blinks_page_shows_what_blink_says_now() {
+    let stage = Stage::new([]).await;
+    blink(&stage, "pro", 21.8, 1.25);
+    let terminal = open(&stage, &[], &ALONE);
+    ready(&terminal);
+    open_blink(&terminal);
+    reads(&terminal, "Signed in to Acme. $21.80 and 74.5 plan credits are left.");
+    terminal.wait_for("$1.25 in, $1.25 out").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    ready(&terminal);
+    blink(&stage, "pro", 3.5, 2.75);
+    open_blink(&terminal);
+    terminal.wait_for("$2.75 in, $2.75 out").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("$3.50") && !screen.contains("1.25") && !screen.contains("21.80"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    ready(&terminal);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// When Blink can't be asked, the page says so, and no number from before stands there.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_blink_there_is_no_old_number() {
+    let stage = Stage::new([]).await;
+    blink(&stage, "pro", 21.8, 1.25);
+    let terminal = open(&stage, &[], &ALONE);
+    ready(&terminal);
+    open_blink(&terminal);
+    terminal.wait_for("$1.25 in").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    ready(&terminal);
+    for path in ["ai/key", "ai/credits", "ai/models"] {
+        let down = Reply::error(503, json!({"error": {"message": "down"}}));
+        stage.model.route(&format!("/api/v1/{path}"), down);
+    }
+    open_blink(&terminal);
+    reads(&terminal, "could not be asked, so none is shown");
+    reads(&terminal, "The models and their prices could not be asked");
+    let screen = terminal.screen();
+    // The meter of the session at the end of the screen counts what this session spent.
+    assert!(!screen.contains("1.25") && !screen.contains("21.80"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    ready(&terminal);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// On the Free plan nobody picks a model that can't answer: the page says so first, and names what
+/// works at once beside the plans.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_the_free_plan_the_page_says_what_works() {
+    let stage = Stage::new([]).await;
+    blink(&stage, "free", 0.0, 1.25);
+    let terminal = open(&stage, &[], &ALONE);
+    ready(&terminal);
+    open_blink(&terminal);
+    reads(&terminal, "a Free account can't use Blink's models yet");
+    let screen = terminal.screen();
+    assert!(!screen.contains("live-model") && screen.contains("See the plans"), "{screen}");
+    assert!(screen.find("Use a key of your own") < screen.find("See the plans"), "{screen}");
+    // What is marked already works without paying anybody here.
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("All others").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    ready(&terminal);
+    assert_eq!(leave(terminal), 0);
+}

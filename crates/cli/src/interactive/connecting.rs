@@ -5,12 +5,14 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use blinkcode_account::KeyRequest;
+use blinkcode_account::{ChosenKey, KeyRequest, choose_key};
+use blinkcode_config::{Edit, Level};
 use blinkcode_models::{Endpoint, look::Kind};
 use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tui::{Entry, Page, Step};
 
+use super::blink_page;
 use crate::{
     account::{Failure, Here},
     connect::{attempt::Attempt, found, look, plan::Plan, read},
@@ -87,7 +89,9 @@ impl State {
             Step::Take(value) => {
                 let (what, rest) = value.split_once(' ').unwrap_or((&value, ""));
                 match what {
-                    "blink" => self.blink(),
+                    "blink" => self.blink().await,
+                    "blink-model" => self.choose_at_blink(rest),
+                    "page" => self.missing().await,
                     "again" => Ok(Page::SignIn),
                     "to" => self.known(rest, stays).await,
                     "several" => {
@@ -119,8 +123,8 @@ impl State {
         let policy = here.config.policy();
         let mut entries = Vec::new();
         if policy.provider("blink").is_ok() {
-            let detail = match signed_in(&here) {
-                Some(place) => format!("signed in with {place}"),
+            let detail = match chosen(&here) {
+                Some(chosen) => format!("signed in with {}", chosen.source),
                 None => "every model with one balance, on a paid plan".into(),
             };
             entries.push(entry("", "Blink", &detail, "blink"));
@@ -152,20 +156,27 @@ impl State {
         })
     }
 
-    fn blink(&mut self) -> Next {
+    /// Signing in, or what this account has now.
+    async fn blink(&mut self) -> Next {
         let here = self.here()?;
-        Ok(match signed_in(&here) {
-            // Somebody who is signed in may want to be somebody else.
-            None => Page::SignIn,
-            Some(place) => Page::List {
-                title: "Blink".into(),
-                words: format!("You are signed in with {place}. /model shows its models."),
-                entries: vec![
-                    entry("", "Back to all providers", "", "open"),
-                    entry("", "Sign in again, or as somebody else", "", "again"),
-                ],
-                takes_text: false,
-            },
+        let Some(chosen) = chosen(&here) else { return Ok(Page::SignIn) };
+        Ok(blink_page::page(&here, &chosen).await)
+    }
+
+    async fn missing(&mut self) -> Next {
+        let here = self.here()?;
+        let Some(chosen) = chosen(&here) else { return Ok(Page::SignIn) };
+        Ok(blink_page::open_page(&here, &chosen).await)
+    }
+
+    fn choose_at_blink(&mut self, model: &str) -> Next {
+        let here = self.here()?;
+        here.config.policy().model("blink", model)?;
+        let edit = Edit::Set(vec!["model".into()], serde_json::json!(model));
+        here.config.write(Level::User, &[edit])?;
+        Ok(Page::Done {
+            words: format!("New sessions start with {model}, too"),
+            model: Some(format!("blink:{model}")),
         })
     }
 
@@ -173,7 +184,7 @@ impl State {
         let here = self.here()?;
         let given = text.expose().trim();
         if let Some(plan) = Plan::own(given, &here.config).or_else(|| Plan::known(given)) {
-            return if plan.id == "blink" { self.blink() } else { self.begin(plan, stays).await };
+            return if plan.id == "blink" { self.blink().await } else { self.begin(plan, stays).await };
         }
         let plans = read::read(given).and_then(|wishes| {
             wishes.into_iter().map(|wish| Plan::from_wish(wish, None, &here.config)).collect::<Result<_, _>>()
@@ -326,10 +337,9 @@ fn address_again(given: &str, words: String) -> Page {
     Page::Address { title: "The address".into(), words, text }
 }
 
-fn signed_in(here: &Here) -> Option<String> {
+fn chosen(here: &Here) -> Option<ChosenKey> {
     let request = KeyRequest { key: None, profile: None, active: here.active.get().ok()? };
-    let chosen = blinkcode_account::choose_key(&request, &here.environment, &here.profiles).ok()?;
-    Some(chosen.source.to_string())
+    choose_key(&request, &here.environment, &here.profiles).ok()
 }
 
 fn title(here: &Here, name: &str) -> String {
@@ -348,7 +358,7 @@ fn needs(preset: &Endpoint) -> String {
     }
 }
 
-fn entry(group: &str, label: &str, detail: &str, value: &str) -> Entry {
+pub fn entry(group: &str, label: &str, detail: &str, value: &str) -> Entry {
     Entry {
         group: group.into(),
         label: label.into(),
