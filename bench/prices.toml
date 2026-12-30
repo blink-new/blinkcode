@@ -1,0 +1,22 @@
+# Dollars for a million tokens, and where each model is served. The one place prices come from.
+# Where a provider charges less at some hours, this is the full price: a limit in dollars then holds at
+# any hour, and every arm is compared at the same price.
+
+["deepseek-v4.1-flash-1214"]
+provider = "deepseek"
+upstream_model = "deepseek-flash"
+input = 0.30
+cached_input = 0.006
+output = 1.20
+max_output_tokens = 384000
+context = 1000000
+precision = "as served by the vendor; not published"
+source = "https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-30; half of it off-peak"
+
+# One address for each format a harness may speak. A format without one can't be measured there.
+[providers.deepseek]
+key_variable = "DEEPSEEK_API_KEY"
+efforts = ["low", "high", "max"]
+chat = "https://api.deepseek.com/chat/completions"
+responses = "https://api.deepseek.com/responses"
+messages = "https://api.deepseek.com/anthropic/v1/messages"

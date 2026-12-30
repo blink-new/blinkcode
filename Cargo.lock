@@ -295,6 +295,7 @@ dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "base64 0.23.1",
+ "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
  "blinkcode-testkit",
@@ -365,6 +366,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "blinkcode-api",
+ "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
  "http",
@@ -4670,6 +4672,14 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.27",
  "time",
+]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "proc-macro2",
 ]
 
 [[package]]
