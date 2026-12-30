@@ -68,26 +68,28 @@ impl ToolOptions {
     }
 }
 
-/// Whether there is room for more of this file.
-pub type RoomFor = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+/// How many more bytes of this file there is room for, or why there is none.
+pub type RoomFor = Arc<dyn Fn(&Path) -> Result<u64, String> + Send + Sync>;
 
 /// Keeps a tenth of the disk free, and never more than 5 GB. A full disk stops more than us.
-pub fn disk_has_room(file: &Path) -> Result<(), String> {
+pub fn disk_has_room(file: &Path) -> Result<u64, String> {
     // A test may not depend on how full the machine is that runs it. No released program asks.
     if cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_ANY_DISK").is_some() {
-        return Ok(());
+        return Ok(u64::MAX);
     }
     #[cfg(unix)]
     if let Some(about) = file.ancestors().find_map(|place| rustix::fs::statvfs(place).ok()) {
         let (all, free) = (about.f_blocks * about.f_frsize, about.f_bavail * about.f_frsize);
         let least = (all / 10).min(5 * 1024 * 1024 * 1024);
-        if free < least {
-            return Err(format!("the disk is almost full, {} are free", crate::tool::size(free)));
-        }
+        // Closer to it, it would be asked again for every line.
+        return match free.checked_sub(least).filter(|room| *room > 1024 * 1024) {
+            Some(room) => Ok(room),
+            None => Err(format!("the disk is almost full, {} are free", crate::tool::size(free))),
+        };
     }
     #[cfg(not(unix))]
     let _ = file;
-    Ok(())
+    Ok(u64::MAX)
 }
 
 /// Asked right before a helper is used, with the mode that holds then. `None` leaves it out.

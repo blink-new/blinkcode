@@ -14,7 +14,7 @@ use crate::{
 
 /// The file with the whole output stops growing here.
 const LARGEST_FILE: u64 = 2 * 1024 * 1024 * 1024;
-/// How much is written before the disk is asked again.
+/// The most that is written before the disk is asked again.
 const BETWEEN_LOOKS: u64 = 16 * 1024 * 1024;
 const PIECE: usize = 1024;
 
@@ -50,6 +50,7 @@ impl Output {
                 early: String::new(),
                 state: FileState::Waiting,
                 bytes: 0,
+                next_look: 0,
                 stopped: None,
             },
         }
@@ -174,6 +175,7 @@ struct WholeFile {
     early: String,
     state: FileState,
     bytes: u64,
+    next_look: u64,
     /// Why nothing more is written.
     stopped: Option<String>,
 }
@@ -206,9 +208,10 @@ impl WholeFile {
 
     fn open(&mut self) {
         let made = (self.room)(&self.path).map_err(std::io::Error::other);
-        self.state = match made.and_then(|()| new_file(&self.path)) {
-            Ok((path, file)) => {
+        self.state = match made.and_then(|room| new_file(&self.path).map(|made| (room, made))) {
+            Ok((room, (path, file))) => {
                 self.path = path;
+                self.next_look = room.min(BETWEEN_LOOKS);
                 FileState::Open(BufWriter::new(file))
             }
             Err(error) => FileState::Failed(error.to_string()),
@@ -221,12 +224,16 @@ impl WholeFile {
         if let FileState::Open(file) = &mut self.state {
             match file.write_all(text.as_bytes()) {
                 Ok(()) => {
-                    let looks = self.bytes / BETWEEN_LOOKS;
                     self.bytes += text.len() as u64;
                     if self.bytes >= LARGEST_FILE {
                         self.stopped = Some("a file grows no larger".into());
-                    } else if self.bytes / BETWEEN_LOOKS > looks {
-                        self.stopped = (self.room)(&self.path).err();
+                    } else if self.bytes >= self.next_look {
+                        // What waits in our buffer has to count.
+                        let _ = file.flush();
+                        match (self.room)(&self.path) {
+                            Ok(room) => self.next_look = self.bytes + room.min(BETWEEN_LOOKS),
+                            Err(why) => self.stopped = Some(why),
+                        }
                     }
                 }
                 Err(error) => self.state = FileState::Failed(error.to_string()),
@@ -337,7 +344,7 @@ mod tests {
     fn output(limit: usize) -> (tempfile::TempDir, Output) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("deep/out.txt");
-        (folder, Output::new(limit, path, std::sync::Arc::new(|_| Ok(()))))
+        (folder, Output::new(limit, path, std::sync::Arc::new(|_| Ok(u64::MAX))))
     }
 
     #[test]
@@ -416,7 +423,8 @@ mod tests {
         let precious = folder.path().join("precious");
         std::fs::write(&precious, "mine").unwrap();
         std::os::unix::fs::symlink(&precious, folder.path().join("out.txt")).unwrap();
-        let mut output = Output::new(30, folder.path().join("out.txt"), std::sync::Arc::new(|_| Ok(())));
+        let mut output =
+            Output::new(30, folder.path().join("out.txt"), std::sync::Arc::new(|_| Ok(u64::MAX)));
         output.line(&"x".repeat(100));
         output.flush();
         let file = output.file().unwrap().to_owned();
@@ -432,7 +440,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let in_the_way = folder.path().join("file");
         std::fs::write(&in_the_way, "").unwrap();
-        let mut output = Output::new(300, in_the_way.join("out.txt"), std::sync::Arc::new(|_| Ok(())));
+        let mut output = Output::new(300, in_the_way.join("out.txt"), std::sync::Arc::new(|_| Ok(u64::MAX)));
         for n in 0..1000 {
             output.line(&format!("line {n}"));
         }

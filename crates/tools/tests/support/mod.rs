@@ -40,7 +40,7 @@ impl Bench {
         let outputs = tempfile::tempdir().unwrap();
         let mut options = ToolOptions::new(outputs.path());
         // However full this machine is.
-        options.room = Arc::new(|_| Ok(()));
+        options.room = Arc::new(|_| Ok(u64::MAX));
         change(&mut options);
         let mut bench = Self {
             folder: tempfile::tempdir().unwrap(),
