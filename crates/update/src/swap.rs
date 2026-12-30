@@ -1,5 +1,5 @@
-//! Windows does not always let a running program be replaced in one step. Then the old one is moved
-//! out of the way first, and for a moment there is no `blinkcode.exe`.
+//! Windows refuses to replace a program while it runs, and the one that updates itself does run. So
+//! the old one is moved out of the way first, and for a moment there is no `blinkcode.exe`.
 //!
 //! So that this moment can't last, a small `blinkcode.cmd` is written before it. While the program
 //! is there Windows prefers it to the script; when it is missing, typing `blinkcode` runs the
@@ -68,9 +68,4 @@ fn way_back(program: &Path) -> PathBuf {
 
 fn is_ours(place: &Path) -> bool {
     fs::read(place).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(MARK))
-}
-
-/// Tests take this way also where Windows would replace the program in one step.
-pub(crate) fn is_forced() -> bool {
-    cfg!(test) && std::env::var_os("BLINKCODE_TWO_STEPS").is_some()
 }
