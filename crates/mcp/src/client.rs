@@ -17,9 +17,9 @@ use rmcp::{
     model::{
         ClientCapabilities, ClientConfig, CreateMessageRequestParams, CreateMessageResult,
         ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability, ElicitationSchema,
-        FormElicitationCapability, Implementation, ListRootsResult, LoggingLevel,
+        FormElicitationCapability, Implementation, JsonObject, ListRootsResult, LoggingLevel,
         LoggingMessageNotificationParam, ProgressNotificationParam, ProgressToken, Root, SamplingMessage,
-        SamplingMessageContentBlock, UrlElicitationCapability,
+        SamplingMessageContentBlock, TASKS_EXTENSION_ID, UrlElicitationCapability,
     },
     service::{NotificationContext, RequestContext},
 };
@@ -77,6 +77,7 @@ impl Client {
                 .with_url(UrlElicitationCapability::new()),
         );
         capabilities.sampling = sampling.then(Default::default);
+        capabilities.extensions = Some([(TASKS_EXTENSION_ID.to_owned(), JsonObject::new())].into());
         Self {
             server: server.to_owned(),
             config: ClientConfig::new(capabilities, Implementation::new(name, version)),
