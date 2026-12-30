@@ -1039,7 +1039,13 @@ mod tests {
             r#"{"permissions":{"allow":["Read"]},"sandbox":{"network":{"deniedDomains":7}}}"#,
         )
         .unwrap();
-        let paths = Paths { config: config_dir, data: data_dir, home: Some(home), company: Vec::new() };
+        let paths = Paths {
+            config: config_dir,
+            data: data_dir,
+            home: Some(home),
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
         let mut options = Options::new(paths, project.clone());
         options.environment.clear();
         let config = Config::load(options).unwrap();
