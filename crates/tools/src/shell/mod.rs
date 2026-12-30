@@ -1,0 +1,705 @@
+//! Commands: running them, keeping them going in the background, and telling the model.
+
+mod clean;
+mod output;
+mod running;
+
+use std::{
+    hash::{BuildHasher, Hasher, RandomState},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use blinkcode_api::{CommandRequest, Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_protocol::{Access, ToolSpec};
+use output::Output;
+use regex::Regex;
+pub use running::Shells;
+use running::{BY_THE_MODEL, Phase, Running, Start, Wake};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep, sleep_until};
+
+use crate::{
+    args::{parse, refusal},
+    tool::{Shared, from_spec, shown, spec},
+};
+
+const LONGEST_WAIT: Duration = Duration::from_secs(3600);
+/// Linux refuses a longer argument.
+const LONGEST_COMMAND: usize = 100_000;
+/// How long a background command is watched for an early end, and for its line.
+const FIRST_LOOK: Duration = Duration::from_secs(1);
+const FIRST_MATCH: Duration = Duration::from_secs(10);
+/// Asking for output that isn't there yet waits this long before saying so.
+const NOTHING_NEW: Duration = Duration::from_secs(5);
+
+/// Makes programs print plain text and not wait for a person.
+const ENVIRONMENT: &[(&str, &str)] = &[
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_EDITOR", "true"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("NO_COLOR", "1"),
+    ("PYTHONUNBUFFERED", "1"),
+];
+
+pub struct Bash {
+    spec: ToolSpec,
+    shared: Arc<Shared>,
+}
+
+#[derive(Deserialize)]
+struct Args {
+    command: String,
+    timeout: Option<f64>,
+    #[serde(default)]
+    run_in_background: bool,
+    wake_on: Option<String>,
+    wake_after: Option<f64>,
+    #[serde(default)]
+    tty: bool,
+    unconfined_reason: Option<String>,
+}
+
+impl Bash {
+    pub fn new(shared: Arc<Shared>) -> Self {
+        let seconds = shared.options.command_time.as_secs();
+        Self {
+            spec: spec(
+                "Bash",
+                "Run a shell command. The folder is kept for the next call, variables are not. Of a long \
+                 output you get the start and the end, and a file with all of it. What still runs after \
+                 `timeout` goes on in the background. Start servers, watchers and long builds with \
+                 run_in_background: you are woken when they end, so never sleep or poll. To read, search \
+                 or edit files use the other tools.",
+                json!({
+                    "command": {"type": "string"},
+                    "timeout": {"type": "number", "minimum": 0,
+                        "description": format!("Milliseconds, {seconds}000 if absent, up to an hour")},
+                    "description": {"type": "string", "description": "What it does, in five words"},
+                    "run_in_background": {"type": "boolean"},
+                    "wake_on": {"type": "string", "description": "Background: also wake me on a line that matches this regex"},
+                    "wake_after": {"type": "number", "minimum": 0, "description": "Background: also wake me after these milliseconds"},
+                    "tty": {"type": "boolean", "description": "Run in a terminal, to answer it with BashOutput"},
+                    "unconfined_reason": {"type": "string",
+                        "description": "Only after the sandbox stopped it: why it must run outside"},
+                }),
+                &["command"],
+            ),
+            shared,
+        }
+    }
+
+    /// What has to be right before anything is asked or started.
+    fn args(&self, input: Value) -> Result<Args, ToolError> {
+        let args: Args = parse(&self.spec, input)?;
+        let wrong = |problem: &str| Err(refusal(&self.spec, &[problem.to_owned()]));
+        if args.command.trim().is_empty() {
+            return wrong("`command` is empty");
+        }
+        if args.command.contains('\0') {
+            return wrong("`command` has a NUL character in it");
+        }
+        if args.command.len() > LONGEST_COMMAND {
+            return wrong("`command` is too long. Put it into a file with Write and run that");
+        }
+        Ok(args)
+    }
+}
+
+/// Models that count in seconds write `30`. Nobody means 30 milliseconds.
+fn time(given: f64) -> Duration {
+    let milliseconds = if given < 1_000.0 { given * 1_000.0 } else { given };
+    Duration::from_millis(milliseconds as u64).min(LONGEST_WAIT)
+}
+
+#[async_trait::async_trait]
+impl Tool for Bash {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        let mut input = crate::args::prepare(&self.spec, input)?;
+        // Before anybody is asked, so that what is shown is what runs.
+        if let Some(command) = input["command"].as_str().map(|command| command.replace("\r\n", "\n")) {
+            input["command"] = Value::String(command);
+        }
+        Ok(input)
+    }
+
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        let args = self.args(input.clone())?;
+        Ok(Access::Execute {
+            command: args.command,
+            cwd: self.shared.folder(context),
+            unconfined_reason: args.unconfined_reason.filter(|reason| !reason.trim().is_empty()),
+        })
+    }
+
+    fn title(&self, input: &Value) -> String {
+        shown(input, "command")
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let args = self.args(input)?;
+        let wake =
+            Wake {
+                on: match &args.wake_on {
+                    Some(pattern) => Some(Regex::new(pattern).map_err(|error| {
+                        refusal(&self.spec, &[format!("`wake_on` is not a regex: {error}")])
+                    })?),
+                    None => None,
+                },
+                after: args.wake_after.map(time),
+            };
+        let folder = self.folder(&context)?;
+        let running = self.start(&args, &folder, &context).await?;
+        if args.run_in_background {
+            return self.leave(&running, wake, &context).await;
+        }
+        let limit = args.timeout.map_or(self.shared.options.command_time, time);
+        let until = Instant::now() + limit;
+        loop {
+            tokio::select! {
+                code = running.shell_ended() => return self.ended(&running, code, &folder, &context),
+                () = context.cancel.cancelled() => return Err(interrupted(&running).await),
+                () = sleep_until(until) => {
+                    let why = format!("It still runs after {} s, so it goes on in the background", limit.as_secs());
+                    return self.goes_on(&running, wake, &context, &folder, &why);
+                }
+                () = sleep(Duration::from_millis(500)) => {
+                    if let Some(why) = waits_for_input(&running) {
+                        return self.goes_on(&running, wake, &context, &folder, &why);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Bash {
+    fn folder(&self, context: &ToolContext) -> Result<PathBuf, ToolError> {
+        let folder = self.shared.folder(context);
+        if folder.is_dir() {
+            return Ok(folder);
+        }
+        if !context.cwd.is_dir() {
+            return Err(ToolError::Failed(format!(
+                "the folder {} is gone, so nothing can run",
+                folder.display()
+            )));
+        }
+        self.shared.set_folder(context, &context.cwd);
+        Err(ToolError::Failed(format!(
+            "The folder {} is gone. You are back in {}. Nothing was run.",
+            folder.display(),
+            context.cwd.display()
+        )))
+    }
+
+    async fn start(
+        &self,
+        args: &Args,
+        folder: &Path,
+        context: &ToolContext,
+    ) -> Result<Arc<Running>, ToolError> {
+        let (shells, options) = (&self.shared.shells, &self.shared.options);
+        if shells.is_full() {
+            return Err(ToolError::Failed(format!("Too many commands run already. {}", list(shells))));
+        }
+        let id = shells.next_id(&options.output_folder);
+        let file = options.output_folder.join(format!("{id}.txt"));
+        // A pipe to us breaks when we end. What must outlive us writes to a file.
+        let writes_to = (shells.keep_running && args.run_in_background && !args.tty).then(|| {
+            let folder = match context.confinement {
+                Confinement::None => options.output_folder.clone(),
+                Confinement::Sandbox { .. } => std::env::temp_dir(),
+            };
+            folder.join(format!("{id}-{:08x}.log", random() as u32))
+        });
+        if let Some(folder) = writes_to.as_ref().and_then(|path| path.parent()) {
+            std::fs::create_dir_all(folder).map_err(|error| ToolError::Failed(error.to_string()))?;
+        }
+        let mark = format!("7773;{:016x};", random());
+        let request = CommandRequest {
+            command: wrapped(&args.command, &mark, args.tty, writes_to.as_deref()),
+            cwd: folder.to_owned(),
+            env: ENVIRONMENT.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            confinement: context.confinement.clone(),
+            terminal: args.tty.then_some((40, 120)),
+        };
+        let command =
+            context.commands.start(request).await.map_err(|error| ToolError::Failed(error.to_string()))?;
+        let start = Start {
+            id,
+            command: args.command.clone(),
+            terminal: args.tty,
+            output: Output::new(options.output_limit, file),
+            live: Some(context.live.clone()),
+            folder_mark: mark.into_bytes(),
+            writes_to,
+            limit: options.background_limit,
+            keep_running: shells.keep_running,
+        };
+        let running = Running::start(command, start, shells.token());
+        shells.keep(Arc::clone(&running));
+        Ok(running)
+    }
+
+    /// A background command. Its first words are worth a moment: most mistakes show there.
+    async fn leave(
+        &self,
+        running: &Arc<Running>,
+        wake: Wake,
+        context: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let look = if wake.on.is_some() { FIRST_MATCH } else { FIRST_LOOK };
+        let until = Instant::now() + look;
+        let mut heard = running.heard();
+        let mut matched = false;
+        while !matched {
+            tokio::select! {
+                () = running.all_ended() => break,
+                () = context.cancel.cancelled() => return Err(interrupted(running).await),
+                () = sleep_until(until) => break,
+                Ok(()) = heard.changed() => {
+                    let fresh = running.peek_fresh();
+                    matched = wake.on.as_ref().is_some_and(|on| fresh.lines().any(|line| on.is_match(line)));
+                }
+            }
+        }
+        let on =
+            wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+            return finished(running, code, "", &context.confinement);
+        }
+        running.take_fresh();
+        let said = running.text();
+        let file =
+            running.file().map(|file| format!(" All output goes to {}.", file.display())).unwrap_or_default();
+        let id = &running.id;
+        let note = format!("[{id} runs in the background. You are told when it ends{on}.{file}]");
+        Ok(output(join(&said, &note), None, running))
+    }
+
+    fn ended(
+        &self,
+        running: &Arc<Running>,
+        code: i32,
+        folder: &Path,
+        context: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut notes = self.moved(running, folder, context);
+        if matches!(running.phase(), Phase::LeftRunning(_))
+            && running.to_background(Arc::clone(&context.session), Wake::default()).is_none()
+        {
+            running.take_fresh();
+            notes.push_str(&format!(
+                "[something it started goes on as {0}; KillShell stops it]\n",
+                running.id
+            ));
+        }
+        finished(running, code, &notes, &context.confinement)
+    }
+
+    fn goes_on(
+        &self,
+        running: &Arc<Running>,
+        wake: Wake,
+        context: &ToolContext,
+        folder: &Path,
+        why: &str,
+    ) -> Result<ToolOutput, ToolError> {
+        if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
+            return self.ended(running, code, folder, context);
+        }
+        running.take_fresh();
+        let note = format!(
+            "[{why} as {id}. You are told when it ends. BashOutput shows more, KillShell stops it.]",
+            id = running.id
+        );
+        Ok(output(join(&running.text(), &note), None, running))
+    }
+
+    /// Follow the shell to where it ended, and say so.
+    fn moved(&self, running: &Running, before: &Path, context: &ToolContext) -> String {
+        let Some(after) = running.folder().filter(|after| after != before && after.is_dir()) else {
+            return String::new();
+        };
+        if crate::paths::real(&after) == crate::paths::real(before) {
+            return String::new();
+        }
+        self.shared.set_folder(context, &after);
+        format!("[you are now in {}]\n", after.display())
+    }
+}
+
+/// Not for security, but so that no output can pretend to be the shell.
+fn random() -> u64 {
+    RandomState::new().build_hasher().finish()
+}
+
+/// The command as the shell gets it. First of all it can't wait for input that never comes,
+/// and at its end it says where it is. The text of the command itself stays as it was allowed.
+fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) -> String {
+    let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
+    let mut lines = String::new();
+    if !terminal {
+        lines.push_str("exec </dev/null\n");
+    }
+    if let Some(path) = writes_to {
+        lines.push_str(&format!("exec >'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
+    }
+    format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
+}
+
+async fn interrupted(running: &Running) -> ToolError {
+    running.stop("interrupted");
+    running.all_ended().await;
+    let said = running.text();
+    let said = if said.trim().is_empty() {
+        "It had printed nothing.".to_owned()
+    } else {
+        format!("It had printed:\n{said}")
+    };
+    ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
+}
+
+fn finished(
+    running: &Running,
+    code: i32,
+    notes: &str,
+    confinement: &Confinement,
+) -> Result<ToolOutput, ToolError> {
+    let said = running.text();
+    if code == 0 {
+        let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
+        return Ok(output(join(said, notes), Some(code), running));
+    }
+    let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
+    if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
+        notes.push_str(
+            "\n[This may be the sandbox: it allows writing only in the project and no network. If the \
+             command needs more, run it again with unconfined_reason.]",
+        );
+    }
+    let text = join(&said, &notes);
+    if code == 1 && says_no_with_one(&running.command) {
+        return Ok(output(text, Some(code), running));
+    }
+    Err(ToolError::Failed(text))
+}
+
+fn output(text: String, code: Option<i32>, running: &Running) -> ToolOutput {
+    let display = json!({
+        "kind": "command",
+        "shell_id": running.id,
+        "exit_code": code,
+        "file": running.file(),
+    });
+    ToolOutput { display: Some(display), ..ToolOutput::text(text) }
+}
+
+fn join(said: &str, notes: &str) -> String {
+    let end = if said.is_empty() || said.ends_with('\n') || notes.is_empty() { "" } else { "\n" };
+    format!("{said}{end}{notes}")
+}
+
+fn meaning(code: i32) -> &'static str {
+    match code {
+        126 => ": the file is not executable",
+        127 => ": a program was not found",
+        130 => ": interrupted",
+        137 => ": killed, perhaps because memory ran out",
+        139 => ": it crashed (segmentation fault)",
+        143 => ": ended from outside",
+        _ => "",
+    }
+}
+
+fn looks_confined(said: &str) -> bool {
+    const SIGNS: &[&str] = &[
+        "Operation not permitted",
+        "Read-only file system",
+        "Permission denied",
+        "Could not resolve host",
+        "Temporary failure in name resolution",
+        "Network is unreachable",
+        "getaddrinfo",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "EROFS",
+        "EPERM",
+    ];
+    SIGNS.iter().any(|sign| said.contains(sign))
+}
+
+/// `grep` and its like answer "no" with exit code 1. That is no failure.
+fn says_no_with_one(command: &str) -> bool {
+    // Only what stands outside of quotes parts commands: `grep "a|b"` is one.
+    let (mut last, mut quote) = (0, None);
+    let command = command.trim();
+    for (at, c) in command.char_indices() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|' | ';' | '&' | '\n') => last = at + 1,
+            (Some(open), c) if c == open => quote = None,
+            _ => {}
+        }
+    }
+    let last = &command[last..];
+    let mut words = last.split_whitespace();
+    let program = words.next().unwrap_or_default();
+    let program = program.rsplit('/').next().unwrap_or_default();
+    match program {
+        "grep" | "egrep" | "fgrep" | "rg" | "find" | "diff" | "cmp" | "test" | "[" | "[[" | "pgrep"
+        | "which" => true,
+        "git" => matches!(words.find(|word| !word.starts_with('-')), Some("diff" | "grep")),
+        _ => false,
+    }
+}
+
+/// A program that asks and gets no answer prints a line without an end, and then nothing.
+fn waits_for_input(running: &Running) -> Option<String> {
+    let (quiet, line) = running.quiet();
+    let line = line.trim_end();
+    if running.terminal {
+        let waits = quiet > Duration::from_secs(if line.is_empty() { 8 } else { 2 });
+        return waits
+            .then(|| "It waits, perhaps for input: type with BashOutput `input`. It goes on".to_owned());
+    }
+    let lower = line.to_lowercase();
+    let asks = ["password", "passphrase", "[y/n]", "(y/n)", "yes/no", "continue?", "press ", "are you sure"];
+    let is_question = lower.ends_with('?') || asks.iter().any(|ask| lower.contains(ask));
+    (quiet > Duration::from_secs(5) && is_question).then(|| {
+        format!(
+            "It seems to wait for an answer to `{}`, and nobody can type one. Stop it and use a flag such as \
+             --yes, or run it with tty. It goes on",
+            running::short(line)
+        )
+    })
+}
+
+fn list(shells: &Shells) -> String {
+    let alive: Vec<String> =
+        shells.alive().iter().map(|r| format!("{} ({})", r.id, running::short(&r.command))).collect();
+    if alive.is_empty() { "None is running.".to_owned() } else { format!("Running: {}.", alive.join(", ")) }
+}
+
+fn find(shared: &Shared, id: &str) -> Result<Arc<Running>, ToolError> {
+    shared
+        .shells
+        .get(id)
+        .ok_or_else(|| ToolError::Failed(format!("There is no command `{id}`. {}", list(&shared.shells))))
+}
+
+pub struct BashOutput {
+    spec: ToolSpec,
+    shared: Arc<Shared>,
+}
+
+#[derive(Deserialize)]
+struct OutputArgs {
+    shell_id: String,
+    filter: Option<String>,
+    input: Option<String>,
+    timeout: Option<f64>,
+}
+
+impl BashOutput {
+    pub fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            spec: spec(
+                "BashOutput",
+                "New output of a background command since you last looked. You are told when it ends, so \
+                 use this only to look in between, or to type into a tty command.",
+                json!({
+                    "shell_id": {"type": "string"},
+                    "filter": {"type": "string", "description": "Only lines that match this regex"},
+                    "input": {"type": "string", "description": "Type this first; end a line with \\n"},
+                    "timeout": {"type": "number", "minimum": 0,
+                        "description": "Milliseconds to wait for its end, or for a line that passes `filter`"},
+                }),
+                &["shell_id"],
+            ),
+            shared,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for BashOutput {
+    from_spec!();
+
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        // What is typed into a shell is a command like any other.
+        Ok(match input["input"].as_str() {
+            Some(typed) => Access::Execute {
+                command: typed.to_owned(),
+                cwd: self.shared.folder(context),
+                unconfined_reason: None,
+            },
+            None => Access::None,
+        })
+    }
+
+    fn title(&self, input: &Value) -> String {
+        match input["input"].as_str() {
+            Some(_) => format!("{} ← {}", shown(input, "shell_id"), shown(input, "input")),
+            None => shown(input, "shell_id"),
+        }
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let args: OutputArgs = parse(&self.spec, input)?;
+        let filter = match &args.filter {
+            Some(pattern) => Some(
+                Regex::new(pattern)
+                    .map_err(|error| refusal(&self.spec, &[format!("`filter` is not a regex: {error}")]))?,
+            ),
+            None => None,
+        };
+        let running = find(&self.shared, &args.shell_id)?;
+        let watching = running.watch();
+        if let Some(typed) = args.input {
+            if !running.terminal {
+                return Err(ToolError::Failed(format!(
+                    "Nothing can be typed into {}: start it with tty.",
+                    running.id
+                )));
+            }
+            // A new prompt must not be taken for the old one.
+            running.take_fresh();
+            if !running.write(typed.into_bytes()).await {
+                return Err(ToolError::Failed(format!("{} has ended.", running.id)));
+            }
+            answer(&running, args.timeout.map_or(NOTHING_NEW, time), &context).await;
+        } else {
+            let wait = args.timeout.map_or(NOTHING_NEW, time);
+            something_new(&running, filter.as_ref(), args.timeout.is_some(), wait, &context).await;
+        }
+        let phase = watching.done();
+        let (fresh, cut) = running.take_fresh();
+        let options = &self.shared.options;
+        let part = format!("{}-{:08x}.txt", running.id, random() as u32);
+        let mut shown = Output::new(options.output_limit, options.output_folder.join(part));
+        for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
+            shown.line(line);
+        }
+        let mut text = shown.text();
+        shown.flush();
+        if cut {
+            text.insert_str(0, "[older output is only in the file]\n");
+        }
+        let (_, open_line) = running.quiet();
+        text.push_str(&open_line);
+        let seconds = running.started.elapsed().as_secs();
+        let state = match phase {
+            Phase::Ended(code) => format!("[ended with exit code {code}{}]", meaning(code)),
+            Phase::LeftRunning(_) | Phase::Running if text.is_empty() => {
+                format!("[nothing new; it runs since {seconds} s, and you are told when it ends]")
+            }
+            Phase::LeftRunning(_) | Phase::Running => format!("[it runs since {seconds} s]"),
+        };
+        Ok(output(join(&text, &state), phase.code(), &running))
+    }
+}
+
+/// Wait for what the model wants to see: the end, or a line that passes the filter. Without a
+/// time of its own, any new output will do.
+async fn something_new(
+    running: &Running,
+    filter: Option<&Regex>,
+    to_the_end: bool,
+    wait: Duration,
+    context: &ToolContext,
+) {
+    let until = Instant::now() + wait;
+    let mut heard = running.heard();
+    loop {
+        let fresh = running.peek_fresh();
+        let is_there = match filter {
+            Some(filter) => fresh.lines().any(|line| filter.is_match(line)),
+            None => !to_the_end && !fresh.is_empty(),
+        };
+        if is_there {
+            return;
+        }
+        tokio::select! {
+            () = running.all_ended() => return,
+            () = context.cancel.cancelled() => return,
+            () = sleep_until(until) => return,
+            changed = heard.changed() => if changed.is_err() { return },
+        }
+    }
+}
+
+/// After typing: until the program has said something and is quiet again.
+async fn answer(running: &Running, wait: Duration, context: &ToolContext) {
+    let (typed, until) = (Instant::now(), Instant::now() + wait);
+    loop {
+        tokio::select! {
+            () = running.all_ended() => return,
+            () = context.cancel.cancelled() => return,
+            () = sleep_until(until) => return,
+            () = sleep(Duration::from_millis(100)) => {
+                let (quiet, _) = running.quiet();
+                if quiet < typed.elapsed() && quiet > Duration::from_millis(400) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub struct KillShell {
+    spec: ToolSpec,
+    shared: Arc<Shared>,
+}
+
+#[derive(Deserialize)]
+struct KillArgs {
+    shell_id: String,
+}
+
+impl KillShell {
+    pub fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            spec: spec(
+                "KillShell",
+                "Stop a background command and everything it started.",
+                json!({"shell_id": {"type": "string"}}),
+                &["shell_id"],
+            ),
+            shared,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for KillShell {
+    from_spec!();
+
+    fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+
+    fn title(&self, input: &Value) -> String {
+        shown(input, "shell_id")
+    }
+
+    async fn run(&self, input: Value, _context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let args: KillArgs = parse(&self.spec, input)?;
+        let running = find(&self.shared, &args.shell_id)?;
+        if let Phase::Ended(code) = running.phase() {
+            return Ok(ToolOutput::text(format!("{} had already ended with exit code {code}.", running.id)));
+        }
+        running.stop(BY_THE_MODEL);
+        running.all_ended().await;
+        Ok(ToolOutput::text(format!("Stopped {} ({}).", running.id, running::short(&running.command))))
+    }
+}
