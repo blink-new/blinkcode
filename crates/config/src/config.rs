@@ -12,17 +12,17 @@ use blinkcode_protocol::PermissionMode;
 use serde_json::Value;
 
 use crate::{
-    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, McpServer, Paths, PermissionRule,
-    Settings, Switch,
+    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
+    PermissionRule, Settings, Switch,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
-    jsonc::{self, Edit, Kind, Node},
+    jsonc::{self, Edit, Kind, Member, Node},
     merge::{force, from_claude, merge, take},
     origin::{Level, Origin, Problem, Severity},
     policy::{Policies, PolicyError, PolicySource, Refused},
     project::Project,
     secrets::has_secret,
-    shape::Shaped,
+    shape::{Field, Shape, Shaped, Who},
     start::{Checker, Item, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
@@ -41,7 +41,8 @@ pub struct Options {
     pub command_line: Vec<(String, String)>,
     /// `BLINKCODE_MODEL` and the like. See [`Options::new`].
     pub environment: Vec<(String, String)>,
-    /// Rules from the account service or from a program that starts us. They only add limits.
+    /// Rules from the account service or from a program that starts us. They only add limits;
+    /// other settings in them count like environment variables.
     pub company: Vec<ExtraPolicy>,
     /// Folders to use as plugins for this session.
     pub plugin_folders: Vec<PathBuf>,
@@ -105,6 +106,8 @@ pub struct Config {
     held: Vec<HeldBack>,
     cautious: bool,
     stamps: Vec<(PathBuf, Option<Stamp>)>,
+    /// What device management had, to notice a change.
+    managed: Vec<Option<String>>,
 }
 
 /// Settings can hold keys, for example in `env`, so a printed `Config` shows none of them.
@@ -151,7 +154,9 @@ impl Config {
     ///
     /// Cheap enough to call before every model call: it looks at file dates only.
     pub fn reload(&self) -> Result<Option<Self>, PolicyError> {
-        if self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp) {
+        let managed = self.options.paths.managed.iter().map(Managed::read);
+        let same = managed.eq(self.managed.iter().cloned().map(Ok));
+        if same && self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp) {
             return Ok(None);
         }
         let new = Loader::new(self.options.clone(), Some(self)).load()?;
@@ -571,6 +576,7 @@ struct Loader<'a> {
     problems: Vec<Problem>,
     held: Vec<HeldBack>,
     stamps: Vec<(PathBuf, Option<Stamp>)>,
+    managed: Vec<Option<String>>,
 }
 
 impl<'a> Loader<'a> {
@@ -596,6 +602,7 @@ impl<'a> Loader<'a> {
             sources: Vec::new(),
             policies: Policies::default(),
             held: Vec::new(),
+            managed: Vec::new(),
         }
     }
 
@@ -612,8 +619,14 @@ impl<'a> Loader<'a> {
     }
 
     fn company(&mut self) -> Result<(), PolicyError> {
-        let mut texts: Vec<(PathBuf, String)> = Vec::new();
-        for folder in self.options.paths.company.clone() {
+        // Each with its text and whether everything in it is the company's word.
+        let mut texts: Vec<(PathBuf, String, bool)> = Vec::new();
+        for place in self.options.paths.managed.clone() {
+            let text = place.read().map_err(|message| PolicyError { file: place.name(), message })?;
+            texts.extend(text.clone().map(|text| (place.name(), text, place.has_authority())));
+            self.managed.push(text);
+        }
+        for (index, folder) in self.options.paths.company.clone().into_iter().enumerate() {
             let mut files = vec![folder.join("managed.json")];
             let more = folder.join("managed.d");
             self.stamps.push((more.clone(), Stamp::of(&more)));
@@ -634,22 +647,22 @@ impl<'a> Loader<'a> {
             for file in files {
                 self.stamps.push((file.clone(), Stamp::of(&file)));
                 match read_text(&file) {
-                    Ok(text) => texts.push((file, text)),
+                    Ok(text) => texts.push((file, text, index == 0)),
                     Err(Unread::Missing) => {}
                     Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
                 }
             }
         }
         for extra in &self.options.company {
-            texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string()));
+            texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string(), false));
         }
-        for (file, text) in texts {
-            self.company_file(file, &text)?;
+        for (file, text, authority) in texts {
+            self.company_file(file, &text, authority)?;
         }
         Ok(())
     }
 
-    fn company_file(&mut self, file: PathBuf, text: &str) -> Result<(), PolicyError> {
+    fn company_file(&mut self, file: PathBuf, text: &str, authority: bool) -> Result<(), PolicyError> {
         let refuse = |line: u32, message: &str| PolicyError {
             file: file.clone(),
             message: if line > 0 {
@@ -675,6 +688,11 @@ impl<'a> Loader<'a> {
             self.policies.sources.push(PolicySource { name: file.display().to_string(), policy });
         }
         take(&mut node, "policy");
+        if !authority {
+            let (limits, rest) = limits_of(node);
+            self.add(Level::Environment, file.clone(), text.into(), rest);
+            node = limits;
+        }
         self.add(Level::Company, file, text.into(), node);
         Ok(())
     }
@@ -988,8 +1006,40 @@ impl<'a> Loader<'a> {
             held: self.held,
             cautious,
             stamps: self.stamps,
+            managed: self.managed,
         }
     }
+}
+
+/// Splits settings into those that only ever protect, and all others.
+fn limits_of(node: Node) -> (Node, Node) {
+    let fields = fields_of(&Settings::SHAPE);
+    split(node, fields, |field| crate::check::GUARDS.contains(&field.key))
+}
+
+fn split(node: Node, fields: &'static [Field], protects: fn(&Field) -> bool) -> (Node, Node) {
+    let empty = Node { kind: Kind::Object(Vec::new()), ..node.clone() };
+    let (mut limits, mut rest) = (empty.clone(), empty);
+    let Kind::Object(members) = node.kind else { return (limits, rest) };
+    let push = |to: &mut Node, member: Member| {
+        if let Kind::Object(members) = &mut to.kind {
+            members.push(member);
+        }
+    };
+    for member in members {
+        let field = fields.iter().find(|field| field.key == member.key);
+        match field.filter(|field| protects(field)) {
+            Some(Field { shape: Shape::Object(inner), .. }) => {
+                let (inner_limits, inner_rest) =
+                    split(member.value.clone(), inner, |field| field.who == Who::Anyone);
+                push(&mut limits, Member { value: inner_limits, ..member.clone() });
+                push(&mut rest, Member { value: inner_rest, ..member });
+            }
+            Some(_) => push(&mut limits, member),
+            None => push(&mut rest, member),
+        }
+    }
+    (limits, rest)
 }
 
 fn remove_at(root: &mut Node, path: &[String]) {
