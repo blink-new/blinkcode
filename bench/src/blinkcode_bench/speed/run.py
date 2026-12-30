@@ -45,8 +45,15 @@ SCENES = (
         commands=tuple(f"cat notes/part-{number:02d}.txt" for number in range(1, CALLS + 1)),
         say="NOTES-READ",
     ),
+    Scene(when="say hello", say="HELLO"),
     Scene(when="tell me everything", stream_words=(STREAM_SECONDS + 3) * 1000, say="STREAM-OVER"),
 )
+
+
+NOTES, HELLO, STREAM = SCENES
+#: What is typed in each kind of run, and where. The project has 24 files and a commit; the other is empty.
+PROMPTS = {"version": NOTES.when, "session": NOTES.when, "stream": STREAM.when, "empty": HELLO.when}
+PROJECT, EMPTY = "/work", "/empty"
 
 
 @dataclass(frozen=True)
@@ -72,7 +79,7 @@ def programs() -> dict[str, Program]:
     return {key: Program(key=key, **entry) for key, entry in listed.items()}
 
 
-def _source_version() -> str:
+def source_version() -> str:
     return tomllib.loads((ROOT.parent / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 
 
@@ -138,11 +145,12 @@ class Bench:
         self.idle = idle
         self.version_runs = version_runs
 
-    def _fill(self, text: str) -> str:
-        return text.replace("{url}", self.url).replace("{model}", MODEL)
+    def _fill(self, text: str, folder: str = PROJECT) -> str:
+        return text.replace("{url}", self.url).replace("{model}", MODEL).replace("{folder}", folder)
 
     async def measure(self, program: Program, kind: str) -> dict[str, Any]:
         self.server.forget()
+        folder = EMPTY if kind == "empty" else PROJECT
         argv = [*program.argv, *(["--version"] if kind == "version" else program.args)]
         home = {"HOME": "/home/agent", "USER": "agent", "SHELL": "/bin/bash", "LANG": "C.UTF-8"}
         terminal = {
@@ -151,13 +159,13 @@ class Bench:
             "PATH": "/usr/local/bin:/usr/bin:/bin",
         }
         job = {
-            "kind": kind,
+            "kind": "ask" if kind == "empty" else kind,
             "argv": [self._fill(word) for word in argv],
             "env": {**home, **terminal, **{key: self._fill(value) for key, value in program.env.items()}},
-            "cwd": "/work",
+            "cwd": folder,
             "uid": 4242,
             "server": self.url,
-            "prompt": SCENES[1 if kind == "stream" else 0].when,
+            "prompt": PROMPTS[kind],
             "start_limit": 30,
             "settle": 5,
             "idle": self.idle,
@@ -165,7 +173,7 @@ class Bench:
             "stream_window": STREAM_SECONDS,
             "version_runs": self.version_runs,
         }
-        files = {name: self._fill(text) for name, text in program.files.items()}
+        files = {name: self._fill(text, folder) for name, text in program.files.items()}
         result = await _container(program, job, files)
         result["requests"] = self.server.records
         return result
@@ -196,40 +204,45 @@ def _typed_letters_left(result: dict[str, Any]) -> bool:
 
 
 def read_session(result: dict[str, Any], _: Program) -> dict[str, Any]:
-    """Turns one session into numbers, after checking that the program really did the work."""
-    turns = _scene_requests(result)
-    problems = []
+    """Turns one session into numbers. What was measured before the work counts even if the work failed."""
     if _typed_letters_left(result):
-        problems.append("the letters typed during start were still in the prompt")
-    results = [item.text for item in _asked(turns[-1]).items if item.kind == "tool_result"]
-    ran = [f"note {number:02d} line 80" in text for number, text in enumerate(results, 1)]
-    if len(ran) != CALLS or not all(ran):
-        problems.append(f"{sum(ran)} of {CALLS} commands gave their output back to the model")
-    if result["screen"].until(shows(SCENES[0].say), result["asked_at"]) is None:
-        problems.append("the last answer never showed on the screen")
-    if problems:
-        return _failed(*problems)
+        return _failed("the letters typed during start were still in the prompt")
+    turns = _scene_requests(result)
     first = _asked(turns[0])
-    steps = [(after["at"] - before["answered_at"]) * 1000 for before, after in itertools.pairwise(turns)]
     return {
         "first_output_ms": result["first_output_ms"],
         "prompt_takes_key_ms": result["prompt_takes_key_ms"],
         "memory_after_start_mb": result["memory_after_start"]["pss_mb"],
-        "memory_after_calls_mb": result["memory_after_calls"]["pss_mb"],
         "idle_cpu_percent": result["idle_cpu_percent"],
         "idle_bytes_per_minute": result["idle_bytes"] / result["idle_seconds"] * 60,
-        "step_ms": statistics.median(steps),
-        "tokens_before_first_word": tokens.count_request(first) - tokens.count(SCENES[0].when),
+        "tokens_before_first_word": tokens.count_request(first) - tokens.count(NOTES.when),
         "processes": [part["name"] for part in result["memory_after_start"]["processes"]],
         "rss_after_start_mb": result["memory_after_start"]["rss_mb"],
-        "rss_after_calls_mb": result["memory_after_calls"]["rss_mb"],
         "side_requests": len([r for r in result["requests"] if r.get("format") and not r.get("scene")]),
+        **_read_work(result, turns),
+    }
+
+
+def _read_work(result: dict[str, Any], turns: list[dict[str, Any]]) -> dict[str, Any]:
+    """The numbers of the 24 commands, after checking that each ran and gave its output back."""
+    results = [item.text for item in _asked(turns[-1]).items if item.kind == "tool_result"]
+    ran = [f"note {number:02d} line 80" in text for number, text in enumerate(results, 1)]
+    if len(ran) != CALLS or not all(ran):
+        said = f'. It said: "{results[-1][:200]}"' if results else ""
+        return _failed(f"{sum(ran)} of {CALLS} commands gave their output back to the model{said}")
+    if result["screen"].until(shows(NOTES.say), result["asked_at"]) is None:
+        return _failed("the last answer never showed on the screen")
+    steps = [(after["at"] - before["answered_at"]) * 1000 for before, after in itertools.pairwise(turns)]
+    return {
+        "memory_after_calls_mb": result["memory_after_calls"]["pss_mb"],
+        "rss_after_calls_mb": result["memory_after_calls"]["rss_mb"],
+        "step_ms": statistics.median(steps),
     }
 
 
 def _shown_after(result: dict[str, Any], sent_from: float) -> list[float]:
     """For each heading of the stream, the milliseconds from when it was sent until it was on the screen."""
-    scene = SCENES[1]
+    scene = STREAM
     pieces = streamed_words(scene.stream_words)
     sent = {
         int(pieces[place + 1]): sent_from * 1e9 + place / scene.words_per_second * 1e9
@@ -244,12 +257,12 @@ def _shown_after(result: dict[str, Any], sent_from: float) -> list[float]:
 
 def read_stream(result: dict[str, Any], _: Program) -> dict[str, Any]:
     turn = result["last_turn"]
-    rate = SCENES[1].stream_words / (turn["answered_at"] - turn["streaming"])
+    rate = STREAM.stream_words / (turn["answered_at"] - turn["streaming"])
     shown = _shown_after(result, turn["streaming"])
     problems = []
     if _typed_letters_left(result):
         problems.append("the letters typed during start were still in the prompt")
-    if not 0.97 < rate / SCENES[1].words_per_second < 1.03:
+    if not 0.97 < rate / STREAM.words_per_second < 1.03:
         problems.append(f"the server sent {rate:.0f} tokens a second")
     if result["window_ended_at"] / 1e9 > turn["answered_at"]:
         problems.append("the stream ended before the measurement did")
@@ -264,7 +277,17 @@ def read_stream(result: dict[str, Any], _: Program) -> dict[str, Any]:
     }
 
 
-READERS = {"version": read_version, "session": read_session, "stream": read_stream}
+def read_empty(result: dict[str, Any], _: Program) -> dict[str, Any]:
+    """The first question, typed as soon as the prompt takes a key. Work put off until then shows here."""
+    record = _scene_requests(result)[0]
+    return {
+        "tokens_in_an_empty_folder": tokens.count_request(_asked(record)) - tokens.count(HELLO.when),
+        "first_request_after_ms": record["at"] * 1000 - result["entered_at"] / 1e6,
+        "enters": result["enters"],
+    }
+
+
+READERS = {"version": read_version, "empty": read_empty, "session": read_session, "stream": read_stream}
 
 
 def read(kind: str, result: dict[str, Any], program: Program) -> dict[str, Any]:
@@ -377,7 +400,7 @@ def main() -> None:
     if unknown := set(options.only or []) - set(known):
         parser.error(f"unknown programs: {', '.join(sorted(unknown))}")
     chosen = [
-        replace(program, version=f"{_source_version()}, main at {_commit('crates', 'Cargo.lock')[:7]}")
+        replace(program, version=f"{source_version()}, main at {_commit('crates', 'Cargo.lock')[:7]}")
         if program.from_source
         else program
         for key, program in known.items()
