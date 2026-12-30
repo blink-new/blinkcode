@@ -192,6 +192,13 @@ impl Policy {
             }
             // Before what lies inside.
             self.hide(&std::mem::take(&mut hidden));
+            // From a hidden folder down to here each one can be looked at, and not read: `mkdir -p`
+            // and `realpath` ask all of them.
+            let way = path.ancestors().skip(1).take_while(|folder| plan.rule(folder) == Some(Rule::Hidden));
+            for folder in way {
+                let folder = self.path(folder);
+                let _ = writeln!(self.rules, "(allow file-read-metadata (literal {folder}))");
+            }
             let name = self.path(path);
             let _ = match rule {
                 // Reading is opened again, in case this lies in a hidden folder. The folder itself

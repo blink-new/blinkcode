@@ -77,6 +77,7 @@ What can be reached or seen:
 
 What works differently:
 
+- **On Linux a command sees empty folders that aren't in the project**, such as `.claude` and `.vscode`, and `.mcp.json` as a folder. They keep others from making something there while the command runs. `SandboxRunner::empty_folders` names them, for the model to be told. An empty folder is the only thing there that no other tool trips over: Git would add an empty file to the next commit, and copying a project fails on anything else. Looking afterwards whether something has appeared would be too late, because an editor or another agent outside reads these places at any time.
 - **Only HTTP and HTTPS go through the proxy**, and what else speaks to it. SSH, and with it `git push` to an address like `git@…`, runs outside, and so do databases elsewhere.
 - **A new crate** has to be fetched outside: Cargo has one folder for all projects, and a command that could write there could change what other projects build. Go, npm, pip and uv fetch into their own cache.
 - **On macOS, Go can't check certificates**, so `go get` and programs written in Go reach no HTTPS host, and `curl` misses a few. They ask a service of the system, which would load any address that a certificate names, around the proxy.

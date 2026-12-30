@@ -46,6 +46,13 @@ const PROTECTED_AT_HOME: &[&str] = &[
     "Library/LaunchAgents",
 ];
 
+/// What of these isn't in this project. Without a repository that includes the one there could be.
+#[cfg(target_os = "linux")]
+pub fn missing_in(project: &Path) -> Vec<&'static str> {
+    let all = PROTECTED.iter().chain(&[".git"]);
+    all.copied().filter(|place| project.join(place).symlink_metadata().is_err()).collect()
+}
+
 /// Each of those with the folder it lies in, also where a variable has moved some of them.
 pub fn at_home() -> Vec<(PathBuf, &'static str)> {
     let homes = private::homes();

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 
@@ -65,6 +65,17 @@ impl SandboxRunner {
     #[cfg(all(test, unix))]
     pub(crate) fn hosts(&self) -> &crate::proxy::Policy {
         &self.session.network
+    }
+
+    /// The names that a command sees as empty folders in this project although they aren't there. On
+    /// Linux they keep others from putting something in these places, which programs would run.
+    /// Tell the model, or it looks into each. Git and what copies a project leave them alone.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables, reason = "nothing stands there"))]
+    pub fn empty_folders(&self, project: &Path) -> Vec<&'static str> {
+        #[cfg(target_os = "linux")]
+        return crate::plan::missing_in(project);
+        #[cfg(not(target_os = "linux"))]
+        Vec::new()
     }
 
     /// Why no command can be confined on this computer, as one sentence for the person. `None`
