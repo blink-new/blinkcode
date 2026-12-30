@@ -1,0 +1,305 @@
+//! `blinkcode doctor`: looks at everything the program needs and says what is wrong and where.
+//! It changes nothing, and goes on after each failure: the broken part may be what somebody
+//! runs it for.
+
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use blinkcode_account::{
+    Account, AccountError, ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key,
+};
+use blinkcode_config::{Config, Options, Paths, Severity};
+use blinkcode_net::{Net, Settings};
+use blinkcode_protocol::Masker;
+use blinkcode_update::{How, install_method, this_version};
+use serde_json::json;
+
+use crate::{exit::Exit, out};
+
+/// A proxy that is there answers at once.
+const PROXY_TIME: Duration = Duration::from_secs(5);
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    /// For scripts: one JSON object
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Good,
+    /// It works, and is worth knowing.
+    Note,
+    Problem,
+}
+
+struct Finding {
+    part: &'static str,
+    state: State,
+    says: String,
+}
+
+/// What was looked at, in the order a person reads it.
+#[derive(Default)]
+struct Findings(Vec<Finding>);
+
+impl Findings {
+    fn add(&mut self, part: &'static str, state: State, says: impl Into<String>) {
+        self.0.push(Finding { part, state, says: says.into() });
+    }
+
+    fn has_problem(&self) -> bool {
+        self.0.iter().any(|finding| finding.state == State::Problem)
+    }
+}
+
+pub fn run(arguments: &Arguments) -> Exit {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            out::error(&format!("Could not start: {error}"));
+            return Exit::Failed;
+        }
+    };
+    let findings = runtime.block_on(look());
+    // A name server that hangs must not hold up the end.
+    runtime.shutdown_background();
+    // The findings hold no key by themselves. A message from outside could.
+    let masker = Masker::default();
+    if arguments.json {
+        let state = |state| match state {
+            State::Good => "ok",
+            State::Note => "note",
+            State::Problem => "problem",
+        };
+        let list = findings.0.iter().map(
+            |one| json!({"part": one.part, "state": state(one.state), "message": masker.mask(&one.says)}),
+        );
+        let all = json!({"version": this_version().to_string(), "ok": !findings.has_problem(), "findings": list.collect::<Vec<_>>()});
+        out::line(&all.to_string());
+    } else {
+        for Finding { part, state, says } in &findings.0 {
+            let state = match state {
+                State::Good => "ok",
+                State::Note => "note",
+                State::Problem => "PROBLEM",
+            };
+            let says = masker.mask(says).replace('\n', "\n                    ");
+            out::line(&format!("{state:<8} {part:<10} {says}"));
+        }
+    }
+    if findings.has_problem() { Exit::Failed } else { Exit::Done }
+}
+
+async fn look() -> Findings {
+    let mut found = Findings::default();
+    let environment = Environment::of_this_process();
+    program(&mut found);
+    let paths = Paths::from_env();
+    let config = match &paths {
+        Ok(paths) => settings(&mut found, paths.clone()),
+        Err(error) => {
+            found.add("settings", State::Problem, error.to_string());
+            None
+        }
+    };
+    let net = Net::new(Settings::from_env());
+    proxy(&mut found, &environment, &net).await;
+    match Hosts::from_environment(&environment) {
+        Ok(hosts) => sign_in(&mut found, &environment, config.as_ref(), &Account::new(net, hosts)).await,
+        Err(error) => found.add("network", State::Problem, error.to_string()),
+    }
+    helpers(&mut found);
+    found
+}
+
+fn program(found: &mut Findings) {
+    let version = this_version();
+    let Ok(program) = std::env::current_exe() else {
+        return found.add(
+            "program",
+            State::Note,
+            format!("{version}, and the system doesn't say where it is"),
+        );
+    };
+    let program = program.canonicalize().unwrap_or(program);
+    let by = match install_method(&program) {
+        How::Ours => String::new(),
+        other => other.removal().map(|(name, _)| format!(", installed with {name}")).unwrap_or_default(),
+    };
+    found.add("program", State::Good, format!("{version} at {}{by}", program.display()));
+    let name = if cfg!(windows) { "blinkcode.exe" } else { "blinkcode" };
+    if let Some(first) = in_path(name).and_then(|first| first.canonicalize().ok())
+        && first != program
+    {
+        let says =
+            format!("Typing `blinkcode` starts another copy: {}. It comes first in PATH.", first.display());
+        found.add("program", State::Note, says);
+    }
+}
+
+/// `None` when a company's rules can't be followed; then the program doesn't start either.
+fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
+    for (what, folder) in [("settings", &paths.config), ("sessions", &paths.data)] {
+        let there = folder.ancestors().find(|part| part.exists());
+        let says = format!("{what} are in {}", folder.display());
+        if there.is_some_and(|folder| !may_write(folder)) {
+            found.add("folders", State::Problem, format!("{says}, which can't be written"));
+        } else {
+            found.add("folders", State::Good, says);
+        }
+    }
+    let here = std::env::current_dir().unwrap_or_default();
+    let config = match Config::load(Options::new(paths, here)) {
+        Ok(config) => config,
+        Err(error) => {
+            found.add("settings", State::Problem, error.to_string());
+            return None;
+        }
+    };
+    for problem in config.problems() {
+        let state = if problem.severity == Severity::Hint { State::Note } else { State::Problem };
+        found.add("settings", state, format!("{}: {}", problem.origin, problem.message));
+    }
+    if config.problems().is_empty() {
+        found.add("settings", State::Good, "every file can be read");
+    }
+    for source in config.policy().sources() {
+        found.add("company", State::Note, format!("Rules of your company count: {}", source.name));
+    }
+    if !config.held_back().is_empty() {
+        let names: Vec<_> =
+            config.held_back().iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
+        let says = format!("This folder isn't trusted, so what it brings is off: {}", names.join(", "));
+        found.add("trust", State::Note, says);
+    }
+    Some(config)
+}
+
+/// Asks the system, because a folder made with `sudo` looks like any other.
+#[cfg(unix)]
+fn may_write(folder: &Path) -> bool {
+    rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
+}
+
+#[cfg(windows)]
+fn may_write(folder: &Path) -> bool {
+    folder.metadata().is_ok_and(|about| !about.permissions().readonly())
+}
+
+/// Each variable that sets a proxy, by its own name, because that is where it is repaired.
+async fn proxy(found: &mut Findings, environment: &Environment, net: &Net) {
+    // The first one that is set counts, as in `blinkcode_net::Settings`.
+    let first = |names: [&'static str; 4]| names.into_iter().find(|name| environment.get(name).is_some());
+    let mut names = Vec::new();
+    names.extend(first(["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]));
+    names.extend(first(["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]));
+    names.dedup();
+    // This builds the client with every proxy and certificate, and sends nothing.
+    if let Err(error) = net.client("https://blink.new/").await {
+        let place = if names.is_empty() { String::new() } else { format!(" Set by {}.", names.join(", ")) };
+        return found.add("network", State::Problem, format!("{error}{place}"));
+    }
+    for name in names {
+        let Some(address) = environment.get(name).and_then(proxy_address) else { continue };
+        let connect = tokio::net::TcpStream::connect(address.clone());
+        match tokio::time::timeout(PROXY_TIME, connect).await {
+            Ok(Ok(_)) => {
+                found.add("network", State::Good, format!("the proxy of {name} answers at {address}"))
+            }
+            Ok(Err(error)) => {
+                let says = format!("The proxy of {name} can't be reached at {address}: {error}");
+                found.add("network", State::Problem, says);
+            }
+            Err(_) => {
+                found.add(
+                    "network",
+                    State::Problem,
+                    format!("The proxy of {name} doesn't answer at {address}"),
+                );
+            }
+        }
+    }
+}
+
+/// `host:port` without a name or password.
+fn proxy_address(text: &str) -> Option<String> {
+    let text = if text.contains("://") { text.to_owned() } else { format!("http://{text}") };
+    let address = url::Url::parse(&text).ok()?;
+    let usual = if address.scheme().starts_with("socks") { 1080 } else { 80 };
+    Some(format!("{}:{}", address.host_str()?, address.port_or_known_default().unwrap_or(usual)))
+}
+
+async fn sign_in(
+    found: &mut Findings,
+    environment: &Environment,
+    config: Option<&Config>,
+    account: &Account,
+) {
+    let active = config.map(|config| ActiveProfile::at(config.paths().data.join("profile")).get());
+    let active = match active.transpose() {
+        Ok(active) => active.flatten(),
+        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
+    };
+    let chosen = Profiles::of_this_person().map_err(Into::into).and_then(|profiles| {
+        choose_key(&KeyRequest { key: None, profile: None, active }, environment, &profiles)
+    });
+    let chosen = match chosen {
+        Ok(chosen) => chosen,
+        // `provider:model` brings a key of its own. A Blink model has a slash before any colon.
+        Err(NoKey::SignedOut)
+            if config
+                .and_then(|config| config.settings().model.as_deref()?.split_once(':'))
+                .is_some_and(|(provider, _)| !provider.contains('/')) =>
+        {
+            let says = "You are not signed in to Blink, and your model comes from another provider.";
+            return found.add("sign-in", State::Note, says);
+        }
+        Err(error) => return found.add("sign-in", State::Problem, error.to_string()),
+    };
+    found.add("sign-in", State::Good, format!("{} {}", chosen.explain(), chosen.key));
+    match account.standing(&chosen.key).await {
+        Ok(standing) => {
+            let host = account.hosts().ai("/");
+            let host = host.host_str().unwrap_or_default();
+            found.add("network", State::Good, format!("{host} answers"));
+            let workspace =
+                standing.workspace.as_ref().map(|one| format!("{}, ", one.name)).unwrap_or_default();
+            let plan = standing.key.plan.as_deref().unwrap_or("unknown");
+            found.add("account", State::Good, format!("{workspace}plan {plan}"));
+            if let Some(step) = standing.next_step(account.hosts()) {
+                found.add("account", State::Problem, step.to_string());
+            } else if let Some(advice) = standing.advice(account.hosts()) {
+                found.add("account", State::Note, advice);
+            }
+        }
+        Err(error) => {
+            let part = if matches!(error, AccountError::Refused(_)) { "account" } else { "network" };
+            let step = error.next_step(account.hosts(), chosen.workspace_id.as_deref());
+            let step = step.map(|step| format!("\n{step}")).unwrap_or_default();
+            found.add(part, State::Problem, format!("{error}{step}"));
+        }
+    }
+}
+
+/// Programs that are not part of ours and make it better. Nothing is started.
+fn helpers(found: &mut Findings) {
+    match in_path(if cfg!(windows) { "git.exe" } else { "git" }) {
+        Some(git) => found.add("helpers", State::Good, format!("git at {}", git.display())),
+        None => found.add(
+            "helpers",
+            State::Note,
+            "There is no git in PATH. Undo works without it, but the model isn't told the branch and your changes.",
+        ),
+    }
+}
+
+fn in_path(name: impl AsRef<OsStr>) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let name = Path::new(name.as_ref());
+    std::env::split_paths(&path).map(|folder| folder.join(name)).find(|file| file.is_file())
+}
