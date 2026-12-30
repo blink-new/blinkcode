@@ -1,0 +1,159 @@
+//! `blinkcode update` with the real program replacing itself.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used)]
+
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal, TerminalOptions};
+use flate2::{Compression, write::GzEncoder};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+
+const NOW: &str = env!("CARGO_PKG_VERSION");
+
+struct Computer {
+    home: TempDir,
+    releases: FakeModel,
+}
+
+impl Computer {
+    /// This program is installed, and 9.0.0 is out.
+    async fn new() -> Self {
+        let computer =
+            Self { home: tempfile::tempdir().unwrap(), releases: FakeModel::start([]).await.unwrap() };
+        fs::create_dir(computer.home.path().join("bin")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_blinkcode"), computer.program()).unwrap();
+        let to = "https://github.com/blink-new/blinkcode/releases/tag/v9.0.0";
+        let latest = Reply::error(302, Value::Null).with_header("location", to);
+        computer.releases.route("/releases/latest", latest);
+        let script = b"#!/bin/sh\necho blinkcode 9.0.0\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(script.len() as u64);
+        header.set_mode(0o755);
+        let mut package = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        package.append_data(&mut header, "blinkcode", &script[..]).unwrap();
+        let package = package.into_inner().unwrap().finish().unwrap();
+        let sum: String = Sha256::digest(&package).iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = format!("blinkcode-{}.tar.gz", blinkcode_update::TARGET);
+        let at = "/releases/download/v9.0.0";
+        computer.releases.route(&format!("{at}/SHA256SUMS"), Reply::recorded(format!("{sum}  {name}\n")));
+        computer.releases.route(&format!("{at}/{name}"), Reply::recorded(package));
+        computer
+    }
+
+    fn program(&self) -> PathBuf {
+        self.home.path().join("bin/blinkcode")
+    }
+
+    fn environment(&self) -> Vec<(String, String)> {
+        let home = self.home.path().to_str().unwrap().to_owned();
+        let releases = format!("{}/releases", self.releases.url());
+        [("HOME", home.clone()), ("BLINKCODE_HOME", home), ("BLINKCODE_RELEASES_URL", releases)]
+            .map(|(name, value)| (name.to_owned(), value))
+            .into()
+    }
+
+    fn run(&self, program: PathBuf, arguments: &[&str]) -> Output {
+        let mut command = Command::new(program);
+        command.args(arguments).current_dir(self.home.path()).env_clear().envs(self.environment());
+        command.stdin(Stdio::null()).output().unwrap()
+    }
+
+    fn settings(&self, text: &str) {
+        fs::write(self.home.path().join("settings.json"), text).unwrap();
+    }
+
+    fn says(&self) -> String {
+        out(&self.run(self.program(), &["--version"]))
+    }
+}
+
+fn out(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap().trim().to_owned()
+}
+
+/// CC-008, CX-036, OC-160
+#[tokio::test(flavor = "multi_thread")]
+async fn it_tells_installs_after_a_yes_and_goes_back() {
+    let computer = Computer::new().await;
+    let check = computer.run(computer.program(), &["update", "--check"]);
+    assert!(
+        out(&check).contains(&format!("Blink Code 9.0.0 is available. You have {NOW}.")),
+        "{}",
+        out(&check)
+    );
+    let script = computer.run(computer.program(), &["update"]);
+    assert!(script.status.success());
+    assert_eq!(computer.says(), format!("blinkcode {NOW}"), "without a person nothing is installed");
+
+    let start = || {
+        Terminal::start(TerminalOptions {
+            program: computer.program(),
+            args: vec!["update".into()],
+            cwd: computer.home.path().into(),
+            env: computer.environment(),
+            rows: 24,
+            cols: 100,
+        })
+        .unwrap()
+    };
+    let mut terminal = start();
+    terminal.wait_for("Install 9.0.0 now? [y/N]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    assert_eq!(computer.says(), format!("blinkcode {NOW}"), "Enter alone is no yes");
+
+    let mut terminal = start();
+    terminal.wait_for("Install 9.0.0 now? [y/N]").unwrap();
+    terminal.type_text("y\r").unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
+    terminal.wait_for(&format!("Installed 9.0.0 in place of {NOW}")).unwrap();
+    assert_eq!(computer.says(), "blinkcode 9.0.0");
+
+    // The new one is a stand-in that can't go back, so a kept copy of this program does it.
+    let kept = computer.home.path().join(format!("data/update/before-{NOW}"));
+    assert!(fs::metadata(&kept).unwrap().permissions().mode() & 0o100 != 0);
+    fs::copy(kept, computer.program()).unwrap();
+    let back = computer.run(computer.program(), &["update", "--back"]);
+    assert!(out(&back).contains(&format!("Installed {NOW}")), "{}", String::from_utf8_lossy(&back.stderr));
+}
+
+/// CC-429, CC-944
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_and_the_company_decide() {
+    let computer = Computer::new().await;
+    computer.settings(&format!(r#"{{"updates": {{"version": "{NOW}"}}}}"#));
+    let pinned = computer.run(computer.program(), &["update", "--yes"]);
+    assert!(out(&pinned).contains("the right version for your settings"), "{}", out(&pinned));
+    let other = computer.run(computer.program(), &["update", "--yes", "--to", "9.0.0"]);
+    assert_eq!(other.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&other.stderr).contains(&format!("pin version {NOW}")));
+    computer.settings(r#"{"updates": {"version": "newest"}}"#);
+    let wrong = computer.run(computer.program(), &["update"]);
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("`updates.version` in your settings: \"newest\"")
+    );
+
+    computer.settings("{}");
+    let company = computer.home.path().join("company");
+    fs::create_dir(&company).unwrap();
+    fs::write(company.join("managed.json"), r#"{"policy": {"versions": {"noUpdates": true}}}"#).unwrap();
+    let mut command = Command::new(computer.program());
+    command
+        .args(["update", "--yes"])
+        .current_dir(computer.home.path())
+        .env_clear()
+        .envs(computer.environment());
+    let refused = command.env("BLINKCODE_POLICY", &company).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Your company's policy does not allow updates")
+    );
+    assert_eq!(computer.says(), format!("blinkcode {NOW}"));
+}
