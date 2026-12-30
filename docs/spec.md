@@ -153,6 +153,8 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
+**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
+
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits.
 
 ## Files on disk

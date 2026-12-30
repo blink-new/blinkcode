@@ -11,6 +11,7 @@ use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
+    ask::Ask,
     choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
@@ -24,11 +25,18 @@ pub const QUIET_MS: u64 = 500;
 /// The end of a long command is always shown: that's where a second command hides.
 const TAIL: usize = 3;
 
+/// An agent that asks: how the engine calls it, and how the person knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asker {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Permission {
     pub request_id: String,
     /// The agent that asks, when it isn't the main one.
-    pub agent: Option<String>,
+    pub agent: Option<Asker>,
     pub call: ToolCall,
     pub access: Access,
     pub reason: String,
@@ -45,9 +53,25 @@ pub enum Choice {
     No,
 }
 
+/// Somebody waits for the person.
+#[derive(Debug)]
+pub enum Pending {
+    Permission(Permission),
+    Ask(Ask),
+}
+
+impl Pending {
+    fn request_id(&self) -> &str {
+        match self {
+            Self::Permission(permission) => &permission.request_id,
+            Self::Ask(ask) => &ask.request_id,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Questions {
-    waiting: VecDeque<Permission>,
+    waiting: VecDeque<Pending>,
     selected: usize,
     /// Always was chosen, and its scope is on screen.
     confirming: bool,
@@ -60,8 +84,36 @@ pub struct Questions {
 }
 
 impl Questions {
-    pub fn current(&self) -> Option<&Permission> {
-        self.waiting.front()
+    fn permission(&self) -> Option<&Permission> {
+        match self.waiting.front() {
+            Some(Pending::Permission(permission)) => Some(permission),
+            _ => None,
+        }
+    }
+
+    /// The model's own question, when that is what is on screen.
+    pub fn asked(&mut self) -> Option<&mut Ask> {
+        match self.waiting.front_mut() {
+            Some(Pending::Ask(ask)) => Some(ask),
+            _ => None,
+        }
+    }
+
+    /// The model's question is answered, or put aside.
+    pub fn done(&mut self) {
+        self.waiting.pop_front();
+        self.reset();
+    }
+
+    /// The agents that wait for an answer.
+    pub fn agents(&self) -> Vec<String> {
+        fn agent(pending: &Pending) -> Option<&Asker> {
+            match pending {
+                Pending::Permission(permission) => permission.agent.as_ref(),
+                Pending::Ask(ask) => ask.agent.as_ref(),
+            }
+        }
+        self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -73,6 +125,10 @@ impl Questions {
     }
 
     pub fn ask(&mut self, question: Permission) {
+        self.add(Pending::Permission(question));
+    }
+
+    pub fn add(&mut self, question: Pending) {
         self.waiting.push_back(question);
         if self.waiting.len() == 1 {
             self.reset();
@@ -81,8 +137,8 @@ impl Questions {
 
     /// Answered somewhere else, or no longer needed.
     pub fn withdraw(&mut self, request_id: &str) {
-        let was_current = self.current().is_some_and(|current| current.request_id == request_id);
-        self.waiting.retain(|question| question.request_id != request_id);
+        let was_current = self.waiting.front().is_some_and(|current| current.request_id() == request_id);
+        self.waiting.retain(|question| question.request_id() != request_id);
         if was_current {
             self.reset();
         }
@@ -90,24 +146,25 @@ impl Questions {
 
     /// Begin with the question that is first now. A risky one begins on No.
     fn reset(&mut self) {
-        let is_risky = self.current().is_some_and(Permission::is_risky);
+        let is_risky = self.permission().is_some_and(Permission::is_risky);
         let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
         (self.selected, self.confirming, self.scroll, self.quiet_since) = (selected, false, 0, None);
     }
 
     /// `y` says yes to a risky question, where Enter alone says no.
     pub fn takes_y(&self) -> bool {
-        !self.confirming && self.current().is_some_and(Permission::is_risky)
+        !self.confirming && self.permission().is_some_and(Permission::is_risky)
     }
 
     /// The current question is in the frame that is on its way to the terminal.
     pub fn draw(&mut self) {
-        self.in_frame = self.current().map(|question| question.request_id.clone());
+        self.in_frame = self.waiting.front().map(|question| question.request_id().to_owned());
     }
 
     /// The last frame is on the terminal. A question that came after it wasn't in it.
     pub fn drawn(&mut self, now: u64) {
-        let was_shown = self.current().is_some_and(|now| Some(&now.request_id) == self.in_frame.as_ref());
+        let was_shown =
+            self.waiting.front().is_some_and(|now| Some(now.request_id()) == self.in_frame.as_deref());
         if was_shown && self.quiet_since.is_none() {
             self.quiet_since = Some(now);
         }
@@ -140,7 +197,7 @@ impl Questions {
     }
 
     pub fn choices(&self) -> Vec<Choice> {
-        match self.current() {
+        match self.permission() {
             Some(question) if question.lasting_rule().is_some() => {
                 vec![Choice::Yes, Choice::Always, Choice::No]
             }
@@ -165,7 +222,7 @@ impl Questions {
                 (self.confirming, self.selected) = (false, 1);
                 return None;
             }
-            let rule = self.current()?.lasting_rule()?.to_owned();
+            let rule = self.permission()?.lasting_rule()?.to_owned();
             Decision::AllowAlways { rule, scope: RuleScope::ProjectLocal }
         } else {
             match self.choices().get(self.selected)? {
@@ -190,15 +247,19 @@ impl Questions {
     }
 
     pub fn answer(&mut self, decision: Decision) -> Option<(String, Decision)> {
+        self.permission()?;
         let question = self.waiting.pop_front()?;
         self.reset();
-        Some((question.request_id, decision))
+        Some((question.request_id().to_owned(), decision))
     }
 
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
-    pub fn rows(&self, width: usize, height: usize, now: u64) -> Panel {
-        let Some(question) = self.current() else { return Panel::default() };
+    pub fn rows(&mut self, width: usize, height: usize, now: u64) -> Panel {
         let armed = self.is_armed(now);
+        if let Some(ask) = self.asked() {
+            return ask.rows(width, height, armed);
+        }
+        let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(width, self.len() - 1)];
         let mut facts = Vec::new();
         question.facts(width, &mut facts);
@@ -225,7 +286,7 @@ impl Questions {
         let first_choice = head.len();
         head.extend(choices);
         let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark }
+        Panel { rows: head, mark, cursor: None }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -310,6 +371,8 @@ pub struct Panel {
     pub rows: Vec<Line>,
     /// The row of the marked choice, once an answer counts.
     pub mark: Option<usize>,
+    /// Column and row of the cursor, when words are typed into it.
+    pub cursor: Option<(usize, usize)>,
 }
 
 /// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.
@@ -338,17 +401,17 @@ fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> 
 
 impl Permission {
     /// Leaving the sandbox and destroying things take more than Enter.
-    fn is_risky(&self) -> bool {
+    pub fn is_risky(&self) -> bool {
         self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
     }
 
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
-    fn lasting_rule(&self) -> Option<&str> {
+    pub fn lasting_rule(&self) -> Option<&str> {
         self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
     }
 
-    fn title(&self, width: usize, more: usize) -> Line {
+    pub fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", name_files(paths)),
@@ -361,7 +424,7 @@ impl Permission {
             }
         };
         if let Some(agent) = &self.agent {
-            what = format!("{}: {what}", text::exact(agent));
+            what = format!("{}: {what}", text::exact(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         if more > 0 {
@@ -374,7 +437,7 @@ impl Permission {
     }
 
     /// Exactly what will run or change.
-    fn subject(&self, width: usize, out: &mut Vec<Line>) {
+    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let fill = TEXT.on(Paper::Panel);
             let mut open = Open::default();
@@ -434,7 +497,7 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    fn facts(&self, width: usize, out: &mut Vec<Line>) {
+    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
             let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
             let indent = Line::new(&" ".repeat(VERBS), SOFT);
@@ -507,10 +570,10 @@ mod tests {
         questions.draw();
         questions.drawn(0);
         questions.ask(run("2", "rm -rf build"));
-        assert_eq!(questions.current().unwrap().request_id, "1");
+        assert_eq!(questions.permission().unwrap().request_id, "1");
         assert!(text(&questions.rows(60, 30, 600)).contains("1 more waiting"));
         assert_eq!(questions.choose(), Some(("1".into(), Decision::Allow)));
-        assert_eq!(questions.current().unwrap().request_id, "2");
+        assert_eq!(questions.permission().unwrap().request_id, "2");
         assert!(!questions.is_armed(100_000), "the second one hasn't been drawn yet");
     }
 
