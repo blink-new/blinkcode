@@ -223,7 +223,7 @@ async fn a_patch_with_one_wrong_part_changes_no_file() {
 #[tokio::test]
 async fn a_name_that_is_too_long_is_refused() {
     let bench = Bench::new();
-    let input = json!({"file_path": format!("{}.txt", "ü".repeat(200)), "content": "x"});
+    let input = json!({"file_path": format!("{}.txt", "ü".repeat(300)), "content": "x"});
     let error = bench.err("Write", input).await;
     assert!(!error.is_empty());
     assert_eq!(std::fs::read_dir(bench.root()).unwrap().count(), 0);
