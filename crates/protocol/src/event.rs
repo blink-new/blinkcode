@@ -110,6 +110,19 @@ pub enum EventBody {
         request_id: String,
         answers: Vec<String>,
     },
+    /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
+    PlanProposed {
+        request_id: String,
+        /// Markdown.
+        plan: String,
+    },
+    PlanAnswered {
+        request_id: String,
+        approved: bool,
+        /// The plan that counts, when the person changed it before their yes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
+    },
     TodosChanged {
         todos: Vec<Todo>,
     },

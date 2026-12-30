@@ -18,7 +18,7 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{
     App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
 };
@@ -72,11 +72,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
     let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
+    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, inline, &look, waits.take()) {
+        match one_session(&args, screen, inline, &look, &forbidden, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -99,6 +100,7 @@ fn one_session(
     screen: &ScreenArgs,
     inline: bool,
     look: &Look,
+    forbidden: &[PermissionMode],
     waits: Option<String>,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -111,6 +113,7 @@ fn one_session(
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        forbidden_modes: forbidden.to_vec(),
         ..Options::default()
     });
     app.set_look(look.clone());
@@ -126,6 +129,7 @@ fn one_session(
     setup.inline = inline;
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
+    let plain = plain.then(|| forbidden.to_vec());
     show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
 }
 
@@ -178,12 +182,13 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     Ok(Started { session, id, before, held, commands, facts, config, _scratch: scratch })
 }
 
-/// Shows the session that `start` puts together, until the person leaves.
+/// Shows the session that `start` puts together, until the person leaves. In plain lines when
+/// `plain` is there, with the modes that are not allowed.
 fn show(
     app: App,
     setup: &Setup,
     inbox: &Inbox,
-    plain: bool,
+    plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
 ) -> Next {
@@ -206,7 +211,10 @@ fn show(
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if plain { run_plain(inbox, send) } else { blinkcode_tui::run(app, setup, inbox, send) };
+    let ended = match plain {
+        Some(forbidden) => run_plain(inbox, forbidden, send),
+        None => blinkcode_tui::run(app, setup, inbox, send),
+    };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");

@@ -5,6 +5,7 @@ use crate::{
     commands::{Asked, BUILTINS},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
+    plan::Said,
 };
 
 /// How many rows one turn of the wheel moves.
@@ -88,6 +89,11 @@ impl App {
             && let Some(ask) = self.questions.asked()
         {
             return ask.paste(text);
+        }
+        if self.questions.is_armed(self.now)
+            && let Some(plan) = self.questions.planned()
+        {
+            return plan.paste(text);
         }
         self.reading = None;
         self.shortcuts.forget_waiting();
@@ -366,9 +372,11 @@ impl App {
             PermissionMode::Auto,
         ];
         let now = self.wanted_mode.unwrap_or(self.mode);
-        let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| (at + 1) % MODES.len());
-        self.wanted_mode = Some(MODES[at]);
-        self.commands.push(Command::SetPermissionMode { mode: MODES[at] });
+        let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| at + 1);
+        let mut next = MODES.iter().cycle().skip(at).take(MODES.len());
+        let Some(mode) = next.find(|mode| !self.options.forbidden_modes.contains(mode)) else { return };
+        self.wanted_mode = Some(*mode);
+        self.commands.push(Command::SetPermissionMode { mode: *mode });
     }
 
     fn send(&mut self) {
@@ -485,6 +493,11 @@ impl App {
         self.remember(text);
         self.draft.take();
         match asked {
+            Asked::Engine(Command::SetPermissionMode { mode })
+                if self.options.forbidden_modes.contains(&mode) =>
+            {
+                self.say("This mode isn't allowed here. /status says by whom");
+            }
             Asked::Engine(command) => self.commands.push(command),
             // Asks once more only when something would be lost.
             Asked::Exit if self.turn.is_some() || !self.queue.is_empty() => self.leave("ctrl+c"),
@@ -513,6 +526,10 @@ impl App {
                 self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
             }
             Asked::Copy => self.copy_answer(),
+            Asked::Plan => match self.plan.clone() {
+                Some(plan) => self.transcript.page(&plan),
+                None => self.say("No plan was approved yet. shift+tab goes to plan mode"),
+            },
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
                     to_event,
@@ -669,7 +686,13 @@ impl App {
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
-        commands::choices(name).iter().map(|(value, detail)| item(value, detail)).collect()
+        let forbidden = &self.options.forbidden_modes;
+        let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
+            _ => true,
+        };
+        let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
+        choices.map(|(value, detail)| item(value, detail)).collect()
     }
 
     fn command_name(&self) -> &str {
@@ -876,6 +899,32 @@ impl App {
 
     /// Letters always belong to the draft. Only a key that stands alone, after a quiet moment
     /// with the whole question on screen, answers.
+    /// A key that counts, for the plan on screen. False when there is none.
+    fn plan_key(&mut self, key: Key) -> bool {
+        let Some(plan) = self.questions.planned() else { return false };
+        let request_id = plan.request_id.clone();
+        match plan.key(key) {
+            None => {}
+            Some(Said::Answer(answer)) => {
+                self.questions.done();
+                self.commands.push(Command::AnswerPlan { request_id, answer });
+            }
+            Some(Said::Stop(words)) => {
+                self.questions.done();
+                if self.draft.is_empty() {
+                    self.draft.set(&words);
+                }
+                self.say("Nothing was approved. Plan mode is still on");
+                self.stop();
+            }
+            Some(Said::Edit(text)) => {
+                self.is_editing_plan = true;
+                self.effects.push(Effect::Edit(text));
+            }
+        }
+        true
+    }
+
     fn question_key(&mut self, key: Key) {
         let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
         // Once it takes answers, typing is the answer in one's own words. Enter still has to
@@ -894,6 +943,9 @@ impl App {
                 self.questions.done();
                 self.commands.push(Command::Answer { request_id, answers });
             }
+            return;
+        }
+        if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
             return;
         }
         let is_first = self.draft.is_empty();
