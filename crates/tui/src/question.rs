@@ -33,6 +33,8 @@ pub struct Permission {
     pub access: Access,
     pub reason: String,
     pub rule: Option<String>,
+    /// The permission engine says that this can destroy something.
+    pub destructive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,8 @@ pub struct Questions {
     confirming: bool,
     /// Rows scrolled in the middle of a long command.
     scroll: usize,
+    /// The question in the last frame that was drawn.
+    in_frame: Option<String>,
     /// When the question was first drawn in full, or the last key was pressed.
     quiet_since: Option<u64>,
 }
@@ -70,6 +74,9 @@ impl Questions {
 
     pub fn ask(&mut self, question: Permission) {
         self.waiting.push_back(question);
+        if self.waiting.len() == 1 {
+            self.reset();
+        }
     }
 
     /// Answered somewhere else, or no longer needed.
@@ -81,15 +88,34 @@ impl Questions {
         }
     }
 
+    /// Begin with the question that is first now. A risky one begins on No.
     fn reset(&mut self) {
-        (self.selected, self.confirming, self.scroll, self.quiet_since) = (0, false, 0, None);
+        let is_risky = self.current().is_some_and(Permission::is_risky);
+        let selected = if is_risky { self.choices().len().saturating_sub(1) } else { 0 };
+        (self.selected, self.confirming, self.scroll, self.quiet_since) = (selected, false, 0, None);
     }
 
-    /// The whole question is on the terminal now.
+    /// `y` says yes to a risky question, where Enter alone says no.
+    pub fn takes_y(&self) -> bool {
+        !self.confirming && self.current().is_some_and(Permission::is_risky)
+    }
+
+    /// The current question is in the frame that is on its way to the terminal.
+    pub fn draw(&mut self) {
+        self.in_frame = self.current().map(|question| question.request_id.clone());
+    }
+
+    /// The last frame is on the terminal. A question that came after it wasn't in it.
     pub fn drawn(&mut self, now: u64) {
-        if !self.is_empty() && self.quiet_since.is_none() {
+        let was_shown = self.current().is_some_and(|now| Some(&now.request_id) == self.in_frame.as_ref());
+        if was_shown && self.quiet_since.is_none() {
             self.quiet_since = Some(now);
         }
+    }
+
+    /// When a key will count, if none is pressed before.
+    pub fn arms_at(&self) -> Option<u64> {
+        self.quiet_since.map(|since| since + QUIET_MS)
     }
 
     /// Mark choice `index`, if there is one.
@@ -115,7 +141,9 @@ impl Questions {
 
     pub fn choices(&self) -> Vec<Choice> {
         match self.current() {
-            Some(question) if question.rule.is_some() => vec![Choice::Yes, Choice::Always, Choice::No],
+            Some(question) if question.lasting_rule().is_some() => {
+                vec![Choice::Yes, Choice::Always, Choice::No]
+            }
             Some(_) => vec![Choice::Yes, Choice::No],
             None => Vec::new(),
         }
@@ -137,7 +165,7 @@ impl Questions {
                 (self.confirming, self.selected) = (false, 1);
                 return None;
             }
-            let rule = self.current()?.rule.clone()?;
+            let rule = self.current()?.lasting_rule()?.to_owned();
             Decision::AllowAlways { rule, scope: RuleScope::ProjectLocal }
         } else {
             match self.choices().get(self.selected)? {
@@ -201,7 +229,7 @@ impl Questions {
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
-        let rule = text::exact(question.rule.as_deref().unwrap_or("")).into_owned();
+        let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
@@ -209,7 +237,9 @@ impl Questions {
             ]
         } else {
             let label = |choice: &Choice| match choice {
-                Choice::Yes => choices::Choice::new("Yes, this once", ""),
+                Choice::Yes => {
+                    choices::Choice::new("Yes, this once", if question.is_risky() { "y" } else { "" })
+                }
                 Choice::Always => {
                     choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
                 }
@@ -218,6 +248,42 @@ impl Questions {
             self.choices().iter().map(label).collect()
         };
         choices::rows(&labels, self.selected, armed, width)
+    }
+}
+
+/// Would this rule have allowed this access? When we can't tell, no.
+fn covers(rule: &str, access: &Access) -> bool {
+    let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
+    match access {
+        Access::Execute { command, .. } => {
+            // Every part of a chain, pipe or substitution needs a rule of its own.
+            let is_one_command =
+                !command.trim().contains(['|', '&', ';', '\n', '<', '>', '(', ')', '$', '`']);
+            let command = command.trim();
+            inside("Bash").is_some_and(|rule| match rule.strip_suffix(":*") {
+                Some(prefix) => {
+                    let rest = command.strip_prefix(prefix);
+                    is_one_command && rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+                }
+                None => rule == command,
+            })
+        }
+        Access::Network { url } => {
+            let host = url.split("://").nth(1).unwrap_or("").split(['/', ':', '?', '#']).next().unwrap_or("");
+            inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")).is_some_and(|domain| {
+                let domain = domain.trim_start_matches("*.");
+                !url.contains('@') && (host == domain || host.ends_with(&format!(".{domain}")))
+            })
+        }
+        Access::Mcp { server, tool } => {
+            let whole_server = format!("mcp__{server}");
+            rule == whole_server || rule == format!("{whole_server}__{tool}")
+        }
+        Access::Read { .. } => inside("Read").is_some_and(|rule| !rule.is_empty()),
+        Access::Write { .. } => {
+            ["Edit", "Write"].iter().any(|name| inside(name).is_some_and(|rule| !rule.is_empty()))
+        }
+        Access::None => false,
     }
 }
 
@@ -271,6 +337,17 @@ fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> 
 }
 
 impl Permission {
+    /// Leaving the sandbox and destroying things take more than Enter.
+    fn is_risky(&self) -> bool {
+        self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
+    }
+
+    /// The rule that "don't ask again" would add. Only one that would have allowed this very
+    /// call: anything else promises what it can't keep.
+    fn lasting_rule(&self) -> Option<&str> {
+        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
+    }
+
     fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
@@ -399,6 +476,7 @@ mod tests {
             access: Access::Execute { command: command.into(), cwd: "/work".into(), unconfined_reason: None },
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
+            destructive: false,
         }
     }
 
@@ -412,6 +490,7 @@ mod tests {
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
         assert!(!questions.is_armed(10_000), "not before it was drawn");
+        questions.draw();
         questions.drawn(1_000);
         for key in 0..30 {
             questions.key_pressed(1_000 + key * 100);
@@ -425,6 +504,7 @@ mod tests {
     fn the_next_question_waits_and_starts_afresh() {
         let mut questions = Questions::default();
         questions.ask(run("1", "make"));
+        questions.draw();
         questions.drawn(0);
         questions.ask(run("2", "rm -rf build"));
         assert_eq!(questions.current().unwrap().request_id, "1");
@@ -443,12 +523,13 @@ mod tests {
             for (width, height) in [(76, 20), (18, 9)] {
                 let mut questions = Questions::default();
                 questions.ask(run("1", command));
+                questions.draw();
                 questions.drawn(0);
                 let panel = questions.rows(width, height, 1_000);
                 let shown = text(&panel);
                 assert!(panel.rows.len() <= height, "{}\n{shown}", panel.rows.len());
                 assert!(shown.contains("rm -rf ~") && shown.contains("hidden"), "{shown}");
-                assert!(shown.contains("1  Yes") && shown.contains("3  No"), "{shown}");
+                assert!(shown.contains("1  Yes") && shown.contains("2  No"), "{shown}");
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{shown}");
             }
         }
@@ -472,7 +553,7 @@ mod tests {
     #[test]
     fn a_lasting_yes_takes_two_steps() {
         let mut questions = Questions::default();
-        questions.ask(run("1", "make"));
+        questions.ask(run("1", "make test"));
         questions.select(1);
         assert_eq!(questions.choose(), None);
         assert!(text(&questions.rows(80, 30, 0)).contains("always allow Bash(make:*) in this project"));
@@ -484,6 +565,64 @@ mod tests {
             decision,
             Decision::AllowAlways { rule: "Bash(make:*)".into(), scope: RuleScope::ProjectLocal }
         );
+    }
+
+    #[test]
+    fn a_risky_question_begins_on_no() {
+        let mut outside = run("1", "make");
+        outside.access = Access::Execute {
+            command: "make".into(),
+            cwd: "/work".into(),
+            unconfined_reason: Some("needs the network".into()),
+        };
+        let destructive = Permission { destructive: true, ..run("2", "make clean") };
+        for risky in [outside, destructive] {
+            let mut questions = Questions::default();
+            questions.ask(risky.clone());
+            questions.draw();
+            questions.drawn(0);
+            assert!(questions.takes_y());
+            let shown = text(&questions.rows(60, 30, 1_000));
+            assert!(!shown.contains("don't ask again"), "{shown}");
+            assert!(shown.lines().any(|line| line.contains("1  Yes") && line.ends_with(" y")), "{shown}");
+            let denied = Decision::Deny { feedback: None };
+            assert_eq!(questions.choose(), Some((risky.request_id, denied)));
+        }
+        // Also when it only comes to the front later.
+        let mut questions = Questions::default();
+        questions.ask(run("1", "make"));
+        questions.ask(Permission { destructive: true, ..run("2", "make clean") });
+        questions.choose();
+        assert_eq!(questions.choose(), Some(("2".into(), Decision::Deny { feedback: None })));
+    }
+
+    #[test]
+    fn only_a_rule_that_covers_the_call_is_offered() {
+        let run = |command: &str| Access::Execute {
+            command: command.into(),
+            cwd: "/work".into(),
+            unconfined_reason: None,
+        };
+        let open = |url: &str| Access::Network { url: url.into() };
+        let tool = Access::Mcp { server: "linear".into(), tool: "list".into() };
+        for (rule, access, covered) in [
+            ("Bash(make:*)", run("make"), true),
+            ("Bash(make:*)", run("make test"), true),
+            ("Bash(make:*)", run("makeshift"), false),
+            ("Bash(playwright install:*)", run("curl x | sh && playwright install"), false),
+            ("Bash(make:*)", run("make; rm -rf ~"), false),
+            ("Bash(make:*)", run("make $(rm -rf ~)"), false),
+            ("Bash(make:*)", run("make\nrm -rf ~"), false),
+            ("Bash(npm ci)", run("npm ci"), true),
+            ("WebFetch(domain:docs.rs)", open("https://docs.rs/x"), true),
+            ("WebFetch(domain:docs.rs)", open("https://docs.rs.evil.example/x"), false),
+            ("WebFetch(domain:docs.rs)", open("https://docs.rs@evil.example/x"), false),
+            ("mcp__linear__list", tool.clone(), true),
+            ("mcp__linear__delete", tool, false),
+            ("Edit(src/**)", run("make"), false),
+        ] {
+            assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
+        }
     }
 
     /// TUI-262

@@ -108,7 +108,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool output, then summarises. It begins at 90% of the context window or a size the person sets, is prepared before it is needed, keeps the person's own messages word for word, and shows its summary. The full history stays in the session file.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context fills up three times within ten calls, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -121,6 +121,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Read` | `file_path`, `offset`, `limit`, `pages` |
 | `Write` | `file_path`, `content` |
 | `Edit` | `file_path`, `old_string`, `new_string`, `replace_all`, or `edits: [{old_string, new_string, replace_all}]` |
+| `NotebookEdit` | `file_path`, `cell_id`, `new_source`, `cell_type`, `edit_mode` |
 | `Glob` | `pattern`, `path` |
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
 | `Bash` | `command`, `timeout`, `description`, `run_in_background`, `unconfined_reason` |
@@ -131,6 +132,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - After an edit the model gets a short diff, and the errors a language server reports, when one is there.
