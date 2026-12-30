@@ -242,6 +242,21 @@ fn add_header(headers: &mut HeaderMap, name: &str, value: &str) -> Result<(), St
     Ok(())
 }
 
+#[cfg(unix)]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut shell = tokio::process::Command::new("sh");
+    shell.args(["-c", command]);
+    shell
+}
+
+/// Handed over as it is written: `cmd` doesn't know the usual way to escape quotes.
+#[cfg(windows)]
+fn shell(command: &str) -> tokio::process::Command {
+    let mut shell = tokio::process::Command::new("cmd");
+    shell.raw_arg(format!("/D /S /C \"{command}\""));
+    shell
+}
+
 /// Run the person's command that prints headers, such as a token that lives five minutes.
 async fn ask_helper(
     command: &str,
@@ -250,15 +265,7 @@ async fn ask_helper(
     variables: &Variables,
 ) -> Result<Map<String, Value>, String> {
     let command = variables.fill(command)?;
-    let mut shell = if cfg!(windows) {
-        let mut shell = tokio::process::Command::new("cmd");
-        shell.args(["/C", &command]);
-        shell
-    } else {
-        let mut shell = tokio::process::Command::new("sh");
-        shell.args(["-c", &command]);
-        shell
-    };
+    let mut shell = shell(&command);
     if let Some(project) = &variables.project {
         shell.current_dir(project);
     }
