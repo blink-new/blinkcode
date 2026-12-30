@@ -17,5 +17,6 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Read one screen of it, anywhere | 8 ms (same) |
 | Read a piece of a single result of 1 GB | 8 ms (same) |
 | Save one event | 200 µs (same) |
+| Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.

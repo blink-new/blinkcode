@@ -93,6 +93,11 @@ impl Net {
     }
 }
 
+/// The cause at the bottom of an error, for a sentence about an answer that broke off.
+pub fn describe(error: &reqwest::Error) -> String {
+    failure::innermost(error)
+}
+
 fn is_this_machine(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']).trim_end_matches('.');
     host == "localhost"
