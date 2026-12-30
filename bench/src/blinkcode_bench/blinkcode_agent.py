@@ -112,16 +112,21 @@ class BlinkCode(BaseInstalledAgent):
         await self._upload_config_text(
             environment, content=instruction, remote_path=task, filename="instruction.txt"
         )
+        await self.exec_as_agent(environment, command=self.command(task), env=dict(self.model_connection.env))
+
+    def command(self, task: str) -> str:
+        """Everything that runs in the container, with the person's words in the file `task`."""
         words = [
             "blinkcode", "-p", "--output-format", "stream-json", "--permission-mode", "bypass",
             "--model", f"{PROVIDER}:{self._model()}", "--settings", json.dumps(self.settings()),
         ]  # fmt: skip
         if self._effort:
             words += ["--effort", self._effort]
-        output = shlex.quote(str(self.environment_logs_dir / self._OUTPUT))
         # The exit code of the program counts, not that of `tee`. Errors stay out of the JSON.
-        command = f"set -o pipefail; {shlex.join(words)} <{task} | tee {output}"
-        await self.exec_as_agent(environment, command=command, env=dict(self.model_connection.env))
+        return f"set -o pipefail; {shlex.join(words)} <{task} | tee {self._output()}"
+
+    def _output(self) -> str:
+        return shlex.quote(str(self.environment_logs_dir / self._OUTPUT))
 
     @override
     def populate_context_post_run(self, context: AgentContext) -> None:
@@ -129,7 +134,7 @@ class BlinkCode(BaseInstalledAgent):
         if not file.exists():
             return
         lines = read_lines(file.read_text(encoding="utf-8", errors="replace"))
-        trajectory = to_trajectory(lines, self._model())
+        trajectory = to_trajectory(with_lead(lines), self._model())
         if trajectory is None:
             return
         target = self.logs_dir / "trajectory.json"
@@ -139,6 +144,57 @@ class BlinkCode(BaseInstalledAgent):
             context.n_cache_tokens = total.total_cached_tokens
             context.n_output_tokens = total.total_completion_tokens
             context.cost_usd = total.total_cost_usd
+
+
+class BlinkCodeSwarm(BlinkCode):
+    """The same program with `blinkcode swarm`: a lead that plans and reviews, workers with another model.
+
+    What it prints is one result at its end, so the trajectory comes from the session's file, which holds
+    the same events: the lead first, the workers and the review as its subagents.
+    """
+
+    def __init__(self, *args: Any, worker: str, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._worker = worker
+
+    @staticmethod
+    @override
+    def name() -> str:
+        return "blinkcode-swarm"
+
+    @override
+    def settings(self) -> dict[str, Any]:
+        found = super().settings()
+        effort = {"effort": self._effort} if self._effort else {}
+        [sizes] = found["models"].values()
+        return {**found, "models": {name: {**sizes, **effort} for name in (self._model(), self._worker)}}
+
+    @override
+    def command(self, task: str) -> str:
+        words = [
+            "blinkcode", "swarm", "--yes", "--json", "--apply", "--permission-mode", "bypass",
+            "--model", f"{PROVIDER}:{self._model()}", "--worker-model", f"{PROVIDER}:{self._worker}",
+        ]  # fmt: skip
+        result = shlex.quote(str(self.environment_logs_dir / "swarm.json"))
+        # Kept in any case: a swarm that failed is read like any other.
+        keep = f"cat {_DATA}/blinkcode/sessions/*/*.jsonl > {self._output()} 2>/dev/null"
+        return (
+            f"mkdir -p {_CONFIG}/blinkcode && printf %s {shlex.quote(json.dumps(self.settings()))} "
+            f"> {_CONFIG}/blinkcode/settings.json; "
+            f'{shlex.join(words)} -- "$(cat {task})" > {result}; code=$?; {keep}; exit $code'
+        )
+
+
+_CONFIG, _DATA = '"${XDG_CONFIG_HOME:-$HOME/.config}"', '"${XDG_DATA_HOME:-$HOME/.local/share}"'
+
+
+def with_lead(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The events of a swarm with its lead in the place of the main agent, which has said nothing."""
+    lines = list(lines)
+    lead = next((line["agent"] for line in lines if line.get("step") == "planning"), None)
+    if lead is None:
+        return lines
+    return [{**line, "agent_id": None} if line.get("agent_id") == lead else line for line in lines]
 
 
 def read_lines(text: str) -> list[dict[str, Any]]:

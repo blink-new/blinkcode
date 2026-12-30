@@ -35,9 +35,13 @@ class ScriptError(RuntimeError):
 @dataclass(frozen=True)
 class Scene:
     when: str
+    #: The person's words must hold this, too. The agents of a swarm are told apart by it.
+    also: str = ""
     commands: tuple[str, ...] = ()
     #: (path, content), written after the commands with the harness's own tool for writing a file.
     files: tuple[tuple[str, str], ...] = ()
+    #: (tool, arguments), called last: tools that only one agent has, such as the plan of a swarm.
+    calls: tuple[tuple[str, dict[str, Any]], ...] = ()
     say: str = "Done."
     #: Streams this many short words in place of `say`, at `words_per_second`.
     stream_words: int = 0
@@ -160,7 +164,7 @@ def play(scenes: Sequence[Scene], request: Request) -> Turn:
     last = scene = None
     for index, item in enumerate(request.items):
         if item.kind == "user":
-            found = next((scene for scene in scenes if scene.when in item.text), None)
+            found = next((one for one in scenes if one.when in item.text and one.also in item.text), None)
             if found:
                 last, scene = index, found
     if scene is None or last is None:
@@ -173,6 +177,11 @@ def play(scenes: Sequence[Scene], request: Request) -> Turn:
     if done < len(scene.commands) + len(scene.files):
         call = write_call(request.tools, *scene.files[done - len(scene.commands)])
         return Turn(Answer(call=call, input_tokens=size, output_tokens=30), scene)
+    if (at := done - len(scene.commands) - len(scene.files)) < len(scene.calls):
+        name, arguments = scene.calls[at]
+        if name not in {tool.name for tool in request.tools}:
+            raise ScriptError(f"no tool {name} among {sorted(tool.name for tool in request.tools)}")
+        return Turn(Answer(call=ToolCall(name, arguments), input_tokens=size, output_tokens=30), scene)
     if scene.stream_words:
         pieces = (*streamed_words(scene.stream_words), f"\n\n{scene.say}")
         answer = Answer(pieces=pieces, input_tokens=size, output_tokens=len(pieces))
