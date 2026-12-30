@@ -113,6 +113,39 @@ async fn a_command_writes_where_it_works_and_nowhere_else() {
     assert!(session.path().join("new").exists());
 }
 
+/// A linked worktree keeps its commits in another folder. Commands may commit there, and still
+/// can't leave a hook behind.
+#[tokio::test]
+async fn a_command_commits_in_a_linked_worktree() {
+    let stage = stage().await;
+    let main = stage.home.path().join("main");
+    let git = |folder: &Path, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.args(["-c", "user.name=A", "-c", "user.email=a@b.c"]).args(args).current_dir(folder);
+        assert!(git.env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success(), "{args:?}");
+    };
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let linked = stage.home.path().join("linked");
+    git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+
+    let hook = main.join(".git/hooks/post-commit");
+    let calls = [
+        run(
+            "echo hi > a && git add a && git -c user.name=A -c user.email=a@b.c commit -qm second; git log --format=%s",
+        ),
+        run(&format!("echo true > '{}'", hook.display())),
+    ];
+    plan(&stage, &calls);
+    let mut command = stage.command(PLAIN);
+    command.current_dir(&linked);
+    assert_eq!(stage.end(command, None).await.code, Some(0));
+    let got = results(&stage);
+    assert_eq!(got[0], "second\nfirst\n");
+    assert!(got[1].contains("[exit code 1]") && !hook.exists(), "{}", got[1]);
+}
+
 /// F-0463
 #[tokio::test]
 async fn a_command_cannot_read_keys_and_logins() {
