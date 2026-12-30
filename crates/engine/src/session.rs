@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, GivenSecret, Hook, Hooks, Limits, Parts, RetryPolicy,
-    ReviewOptions, RewindWish, SecretOptions, Spent, WentBack,
+    ReviewOptions, RewindWish, SecretInfo, SecretOptions, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::{Exports, HookSet},
@@ -216,6 +216,16 @@ impl Session {
     /// that is gone is dropped.
     pub fn give_secret(&self, request_id: &str, given: Option<GivenSecret>) {
         self.shared.answer_secret(request_id, given);
+    }
+
+    /// The secrets the person gave, without their values.
+    pub async fn secrets(&self) -> Result<Vec<SecretInfo>, String> {
+        self.shared.secrets.list().await
+    }
+
+    /// Takes one away, from the keychain too.
+    pub async fn forget_secret(&self, name: &str) -> Result<(), String> {
+        self.shared.secrets.forget(name).await
     }
 
     /// Returns when no turn runs and nothing is left that would start one, or when the

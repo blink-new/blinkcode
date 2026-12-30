@@ -75,6 +75,17 @@ pub trait Safe: Send + Sync {
     async fn is_there(&self) -> bool;
     async fn read(&self, name: &str) -> Result<Option<KeptSecret>, String>;
     async fn keep(&self, name: &str, kept: &KeptSecret) -> Result<(), String>;
+    async fn forget(&self, name: &str) -> Result<(), String>;
+    async fn names(&self) -> Vec<String>;
+}
+
+/// One secret for a list. The value isn't in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretInfo {
+    pub name: String,
+    pub keep: Keep,
+    /// The commands that get it without another question.
+    pub allowed: Vec<Allowed>,
 }
 
 /// A secret, and what the person allowed with it.
@@ -186,6 +197,31 @@ impl Secrets {
             allowed,
         });
         Ok(true)
+    }
+
+    /// All there are for this session, those of the project included.
+    pub async fn list(&self) -> Result<Vec<SecretInfo>, String> {
+        if let Some(safe) = self.options.safe.as_ref().filter(|_| self.options.can_ask) {
+            for name in safe.names().await {
+                self.has(&name).await?;
+            }
+        }
+        let info = |(name, held): (&String, &Held)| SecretInfo {
+            name: name.clone(),
+            keep: held.keep,
+            allowed: held.once.iter().chain(&held.allowed).cloned().collect(),
+        };
+        Ok(lock(&self.held).iter().map(info).collect())
+    }
+
+    /// No command gets it from now on. One that runs has it until it ends, and texts are searched for it
+    /// as before.
+    pub async fn forget(&self, name: &str) -> Result<(), String> {
+        lock(&self.held).remove(name);
+        match self.options.safe.as_ref().filter(|_| self.options.can_ask) {
+            Some(safe) => safe.forget(name).await,
+            None => Ok(()),
+        }
     }
 
     /// What stands between a command and the secrets it wants.

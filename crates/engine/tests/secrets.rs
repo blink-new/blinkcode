@@ -106,6 +106,13 @@ impl Safe for Drawer {
         self.0.lock().unwrap().insert(name.into(), kept.clone());
         Ok(())
     }
+    async fn forget(&self, name: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(name);
+        Ok(())
+    }
+    async fn names(&self) -> Vec<String> {
+        self.0.lock().unwrap().keys().cloned().collect()
+    }
 }
 
 struct Scene {
@@ -303,6 +310,17 @@ async fn what_is_kept_for_the_project_counts_in_the_next_session() {
     assert_eq!(next.ran(), with(&["one", "two"]));
     assert!(next.told()[1].contains("It is there already"), "{:?}", next.told());
     next.assert_nothing_shows();
+
+    // `/secrets` tells where it is used, and takes it away, from the keychain too.
+    let mut last = scene(&[runs("one")], Some(safe.clone()), |_| {});
+    let list = last.session.secrets().await.unwrap();
+    assert!(!format!("{list:?}").contains(VALUE));
+    let commands: Vec<&str> = list[0].allowed.iter().map(|allowed| allowed.command.as_str()).collect();
+    assert_eq!((list[0].name.as_str(), list[0].keep, commands), ("KEY", Keep::Project, vec!["one", "two"]));
+    last.session.forget_secret("KEY").await.unwrap();
+    assert!(safe.0.lock().unwrap().is_empty() && last.session.secrets().await.unwrap().is_empty());
+    assert!(last.play([]).await.is_empty());
+    assert!(last.ran().is_empty() && last.told()[0].contains("There is no secret KEY"));
 }
 
 /// F-0690. An agent that asks again with another reason gets no second card, until the person has spoken.
