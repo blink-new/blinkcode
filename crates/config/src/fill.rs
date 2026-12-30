@@ -361,6 +361,15 @@ pub fn split_args(typed: &str) -> Vec<String> {
             while letters.next_if(|(next, _)| *next <= at + 1 + end).is_some() {}
             continue;
         }
+        // `@"docs/My Plan.md"` names one file.
+        if letter == '@'
+            && let Some(rest) = typed[at + 1..].strip_prefix('"')
+            && let Some(end) = closing(rest, '"')
+        {
+            args.push(format!("@{}", &rest[..end]));
+            while letters.next_if(|(next, _)| *next <= at + 2 + end).is_some() {}
+            continue;
+        }
         let mut word = String::new();
         let mut next = Some(letter);
         while let Some(letter) = next {
@@ -406,6 +415,14 @@ mod tests {
         assert_eq!(split_args("don't break \"this"), ["don't", "break", "\"this"]);
         assert_eq!(split_args("  "), [""; 0]);
         assert_eq!(split_args("'' é \"한 글\""), ["", "é", "한 글"]);
+    }
+
+    /// AGENT-386.
+    #[test]
+    fn a_quoted_file_is_one_argument() {
+        assert_eq!(split_args("@\"docs/My Plan.md\" quickly"), ["@docs/My Plan.md", "quickly"]);
+        assert_eq!(split_args("@\"open quickly"), ["@\"open", "quickly"]);
+        assert_eq!(split_args("@a.md @"), ["@a.md", "@"]);
     }
 
     /// CC-661, AGENT-377, AGENT-383.
