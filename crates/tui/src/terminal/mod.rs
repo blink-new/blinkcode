@@ -27,7 +27,7 @@ pub use clipboard::{Copied, base64};
 use finder::Finder;
 pub use finder::Host;
 use inbox::{Batch, Message};
-pub use inbox::{Inbox, keep_end};
+pub use inbox::{Inbox, Message as Arrived, keep_end};
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 #[cfg(unix)]
@@ -35,10 +35,14 @@ use unix as system;
 #[cfg(windows)]
 use windows as system;
 
-use crate::{Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input};
+use crate::{
+    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input,
+    theme::Wish,
+};
 
-/// At most 60 frames a second.
-const FRAME: Duration = Duration::from_millis(16);
+/// The shortest time between two frames. While text streams in, a word waits half of it on
+/// average, and every frame costs work.
+const FRAME: Duration = Duration::from_millis(14);
 /// How long the first frame waits for the terminal to say its colors.
 const PATIENCE: Duration = Duration::from_millis(30);
 /// Events are handled in pieces of this length, so that a key never waits for long.
@@ -96,10 +100,12 @@ impl Setup {
 }
 
 /// Why the screen closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
+    /// The person wants to go on with that session, or to begin a new one.
+    Switched(Option<String>),
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -131,6 +137,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         depth: setup.depth,
         ground: (None, None),
         theme: Theme::new(setup.depth, None),
+        wish: Wish::default(),
         abilities: Abilities { whole_frames: false, links: setup.links },
         clock: Clock::start(),
         drawn_at: None,
@@ -138,6 +145,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         wakes_at: None,
         is_first_read: true,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
+        host: Arc::clone(&setup.host),
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
@@ -178,6 +186,7 @@ struct Window<'a> {
     /// Text and background, as the terminal says them.
     ground: (Option<Rgb>, Option<Rgb>),
     theme: Theme,
+    wish: Wish,
     abilities: Abilities,
     clock: Clock,
     drawn_at: Option<Instant>,
@@ -187,6 +196,7 @@ struct Window<'a> {
     /// Nothing has been read yet.
     is_first_read: bool,
     finder: Finder,
+    host: Arc<dyn Host>,
     history: Option<PathBuf>,
     title: String,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
@@ -212,6 +222,14 @@ impl Window<'_> {
             for effect in app.take_effects() {
                 match effect {
                     Effect::Quit => return Ok(Ended::Left),
+                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
+                    Effect::FindSessions { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.sessions(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
@@ -219,6 +237,21 @@ impl Window<'_> {
                     Effect::Remember(text) => self.remember(app, text),
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
+                    Effect::Save { key, value } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let said = match host.save(key, &value) {
+                                Ok(()) => format!("{value}, from now on"),
+                                Err(why) => format!("{value}, for this session: {why}"),
+                            };
+                            inbox.system(Message::Said(said));
+                        });
+                    }
+                    Effect::Trust(which) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        // It reads and writes files, and may start what was off.
+                        thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
+                    }
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -281,8 +314,24 @@ impl Window<'_> {
                     app.found(asked, files, is_first);
                     self.is_dirty = true;
                 }
+                Message::Sessions { asked, sessions } => {
+                    app.found_sessions(asked, sessions);
+                    self.is_dirty = true;
+                }
                 Message::History(prompts) => app.set_history(prompts),
                 Message::Models(models) => app.set_models(models),
+                Message::Look(look) => {
+                    app.set_look(look);
+                    self.is_dirty = true;
+                }
+                Message::Held(held) => {
+                    app.hold(held);
+                    self.is_dirty = true;
+                }
+                Message::Trusted(result) => {
+                    app.trusted(result);
+                    self.is_dirty = true;
+                }
                 Message::Codes(codes) => {
                     self.codes.extend(codes);
                     self.is_dirty = true;
@@ -339,12 +388,15 @@ impl Window<'_> {
             Answer::Attributes => self.parser.expects_answers = false,
             Answer::Name(_) => {}
         }
-        if let (Some(text), Some(paper)) = self.ground {
-            let theme = Theme::new(self.depth, Some(Ground { text, paper }));
-            if theme != self.theme {
-                self.theme = theme;
-                self.screen.forget();
-            }
+        self.mix_colors();
+    }
+
+    fn mix_colors(&mut self) {
+        let ground = self.ground.0.zip(self.ground.1).map(|(text, paper)| Ground { text, paper });
+        let theme = Theme::wanted(self.wish, self.depth, ground);
+        if theme != self.theme {
+            self.theme = theme;
+            self.screen.forget();
         }
     }
 
@@ -440,6 +492,10 @@ impl Window<'_> {
     fn draw(&mut self, app: &mut App) {
         let (cols, rows) = self.system.size();
         self.screen.resize(cols, rows);
+        if app.colors() != self.wish {
+            self.wish = app.colors();
+            self.mix_colors();
+        }
         app.draw(&mut self.screen);
         let mut frame = std::mem::take(&mut self.codes);
         self.screen.flush(&self.theme, self.abilities, &mut frame);

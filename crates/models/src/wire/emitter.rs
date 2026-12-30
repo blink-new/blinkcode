@@ -148,6 +148,15 @@ impl Emitter {
         if piece.is_empty() || repeated {
             return;
         }
+        if !call.arguments.is_empty() && piece.starts_with(&call.arguments) {
+            let rest = &piece[call.arguments.len()..];
+            if rest.is_empty() {
+                return;
+            }
+            call.arguments.push_str(rest);
+            self.events.push(ModelEvent::ToolCallDelta { index, arguments: rest.to_owned() });
+            return;
+        }
         call.arguments.push_str(&piece);
         self.events.push(ModelEvent::ToolCallDelta { index, arguments: piece.into_owned() });
     }
@@ -256,6 +265,11 @@ impl Emitter {
 
     pub fn has_price(&self) -> bool {
         self.reported.is_some()
+    }
+
+    /// A stream-level failure invalidates a finish reason that arrived before the failure.
+    pub fn interrupt(&mut self) {
+        self.finish = None;
     }
 
     /// The stream is over. False when it was cut off: then there is no `Finish`, but what the

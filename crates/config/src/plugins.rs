@@ -200,7 +200,7 @@ impl Config {
                     .iter()
                     .filter(|plugin| plugin.state.is_on())
                     .flat_map(|plugin| parts_of(plugin).hooks)
-                    .filter(|hook| self.clear_to_start(Start::Hook(hook), &self.project().cwd).is_ok()),
+                    .filter(|hook| self.check_start(Start::Hook(hook), &self.project().cwd).is_ok()),
             );
         }
         let mut seen: Vec<Hook> = Vec::with_capacity(hooks.len());
@@ -243,7 +243,7 @@ impl Config {
             } else if let Some((Switch::Off, by)) = self.switch(Thing::McpServer, &server.name) {
                 server.state = State::Off(by);
             } else if server.plugin.is_some()
-                && self.clear_to_start(Start::Server(server), &self.project().cwd).is_err()
+                && self.check_start(Start::Server(server), &self.project().cwd).is_err()
             {
                 server.state = State::Held;
             }
@@ -259,11 +259,11 @@ impl Config {
             let parts = parts_of(plugin);
             let hooks = parts.hooks.iter().map(Start::Hook);
             for start in hooks.chain(parts.servers.iter().map(Start::Server)) {
-                out.held.extend(self.clear_to_start(start, folder).err().map(|held| *held));
+                out.held.extend(self.check_start(start, folder).err().map(|held| *held));
             }
         }
         let mut held = Vec::new();
-        let mut keep = |start: Start<'_>| match self.clear_to_start(start, folder) {
+        let mut keep = |start: Start<'_>| match self.check_start(start, folder) {
             Ok(_) => true,
             Err(why) => {
                 held.push(*why);

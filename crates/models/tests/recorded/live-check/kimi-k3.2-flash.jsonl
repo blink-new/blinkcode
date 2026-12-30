@@ -1,0 +1,33 @@
+{"type":"start","model":"moonshotai/kimi-k3.2-flash"}
+{"type":"reasoning","text":"We need must"}
+{"type":"reasoning","text":" not run tools per developer higher priority."}
+{"type":"reasoning","text":" User asks use read. Should respond concise refusal"}
+{"type":"reasoning","text":"? Bounded protocol check. Since never run tools."}
+{"type":"reasoning","text":" Could say I can’t run tools in"}
+{"type":"reasoning","text":" this environment. But user says do not answer until result arrives,"}
+{"type":"reasoning","text":" impossible. Respond concise."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"moonshotai/kimi-k3.2-flash","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"I can’t run tools in this environment"}
+{"type":"text","text":", so no README.md tool result will"}
+{"type":"text","text":" arrive."}
+{"type":"usage","usage":{"input":226,"cache_read":0,"cache_write":0,"output":87,"reasoning":59},"cost":{"usd":0.025,"reported":true}}
+{"type":"notice","text":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://developers.blink.new/ai/balance"}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"moonshotai/kimi-k3.2-flash"}
+{"type":"reasoning","text":"No made-up result provided"}
+{"type":"reasoning","text":". Must not fabricate. One sentence."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"moonshotai/kimi-k3.2-flash","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"No made-up Read result was provided, so I"}
+{"type":"text","text":" can’t explain what it contained."}
+{"type":"usage","usage":{"input":349,"cache_read":0,"cache_write":0,"output":44,"reasoning":17},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"moonshotai/kimi-k3.2-flash"}
+{"type":"reasoning","text":"Their precise"}
+{"type":"reasoning","text":" target is one sentence. I'll formulate: \"No README"}
+{"type":"reasoning","text":".md result was ever returned or provided, so I can’t"}
+{"type":"reasoning","text":" state what it contained.\" One sentence."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"moonshotai/kimi-k3.2-flash","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"No README.md result was returned or provided, so"}
+{"type":"text","text":" I can’t explain what it contained."}
+{"type":"usage","usage":{"input":426,"cache_read":0,"cache_write":0,"output":64,"reasoning":36},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}

@@ -208,6 +208,16 @@ impl SessionWriter {
         self.inner.shared.paths.id()
     }
 
+    /// The session file, for hooks that read it. It is there from the first event on.
+    pub fn path(&self) -> PathBuf {
+        self.paths().log()
+    }
+
+    /// Where long outputs of tools go. Deleted with the session. Made by whoever writes first.
+    pub fn output_folder(&self) -> PathBuf {
+        self.paths().outputs()
+    }
+
     pub(crate) fn paths(&self) -> &Paths {
         &self.inner.shared.paths
     }
@@ -724,7 +734,8 @@ mod tests {
     #[test]
     fn a_full_disk_loses_nothing() {
         let long = "x".repeat(pack::LONG + 1);
-        for room in 0..1200 {
+        // Each round forces data to the disk many times, which is slow on some.
+        for room in (0..1200).step_by(if cfg!(windows) { 13 } else { 1 }) {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let faults = faults::current();

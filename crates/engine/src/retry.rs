@@ -116,7 +116,7 @@ impl Failures {
 }
 
 /// Between 0 and 1. Good enough to spread waits, and not for anything secret.
-fn random() -> f64 {
+pub(crate) fn random() -> f64 {
     RandomState::new().hash_one(0u8) as f64 / u64::MAX as f64
 }
 
