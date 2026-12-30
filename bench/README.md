@@ -14,6 +14,7 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | `blinkcode_bench.compare` | The command for a real run. Says what it would cost, and only runs with `--spend`, `--limit` and `--hours` |
 | `blinkcode_bench.estimate` | Dollars and hours from the tokens real runs used: ours first, then public ones ([`token-use.json`](token-use.json)) |
 | `blinkcode_bench.answers` | Finds solved trials in which a harness may have looked up the answer, for a person to read |
+| `blinkcode_bench.rivals` | What two of Harbor's adapters can't be told by an option: the model's true size and abilities |
 | `blinkcode_bench.kits` | Harnesses installed beforehand, for tasks whose containers have no internet |
 | `blinkcode_bench.blinkcode_agent` | Blink Code as a Harbor agent: uploads the static program, runs it headless, writes the trajectory |
 | `blinkcode_bench.analysis` | Who solves more, by how much, and which sentences that allows |
