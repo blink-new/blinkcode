@@ -131,3 +131,16 @@ impl World {
         engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
     }
 }
+
+/// The shells of this computer, and more in `SHELLS_TO_COMPARE`, such as a Bash 3.2 on Linux.
+/// macOS has all kinds; elsewhere Zsh may be missing.
+pub fn shells() -> Vec<String> {
+    let more = std::env::var("SHELLS_TO_COMPARE").unwrap_or_default();
+    let known = ["/bin/bash", "/bin/zsh", "/bin/dash"].into_iter().chain(more.split(':'));
+    let shells: Vec<String> = known.filter(|shell| Path::new(shell).is_file()).map(str::to_owned).collect();
+    assert!(!shells.is_empty(), "there is no shell to compare with");
+    if std::env::var_os("ALL_SHELLS").is_some() {
+        assert!(shells.len() > 3, "asked for all shells, and here are only {shells:?}");
+    }
+    shells
+}

@@ -236,7 +236,11 @@ pub(crate) struct Walk<'a> {
     variables: HashMap<String, Value>,
     /// After something that may have set any variable.
     lost: bool,
+    /// Each is defined once, for the whole line, so none can mean something else in one place.
     functions: HashMap<String, Rc<Node>>,
+    called: BTreeSet<String>,
+    /// The line defines a function, so nothing in it may change what functions there are.
+    has_functions: bool,
     /// What `$1` and so on stand for, inside a function.
     given: Option<Vec<Word>>,
     calls: u32,
@@ -250,12 +254,16 @@ pub(crate) struct Walk<'a> {
 
 /// The simple commands of a line, in the order they stand.
 pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places) -> Read<Vec<CommandFacts>> {
+    let Tree { root, texts, functions: names } = tree;
+    let functions = functions(&root, &names)?;
     let mut walk = Walk {
         places,
-        texts: tree.texts,
+        texts,
         variables: HashMap::new(),
         lost: false,
         functions: HashMap::new(),
+        called: BTreeSet::new(),
+        has_functions: !functions.is_empty(),
         given: None,
         calls: 0,
         place: Place::START,
@@ -265,8 +273,130 @@ pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places) -> Read<Vec<Command
         input: None,
         found: Vec::new(),
     };
-    walk.visit(&tree.root, &cwds)?;
+    walk.visit(&root, &cwds)?;
+    // One that nobody calls by name may be called by the shell, with anything.
+    for (name, body) in functions {
+        if !walk.called.contains(name) {
+            walk.lose();
+            walk.place = Place { function: true, conditional: true, repeated: true, ..Place::START };
+            walk.visit(body, &Cwds(None))?;
+        }
+    }
     Ok(walk.found)
+}
+
+/// The functions of a line. Each has to stand once, in the outer list, where it is defined in any
+/// case. A name with two meanings, or with one only in a branch, a loop, a pipe or a substitution,
+/// can't be followed: shells differ in which of them keep it.
+fn functions<'t>(root: &'t Node, names: &[String]) -> Read<Vec<(&'t str, &'t Node)>> {
+    let links = match root {
+        Node::List(links) => links.as_slice(),
+        _ => &[],
+    };
+    let mut plain: Vec<(&'t str, &'t Node)> = Vec::new();
+    for link in links {
+        let Node::Compound(compound, _) = &link.node else { continue };
+        let Compound::Function { name, body } = compound.as_ref() else { continue };
+        if matches!(link.joint, Joint::Start | Joint::Then) && !link.background {
+            if plain.iter().any(|(before, _)| before == name) {
+                return refuse(format!("it defines `{name}` twice"));
+            }
+            if is_called_by_the_shell(name) {
+                return refuse(format!("it defines `{name}`, which a shell calls by itself"));
+            }
+            plain.push((name, body));
+        }
+    }
+    if plain.len() != names.len() {
+        return refuse("it defines a function where that can't be followed");
+    }
+    Ok(plain)
+}
+
+/// `TRAPEXIT`, `chpwd`, `command_not_found_handle`.
+fn is_called_by_the_shell(name: &str) -> bool {
+    name.starts_with("TRAP")
+        || name.starts_with("command_not_found_")
+        || name.starts_with("zsh_directory_name")
+        || ["chpwd", "precmd", "preexec", "periodic", "zshaddhistory", "zshexit"].contains(&name)
+}
+
+/// Lists in which Zsh keeps its functions, its aliases, and where each program is.
+fn is_a_list_of_the_shell(name: &str) -> bool {
+    const LISTS: [&str; 22] = [
+        "aliases",
+        "builtins",
+        "cdpath",
+        "commands",
+        "fignore",
+        "fpath",
+        "functions",
+        "galiases",
+        "keymaps",
+        "mailpath",
+        "manpath",
+        "module_path",
+        "modules",
+        "nameddirs",
+        "options",
+        "parameters",
+        "path",
+        "psvar",
+        "saliases",
+        "userdirs",
+        "watch",
+        "widgets",
+    ];
+    LISTS.contains(&name.trim_start_matches("dis_"))
+}
+
+/// What a shell calculates when it is set, and code can hide in a calculation: `b[$(…)]`. A test
+/// asks the shells for more.
+fn is_calculated(name: &str) -> bool {
+    const NUMBERS: [&str; 41] = [
+        "ARGC",
+        "BASHPID",
+        "BASH_SUBSHELL",
+        "COLUMNS",
+        "EGID",
+        "EPOCHREALTIME",
+        "EPOCHSECONDS",
+        "ERRNO",
+        "EUID",
+        "FUNCNEST",
+        "GID",
+        "HISTCMD",
+        "HISTSIZE",
+        "HISTFILESIZE",
+        "KEYTIMEOUT",
+        "LINENO",
+        "LINES",
+        "LISTMAX",
+        "LOGCHECK",
+        "MAILCHECK",
+        "OPTIND",
+        "OPTERR",
+        "PERIOD",
+        "PPID",
+        "RANDOM",
+        "REPORTTIME",
+        "SAVEHIST",
+        "SECONDS",
+        "SHLVL",
+        "SRANDOM",
+        "TMOUT",
+        "TRY_BLOCK_ERROR",
+        "TRY_BLOCK_INTERRUPT",
+        "TTYIDLE",
+        "UID",
+        "BAUD",
+        "DIRSTACKSIZE",
+        "REPORTMEMORY",
+        "ZLE_RPROMPT_INDENT",
+        "ZSH_SUBSHELL",
+        "status",
+    ];
+    NUMBERS.contains(&name)
 }
 
 impl Walk<'_> {
@@ -372,11 +502,9 @@ impl Walk<'_> {
     /// Something in a shell of its own: what it sets is gone after it.
     fn aside<T>(&mut self, visit: impl FnOnce(&mut Self) -> Read<T>) -> Read<T> {
         let variables = self.variables.clone();
-        let functions = self.functions.clone();
         let lost = self.lost;
         let result = visit(self);
         self.variables = variables;
-        self.functions = functions;
         self.lost = lost;
         result
     }
@@ -496,6 +624,7 @@ impl Walk<'_> {
                 let mut names = Names::default();
                 names.collect(body);
                 self.note(Vec::new(), vec![(name.clone(), Word::default())], Vec::new(), cwds)?;
+                self.may_hold(name, &value)?;
                 self.repeated(names, cwds, |walk, cwds| {
                     walk.set(name, value);
                     let after = walk.visit(body, cwds)?;
@@ -570,6 +699,21 @@ impl Walk<'_> {
     fn lose(&mut self) {
         self.lost = true;
         self.variables.clear();
+    }
+
+    /// Some variables are calculated by the shell when they are set. Those have to be numbers.
+    fn may_hold(&self, name: &str, value: &Value) -> Read<()> {
+        let is_known = match value {
+            Value::Number => true,
+            Value::Is(words) => words.iter().all(is_number),
+            Value::Unknown(_) => false,
+        };
+        if is_calculated(name) && !is_known {
+            return refuse(format!(
+                "it sets `{name}` to something that isn't a known number, and the shell would run code hidden there"
+            ));
+        }
+        Ok(())
     }
 
     fn set(&mut self, name: &str, value: Value) {
@@ -969,6 +1113,12 @@ impl Walk<'_> {
             let values: Vec<Word> =
                 self.fill(&assignment.value, cwds)?.into_iter().map(Option::unwrap_or_default).collect();
             let value = if assignment.untold { Value::Unknown(None) } else { value_of(&values) };
+            self.may_hold(&assignment.name, &value)?;
+            // `chpwd_functions=(f)`, `commands=(ls ./evil)`
+            let name = assignment.name.as_str();
+            if name.ends_with("_functions") || assignment.untold && is_a_list_of_the_shell(name) {
+                return refuse(format!("it sets `{name}`, with which the shell decides what runs"));
+            }
             let shown = values.into_iter().next().unwrap_or_default();
             assignments.push((assignment.name.clone(), shown, value));
         }
@@ -1008,6 +1158,7 @@ impl Walk<'_> {
             words.iter().map(|word| word.literal().map(str::to_owned)).collect();
         let program = literal.first().cloned().flatten().unwrap_or_default();
         if let Some(body) = self.functions.get(&program).cloned() {
+            self.called.insert(program);
             self.note(Vec::new(), assignments, redirects, cwds)?;
             return self.call(&body, words[1..].to_vec(), cwds);
         }
@@ -1019,6 +1170,9 @@ impl Walk<'_> {
             .count();
         let (words, literal) = (&words[skip..], &literal[skip..]);
         let arguments = words.get(1..).unwrap_or_default();
+        if self.has_functions && changes_functions(literal, &self.functions) {
+            return refuse("it can change what the functions in it are");
+        }
         match literal.first().and_then(Option::as_deref) {
             Some("cd" | "pushd") => {
                 let mut targets = arguments
@@ -1050,6 +1204,19 @@ impl Walk<'_> {
                 Ok(After { done: Cwds(Some(Vec::new())), failed: Cwds(Some(Vec::new())) })
             }
             Some("eval") => self.evaluate(arguments, cwds),
+            // It runs later, in this shell, with its functions and with whatever is set by then.
+            Some("trap") if self.has_functions => {
+                if let Some(text) = arguments.iter().find(|word| word.literal() != Some("--")) {
+                    let given = self.given.take();
+                    let result = self.aside(|walk| {
+                        walk.lose();
+                        walk.evaluate(std::slice::from_ref(text), &Cwds(None))
+                    });
+                    self.given = given;
+                    result?;
+                }
+                Ok(stays())
+            }
             Some("source" | ".") => {
                 self.lose();
                 Ok(After { done: Cwds(None), failed: Cwds(None) })
@@ -1058,14 +1225,24 @@ impl Walk<'_> {
                 for word in arguments {
                     let start = word.start();
                     let Some((name, _)) = start.split_once('=') else {
-                        if word.literal().is_none() {
-                            self.lose();
+                        match word.literal() {
+                            // `declare -i a='b[$(…)]'`, and every `a=…` after it.
+                            Some(option)
+                                if option.starts_with(['-', '+']) && option.contains(['i', 'E', 'F']) =>
+                            {
+                                return refuse(
+                                    "it makes a variable a number, and the shell would run code hidden in its values",
+                                );
+                            }
+                            Some(_) => {}
+                            None => return refuse("which variable it sets can't be followed"),
                         }
                         continue;
                     };
                     let name = name.trim_end_matches('+');
                     let value = word.after(start.find('=').map_or(0, |at| at + 1));
                     let value = if start.contains("+=") { Value::Unknown(None) } else { value_of(&[value]) };
+                    self.may_hold(name, &value)?;
                     self.set(name, value);
                 }
                 Ok(stays())
@@ -1080,6 +1257,7 @@ impl Walk<'_> {
                 // A line cut into several values isn't a file name any more.
                 let from = from.filter(|_| names.len() == 1);
                 for name in names {
+                    self.may_hold(name, &Value::Unknown(from))?;
                     self.set(name, Value::Unknown(from));
                 }
                 self.set("REPLY", Value::Unknown(from));
@@ -1151,6 +1329,9 @@ impl Walk<'_> {
             return refuse("it is nested too deeply");
         }
         let tree = parse(&text.join(" "))?;
+        if !tree.functions.is_empty() {
+            return refuse("it defines a function where that can't be followed");
+        }
         let texts = std::mem::replace(&mut self.texts, tree.texts);
         self.calls += 1;
         let after = self.visit(&tree.root, cwds);
@@ -1186,6 +1367,150 @@ pub(crate) fn is_name(text: &str) -> bool {
         && !text.starts_with(|c: char| c.is_ascii_digit())
         && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
+
+/// Whether a command of the shell itself can add, change, export or take away a function, or call
+/// one with a name we don't see. Only what is known not to is fine.
+fn changes_functions(words: &[Option<String>], functions: &HashMap<String, Rc<Node>>) -> bool {
+    const FINE: [&str; 34] = [
+        ":", "true", "false", "echo", "printf", "print", "pwd", "cd", "pushd", "popd", "dirs", "test", "[",
+        "exit", "return", "break", "continue", "shift", "read", "wait", "jobs", "kill", "times", "umask",
+        "ulimit", "getopts", "let", "eval", "type", "which", "whence", "where", "exec", "trap",
+    ];
+    let Some(Some(program)) = words.first() else { return false };
+    let is_option = |word: &str| word.starts_with(['-', '+']);
+    match program.as_str() {
+        "export" | "readonly" | "declare" | "typeset" | "local" => words[1..].iter().any(|word| {
+            word.as_deref()
+                .is_none_or(|word| is_option(word) && !word[1..].chars().all(|c| "aAr".contains(c)))
+        }),
+        "set" => words[1..].iter().any(|word| {
+            word.as_deref().is_none_or(|word| {
+                is_option(word) && word != "--" && !word[1..].chars().all(|c| "euxEo".contains(c))
+                    || ["allexport", "keyword"].contains(&word)
+            })
+        }),
+        "unset" => words[1..]
+            .iter()
+            .any(|word| word.as_deref().is_none_or(|word| is_option(word) || functions.contains_key(word))),
+        name => SHELL.contains(&name) && !FINE.contains(&name),
+    }
+}
+
+/// Commands that are part of Bash, Zsh or `sh`. A test asks the shells for theirs.
+const SHELL: [&str; 112] = [
+    "alias",
+    "autoload",
+    "bg",
+    "bind",
+    "bindkey",
+    "break",
+    "builtin",
+    "bye",
+    "caller",
+    "cd",
+    "chdir",
+    "command",
+    "compadd",
+    "comparguments",
+    "compcall",
+    "compctl",
+    "compdescribe",
+    "compfiles",
+    "compgen",
+    "compgroups",
+    "complete",
+    "compopt",
+    "compquote",
+    "compset",
+    "comptags",
+    "comptry",
+    "compvalues",
+    "continue",
+    "declare",
+    "dirs",
+    "disable",
+    "disown",
+    "echo",
+    "echotc",
+    "echoti",
+    "emulate",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "false",
+    "fc",
+    "fg",
+    "float",
+    "functions",
+    "getln",
+    "getopts",
+    "hash",
+    "help",
+    "history",
+    "integer",
+    "jobs",
+    "kill",
+    "let",
+    "limit",
+    "local",
+    "log",
+    "logout",
+    "mapfile",
+    "noglob",
+    "popd",
+    "print",
+    "printf",
+    "private",
+    "pushd",
+    "pushln",
+    "pwd",
+    "r",
+    "read",
+    "readarray",
+    "readonly",
+    "rehash",
+    "return",
+    "sched",
+    "set",
+    "setopt",
+    "shift",
+    "shopt",
+    "source",
+    "suspend",
+    "test",
+    "times",
+    "trap",
+    "true",
+    "ttyctl",
+    "type",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unfunction",
+    "unhash",
+    "unlimit",
+    "unset",
+    "unsetopt",
+    "vared",
+    "wait",
+    "whence",
+    "where",
+    "which",
+    "zcompile",
+    "zformat",
+    "zle",
+    "zmodload",
+    "zparseopts",
+    "zregexparse",
+    "zstyle",
+    "[",
+    ".",
+    ":",
+    "-",
+];
 
 /// The one command or pipe a script is made of.
 fn only(node: &Node) -> Option<&Node> {
@@ -1317,4 +1642,62 @@ fn plain(pieces: &Pieces) -> Option<String> {
         }
     }
     Some(text)
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use std::{path::Path, process::Command};
+
+    use super::*;
+
+    /// What this shell prints for a line, word by word. Nothing where the shell isn't there.
+    fn ask(shell: &str, line: &str) -> Vec<String> {
+        if !Path::new(shell).is_file() {
+            return Vec::new();
+        }
+        let output = Command::new(shell).args(["-c", line]).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The names are those of the shells themselves, so a new version tells us what is missing.
+    #[test]
+    fn no_shell_has_a_name_we_do_not_know() {
+        let own = [
+            ask("/bin/bash", "compgen -b"),
+            ask("/bin/zsh", "print -l -- ${(k)builtins} ${(k)dis_builtins}"),
+        ];
+        let missing: Vec<&String> =
+            own.iter().flatten().filter(|name| !SHELL.contains(&name.as_str())).collect();
+        assert!(missing.is_empty(), "commands of a shell: {missing:?}");
+        assert!(own[0].len() > 50, "Bash told us its commands");
+
+        let numbers = [
+            ask(
+                "/bin/bash",
+                "for n in $(compgen -v); do case $(declare -p $n 2>/dev/null) in \
+                 declare\\ -i*) echo $n;; esac; done",
+            ),
+            ask(
+                "/bin/zsh",
+                "zmodload zsh/datetime; for n in ${(k)parameters}; do \
+                 [[ ${parameters[$n]} == (integer|float)* && $n == [A-Za-z]* ]] && print $n; done",
+            ),
+        ];
+        let missing: Vec<&String> = numbers.iter().flatten().filter(|name| !is_calculated(name)).collect();
+        assert!(missing.is_empty(), "variables that hold a number: {missing:?}");
+        assert!(numbers[0].len() > 2, "Bash told us its numbers: {:?}", numbers[0]);
+
+        let lists = ask(
+            "/bin/zsh",
+            "for n in ${(k)parameters}; do [[ ${parameters[$n]} == (array|association)*special* && \
+             ${parameters[$n]} != *readonly* && $n == [a-z]* ]] && print $n; done",
+        );
+        let missing: Vec<&String> = lists
+            .iter()
+            .filter(|name| !is_a_list_of_the_shell(name))
+            .filter(|name| !["argv", "dirstack", "historywords", "pipestatus"].contains(&name.as_str()))
+            .collect();
+        assert!(missing.is_empty(), "lists of Zsh: {missing:?}");
+    }
 }
