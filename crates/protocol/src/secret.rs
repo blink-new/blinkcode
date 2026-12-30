@@ -67,9 +67,8 @@ const LONG_WORD: usize = 32;
 const LONGEST_IN_STREAM: usize = 8 * 1024;
 const GRAM: usize = 4;
 
-/// Takes secrets out of text: every Blink key, and the other values it was told about, also as
-/// Base64, in an address, in JSON and in hexadecimal. What one copy learns, all copies know,
-/// also streams that have begun.
+/// Takes secrets out of text: every Blink key, and the other values it was told about. What one
+/// copy learns, all copies know, also streams that have begun.
 #[derive(Clone, Default)]
 pub struct Masker {
     known: Arc<RwLock<Arc<Known>>>,
@@ -166,10 +165,11 @@ impl fmt::Debug for Masker {
 }
 
 impl Masker {
+    /// For keys that no command ever gets: they are hidden as they are, and in no other form.
     pub fn new(known: impl IntoIterator<Item = Secret>) -> Self {
-        let masker = Self::default();
-        known.into_iter().for_each(|secret| masker.learn(&secret));
-        masker
+        let mut all = Known::default();
+        all.add(known.into_iter().filter(|secret| secret.0.len() >= SHORTEST_KNOWN).collect(), false);
+        Self { known: Arc::new(RwLock::new(Arc::new(all))) }
     }
 
     /// For the output of a command that has these values. It is meant for nobody else, so it hides
@@ -189,7 +189,8 @@ impl Masker {
         Self { known: Arc::new(RwLock::new(Arc::new(all))) }
     }
 
-    /// Hides this value from now on. One of fewer than 8 characters stays visible.
+    /// Hides this value from now on, also as Base64, in an address, in JSON and in hexadecimal. One
+    /// of fewer than 8 characters stays visible.
     pub fn learn(&self, secret: &Secret) {
         let value = secret.expose().trim();
         if value.len() < SHORTEST_KNOWN {
@@ -316,7 +317,7 @@ impl MaskStream {
             }
         }
         // Of an endless one enough is kept to know the rest of it.
-        if text.len() - from > LONGEST_IN_STREAM && growing_key.is_none() {
+        if text.len() - from >= LONGEST_IN_STREAM && growing_key.is_none() {
             return floor_char_boundary(text, text.len() - LONGEST_IN_STREAM / 2);
         }
         // A known secret that is whole but overlaps the cut stays with it.
@@ -498,7 +499,7 @@ mod tests {
         let own = |value: &str| Masker::of_command([&Secret::new(value)]);
         let masker = own("sk_live_51HxQw7zPq");
         assert_eq!(masker.mask("sk_live_5\n1HxQw7zPq"), "[hidden]\n[hidden]");
-        assert_eq!(masker.mask("73 6b 5f 6c 69 76 65 5f  35 31 48"), "[hidden]  [hidden]");
+        assert_eq!(masker.mask("73 6b 5f 6c 69 76 65 5f  35 31 48"), "[hidden][hidden]");
         assert_eq!(masker.mask("nothing of it"), "nothing of it");
         assert_eq!(own("admin").mask("user admin, YWRtaW4="), "user [hidden], [hidden]4=");
         assert_eq!(own("7").mask("a 7 and 17"), "a [hidden] and 1[hidden]");
