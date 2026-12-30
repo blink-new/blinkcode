@@ -186,6 +186,7 @@ async fn one_object_says_what_it_took() {
     stage.model.push(answer("Done.", last));
     let args =
         ["-p", "go", "--output-format", "json", "--agents", &agent.to_string(), "--session-id", "mine"];
+    let args = [&args[..], &["--permission-mode", "default"]].concat();
     let result = stage.run(&args).await.result();
     assert_eq!((&result["result"], &result["session_id"]), (&json!("Done."), &json!("mine")), "{result}");
     assert_eq!(result["num_turns"], 3);
