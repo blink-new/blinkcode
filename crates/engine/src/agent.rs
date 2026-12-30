@@ -297,7 +297,7 @@ impl Agent {
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
-        if self.host.id.is_none() && self.history.is_empty() {
+        if self.host.id.is_none() && self.opening_due {
             self.tell_setup().await;
         }
         loop {

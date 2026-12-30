@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path};
 use serde::{Deserialize, Serialize};
 
 use super::{ForeignSession, ForeignSummary, Homes};
-use crate::{Result, Store, StoreError, fsio, session::Lock};
+use crate::{Result, Store, StoreError, fsio, project, session::Lock};
 
 /// An older one is history, and asking about it would only be in the way.
 const RECENT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -48,10 +48,18 @@ impl Store {
         folder: &Path,
     ) -> Option<(ForeignSession, ForeignSummary)> {
         let now = fsio::now_ms();
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+        let real = |path: &Path| project::real(path).unwrap_or_else(|_| path.to_owned());
         let here = real(folder);
+        // The other agent may have written down the path with a link in it, or without.
+        let mut sessions = homes.sessions(Some(&here), LISTED);
+        if folder != here {
+            let known: Vec<String> = sessions.iter().map(ForeignSession::key).collect();
+            let more = homes.sessions(Some(folder), LISTED).into_iter();
+            sessions.extend(more.filter(|session| !known.contains(&session.key())));
+            sessions.sort_by_key(|session| std::cmp::Reverse(session.used_at));
+        }
         // Only of this very folder: in a home folder everything else is below it.
-        let sessions = homes.sessions(Some(folder), LISTED).into_iter();
+        let sessions = sessions.into_iter();
         let sessions = sessions.filter(|session| session.cwd.as_deref().map(real).as_ref() == Some(&here));
         for session in sessions.take(LOOKED_AT) {
             if now.saturating_sub(session.used_at) > RECENT_MS {

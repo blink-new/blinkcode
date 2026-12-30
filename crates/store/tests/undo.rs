@@ -962,10 +962,11 @@ fn what_the_person_wrote_during_a_command_stays() {
 
     let plan = work.journal.plan_rewind(prompt, RewindScope::Both).unwrap();
     let shown = work.journal.describe(&plan, String::new(), 100);
-    assert_eq!(shown.maybe_yours, [".env", "notes.md", "src/idea.rs"]);
+    let names = |names: &[String]| names.iter().map(|name| name.replace('\\', "/")).collect::<Vec<_>>();
+    assert_eq!(names(&shown.maybe_yours), [".env", "notes.md", "src/idea.rs"]);
     assert_eq!(shown.conflicts, shown.maybe_yours);
-    let goes_back: Vec<&str> = shown.files.iter().map(|file| file.path.as_str()).collect();
-    assert_eq!(goes_back, ["dist/app.css", "dist/app.js", "dist/page.html", "src/app.rs"]);
+    let goes_back: Vec<String> = shown.files.iter().map(|file| file.path.clone()).collect();
+    assert_eq!(names(&goes_back), ["dist/app.css", "dist/app.js", "dist/page.html", "src/app.rs"]);
     assert_eq!(shown.file_count, 4);
 
     let report = work.journal.rewind(&plan, OnConflict::Keep).unwrap();
