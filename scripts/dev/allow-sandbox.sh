@@ -4,9 +4,12 @@
 set -euo pipefail
 
 sudo apt-get update -qq
-sudo apt-get install -y -qq bubblewrap apparmor-profiles python3-pytest >/dev/null
-if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-  sudo ln -sf /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-  sudo systemctl reload apparmor
+sudo apt-get install -y -qq bubblewrap apparmor-profiles python3-pytest >/dev/null 2>&1
+works() { bwrap --unshare-user --unshare-net --ro-bind / / true; }
+if ! works; then
+  profile=/etc/apparmor.d/bwrap-userns-restrict
+  [ -e "$profile" ] || sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$profile"
+  sudo apparmor_parser -r "$profile"
+  works
 fi
-bwrap --version
+echo "$(bwrap --version) works on $(. /etc/os-release && echo "$PRETTY_NAME"), Linux $(uname -r)"

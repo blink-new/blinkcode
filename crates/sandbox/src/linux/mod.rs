@@ -204,7 +204,7 @@ pub fn explain(said: &str) -> String {
     if on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
         return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
-                /etc/apparmor.d/ && sudo systemctl reload apparmor`"
+                /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`"
             .into();
     }
     if on("/proc/sys/kernel/unprivileged_userns_clone", "0") || on("/proc/sys/user/max_user_namespaces", "0")
