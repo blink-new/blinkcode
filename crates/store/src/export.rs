@@ -367,7 +367,7 @@ pub(crate) fn read(path: &Path, begin: impl FnOnce(About) -> Result<Builder>) ->
 /// Events point to each other by number, so the numbers stay.
 fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
     let number = |name: &str| event.get(name).and_then(Value::as_u64);
-    let (Some(seq), Some(_), true) =
+    let (Some(seq), Some(at), true) =
         (number("seq"), number("at"), event.get("type").is_some_and(Value::is_string))
     else {
         return Err(StoreError::Export("an event has no number, time or type".into()));
@@ -376,7 +376,7 @@ fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
         return Err(StoreError::Export(format!("event {seq} comes after event {last}")));
     }
     *last = seq;
-    builder.add_as_is(event)
+    builder.add_as_is(event, seq, at)
 }
 
 #[cfg(test)]

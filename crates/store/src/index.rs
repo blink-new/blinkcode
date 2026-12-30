@@ -558,6 +558,15 @@ impl Index {
         self.known(id).ok()?.map(|known| known.summary.project)
     }
 
+    /// The session that was made from this one of another agent.
+    pub fn imported(&self, from: &Imported) -> Option<SessionId> {
+        let query =
+            "SELECT id FROM sessions WHERE imported_from = ?1 AND deleted IS NULL ORDER BY key DESC LIMIT 1";
+        let found = self
+            .with(|db| db.query_row(query, [origin_text(from)], |row| row.get::<_, String>(0)).optional());
+        found.ok()??.parse().ok()
+    }
+
     /// Whether another session was forked from this one.
     pub fn has_forks(&self, id: &SessionId) -> bool {
         self.has_known_forks(id).unwrap_or_else(|| {

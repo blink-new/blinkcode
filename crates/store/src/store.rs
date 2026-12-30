@@ -123,6 +123,11 @@ impl Store {
         self.resume_at(paths)
     }
 
+    /// A session that was brought in from the same place, when that hasn't changed since.
+    pub(crate) fn imported_before(&self, from: &Imported) -> Option<SessionId> {
+        self.index.imported(from).filter(|id| self.locate(id).is_ok())
+    }
+
     pub(crate) fn resume_at(&self, paths: Paths) -> Result<SessionWriter> {
         SessionWriter::resume(paths, Some(Arc::clone(&self.index)))
     }

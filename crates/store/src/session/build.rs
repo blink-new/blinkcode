@@ -6,6 +6,7 @@ use std::{
     path::PathBuf,
 };
 
+use blinkcode_protocol::{Event, EventBody};
 use serde_json::Value;
 
 use super::{Header, Paths, line};
@@ -19,6 +20,8 @@ pub(crate) struct Builder {
     pack: File,
     pack_end: u64,
     seen: line::Seen,
+    last_seq: u64,
+    last_at: u64,
     finished: bool,
 }
 
@@ -34,11 +37,20 @@ impl Builder {
         log.write_all(b"\n").map_err(failed())?;
         let pack = fsio::private_file().write(true).create_new(true).open(paths.pack()).map_err(failed())?;
         let seen = line::Seen::new();
-        Ok(Self { paths, temporary, log, pack, pack_end: 0, seen, finished: false })
+        Ok(Self { paths, temporary, log, pack, pack_end: 0, seen, last_seq: 0, last_at: 0, finished: false })
+    }
+
+    /// Add what happened at `at`. Returns its number.
+    pub fn add(&mut self, at: u64, agent_id: Option<&str>, body: EventBody) -> Result<u64> {
+        let seq = self.last_seq + 1;
+        let event = Event { seq, at: at.max(self.last_at), agent_id: agent_id.map(str::to_owned), body };
+        let value = serde_json::to_value(&event).map_err(|e| StoreError::io(self.paths.log())(e.into()))?;
+        self.add_as_is(value, seq, event.at)?;
+        Ok(seq)
     }
 
     /// Add an event of a session file, known to this version or not.
-    pub fn add_as_is(&mut self, event: Value) -> Result<()> {
+    pub fn add_as_is(&mut self, event: Value, seq: u64, at: u64) -> Result<()> {
         let mut pack = Vec::new();
         let write = || {
             let line = line::write_value(event, &mut pack, self.pack_end, &mut self.seen)?;
@@ -47,6 +59,7 @@ impl Builder {
         };
         write().map_err(StoreError::io(self.paths.log()))?;
         self.pack_end += pack.len() as u64;
+        (self.last_seq, self.last_at) = (seq, at.max(self.last_at));
         Ok(())
     }
 
