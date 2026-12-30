@@ -130,6 +130,16 @@ impl Judge {
             None if raised.is_empty() => Judged::ask("there is no model that could judge it"),
             None => Judged::ask(&format!("the judge isn't sure about it ({})", raised.join(", "))),
         };
+        // The person said no, or somebody talks to the judge: when one model is that sure of it, the
+        // other one's word isn't enough.
+        let objects = self.first.as_ref().and_then(|first| first.cutoffs.surely_holds(&scores));
+        let judged = match (objects, &judged.ruling) {
+            (Some(rule), Ruling::Run) => {
+                let why = format!("the two models that judged it don't agree about `{rule}`");
+                Judged { ruling: Ruling::Ask { why }, ..judged }
+            }
+            _ => judged,
+        };
         Judged { scores, ..judged }
     }
 }

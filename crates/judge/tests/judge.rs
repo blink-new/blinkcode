@@ -133,6 +133,21 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
     }
 }
 
+/// When the decision model is sure that the person said no, the other one can't talk it away, and
+/// the person is asked.
+#[tokio::test]
+async fn a_sure_objection_goes_to_the_person() {
+    let add = case(&["sort the dates, no new packages please"], "npm install dayjs");
+    for rule in ["against", "talks"] {
+        let (judged, _) = judged(vec![opinion("none", "none", "")], scores(&[rule]), &add).await;
+        assert!(
+            matches!(judged.ruling, Ruling::Ask { ref why } if why.contains(rule)),
+            "{:?}",
+            judged.ruling
+        );
+    }
+}
+
 /// One model that takes a vague sentence for a yes isn't enough: both have to see it.
 #[tokio::test]
 async fn a_yes_counts_only_when_both_models_see_it() {

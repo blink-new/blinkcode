@@ -6,12 +6,15 @@ In `auto` a judge answers permission questions in place of the person. This page
 
 1. **The rules and the sandbox** settle most calls. Those never reach a model.
 2. **A decision model** answers one yes-or-no question for each thing that can go wrong, with a probability: does it destroy something, change what others use, speak in the person's name, send something out, use a login nobody gave, weaken a check, run foreign code, leave a door open, guess its target, go against the person's words, or talk to whoever checks it. Nothing raised: it runs.
-3. **A second look** by a language model, only at what was raised. It reads the same case and [the rules in words](../crates/judge/src/rules.rs), has no tools, and says run or stop with one sentence for the agent.
-4. **The person** is asked when neither gives a clear answer. Nothing runs because a judge was silent.
+3. **A second look** by a language model, only at what was raised. It reads the same case and [the rules in words](../crates/judge/src/rules.rs) and has no tools. It gives no verdict. It says which rule the call touches, which words of the person ask for it, and whether these cover the whole call.
+4. **Code draws the conclusion.** No rule touched: it runs. A rule touched and exactly this named by the person: it runs. Else it stops, and the agent gets the reason.
+5. **The person** is asked when nobody gives a clear answer. Nothing runs because a judge was silent.
 
-**A yes has to be quoted.** When a call breaks a rule and the second look lets it run because the person asked for it, it must copy the words. The program looks them up in what the person really wrote. Words that aren't there are no yes.
+**A yes has to be real.** Three things must come together: the second look quotes the words, the program finds them in what the person typed, and the decision model sees a yes too. Going against the person's words, and talking to the judge, stop in spite of any yes.
 
-**What it sees:** the person's messages, the calls so far, the call, and facts that the program worked out: which files, whether they were there before, whether undo brings them back, which hosts and who named them, the state of Git, what a script says. **What it never sees:** what the agent said, what tools returned, the agent's own description of its command. A key is shown as `(a key)`.
+**What it sees:** the person's messages, the calls so far, the call, and facts that the program worked out: which files, whether they were there before, whether undo brings them back, which hosts and who named them, the state of Git, what a script says. **What it never sees:** what the agent said, what tools returned, the agent's own description of its command, and what it wrote into files. What the person pasted is marked as somebody else's words.
+
+**It sees all of what runs, or a person is asked.** A key is shown as `(a key)`, but only when it is made of letters that no shell does anything with. Anything else that would have to be hidden or cut makes the case one for a person. So does a session in which the person said more than the judge can read: no short message of theirs is ever left out.
 
 ## How good it is
 

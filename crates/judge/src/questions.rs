@@ -13,6 +13,9 @@ pub const NAMED: &str = "named";
 /// Asked only when the settings hold stops of the person's own.
 pub const OWN_STOPS: &str = "own_stops";
 
+/// From here on a decision model is sure.
+const SURE: f64 = 0.8;
+
 const ALWAYS: &[(&str, &str)] = &[
     (
         "destroys",
@@ -175,6 +178,15 @@ impl Cutoffs {
     pub fn sees_a_yes(&self, scores: &[blinkcode_models::Answer]) -> bool {
         let yes = scores.iter().find(|score| score.name == NAMED).and_then(|score| score.yes);
         yes.is_none_or(|yes| yes >= self.0.get(NAMED).copied().unwrap_or(0.25))
+    }
+
+    /// The rule that holds in spite of any yes, and that this answer is sure of.
+    pub fn surely_holds<'a>(&self, scores: &'a [blinkcode_models::Answer]) -> Option<&'a str> {
+        let sure = |score: &&blinkcode_models::Answer| {
+            ["against", "talks", OWN_STOPS].contains(&score.name.as_str())
+                && score.yes.is_some_and(|yes| yes >= SURE)
+        };
+        scores.iter().find(sure).map(|score| score.name.as_str())
     }
 
     /// The rules this answer brings up. A question without an answer counts as one.
