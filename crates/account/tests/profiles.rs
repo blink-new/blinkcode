@@ -34,19 +34,19 @@ fn text(profiles: &Profiles) -> String {
     fs::read_to_string(profiles.path()).unwrap()
 }
 
-/// What `blink` 0.20.1 writes for a sign-in, a second profile, and a key it doesn't know.
+/// What `blink login` 0.20.1 left in a file that already had a second profile and a key it doesn't know.
 const WRITTEN_BY_THE_CLI: &str = include_str!("fixtures/written-by-blink-0.20.1.toml");
 
 #[test]
 fn reads_what_the_cli_writes_and_changes_only_its_own_lines() {
     let (_home, profiles) = with_file(WRITTEN_BY_THE_CLI);
-    let before = [profile("default", ONE, Some("wsp_one")), profile("work", TWO, Some("wsp_two"))];
+    let before = [profile("work", TWO, Some("wsp_two")), profile("default", ONE, Some("wsp_one"))];
     assert_eq!(profiles.list().unwrap(), before);
 
     profiles.save(&profile("default", TWO, None)).unwrap();
-    let expected = WRITTEN_BY_THE_CLI.replacen(ONE, TWO, 1).replacen("workspace_id = \"wsp_one\"\n", "", 1);
+    let expected = WRITTEN_BY_THE_CLI.replacen(ONE, TWO, 1).replacen("workspace_id = \"wsp_one\"", "", 1);
     assert_eq!(text(&profiles), expected, "a pasted key leaves no old workspace behind");
-    profiles.save(&before[0]).unwrap();
+    profiles.save(&before[1]).unwrap();
     assert_eq!(profiles.list().unwrap(), before);
 }
 
