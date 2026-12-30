@@ -177,12 +177,14 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 - One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
 - **Before a server from the project folder runs**, the folder is trusted and the person has seen its exact command or address. A changed entry is asked about again. `mcp add` counts as the answer.
+- **Before every start**, restarts included, the files its program or header command runs are checked too. A server with a new or changed file is held back and shown with the difference; the others go on.
 - A server that is a program gets the variables every program needs and those its entry names, no others.
 - Its tools are `mcp__server__tool`, up to 64 characters. A tool whose description changed is held back until the person has read it. Unknown arguments stop a call: a misspelled `dryRun` must not become the real thing.
 - Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
 - Tokens are in the system's keychain, or in private files where there is none, each for one server at one address. No request follows a redirect to another host.
+- `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
 - `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
 
 ## Files on disk
