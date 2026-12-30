@@ -1,5 +1,6 @@
 //! Limits of `docs/performance.md` that belong to the program itself.
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::print_stdout, reason = "the numbers are the point")]
 
 mod support;
 
