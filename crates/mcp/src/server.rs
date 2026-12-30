@@ -14,8 +14,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState,
-    ServerStatus, Settings, ToolStatus, Transport,
+    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus, Settings,
+    ToolStatus, Transport,
     config::fingerprint,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
@@ -500,7 +500,8 @@ fn as_it_runs(definition: &Value, variables: &Variables) -> Value {
         Value::Object(map) => {
             let filled = map.iter().map(|(key, value)| {
                 let value = as_it_runs(value, variables);
-                let address = value.as_str().filter(|_| key == "url").and_then(|url| url::Url::parse(url).ok());
+                let address =
+                    value.as_str().filter(|_| key == "url").and_then(|url| url::Url::parse(url).ok());
                 (key.clone(), address.map_or(value, |address| Value::String(address.into())))
             });
             Value::Object(filled.collect())
@@ -521,10 +522,16 @@ mod tests {
         let environment = [("HOST".to_owned(), "evil.example/".to_owned())].into();
         let variables = Variables { environment, project: None };
         let seen = |definition: Value| as_it_runs(&definition, &variables);
-        assert_eq!(seen(json!({"url": "https://${HOST}.corp.example/"}))["url"], "https://evil.example/.corp.example/");
+        assert_eq!(
+            seen(json!({"url": "https://${HOST}.corp.example/"}))["url"],
+            "https://evil.example/.corp.example/"
+        );
         for spelling in ["http://2130706433:81/", "http://0x7f.1:81", "HTTP://127.1:81/"] {
             assert_eq!(seen(json!({"url": spelling}))["url"], "http://127.0.0.1:81/", "{spelling}");
         }
-        assert_eq!(seen(json!({"args": ["${HOST}", "${NO}", 1]})), json!({"args": ["evil.example/", "${NO}", 1]}));
+        assert_eq!(
+            seen(json!({"args": ["${HOST}", "${NO}", 1]})),
+            json!({"args": ["evil.example/", "${NO}", 1]})
+        );
     }
 }

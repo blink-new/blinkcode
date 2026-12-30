@@ -15,8 +15,8 @@ use blinkcode_api::{
     RunningCommand, SessionHost, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest,
-    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
+    ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, Question, Todo, ToolContent, ToolSpec};
 use serde_json::{Map, Value, json};
