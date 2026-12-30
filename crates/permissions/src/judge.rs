@@ -5,9 +5,10 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
     facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
     paths::{self, Device, Spot},
-    scripts,
+    project, scripts,
     syntax::{RedirectKind, parse},
     table::{Argument, Arguments, Command, Kind, Takes, Times, What, table},
 };
@@ -81,6 +82,8 @@ pub(crate) struct Judged {
     pub path: Vec<String>,
     /// The folders it runs in.
     pub cwds: Cwds,
+    /// Those the line was in, before an option such as `-C`.
+    pub started_in: Cwds,
     /// Variables set for it that can change what runs.
     pub variables: Vec<(String, Word)>,
     pub effect: Effect,
@@ -92,6 +95,10 @@ pub(crate) struct Judged {
     pub outside: bool,
     /// What no rule for the command covers, unless it allows every command.
     pub uncovered: Option<String>,
+    /// That is a program which a file of the project names.
+    pub by_project: bool,
+    /// The functions that are defined beside it.
+    functions: Arc<[String]>,
     /// A word nobody knows yet that may turn out to be an option. No rule covers it either,
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
@@ -129,7 +136,22 @@ pub(crate) fn judge(facts: &[CommandFacts], places: &Places) -> Vec<Judged> {
     for command in facts {
         judge.whole(command, &mut all);
     }
+    no_program_has_the_name_of_a_function(&mut all);
+    project::look(&mut all, places);
     all
+}
+
+/// Whoever allowed `mytool` meant the program. In a line that defines a function with that name,
+/// the word can mean the function, wherever it stands: `time mytool x`, `trap 'mytool x' EXIT`.
+/// A plain call was followed into the function and needs no permission.
+fn no_program_has_the_name_of_a_function(all: &mut [Judged]) {
+    let names: BTreeSet<String> = all.iter().flat_map(|part| part.functions.iter().cloned()).collect();
+    for part in all {
+        if let Some(name) = names.iter().find(|name| part.words.iter().any(|word| word.names(name))) {
+            let why = format!("it uses the name `{name}`, and the same line gives that another meaning");
+            part.uncovered.get_or_insert(why);
+        }
+    }
 }
 
 /// The words of a command with their options taken apart.
@@ -379,6 +401,7 @@ impl Judge<'_> {
             words,
             path: Vec::new(),
             cwds: command.cwds.clone(),
+            started_in: command.cwds.clone(),
             variables: Vec::new(),
             effect: Effect::Harmless,
             why: String::new(),
@@ -386,6 +409,8 @@ impl Judge<'_> {
             network: false,
             outside: false,
             uncovered: None,
+            by_project: false,
+            functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
             always: None,
@@ -496,6 +521,7 @@ impl Judge<'_> {
             self.common(judged, &given, entry);
             at += given.first;
             let Some(word) = words.get(at) else {
+                judged.path.clone_from(&path);
                 if given.has(&["--version", "--help", "-V", "-v", "-h", "-version"]) {
                     // That asks no server and no daemon.
                     judged.network = false;
@@ -521,6 +547,10 @@ impl Judge<'_> {
             if table().command(&format!("{key} {next}")).is_none() {
                 judged.named_by = Some(at + 1);
                 if key == "git" {
+                    let alias = judged.cwds.0.iter().flatten().find_map(|cwd| project::alias(next, cwd));
+                    if let Some(why) = alias {
+                        unsure(judged, why, true);
+                    }
                     // An alias of Git can stand for any program.
                     unsure(judged, "it isn't a command of Git we know, so it may stand for anything", true);
                 }
@@ -891,7 +921,7 @@ impl Judge<'_> {
         if rest.depth >= DEEPEST {
             return unsure(&mut all[rest.place], "it is nested too deeply", true);
         }
-        let commands = match parse(&text).and_then(|tree| facts(tree, cwds, self.places)) {
+        let commands = match parse(&text).and_then(|tree| facts(tree, cwds, self.places, true)) {
             Ok(commands) => commands,
             Err(why) => {
                 return unsure(
