@@ -132,7 +132,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 ## Files on disk
 
-**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is dropped and reported. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
 
 **Changes:** before a file is changed its old content is saved, once per content, compressed. A command that may write is covered by comparing the project before and after it. Undo and redo move files and conversation together, or either alone. They work without Git, never touch Git's own state, and stay under a disk limit.
 
