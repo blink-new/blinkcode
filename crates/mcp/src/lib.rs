@@ -27,6 +27,7 @@ mod memory;
 mod names;
 mod offer;
 mod process;
+mod remote;
 mod schema;
 mod serve;
 mod server;

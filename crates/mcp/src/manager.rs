@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_net::Net;
 use blinkcode_protocol::{Message, Part, Role, ToolContent};
 use serde_json::{Map, Value};
 use tokio::{
@@ -51,6 +52,8 @@ pub struct Options {
     pub tool_search: ToolSearch,
     /// Tell servers that they may ask for a model's answer. Each request still asks the person.
     pub sampling: bool,
+    /// How servers with an address are reached.
+    pub net: Net,
     /// Where our client document is published. Sign-in servers that support it then need no
     /// registration.
     pub client_document: Option<String>,
@@ -71,6 +74,7 @@ impl Options {
             description_limit: 2_048,
             tool_search: ToolSearch::default(),
             sampling: true,
+            net: Net::new(blinkcode_net::Settings::from_env()),
             client_document: None,
         }
     }
@@ -114,6 +118,7 @@ impl Mcp {
             roots: Arc::new(RwLock::new(options.roots)),
             sampling: options.sampling,
             silence_timeout: options.silence_timeout,
+            net: options.net,
         };
         let shared = Shared {
             settings,
@@ -482,11 +487,7 @@ impl Inner {
             } else if server.should_start() {
                 // Counted from now on, so that `settled` waits for it.
                 let starting = server.starting();
-                self.tasks.spawn(async move {
-                    let _starting = starting;
-                    // A failure is in its status.
-                    server.connected().await.ok();
-                });
+                self.tasks.spawn(server.bring_up(Some(starting)));
             }
         }
         for connection in ended.iter().filter_map(|server| server.let_go()) {
@@ -498,6 +499,7 @@ impl Inner {
 
 fn unavailable(server: &Server, error: CallError) -> Error {
     let reason = match error {
+        CallError::SignIn(_) => return Error::NeedsSignIn { server: server.entry.name.clone() },
         CallError::Cancelled => "it was interrupted".into(),
         CallError::Refused(reason) | CallError::Broken(reason) => reason,
     };

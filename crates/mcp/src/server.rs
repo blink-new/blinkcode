@@ -14,8 +14,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState,
-    ServerStatus, Settings, ToolStatus, Transport,
+    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus, Settings,
+    ToolStatus, Transport,
     config::fingerprint,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
@@ -25,6 +25,14 @@ use crate::{
 
 /// How long the lists a server offered count without asking it again.
 const LISTS_LAST: Duration = Duration::from_secs(24 * 60 * 60);
+/// When to try a server with an address again.
+const COMES_BACK: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 /// Several changes in a row are read once.
 const SETTLE: Duration = Duration::from_millis(100);
 
@@ -70,6 +78,23 @@ struct Live {
     looked: bool,
     /// Stops a start that is under way.
     halt: CancellationToken,
+    /// What the server said about the sign-in it wants.
+    challenge: Option<String>,
+    /// Another try may help.
+    again: bool,
+}
+
+impl Live {
+    fn fail(&mut self, failure: &Failure) {
+        self.again = failure.again;
+        self.output.clone_from(&failure.output);
+        self.challenge.clone_from(&failure.challenge);
+        self.phase = if failure.challenge.is_some() {
+            Phase::NeedsSignIn
+        } else {
+            Phase::Failed(failure.reason.clone())
+        };
+    }
 }
 
 /// Counts as a server that is starting until it is dropped.
@@ -88,6 +113,7 @@ enum Phase {
     Connecting,
     Connected,
     Failed(String),
+    NeedsSignIn,
 }
 
 /// Why a server may not run.
@@ -183,6 +209,7 @@ impl Server {
             (Ok(()), Phase::Connecting) => ServerState::Connecting,
             (Ok(()), Phase::Connected) => ServerState::Connected,
             (Ok(()), Phase::Failed(reason)) => ServerState::Failed { reason: reason.clone() },
+            (Ok(()), Phase::NeedsSignIn) => ServerState::NeedsSignIn,
         };
         let off = choices.disabled_tools.get(&self.entry.name);
         let config = self.config.as_ref().ok();
@@ -260,9 +287,30 @@ impl Server {
         if let Some(connection) = self.live().connection.clone().filter(|connection| connection.is_alive()) {
             return Ok(connection);
         }
-        self.start_now()
-            .await
-            .map_err(|failure| Error::Unavailable { server: self.entry.name.clone(), reason: failure.reason })
+        let server = self.entry.name.clone();
+        self.start_now().await.map_err(|failure| match failure.challenge {
+            Some(_) => Error::NeedsSignIn { server },
+            None => Error::Unavailable { server, reason: failure.reason },
+        })
+    }
+
+    /// Start it, and try again by itself while that can help. For a server nobody waits for.
+    pub(crate) async fn bring_up(self: Arc<Self>, starting: Option<Starting>) {
+        let halt = self.live().halt.clone();
+        // A failure is in its status.
+        self.connected().await.ok();
+        drop(starting);
+        for wait in COMES_BACK {
+            if !std::mem::take(&mut self.live().again) {
+                return;
+            }
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = halt.cancelled() => return,
+                () = self.shared.closing.cancelled() => return,
+            }
+            self.connected().await.ok();
+        }
     }
 
     async fn start_now(self: &Arc<Self>) -> Result<Arc<Connection>, Failure> {
@@ -331,8 +379,7 @@ impl Server {
             }
             Err(failure) => {
                 let mut live = self.live();
-                live.phase = Phase::Failed(failure.reason.clone());
-                live.output = failure.output.clone();
+                live.fail(&failure);
                 live.connection = None;
                 Err(failure)
             }
@@ -378,17 +425,16 @@ impl Server {
         let mut live = self.live();
         if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
             live.connection = None;
-            live.phase = match connection.ending() {
-                Some(failure) => {
-                    live.output = failure.output;
-                    Phase::Failed(failure.reason)
-                }
-                // It was stuck and we ended it. The next call starts it again.
-                None => Phase::Failed("it stopped answering and was ended".into()),
-            };
+            // It was stuck and we ended it. The next call starts it again.
+            let stuck = || "it stopped answering and was ended".to_owned().into();
+            live.fail(&connection.ending().unwrap_or_else(stuck));
         }
+        let again = live.again;
         drop(live);
         self.shared.changed();
+        if again {
+            Box::pin(self.bring_up(None)).await;
+        }
     }
 
     /// End its connection, if there is one, and wait until no process is left.
@@ -500,7 +546,8 @@ fn as_it_runs(definition: &Value, variables: &Variables) -> Value {
         Value::Object(map) => {
             let filled = map.iter().map(|(key, value)| {
                 let value = as_it_runs(value, variables);
-                let address = value.as_str().filter(|_| key == "url").and_then(|url| url::Url::parse(url).ok());
+                let address =
+                    value.as_str().filter(|_| key == "url").and_then(|url| url::Url::parse(url).ok());
                 (key.clone(), address.map_or(value, |address| Value::String(address.into())))
             });
             Value::Object(filled.collect())
@@ -521,10 +568,16 @@ mod tests {
         let environment = [("HOST".to_owned(), "evil.example/".to_owned())].into();
         let variables = Variables { environment, project: None };
         let seen = |definition: Value| as_it_runs(&definition, &variables);
-        assert_eq!(seen(json!({"url": "https://${HOST}.corp.example/"}))["url"], "https://evil.example/.corp.example/");
+        assert_eq!(
+            seen(json!({"url": "https://${HOST}.corp.example/"}))["url"],
+            "https://evil.example/.corp.example/"
+        );
         for spelling in ["http://2130706433:81/", "http://0x7f.1:81", "HTTP://127.1:81/"] {
             assert_eq!(seen(json!({"url": spelling}))["url"], "http://127.0.0.1:81/", "{spelling}");
         }
-        assert_eq!(seen(json!({"args": ["${HOST}", "${NO}", 1]})), json!({"args": ["evil.example/", "${NO}", 1]}));
+        assert_eq!(
+            seen(json!({"args": ["${HOST}", "${NO}", 1]})),
+            json!({"args": ["evil.example/", "${NO}", 1]})
+        );
     }
 }
