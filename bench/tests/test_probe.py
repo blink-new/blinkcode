@@ -34,7 +34,9 @@ def measured():
         await server.start(address)
         bench = run.Bench(server, f"http://{address}:{server.port}", idle=6, version_runs=3)
         try:
-            return {kind: run.read(kind, await bench.measure(known, kind), known) for kind in run.READERS}
+            results = {kind: await bench.measure(known, kind) for kind in run.READERS}
+            numbers = {kind: run.read(kind, result, known) for kind, result in results.items()}
+            return {**numbers, "seen": results["session"]["screen"].screen_at()}
         finally:
             await server.stop()
 
@@ -66,6 +68,11 @@ def test_the_stream_is_measured_while_it_runs(measured):
     stream = measured["stream"]
     assert "problem" not in stream, stream
     assert stream["stream_cpu_percent"] > measured["session"]["idle_cpu_percent"]
+
+
+def test_the_program_can_neither_read_the_probe_nor_gain_power(measured):
+    """The known program tries, and shows a word if it gets anywhere."""
+    assert "POWER" not in measured["seen"]
 
 
 def test_the_probe_refuses_to_run_outside_a_container(tmp_path):

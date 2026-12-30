@@ -118,7 +118,7 @@ async def _container(program: Program, job: dict[str, Any], files: dict[str, str
         (folder / "home").mkdir(exist_ok=True)
         # The home folder is copied, so the program owns it and can't reach the probe's files.
         start = (
-            "cp -r /bench/home/. /home/node/ && chown -R node:node /home/node && chmod 700 /bench"
+            "cp -r /bench/home/. /home/agent/ && chown -R agent:agent /home/agent && chmod 700 /bench"
             " && exec python3 /bench/probe.py /bench"
         )
         process = await asyncio.create_subprocess_exec(
@@ -153,7 +153,7 @@ class Bench:
     async def measure(self, program: Program, kind: str) -> dict[str, Any]:
         self.server.forget()
         argv = [*program.argv, *(["--version"] if kind == "version" else program.args)]
-        home = {"HOME": "/home/node", "USER": "node", "SHELL": "/bin/bash", "LANG": "C.UTF-8"}
+        home = {"HOME": "/home/agent", "USER": "agent", "SHELL": "/bin/bash", "LANG": "C.UTF-8"}
         terminal = {
             "TERM": "xterm-256color",
             "COLORTERM": "truecolor",
@@ -164,7 +164,7 @@ class Bench:
             "argv": [self._fill(word) for word in argv],
             "env": {**home, **terminal, **{key: self._fill(value) for key, value in program.env.items()}},
             "cwd": "/work",
-            "uid": 1000,
+            "uid": 4242,
             "server": self.url,
             "prompt": SCENES[1 if kind == "stream" else 0].when,
             "start_limit": 30,
