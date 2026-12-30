@@ -171,6 +171,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
     if trimmed.contains("$((")
         || trimmed.contains("$(")
         || trimmed.contains('`')
+        || trimmed.contains('$')
         || trimmed.contains("<(")
         || trimmed.contains(">( ")
     {
