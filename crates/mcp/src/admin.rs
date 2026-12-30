@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{Error, Scope, ServerConfig, Settings};
 
-/// The arguments of `blinkcode mcp add`.
-#[derive(Debug, Clone, Default)]
+/// The arguments of `blinkcode mcp add`. Can't be printed, because its values are often keys.
+#[derive(Clone, Default)]
 pub struct NewServer {
     /// `stdio`, `http` or `sse`. Without it, an address means `http` and the rest a command.
     pub transport: Option<String>,
@@ -111,10 +111,9 @@ fn definition(server: &NewServer) -> Result<Value, Error> {
         )));
     }
     if !rest.is_empty() {
-        return Err(Error::Invalid(format!(
-            "a server with an address takes no arguments, but there is {:?}",
-            rest[0]
-        )));
+        return Err(Error::Invalid(
+            "a server with an address takes no arguments. Use `--header` for a header".into(),
+        ));
     }
     if !server.env.is_empty() {
         return Err(Error::Invalid("an environment value is only for a server that is a command".into()));
@@ -149,11 +148,12 @@ fn pairs(given: &[String], separator: char, form: &str) -> Result<Map<String, Va
         .collect()
 }
 
+/// A tool is `mcp__server__tool`, so `__` in a name would let one server pass for another.
 fn check_name(name: &str) -> Result<(), Error> {
     let fits = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    if name.is_empty() || name.len() > 64 || !name.chars().all(fits) {
+    if name.is_empty() || name.len() > 64 || !name.chars().all(fits) || name.contains("__") {
         return Err(Error::Invalid(format!(
-            "{name:?} can't be the name of a server. Use up to 64 letters, digits, `-`, `_` and `.`"
+            "{name:?} can't be the name of a server. Use up to 64 letters, digits, `-`, `.` and single `_`"
         )));
     }
     Ok(())
@@ -261,6 +261,10 @@ mod tests {
         assert!(
             try_add("a b", NewServer { target: target.clone(), ..Default::default() })
                 .contains("can't be the name")
+        );
+        assert!(
+            try_add("a__b", NewServer { target: target.clone(), ..Default::default() })
+                .contains("single `_`")
         );
         assert!(try_add("a", NewServer::default()).contains("give a command or an address"));
         let secret = NewServer { target: target.clone(), env: vec!["hunter2".into()], ..Default::default() };
