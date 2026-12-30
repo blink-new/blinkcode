@@ -6,8 +6,6 @@ use blinkcode_config::{Behavior, Config, Origin, Severity};
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::RuleScope;
 
-use super::careful::CarefulPermissions;
-
 /// Shared by all that ask what holds in a session.
 pub struct Live(Mutex<State>);
 
@@ -67,24 +65,36 @@ pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
     problems.map(|problem| format!("{}: {}", problem.origin, problem.message))
 }
 
-/// Rules of the settings that name a whole tool, asked before everything else.
+/// Rules of the settings that name a whole tool are asked before everything else.
 pub struct LivePermissions {
     pub live: Arc<Live>,
-    pub careful: CarefulPermissions,
+    pub usual: Arc<dyn Permissions>,
+    /// For the time in which something that protects the person can't be honoured.
+    pub careful: Arc<dyn Permissions>,
+}
+
+impl LivePermissions {
+    fn that_count(&self, config: &Config) -> &dyn Permissions {
+        let is_careful = self.live.is_broken() || config.cautious() || !not_applied(config).is_empty();
+        if is_careful { &*self.careful } else { &*self.usual }
+    }
 }
 
 impl Permissions for LivePermissions {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let config = self.live.now();
-        if let Some(origin) = refusal(&config, request.tool) {
-            return Verdict::Deny { reason: format!("{} is refused by {origin}.", request.tool) };
+        match refusal(&config, request.tool) {
+            Some(origin) => Verdict::Deny { reason: format!("{} is refused by {origin}.", request.tool) },
+            None => self.that_count(&config).check(request),
         }
-        let cautious = self.live.is_broken() || config.cautious() || !not_applied(&config).is_empty();
-        self.careful.check(request, cautious)
     }
 
-    fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
-        Err("rules are not part of this version yet".into())
+    fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
+        self.that_count(&self.live.now()).rule_fits(rule, request)
+    }
+
+    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
+        self.usual.remember(rule, scope)
     }
 }
 

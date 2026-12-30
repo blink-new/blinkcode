@@ -202,7 +202,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         ));
     }
     let live = Live::new(config.clone());
-    let permissions = LivePermissions { live: Arc::clone(&live), careful: CarefulPermissions { roots } };
+    let permissions = LivePermissions {
+        live: Arc::clone(&live),
+        usual: Arc::new(CarefulPermissions { roots: roots.clone(), cautious: false }),
+        careful: Arc::new(CarefulPermissions { roots, cautious: true }),
+    };
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
