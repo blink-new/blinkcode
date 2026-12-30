@@ -5,9 +5,14 @@
 //! LOOK_KEY=… cargo run -p blinkcode-models --example look -- https://llm.example.com
 //! ```
 
+#![allow(clippy::print_stdout)]
+
 use std::collections::BTreeMap;
 
-use blinkcode_models::look::{Asked, look_at, read_address};
+use blinkcode_models::{
+    Endpoint,
+    look::{Asked, look_at, read_address},
+};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::Secret;
 
@@ -24,9 +29,12 @@ async fn main() {
     match looked.await {
         Err(trouble) => println!("{:?}: {trouble}", trouble.kind),
         Ok(seen) => {
-            println!("{:#?}", seen.endpoint);
-            let names: Vec<&str> = seen.models.iter().map(|model| model.id.as_str()).take(5).collect();
-            println!("{} models, such as {}", seen.models.len(), names.join(", "));
+            let Endpoint { base_url, formats, urls, key_header, .. } = &seen.endpoint;
+            println!("{base_url} speaks {formats:?} {urls:?}, and the key goes in {key_header:?}");
+            println!("{} models, such as", seen.models.len());
+            for model in seen.models.iter().take(3) {
+                println!("  {} with a window of {:?}", model.id, model.context_window);
+            }
             for note in seen.notes {
                 println!("{:?}: {note}", note.kind);
             }
