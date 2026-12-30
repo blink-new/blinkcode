@@ -140,7 +140,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--arms", nargs="+", choices=sorted(known), default=sorted(known))
+    # Blink Code runs no commands yet, so it is proved by itself, with --by-writing.
+    rivals = sorted(set(known) - {"blinkcode"})
+    parser.add_argument("--arms", nargs="+", choices=sorted(known), default=rivals)
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
