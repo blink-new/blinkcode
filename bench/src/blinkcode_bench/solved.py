@@ -165,9 +165,16 @@ def section(folders: Sequence[Path]) -> list[str]:
     return [*lines, ""]
 
 
+def _ended_at(folder: Path) -> tuple[float, str]:
+    """When its last trial ended: the names of runs say nothing about their order."""
+    lines = (folder / "trials.jsonl").read_text().splitlines()
+    return max((json.loads(line)["at"] for line in lines), default=0.0), folder.name
+
+
 def newest(results: Path) -> list[list[Path]]:
     """The latest run of each set, held-out first, with the runs of the same design on other models."""
-    runs = [(json.loads(file.read_text()), file.parent) for file in sorted(results.glob("*/run.json"))]
+    folders = sorted((file.parent for file in results.glob("*/run.json")), key=_ended_at)
+    runs = [(json.loads((folder / "run.json").read_text()), folder) for folder in folders]
 
     def design(run: dict[str, Any]) -> dict[str, Any]:
         return {

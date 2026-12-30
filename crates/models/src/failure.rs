@@ -18,6 +18,8 @@ pub(crate) struct Place {
     pub provider: String,
     pub url: String,
     pub model: String,
+    /// How to sign in there, as a whole sentence.
+    pub sign_in: String,
     pub masker: Masker,
 }
 
@@ -80,6 +82,19 @@ pub(crate) fn is_failure(name: &str, value: &Value) -> bool {
             _ => false,
         })
         || value.at("base_resp.status_code").and_then(Read::count).is_some_and(|code| code != 0)
+}
+
+/// Whether the refusal is about the model itself, so that another one may do. A wrong address
+/// is a 404 too, and says nothing about a model.
+pub(crate) fn is_no_model(refusal: &Refusal) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(&refusal.body) else { return false };
+    let said = said(&value);
+    let is_code = |code: &String| {
+        ["model_not_found", "model_not_callable", "no_eligible_provider", "model_tier_restricted"]
+            .contains(&code.as_str())
+    };
+    said.codes.iter().any(is_code)
+        || (refusal.status == Some(404) && said.message.to_lowercase().contains("model"))
 }
 
 impl Place {
@@ -181,7 +196,43 @@ impl Place {
         facts.extend(status.map(|status| status.to_string()));
         facts.extend(said.codes.iter().find(|code| code.parse::<u16>().is_err()).cloned());
         facts.extend(request_id.map(|id| format!("request {id}")));
-        self.clean(&format!("{text} ({})", facts.join(", ")))
+        let told = self.clean(&format!("{} ({}).", text.trim_end_matches('.'), facts.join(", ")));
+        match self.next_step(said, status, kind, &text) {
+            // Behind the cut, so that a long text never takes it away.
+            Some(step) => format!("{told} {step}"),
+            None => told,
+        }
+    }
+
+    /// What the person can do about it, where the provider's own words don't end in a link.
+    fn next_step(&self, said: &Said, status: Option<u16>, kind: Kind, text: &str) -> Option<String> {
+        let is = |code: &str| said.codes.iter().any(|known| known == code);
+        let step = match kind {
+            _ if first_link(text).is_some() => return None,
+            Kind::SignIn => self.sign_in.as_str(),
+            Kind::Payment => {
+                return Some(format!("Add money at {}, or use another model.", self.provider));
+            }
+            Kind::Limit => "Only an owner of the workspace can raise this limit.",
+            Kind::RateLimited => "Wait a little, or use another model.",
+            Kind::TooLong => "Make room with /compact, or begin a new session.",
+            Kind::Refused if is("content_policy_blocked") || is("content_policy_violation") => {
+                "The same words will be refused again: change them, or take the last step back with /undo."
+            }
+            Kind::Refused => "The key does not allow this. Ask whoever made it, or use another model.",
+            Kind::BadRequest if status == Some(404) => "Choose another model with /model or --model.",
+            Kind::BadRequest => {
+                "Another model may take it. If you changed no setting of this one, the fault is ours: \
+                 please report it."
+            }
+            Kind::Unavailable => {
+                return Some(format!(
+                    "The fault is at {}, not on your side. Another model may work now.",
+                    self.provider
+                ));
+            }
+        };
+        Some(step.to_owned())
     }
 
     /// Fit for a screen: no key, no control codes, one paragraph, not too long.
@@ -418,6 +469,7 @@ mod tests {
             provider: "Blink".into(),
             url: "https://host/v1/chat/completions".into(),
             model: "zai/glm-5.4".into(),
+            sign_in: "Sign in again.".into(),
             masker: Masker::new([Secret::new("sk-other-provider")]),
         }
     }

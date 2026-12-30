@@ -258,3 +258,41 @@ async fn plain_mode_is_a_conversation_in_lines() {
     terminal.wait_for("Your turn.").unwrap();
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
 }
+
+/// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.
+#[tokio::test(flavor = "multi_thread")]
+async fn effort_and_thinking_change_with_the_next_request() {
+    let think = |answer: &str| {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"reasoning": "hmm"}}]}),
+            json!({"choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
+    let glm = "zai/glm-5.4";
+    let terminal = open(&stage, &["--model", glm], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    // Text that follows Enter at once is a paste, so each command has to be gone first.
+    let command = |text: &str| {
+        say(&terminal, text);
+        terminal
+            .wait_until("the command to be taken", |screen| !screen.contains(&format!("› {text}")))
+            .unwrap();
+    };
+    command("/effort medium");
+    say(&terminal, "one");
+    terminal.wait_for("has no effort level medium, so it works at low").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    command("/model deepseek/deepseek-v4.1-flash-1214");
+    command("/effort off");
+    say(&terminal, "two");
+    terminal.wait_for("At once.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    command("/effort max");
+    say(&terminal, "three");
+    terminal.wait_for("The third.").unwrap();
+    let efforts: Vec<_> =
+        stage.asked().iter().map(|request| request["reasoning"]["effort"].clone()).collect();
+    assert_eq!(efforts, ["low", "none", "max"]);
+    assert_eq!(leave(terminal), 0);
+}
