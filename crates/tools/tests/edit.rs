@@ -187,3 +187,44 @@ async fn lines_are_changed_by_their_names() {
     assert!(bench.err("Edit", both).await.contains("either `from` or `after`"));
     assert_eq!(bench.read("a"), "zero\none\n2\n2.5\ndrei\n");
 }
+
+/// CX-127, OC-064
+#[tokio::test]
+async fn one_patch_adds_edits_moves_and_deletes() {
+    let bench = Bench::with(|options| options.edit_form = EditForm::Patch);
+    assert!(bench.tools.iter().all(|tool| tool.spec().name != "Edit"));
+    for name in ["edit.txt", "move.txt", "delete.txt"] {
+        bench.write(name, "one\ntwo\n");
+    }
+    let patch = "```\n*** Begin Patch\n*** Add File: new/a.txt\n+hello\n*** Update File: edit.txt\n@@\n one\n-two\n+2\n\
+                 *** Update File: move.txt\n*** Move to: moved.txt\n@@\n-one\n+1\n two\n*** Delete File: delete.txt\n*** End Patch\n```";
+    let output = bench.call("apply_patch", json!({"input": patch})).await.unwrap();
+    let text = support::text(&output);
+    assert_eq!(bench.read("new/a.txt"), "hello\n");
+    assert_eq!(bench.read("edit.txt"), "one\n2\n");
+    assert_eq!(bench.read("moved.txt"), "1\ntwo\n");
+    assert!(!bench.root().join("move.txt").exists() && !bench.root().join("delete.txt").exists());
+    assert!(text.contains("Edited edit.txt, +1 -1\n@@") && text.contains("Deleted delete.txt"), "{text}");
+    assert_eq!(output.display.unwrap()["files"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_patch_with_one_wrong_part_changes_no_file() {
+    let bench = Bench::with(|options| options.edit_form = EditForm::Patch);
+    bench.write("a.txt", "one\n");
+    let patch =
+        "*** Begin Patch\n*** Add File: b.txt\n+x\n*** Update File: a.txt\n@@\n-nope\n+y\n*** End Patch";
+    let error = bench.err("apply_patch", json!({"patch": patch})).await;
+    assert!(error.contains("a.txt, change 1 of 1") && error.contains("Nothing was changed"), "{error}");
+    assert!(!bench.root().join("b.txt").exists() && bench.read("a.txt") == "one\n");
+}
+
+/// STATE-147: a name the disk refuses is an answer, not a crash, and no other file appears.
+#[tokio::test]
+async fn a_name_that_is_too_long_is_refused() {
+    let bench = Bench::new();
+    let input = json!({"file_path": format!("{}.txt", "ü".repeat(300)), "content": "x"});
+    let error = bench.err("Write", input).await;
+    assert!(!error.is_empty());
+    assert_eq!(std::fs::read_dir(bench.root()).unwrap().count(), 0);
+}
