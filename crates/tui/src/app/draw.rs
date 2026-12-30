@@ -69,6 +69,11 @@ impl App {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows, (*selected, count))
             }
+            Some(Panel { what: What::Server(server, scroll), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = server.rows(*selected, *scroll, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows, (*selected, count))
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),

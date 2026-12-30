@@ -38,6 +38,7 @@ use crate::{
     question::{self, Asker, Pending, Permission, Questions},
     quiet::Quiet,
     screen::Screen,
+    servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
@@ -178,6 +179,7 @@ pub struct App {
     held: HeldBack,
     has_no_sandbox: bool,
     look: Look,
+    servers: Vec<Server>,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
     menu: Option<Menu>,
@@ -281,6 +283,11 @@ pub enum Effect {
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
+    /// Do this with a server; what came of it is said with [`App::say`].
+    Server {
+        name: String,
+        order: ServerOrder,
+    },
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -334,6 +341,8 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+    /// One server, and how far its tools are scrolled.
+    Server(Box<Server>, usize),
 }
 
 impl What {
@@ -343,6 +352,7 @@ impl What {
             Self::Takeover(_) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
+            Self::Server(server, _) => server.choices().0.len(),
         }
     }
 }
@@ -388,6 +398,7 @@ impl App {
             held: HeldBack::default(),
             has_no_sandbox: false,
             look: Look::default(),
+            servers: Vec::new(),
             own_lines: Vec::new(),
             menu: None,
             asked: 0,
@@ -899,6 +910,24 @@ impl App {
         self.shortcuts = shortcuts;
         for problem in problems {
             self.transcript.note(&problem, WARN);
+        }
+    }
+
+    /// All servers as they are now. A view of one that is open changes with it.
+    pub fn set_servers(&mut self, servers: Vec<Server>) {
+        self.servers = servers;
+        let Some(panel) = &mut self.panel else { return };
+        let What::Server(shown, _) = &mut panel.what else { return };
+        match self.servers.iter().find(|server| server.name == shown.name) {
+            Some(server) if **shown == *server => {}
+            Some(server) => {
+                **shown = server.clone();
+                panel.selected = panel.selected.min(panel.what.count() - 1);
+                // Other choices may stand there now, so it has to be seen again before a key counts.
+                self.panels += 1;
+                (panel.number, panel.quiet) = (self.panels, Quiet::default());
+            }
+            None => self.panel = None,
         }
     }
 

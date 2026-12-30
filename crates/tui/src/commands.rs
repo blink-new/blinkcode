@@ -59,7 +59,13 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
-    builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
+    builtin("trust", &["hooks"], "", "What this project would run by itself, and whether it may"),
+    builtin(
+        "mcp",
+        &["servers"],
+        "server",
+        "The servers that bring more tools: their state, on and off, sign in",
+    ),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
@@ -119,6 +125,8 @@ pub enum Asked {
     Trust,
     Theme(String),
     Changes(Since),
+    /// Look at this server.
+    Server(String),
     /// The next key is for this action.
     Keys(&'static str),
     /// Leave this session for that one, or for a new one.
@@ -160,6 +168,7 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
             Some((name, ..)) => Asked::Keys(name),
             None => Asked::Wrong("A key for what? /keys and a space lists it".into()),
