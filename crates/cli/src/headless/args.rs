@@ -5,8 +5,6 @@ use std::{path::PathBuf, time::Duration};
 use blinkcode_protocol::{Effort, PermissionMode};
 use clap::{Args, ValueEnum};
 
-use crate::debug_log::{self, Wanted};
-
 /// Printed below the options.
 pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage, 3 sign-in, 4 payment, 5 turn limit, \
                               6 budget limit,\n7 provider not available, 8 refused, 9 answer doesn't fit the \
@@ -148,8 +146,8 @@ pub struct RunArgs {
     pub profile: Option<String>,
 
     /// Write down what the program does. For some parts only: --debug=model,hooks or --debug=!model
-    #[arg(long, value_parser = debug_log::wanted, value_name = "PARTS", num_args = 0..=1, require_equals = true, default_missing_value = "all")]
-    pub debug: Option<Wanted>,
+    #[arg(long, value_parser = crate::debug_log::wanted, value_name = "PARTS", num_args = 0..=1, require_equals = true, default_missing_value = "all")]
+    pub debug: Option<crate::debug_log::Wanted>,
 
     /// The same, into this file
     #[arg(long, value_name = "FILE")]
