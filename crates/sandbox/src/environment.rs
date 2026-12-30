@@ -186,6 +186,7 @@ mod tests {
     }
 
     /// SAFE-034: a project can't put its own program first.
+    #[cfg(unix)]
     #[test]
     fn the_path_has_only_whole_folders() {
         let all = cleaned(&[("PATH", ".::node_modules/.bin:/opt/bin:/bin")], &[], false);

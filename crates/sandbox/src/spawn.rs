@@ -35,6 +35,9 @@ impl Launch {
     /// otherwise be a way around every wall.
     pub fn start(self, folder: &Path, stdio: [OwnedFd; 3]) -> io::Result<Child> {
         let Self { program, args, environment, keep, terminal } = self;
+        // One that has the number of another, or already its own, would be lost on the way.
+        let keep = keep.into_iter().map(|(ours, theirs)| Ok((high(ours)?, theirs)));
+        let keep = keep.collect::<io::Result<Vec<_>>>()?;
         close_on_exec()?;
         let [input, output, errors] = stdio;
         let mut command = std::process::Command::new(program);
@@ -75,7 +78,7 @@ fn check(result: libc::c_int) -> io::Result<()> {
 /// The end to read from and the end to write to.
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let (from, to) = std::io::pipe()?;
-    Ok((high(from.into())?, high(to.into())?))
+    Ok((from.into(), to.into()))
 }
 
 /// Our end of a new terminal, and the end of the command.
@@ -88,7 +91,9 @@ pub fn terminal(rows: u16, columns: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         check(libc::openpty(&raw mut ours, &raw mut theirs, nothing, nothing.cast(), &raw mut size))?;
         (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
     };
-    Ok((high(ours)?, high(theirs)?))
+    set_close_on_exec(ours.as_raw_fd());
+    set_close_on_exec(theirs.as_raw_fd());
+    Ok((ours, theirs))
 }
 
 fn high(fd: OwnedFd) -> io::Result<OwnedFd> {
@@ -106,16 +111,18 @@ fn close_on_exec() -> io::Result<()> {
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .filter(|fd| *fd > 2)
         .collect();
-    for fd in open {
-        // SAFETY: only sets a flag. The number may have been closed since, which is as good.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFD);
-            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
-            }
+    open.into_iter().for_each(set_close_on_exec);
+    Ok(())
+}
+
+fn set_close_on_exec(fd: i32) {
+    // SAFETY: only sets a flag. The number may have been closed since, which is as good.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
         }
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -130,4 +137,39 @@ pub fn name_of_terminal(terminal: &OwnedFd) -> io::Result<PathBuf> {
         std::ffi::CStr::from_ptr(name.as_ptr())
     };
     Ok(PathBuf::from(name.to_string_lossy().into_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Seek, Write};
+
+    /// Which numbers are free depends on who started us, so any may be any other's target.
+    #[tokio::test]
+    async fn files_arrive_whatever_their_numbers_were() {
+        let text = |text: &str| {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            file.rewind().unwrap();
+            OwnedFd::from(file)
+        };
+        let (a, b, c) = (text("a"), text("b"), text("c"));
+        let (at, bt, ct) = (a.as_raw_fd(), b.as_raw_fd(), c.as_raw_fd());
+        let nothing = || OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        let (mut said, output) = std::io::pipe().unwrap();
+        let launch = Launch {
+            program: "/bin/bash".into(),
+            args: ["-c".into(), format!("cat <&{bt} <&{at}; cat <&{at}; cat <&{bt}; cat <&{ct}").into()]
+                .into(),
+            environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            // The first two change places, and the third stays where it is.
+            keep: vec![(a, bt), (b, at), (c, ct)],
+            terminal: None,
+        };
+        let mut child = launch.start(Path::new("/"), [nothing(), output.into(), nothing()]).unwrap();
+        assert!(child.wait().await.unwrap().success());
+        let mut all = String::new();
+        said.read_to_string(&mut all).unwrap();
+        assert_eq!(all, "bac");
+    }
 }

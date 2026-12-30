@@ -118,7 +118,7 @@ async fn stopping_ends_all_of_it_also_what_refuses_and_when_nobody_reads() {
         assert_eq!(command.wait().await, Ok(5), "it may clean up, and its own exit code counts");
         assert!(ground.project.join("said").exists() && !command.is_alive());
 
-        let deaf = "trap '' TERM; (trap '' TERM; sleep 61) & echo ready; yes";
+        let deaf = "trap '' TERM; (trap '' TERM; sleep 1061) & echo ready; yes";
         let mut command = ground.start(deaf, confinement).await;
         until(&mut command, "ready").await;
         let start = Instant::now();
@@ -172,7 +172,7 @@ async fn a_terminal_is_a_real_one() {
     let ground = Ground::new();
     for confinement in both(&ground) {
         let ask = "test -t 0 && test -t 1 && stty size && echo here > /dev/tty && trap 'echo caught' INT; \
-                   echo ready; sleep 63; read -p 'Name? ' name; echo \"Hello $name\"";
+                   sh -c 'echo ready; exec sleep 1063'; read -p 'Name? ' name; echo \"Hello $name\"";
         let request = CommandRequest { terminal: Some((33, 101)), ..ground.request(ask, confinement) };
         let mut command = ground.runner.start(request).await.unwrap();
         let said = until(&mut command, "ready").await;
@@ -190,7 +190,7 @@ async fn a_terminal_is_a_real_one() {
 async fn stopping_ends_a_program_in_a_terminal() {
     let ground = Ground::new();
     for confinement in both(&ground) {
-        let shell = "set -m; trap '' HUP; echo ready; sleep 62";
+        let shell = "set -m; trap '' HUP; echo ready; sleep 1062";
         let request = CommandRequest { terminal: Some((24, 80)), ..ground.request(shell, confinement) };
         let mut command = ground.runner.start(request).await.unwrap();
         until(&mut command, "ready").await;

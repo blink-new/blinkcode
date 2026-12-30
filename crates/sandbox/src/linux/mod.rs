@@ -200,28 +200,48 @@ fn file(name: &str, content: &[u8]) -> io::Result<OwnedFd> {
 
 /// Bubblewrap's own words, and what to do about the usual reasons.
 pub fn explain(said: &str) -> String {
+    let said = said.trim().trim_start_matches("bwrap: ");
     let on = |file: &str, value: &str| std::fs::read_to_string(file).is_ok_and(|text| text.trim() == value);
-    if on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
+    // It says one of these when it gets no user namespace, or one without any power.
+    let is_refused =
+        ["uid map", "new namespace", "user namespace", "RTM_NEWADDR"].iter().any(|w| said.contains(w));
+    if is_refused && on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
         return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
                 /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`"
             .into();
     }
-    if on("/proc/sys/kernel/unprivileged_userns_clone", "0") || on("/proc/sys/user/max_user_namespaces", "0")
+    if is_refused
+        && (on("/proc/sys/kernel/unprivileged_userns_clone", "0")
+            || on("/proc/sys/user/max_user_namespaces", "0"))
     {
         return "user namespaces are switched off on this computer, and the sandbox is made of them".into();
     }
-    let said = said.trim().trim_start_matches("bwrap: ");
-    if said.contains("Unknown option") {
-        return "its version of bubblewrap is too old. 0.5 or a newer one is needed".into();
-    }
-    if said.is_empty() {
-        "bubblewrap ended without a word".into()
-    } else {
-        format!("bubblewrap says: {said}")
+    match said {
+        "" => "bubblewrap ended without a word".into(),
+        old if old.contains("Unknown option") => {
+            "its version of bubblewrap is too old. 0.5 or a newer one is needed".into()
+        }
+        other => format!("bubblewrap says: {other}"),
     }
 }
 
 fn check(result: libc::c_long) -> io::Result<libc::c_long> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explain;
+
+    /// SAFE-150, SAFE-151: a reason that isn't the real one sends the person the wrong way.
+    #[test]
+    fn a_failure_is_not_blamed_on_something_else() {
+        assert_eq!(
+            explain("bwrap: Can't read seccomp data: Bad file descriptor\n"),
+            "bubblewrap says: Can't read seccomp data: Bad file descriptor"
+        );
+        assert!(explain("bwrap: Unknown option --perms\n").contains("too old"));
+        assert_eq!(explain(""), "bubblewrap ended without a word");
+    }
 }
