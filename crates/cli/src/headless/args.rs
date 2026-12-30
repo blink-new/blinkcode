@@ -193,7 +193,7 @@ fn effort(text: &str) -> Result<Effort, String> {
 }
 
 /// Takes our names and the ones scripts for other tools use.
-fn permission_mode(text: &str) -> Result<PermissionMode, String> {
+pub fn permission_mode(text: &str) -> Result<PermissionMode, String> {
     match text.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
         "default" | "manual" => Ok(PermissionMode::Default),
         "acceptedits" => Ok(PermissionMode::AcceptEdits),

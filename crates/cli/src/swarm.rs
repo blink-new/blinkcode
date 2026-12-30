@@ -4,7 +4,7 @@
 use std::io::{IsTerminal, stdin};
 
 use blinkcode_protocol::{
-    Command, Event, EventBody, Swarm, SwarmOrder, SwarmPlan, SwarmStep,
+    Command, Event, EventBody, PermissionMode, Swarm, SwarmOrder, SwarmPlan, SwarmStep,
     swarm::{Attempt, NoteKind, PauseReason, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
 };
 use clap::{Args, Parser};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{
     exit::Exit,
-    headless::args::{RunArgs, dollars},
+    headless::args::{RunArgs, dollars, permission_mode},
     out,
     session::{self, Assembled, DEFAULT_MODEL, Failure, Request},
 };
@@ -72,6 +72,10 @@ pub struct Arguments {
     #[arg(short = 'r', long, value_name = "SESSION", conflicts_with = "job")]
     resume: Option<String>,
 
+    /// What may happen without a question. Nobody is asked during the run, so the rest is refused
+    #[arg(long, value_name = "MODE", value_parser = permission_mode)]
+    permission_mode: Option<PermissionMode>,
+
     /// Let what this folder brings count for this run: its hooks, servers, rules and settings
     #[arg(long)]
     trust: bool,
@@ -118,6 +122,7 @@ impl Arguments {
         run.resume.clone_from(&self.resume);
         run.continue_last = self.job.is_none() && self.resume.is_none();
         run.trust = self.trust;
+        run.permission_mode = self.permission_mode;
         run.profile.clone_from(&self.profile);
         run
     }
