@@ -63,6 +63,8 @@ QUESTIONS = [
     ),
 ]
 LONGEST_QUESTION = 32
+#: Seconds without a request after which Enter is pressed again.
+ENTER_AGAIN = 0.5
 
 
 class Failed(Exception):
@@ -281,9 +283,10 @@ def _open(job: dict, result: dict) -> Terminal:
     return terminal
 
 
-def _ask(job: dict, terminal: Terminal) -> None:
+def _ask(job: dict, terminal: Terminal, result: dict) -> None:
     terminal.type(job["prompt"])
     time.sleep(0.5)
+    result["entered_at"] = time.monotonic_ns()
     terminal.send(b"\r")
 
 
@@ -299,7 +302,7 @@ def session(job: dict, result: dict) -> None:
     result["idle_cpu_percent"] = (cpu_end - cpu) / result["idle_seconds"] * 100
     result["idle_bytes"] = terminal.bytes_between(begin, end)
     result["asked_at"] = time.monotonic_ns()
-    _ask(job, terminal)
+    _ask(job, terminal, result)
     wait_for_turn(job, terminal, job["work_limit"], "answered_at")
     time.sleep(2)
     result["memory_after_calls"] = memory()
@@ -310,7 +313,7 @@ def stream(job: dict, result: dict) -> None:
     terminal = _open(job, result)
     time.sleep(job["settle"])
     result["asked_at"] = time.monotonic_ns()
-    _ask(job, terminal)
+    _ask(job, terminal, result)
     wait_for_turn(job, terminal, 60, "streaming")
     time.sleep(1)
     begin, cpu = time.monotonic_ns(), cpu_seconds()
@@ -322,6 +325,31 @@ def stream(job: dict, result: dict) -> None:
     result["window_ended_at"] = end
     result["last_turn"] = wait_for_turn(job, terminal, job["work_limit"], "answered_at")
     time.sleep(2)
+
+
+def ask(job: dict, result: dict) -> None:
+    """One question right after start, for the server to record what comes with it.
+
+    A program that shows letters before it is ready can swallow the Enter. A person sees the words still
+    standing there and presses it again, so this does too, and the time runs from the first one.
+    """
+    terminal = _open(job, result)
+    result["asked_at"] = time.monotonic_ns()
+    _ask(job, terminal, result)
+    result["enters"] = 1
+    while not _heard(job, ENTER_AGAIN) and result["enters"] * ENTER_AGAIN < 15:
+        terminal.send(b"\r")
+        result["enters"] += 1
+    wait_for_turn(job, terminal, 60, "answered_at")
+
+
+def _heard(job: dict, limit: float) -> bool:
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        if server_turns(job["server"]):
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def version(job: dict, result: dict) -> None:
@@ -350,7 +378,7 @@ def main() -> None:
     sys.setswitchinterval(0.0005)
     result: dict = {}
     try:
-        {"session": session, "stream": stream, "version": version}[job["kind"]](job, result)
+        {"session": session, "stream": stream, "ask": ask, "version": version}[job["kind"]](job, result)
     except Failed as error:
         result["failed"] = str(error)
     terminal = result.pop("terminal", None)
