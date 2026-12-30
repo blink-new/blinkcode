@@ -6,7 +6,8 @@ mod common;
 use std::process::Command;
 
 use blinkcode_config::{
-    Behavior, Config, FillContext, FilledPart, Instructions, Options, ProjectFiles, PullRequest, Start,
+    Behavior, Config, FillContext, FilledPart, Instructions, Options, ProjectFiles, PullRequest, Refusal,
+    Start,
 };
 use common::World;
 
@@ -138,7 +139,7 @@ fn a_script_of_the_pull_request_never_runs() {
     let trusted = config.trust_project(false).unwrap();
     assert!(trusted.hooks(&trusted.find_extensions(&[])).is_empty());
     let line = Start::Line { name: "statusLine", line: "sh check.sh" };
-    let held = trusted.clear_to_start(line, &world.at("project")).unwrap_err();
+    let Err(Refusal::Held(held)) = trusted.clear_to_start(line, &world.at("project")) else { panic!() };
     assert!(held.unclear.iter().any(|note| note.contains("not as the base branch has it")), "{held:?}");
     world.write("project/check.sh", "echo base");
     let config = Config::load(options(&world)).unwrap().trust_project(false).unwrap();

@@ -16,6 +16,9 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Read one screen of it, anywhere | 8 ms (same) |
 | Read a piece of a single result of 1 GB | 8 ms (same) |
 | Save one event | 200 µs (same) |
+| Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
+| Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
+| Save a project of 50,000 files for the first time, in the background | 20 s (same) |
 | Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
 | Load the settings of a project with 2,000 skills | 5 ms (same) |
 | Find 2,000 skills, after the first frame | 60 ms (same) |
