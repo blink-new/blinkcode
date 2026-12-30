@@ -209,9 +209,11 @@ impl Index {
             .map_err(|_| refused(()))?;
         let db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        // Never wait for the disk: on a busy one that takes seconds, and holds up the end of
+        // the program. What a power cut can do to the file is looked for by `refresh`.
+        db.pragma_update(None, "synchronous", "OFF")?;
         // A network disk may refuse this. The older way of working is fine as well.
         let _: String = db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "secure_delete", "ON")?;
         db.pragma_update(None, "cache_size", -8000)?;
         // Made completely before, and now a part is missing.
@@ -227,9 +229,43 @@ impl Index {
                 None,
             ));
         }
-        db.execute_batch(SCHEMA)?;
-        db.pragma_update(None, "user_version", 1)?;
+        if made == 0 {
+            db.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT"))?;
+        }
         Ok(db)
+    }
+
+    /// Ask the index only when there is one. A plain start never makes it.
+    fn ask<T>(&self, run: impl Fn(&mut Connection) -> rusqlite::Result<T>) -> Result<T> {
+        if self.lock().is_none() && !self.file().exists() {
+            return Err(StoreError::Index("there is none yet".into()));
+        }
+        self.with(run)
+    }
+
+    /// Once in each run of the machine, look for what a power cut may have done.
+    fn check_after_restart(&self) -> Result<()> {
+        let run = crate::fsio::this_run().unwrap_or_default();
+        let run =
+            i64::from_le_bytes(*blake3::hash(run.as_bytes()).as_bytes().first_chunk().unwrap_or(&[0; 8]));
+        let good = self.with(|db| {
+            let known =
+                db.query_row("SELECT value FROM facts WHERE name = 'run'", [], |row| row.get::<_, i64>(0));
+            if known.optional()? == Some(run) {
+                return Ok(true);
+            }
+            let said: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            db.execute("INSERT INTO texts(texts) VALUES ('integrity-check')", [])?;
+            db.execute("INSERT OR REPLACE INTO facts VALUES ('run', ?1)", [run])?;
+            Ok(said == "ok")
+        });
+        // Damage that SQLite reports itself was dealt with by `with`. Being busy is none.
+        if !good? {
+            let mut slot = self.lock();
+            *slot = None;
+            self.put_aside();
+        }
+        Ok(())
     }
 
     /// Use the index. A damaged one is put aside, and made again by the next
@@ -302,14 +338,21 @@ impl Index {
         match self.complete() {
             Ok(true) => IndexState::Ready,
             Ok(false) => IndexState::Building { done: 0, total: 0 },
-            Err(_) if self.dir.is_dir() => IndexState::Unavailable,
-            Err(_) => IndexState::Ready,
+            Err(_) if !self.dir.is_dir() => IndexState::Ready,
+            Err(_) if !self.file().exists() && self.can_be_made() => {
+                IndexState::Building { done: 0, total: 0 }
+            }
+            Err(_) => IndexState::Unavailable,
         }
+    }
+
+    fn can_be_made(&self) -> bool {
+        self.with(|_| Ok(())).is_ok()
     }
 
     /// Whether every session has been in it once. What came later is added as it happens.
     fn complete(&self) -> Result<bool> {
-        self.with(|db| {
+        self.ask(|db| {
             let found = db
                 .query_row("SELECT value FROM facts WHERE name = 'complete'", [], |row| row.get::<_, i64>(0));
             Ok(found.optional()? == Some(1))
@@ -320,7 +363,8 @@ impl Index {
 
     /// Bring one session up to date.
     pub fn update(&self, paths: &Paths) -> Result<()> {
-        let known = self.known(paths.id())?;
+        // Not being known, or not having an index yet, comes to the same.
+        let known = self.known(paths.id()).ok().flatten();
         if let Some(read) = read_session(paths, known.as_ref()) {
             self.with(|db| {
                 let transaction = db.transaction()?;
@@ -340,7 +384,7 @@ impl Index {
     }
 
     fn known(&self, id: &SessionId) -> Result<Option<Known>> {
-        self.with(|db| {
+        self.ask(|db| {
             db.query_row(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?1"), [id.as_str()], known_of)
                 .optional()
         })
@@ -356,6 +400,7 @@ impl Index {
             Err(StoreError::InUse { .. }) => return Ok(()),
             other => other?,
         };
+        self.check_after_restart()?;
         let known: HashMap<String, Known> = self.with(|db| {
             let mut query = db.prepare(&format!("SELECT {COLUMNS} FROM sessions"))?;
             let rows = query.query_map([], known_of)?;
@@ -581,7 +626,7 @@ impl Index {
         if !self.complete().ok()? {
             return None;
         }
-        self.with(|db| {
+        self.ask(|db| {
             db.prepare_cached("SELECT 1 FROM sessions WHERE forked_from = ?1")?.exists([id.as_str()])
         })
         .ok()
@@ -590,7 +635,7 @@ impl Index {
     /// Larger than the last use of every session, so that a clock that was set back doesn't
     /// put a new session behind old ones.
     pub fn next_order(&self) -> u64 {
-        let last = self.with(|db| {
+        let last = self.ask(|db| {
             db.query_row("SELECT COALESCE(MAX(used), 0) FROM sessions", [], |row| row.get::<_, i64>(0))
         });
         fsio::now_ms().max(last.map_or(0, |used| used as u64 + 1))
