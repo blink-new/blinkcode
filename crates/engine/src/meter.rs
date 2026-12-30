@@ -36,15 +36,26 @@ pub struct Spent {
     pub model_time: Duration,
 }
 
+/// What the meter shows at one moment, to tell what came in between.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Reading {
+    pub spent: Spent,
+    /// Calls whose price we worked out ourselves, and calls without any.
+    pub estimated: u64,
+    pub unpriced: u64,
+}
+
 pub(crate) struct Meter {
-    limits: Limits,
     state: Mutex<State>,
     settled: Notify,
 }
 
 #[derive(Default)]
 struct State {
+    limits: Limits,
     spent: Spent,
+    estimated: u64,
+    unpriced: u64,
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
@@ -57,10 +68,54 @@ pub(crate) struct Reservation {
     since: Instant,
 }
 
+/// Every meter a call counts in: the agent's own first, the session's last.
+#[derive(Clone)]
+pub(crate) struct Purses(Vec<Arc<Meter>>);
+
+/// Money set aside for one call in every purse it is paid from.
+pub(crate) struct SetAside(Vec<Reservation>);
+
+impl Purses {
+    pub fn of_session(meter: &Arc<Meter>) -> Self {
+        Self(vec![Meter::new(Limits::default(), Spent::default()), Arc::clone(meter)])
+    }
+
+    /// For an agent that is started by the one these belong to.
+    pub fn within(&self, purse: Option<Arc<Meter>>) -> Self {
+        let own = Meter::new(Limits::default(), Spent::default());
+        Self([own].into_iter().chain(purse).chain(self.0.iter().cloned()).collect())
+    }
+
+    /// What this agent and those it started have cost.
+    pub fn spent(&self) -> Spent {
+        self.0[0].spent()
+    }
+
+    /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
+    /// own to the session's, so no two ever wait for each other.
+    pub async fn reserve(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<SetAside, String> {
+        let mut aside = Vec::with_capacity(self.0.len());
+        for meter in &self.0 {
+            aside.push(meter.reserve(info, input, cached).await?);
+        }
+        Ok(SetAside(aside))
+    }
+}
+
+impl SetAside {
+    pub fn settle(self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
+        let mut cost = None;
+        for part in self.0 {
+            cost = part.settle(usage, reported, price);
+        }
+        cost
+    }
+}
+
 impl Meter {
     pub fn new(limits: Limits, already: Spent) -> Arc<Self> {
-        let state = State { spent: already, spent_nano: nano(already.usd), reserved_nano: 0 };
-        Arc::new(Self { limits, state: Mutex::new(state), settled: Notify::new() })
+        let state = State { limits, spent: already, spent_nano: nano(already.usd), ..State::default() };
+        Arc::new(Self { state: Mutex::new(state), settled: Notify::new() })
     }
 
     /// Sets aside the least a call will cost. Waits when only running calls stand in the way,
@@ -83,12 +138,24 @@ impl Meter {
         }
     }
 
+    /// The person gives more, or less. Calls that wait look again.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the swarm is its first user"))]
+    pub fn set_usd(&self, limit: Option<f64>) {
+        lock(&self.state).limits.usd = limit;
+        self.settled.notify_waiters();
+    }
+
+    pub fn read(&self) -> Reading {
+        let state = lock(&self.state);
+        Reading { spent: state.spent, estimated: state.estimated, unpriced: state.unpriced }
+    }
+
     pub fn spent(&self) -> Spent {
         lock(&self.state).spent
     }
 
     fn least_cost(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<u64, String> {
-        match (info.price, self.limits.usd) {
+        match (info.price, lock(&self.state).limits.usd) {
             (Some(price), _) => {
                 let share = info.max_output_tokens.map_or(OUTPUT_SHARE, |most| OUTPUT_SHARE.min(most.into()));
                 Ok(price_of(&price, input, cached, share))
@@ -103,13 +170,13 @@ impl Meter {
     /// True when the money was set aside, false when a running call has to end first.
     fn try_reserve(&self, nano_usd: u64) -> Result<bool, String> {
         let mut state = lock(&self.state);
-        if let Some(limit) = self.limits.tokens {
+        if let Some(limit) = state.limits.tokens {
             let used = state.spent.usage.input + state.spent.usage.output;
             if used >= limit {
                 return Err(format!("The limit of {limit} tokens is reached: {used} were used."));
             }
         }
-        if let Some(limit) = self.limits.usd {
+        if let Some(limit) = state.limits.usd {
             let limit_nano = nano(limit);
             if state.spent_nano + nano_usd > limit_nano {
                 return Err(format!(
@@ -140,8 +207,14 @@ impl Reservation {
         state.spent.calls += 1;
         state.spent.model_time += self.since.elapsed();
         match cost {
-            Some(cost) => state.spent_nano += nano(cost.usd),
-            None => state.spent.incomplete = true,
+            Some(cost) => {
+                state.spent_nano += nano(cost.usd);
+                state.estimated += u64::from(!cost.reported);
+            }
+            None => {
+                state.spent.incomplete = true;
+                state.unpriced += 1;
+            }
         }
         state.spent.usd = state.spent_nano as f64 / 1e9;
         cost
@@ -222,6 +295,29 @@ mod tests {
         let made = agents.join_all().await.into_iter().filter(|made| *made).count();
         assert_eq!(made, 3);
         assert!((meter.spent().usd - 4.9).abs() < 1e-9);
+    }
+
+    /// A call waits for room in each purse it is paid from, and hears when one grows.
+    #[tokio::test]
+    async fn every_purse_has_to_have_room() {
+        let session = Meter::new(dollars_limit(10.0), Spent::default());
+        let small = Meter::new(dollars_limit(0.5), Spent::default());
+        let agent = Purses::of_session(&session).within(Some(Arc::clone(&small)));
+        let model = info(3.0, 15.0);
+        let first = agent.reserve(&model, 90_000, 0).await.unwrap();
+        let second = agent.reserve(&model, 90_000, 0);
+        tokio::pin!(second);
+        let waits = tokio::time::timeout(Duration::from_millis(20), &mut second).await;
+        assert!(waits.is_err(), "the first call may leave enough");
+        small.set_usd(Some(1.0));
+        let second = second.await.unwrap();
+        assert_eq!(first.settle(Usage::default(), reported(0.2), None), reported(0.2));
+        second.settle(Usage::default(), reported(0.1), None);
+        assert_eq!((agent.spent().calls, small.spent().calls, session.spent().calls), (2, 2, 2));
+        assert_eq!(small.spent().usd, session.spent().usd);
+        small.set_usd(Some(0.1));
+        let refused = agent.reserve(&model, 90_000, 0).await.err().unwrap();
+        assert!(refused.starts_with("The limit of $0.10 is reached"), "{refused}");
     }
 
     /// MODEL-269

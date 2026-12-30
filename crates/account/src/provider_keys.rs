@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::{Cleared, HeldBack};
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command, time::Instant};
@@ -63,6 +64,9 @@ pub enum ProviderKeyError {
     NotKept,
     #[error("The command for the {provider} key failed: {reason}. Run it yourself to see why.")]
     Command { provider: String, reason: String },
+    /// Show the question; after the yes the command runs.
+    #[error("The command for the {provider} key may not run: {question}.")]
+    Held { provider: String, question: Box<HeldBack> },
     #[error("Could not use {}: {reason}", path.display())]
     File { path: PathBuf, reason: String },
     #[error("That is a Blink key. It is never sent to {0}.")]
@@ -97,12 +101,16 @@ impl ProviderKey {
 
 type Printed = Arc<tokio::sync::Mutex<Option<(Secret, Instant)>>>;
 
+/// Asks `config` for one start of a key command.
+type Clear = dyn Fn(&str) -> Result<Cleared, blinkcode_config::Refusal> + Send + Sync;
+
 /// Finds and keeps the keys of other providers. Share one; many agents then run a key command once.
 pub struct ProviderKeys {
     environment: Environment,
     keychain: Arc<dyn Keychain>,
     file: PathBuf,
     printed: Mutex<HashMap<String, Printed>>,
+    clear: Option<Box<Clear>>,
 }
 
 impl ProviderKeys {
@@ -117,7 +125,17 @@ impl ProviderKeys {
         file: impl Into<PathBuf>,
         keychain: Arc<dyn Keychain>,
     ) -> Self {
-        Self { environment, keychain, file: file.into(), printed: Mutex::default() }
+        Self { environment, keychain, file: file.into(), printed: Mutex::default(), clear: None }
+    }
+
+    /// Lets commands print keys. `clear` is `Config::clear_to_start` with the line, asked right
+    /// before each run; without it no command runs. Pass its `HeldBack` on as it is.
+    pub fn with_commands(
+        mut self,
+        clear: impl Fn(&str) -> Result<Cleared, blinkcode_config::Refusal> + Send + Sync + 'static,
+    ) -> Self {
+        self.clear = Some(Box::new(clear));
+        self
     }
 
     /// Whether a provider can have this name.
@@ -257,9 +275,21 @@ impl ProviderKeys {
         {
             return Ok(secret.clone());
         }
-        let secret = print_key(run)
-            .await
-            .map_err(|reason| ProviderKeyError::Command { provider: provider.into(), reason })?;
+        let failed = |reason| ProviderKeyError::Command { provider: provider.into(), reason };
+        let clear = self.clear.as_ref().ok_or_else(|| failed("commands are not used here".into()))?;
+        let cleared = clear(run).map_err(|why| match why {
+            blinkcode_config::Refusal::Held(question) => {
+                ProviderKeyError::Held { provider: provider.into(), question }
+            }
+            blinkcode_config::Refusal::Other(reason) => failed(reason),
+        })?;
+        let printed = cleared.start(async |program| {
+            if program.args.is_some() || program.command != run {
+                return Err("the settings have changed".to_owned());
+            }
+            print_key(&program.command).await
+        });
+        let secret = printed.await.map_err(|error| failed(error.to_string()))?;
         let life = seconds.map_or(COMMAND_KEY_LIFE, Duration::from_secs).min(Duration::from_secs(86_400));
         *kept = Some((secret.clone(), Instant::now() + life));
         Ok(secret)

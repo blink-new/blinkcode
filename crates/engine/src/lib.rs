@@ -9,32 +9,45 @@
 //!               └── Outbox: every event, numbered, to the session file and the front end
 //! ```
 
+// The fakes of the tests outside are also used by those inside.
+#[cfg(test)]
+extern crate self as blinkcode_engine;
+
 mod agent;
 mod answer;
 mod arguments;
 mod calls;
+mod checks;
 mod compaction;
+mod crew;
 mod history;
+mod hooks;
 mod host;
 mod listen;
 mod loop_guard;
 mod meter;
 mod outbox;
+mod place;
 mod ports;
 mod prompt;
+mod receipt;
 mod repeat;
 mod retry;
 mod session;
+mod toolbox;
 
 pub use arguments::parse_arguments;
 pub use compaction::Compaction;
+pub use crew::{AgentDefinition, CrewLimits};
+pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use ports::{
-    ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,
+    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish,
+    SessionLog, SkillText, Surroundings, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
-pub use session::{Resume, Session, SessionOptions};
+pub use session::{Agents, Resume, Session, SessionOptions};
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

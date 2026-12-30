@@ -9,7 +9,7 @@ What the program promises, how its parts fit, and the names everybody uses. Chan
 It is for a developer who runs coding agents for hours a day and wants open models to do most of the work. Three things must be better than anywhere else:
 
 1. **You see the meter.** Tokens, dollars and cache hits of every call, subagents included, always on screen. A budget stops the work before it is crossed.
-2. **Nothing happens that you didn't allow, and everything can be undone.** Commands run in a sandbox by default. Undo covers edits and what commands changed in the project. No update installs itself. No port is open. No telemetry.
+2. **Nothing happens that you didn't allow, and everything can be undone.** Commands run in a sandbox by default. Undo covers edits and what commands changed or deleted in the project. No update installs itself. No port is open. No telemetry.
 3. **Open models do their best work here.** Each model gets its own protocol, tool set and settings, proved by a published benchmark.
 
 ## Names
@@ -78,9 +78,11 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `permissions` | Rules, shell parsing, the decision | `protocol` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
-| `tools` | Built-in tools | `api` |
+| `tools` | Built-in tools | `api`, `lsp`, `net` |
+| `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
-| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
+| `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
@@ -93,22 +95,28 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 ## One turn
 
 1. Collect the prompt, attachments, and notes about what changed since the last turn.
-2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
+2. Send the request. The system prompt stays byte for byte the same during a session, tools are only added at the end, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
-4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once.
+4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once. A call to a tool that was only named brings it in and runs.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
+
+**The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
 **Answers that aren't one.** An empty answer is asked for twice more. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
 
+**Hooks** use the public format of Claude Code: the same events, JSON on standard input, exit codes and JSON answers. They run as commands or web requests, get the person's environment without our keys, and at most 10 minutes, or 30 seconds where the person waits. A hook that says no wins over every rule that says yes; its yes answers a question, and never beats a rule that says no. Hooks at `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `PermissionRequest`, `PermissionDenied`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Interrupt` run.
+
+**Agents** have a conversation, model and tools of their own and share the session's money, rules and questions. Sixteen work at a time, 200 in a session, two levels deep; the settings change the first and the last. None has more rights than the one that started it, and a no from the person holds for all. A model can't start one on a dearer model than its own. What comes back is the report, cut to 30,000 characters with the whole in a file, and facts from us: how it ended and how many tools it used. One in the background wakes whoever started it. A stopped or finished agent can be gone on with until the session ends. When a provider asks for quiet, all wait.
+
 **Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context fills up three times within ten calls, the turn stops and names what fills it.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -126,18 +134,19 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
 | `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason` |
 | `BashOutput`, `KillShell` | `shell_id`, `filter`, `input`, `timeout`; `shell_id` |
-| `WebFetch`, `WebSearch` | `url`, `prompt`; `query`, `allowed_domains`, `blocked_domains` |
+| `WebFetch`, `WebSearch` | `url`, `offset`; `query`, `allowed_domains`, `blocked_domains` |
 | `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
 | `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation`, `resume` |
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
-- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them, or to `EditForm::Patch`, where GPT models get `apply_patch` instead of `Edit`.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
-- After an edit the model gets a short diff, and the errors a language server reports, when one is there.
+- **Web search** goes through the Blink account. With a key in `TAVILY_API_KEY` or `BRAVE_API_KEY` that service answers when Blink's is at its limit, or when no Blink account is used. A Blink key is never sent to another service.
+- After an edit the model gets a short diff and, when `ToolOptions::language_servers` is set, the errors that are new. Only servers the person has installed are used.
 
 ## Permissions
 
@@ -152,17 +161,45 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
-**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
+**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. In the code a start takes a `Cleared`, which only this check can make and which is used up by the start, so a new place that forgets the check doesn't compile. A refusal carries the whole question, with the old and the new text, so whoever shows it reads no file again and can start the command by itself after the yes. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
 
 **In the build of a pull request** its author gives no orders. Settings, `.mcp.json`, instructions, rules, skills, agents, commands and styles of the project are read from the base branch, out of Git and not from the checkout. When the base branch isn't there, they are left out. The output says which it was, and names the files of the pull request that were not used. A hook of the base branch whose script the pull request changed doesn't run, whatever anybody says yes to. The usual CI systems are recognised by their variables; On GitHub a build that a comment starts reads the default branch's commit when something else is checked out. `BLINKCODE_PULL_REQUEST_BASE` names the base branch where nothing says it.
 
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. Device management can deliver the same settings: on macOS a configuration profile for the preference domain `new.blink.blinkcode`, with the same keys or with JSON in one key `Settings`; on Windows JSON in the text value `Settings` of `HKLM\SOFTWARE\Policies\Blinkcode`. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits. `BLINKCODE_POLICY` can name one more folder, a program that starts us can pass a policy, and `HKCU\SOFTWARE\Policies\Blinkcode` is read too: of these only the limits count as the company's, and other settings count like environment variables.
 
+## MCP servers
+
+- One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
+- **Before a server from the project folder runs**, the folder is trusted and the person has seen its exact command or address. A changed entry is asked about again. `mcp add` counts as the answer.
+- **Before every start**, restarts included, the files its program or header command runs are checked too. A server with a new or changed file is held back and shown with the difference; the others go on.
+- A server that is a program gets the variables every program needs and those its entry names, no others.
+- Its tools are `mcp__server__tool`, up to 64 characters. A tool whose description changed is held back until the person has read it. Unknown arguments stop a call: a misspelled `dryRun` must not become the real thing.
+- Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
+- When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
+- A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
+- Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
+- `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
+- `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
+
 ## Files on disk
 
-**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search. It is made from the files, and made again in the background when it is missing or damaged; lists work meanwhile. Prompts, answers and names are searched, not thinking and not tool output. A deleted session leaves lists and search at once, and its files go after 30 days.
 
-**Changes:** before a file is changed its old content is saved, once per content, compressed. A command that may write is covered by comparing the project before and after it. Undo and redo move files and conversation together, or either alone. They work without Git, never touch Git's own state, and stay under a disk limit.
+**Changes:** before a file is changed its old content is saved, once per content, compressed. A deleted file can't be read any more, so **the project is saved before a command that may write starts**, not after it. The first time takes as long as reading the project and happens in the background after the first frame; from then on only files whose size, time or number changed are read. Files over 64 KB are cloned where the disk can share their space (APFS, Btrfs, XFS). A command that comes before the first time is done waits for it, or the person is told that it isn't covered. After the command the project is compared, and what changed is recorded.
+
+Undo and redo move files and conversation together, or either alone. They work without Git and never touch its folder. A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
+
+What a command does is covered for everything in the project, ignored files such as `.env` included, except:
+
+| Not covered | Change it with |
+|---|---|
+| Version control's own folders (`.git`) | |
+| Folders that can be made again (ignored, marked as a cache, or called like `node_modules`) with more than 2,000 files or 50 MB | `folder_files`, `folder_bytes`, `include` |
+| Files over 10 MB where the disk can't clone | `command_file` |
+| Files after the first 200,000 | `command_files` |
+| What the person excludes | `exclude` |
+
+They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, and the screen says when a change is too old.
 
 ## The screen
 
@@ -175,4 +212,4 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 ## Tests
 
-Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
+Every feature has a row in [parity.md](parity.md), and every known edge case one in [edge-cases.md](edge-cases.md). A test names the rows it proves, and what is proved is worked out from the tests, never typed.

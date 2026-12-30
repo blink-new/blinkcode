@@ -139,8 +139,15 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 pub fn is_hidden(path: &Path, confinement: &Confinement) -> bool {
-    let Confinement::Sandbox { unreadable, .. } = confinement else { return false };
     let real = real(path);
+    // The variables and the memory of running programs, our own keys among them. No rule and no
+    // mode opens these.
+    if real.starts_with("/proc")
+        && matches!(real.file_name().and_then(OsStr::to_str), Some("environ" | "mem"))
+    {
+        return true;
+    }
+    let Confinement::Sandbox { unreadable, .. } = confinement else { return false };
     unreadable.iter().any(|hidden| path.starts_with(hidden) || real.starts_with(hidden))
 }
 

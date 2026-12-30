@@ -1,0 +1,431 @@
+//! What the agent did to the person's files, and the way back.
+
+mod core;
+mod db;
+mod git;
+mod path_text;
+mod place;
+mod text;
+mod walk;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use blinkcode_api::{FileChange, FileJournal, ToolError};
+use blinkcode_protocol::report;
+use serde::{Deserialize, Serialize};
+
+use self::core::Core;
+pub use self::text::{Encoding, LineEnd, TextFormat};
+use crate::{Result, SessionWriter};
+
+/// What no undo can reach, to be said wherever undo is offered.
+pub const BEYOND_UNDO: [&str; 4] = [
+    "requests sent over the network",
+    "changes in databases and other services",
+    "commits that were pushed, and Git's own folder",
+    "files outside the project",
+];
+
+/// Every change to a file goes through here: reads are remembered, old contents are saved,
+/// and what shell commands changed is found out.
+///
+/// Every agent has its own handle ([`for_agent`](Self::for_agent)), because what one agent
+/// read, another has not seen.
+///
+/// **Before** a command runs, everything it could destroy is saved already: a deleted file
+/// can't be read any more. The first time this takes as long as reading the project
+/// ([`prepare`](Self::prepare) does it in the background); after that only files that
+/// changed are read. Disks that can share space between files (APFS, Btrfs, XFS) are asked
+/// to, for all but small files.
+///
+/// **What undo covers after a command:** everything in the project, ignored files such as
+/// `.env` included, except
+/// * version control's own folders, such as `.git`;
+/// * folders that can be made again and are large: named by an ignore file, marked as a
+///   cache, or called like a dependency folder (`node_modules`), and above
+///   [`ChangeLimits::folder_files`] or [`ChangeLimits::folder_bytes`];
+/// * files larger than [`ChangeLimits::command_file`], on a disk that can't share space;
+/// * what the person excludes.
+///
+/// [`CommandWatch::uncovered`] names them before the command runs, and
+/// [`CommandChanges::uncovered`] says which of them it changed. Edits by the agent's own
+/// tools are always covered. See also [`BEYOND_UNDO`].
+#[derive(Clone)]
+pub struct ChangeJournal {
+    core: Arc<Core>,
+    agent: Option<String>,
+    /// The version of each file this agent knows, by the hash of its content.
+    seen: Arc<Mutex<HashMap<PathBuf, String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeLimits {
+    /// Bytes kept for one project. The oldest changes go first.
+    pub disk: u64,
+    /// Changes older than this are forgotten.
+    pub age: Duration,
+    /// A file larger than this is not covered when a command changes it, unless the disk can
+    /// share its space.
+    pub command_file: u64,
+    /// In a project with more files than this, undo covers commands only in part.
+    pub command_files: usize,
+    /// A folder that can be made again is left out when it holds more files than this,
+    pub folder_files: usize,
+    /// or more bytes than this.
+    pub folder_bytes: u64,
+    /// Always cover these folders. Patterns as in `.gitignore`.
+    pub include: Vec<String>,
+    /// Never cover these files and folders. Patterns as in `.gitignore`.
+    pub exclude: Vec<String>,
+}
+
+impl Default for ChangeLimits {
+    fn default() -> Self {
+        Self {
+            disk: 2 << 30,
+            age: Duration::from_secs(30 * 24 * 60 * 60),
+            command_file: 10 << 20,
+            command_files: 200_000,
+            folder_files: 2000,
+            folder_bytes: 50 << 20,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+impl FileJournal for ChangeJournal {
+    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
+        self.core.read(&self.seen, path)
+    }
+
+    fn apply(&self, call_id: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {
+        self.core.apply(&self.seen, self.agent.as_deref(), call_id, changes)
+    }
+}
+
+impl ChangeJournal {
+    pub(crate) fn open(
+        dir: PathBuf,
+        session: SessionWriter,
+        roots: Vec<PathBuf>,
+        limits: ChangeLimits,
+    ) -> Result<Self> {
+        let core = Core::open(dir, session, roots, limits)?;
+        Ok(Self { core, agent: None, seen: Arc::default() })
+    }
+
+    /// The same journal for another agent, which has read nothing yet.
+    pub fn for_agent(&self, agent_id: Option<&str>) -> Self {
+        Self { core: Arc::clone(&self.core), agent: agent_id.map(str::to_owned), seen: Arc::default() }
+    }
+
+    /// Replace the folders this session may write in, after `/add-dir`. The project stays
+    /// the first.
+    pub fn set_roots(&self, roots: Vec<PathBuf>) -> Result<()> {
+        self.core.set_roots(roots)
+    }
+
+    /// The person allowed this one call to write these files outside the folders. Pass real
+    /// paths: a symlink that leads elsewhere when the write happens is refused.
+    pub fn allow(&self, call_id: &str, paths: Vec<PathBuf>) {
+        self.core.allow(call_id, paths);
+    }
+
+    /// Save the project as it is, so that the first command doesn't have to wait. Run it in
+    /// the background after the first frame. [`baseline`](Self::baseline) says how far it is.
+    pub fn prepare(&self) -> Result<()> {
+        self.core.end_old_watches()?;
+        self.core.look(None, None).map(|_| ())
+    }
+
+    /// Whether everything a command could destroy is saved.
+    pub fn baseline(&self) -> BaselineState {
+        self.core.state()
+    }
+
+    /// Bring what is saved up to date before a command that may write. Keep the watch until
+    /// the command has ended, also for one that goes on in the background.
+    ///
+    /// Waits up to `wait` when the project is being saved for the first time. When that is
+    /// not enough, the whole project is in [`CommandWatch::uncovered`], and the person has to
+    /// be told before the command runs.
+    pub fn watch_command(&self, call_id: &str, wait: Duration) -> Result<CommandWatch> {
+        let origin = self.core.origin(call_id, self.agent.as_deref());
+        let looked = self.core.look_within(wait)?;
+        let (watch, uncovered) = match looked {
+            Some(looked) => (Some(self.core.start_watch(&origin)?), looked.uncovered),
+            None => {
+                let path = self.core.path("");
+                (None, vec![Uncovered { path, reason: UncoveredReason::NotReady, changed: false }])
+            }
+        };
+        let agent = self.agent.clone();
+        Ok(CommandWatch { core: Arc::clone(&self.core), call: call_id.to_owned(), agent, watch, uncovered })
+    }
+
+    /// Files this session changed since just before an event, compared with then.
+    pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
+        self.core.changed_since(event)
+    }
+
+    /// A saved content, for a diff.
+    pub fn content(&self, id: &ContentId) -> Result<Vec<u8>> {
+        self.core.contents()?.bytes(id)
+    }
+
+    /// What going back to just before an event would do. Changes nothing.
+    ///
+    /// Going back to a prompt is undo. Going back to a `Rewound` event is redo.
+    pub fn plan_rewind(&self, to_event: u64, scope: RewindScope) -> Result<RewindPlan> {
+        self.core.plan(to_event, scope)
+    }
+
+    /// Do it: files first, then the `Rewound` event. After a crash in between, the next
+    /// start completes it. What the files hold now is saved first, so this can be undone.
+    pub fn rewind(&self, plan: &RewindPlan, on_conflict: OnConflict) -> Result<RewindReport> {
+        self.core.rewind(plan, on_conflict)
+    }
+
+    /// A plan in the words of the screen: what happens to each file, how many lines, and
+    /// whether Git could have done it. At most `most` files are listed.
+    pub fn describe(&self, plan: &RewindPlan, prompt: String, most: usize) -> report::RewindPlan {
+        use report::RewindAction::{Remove, Restore, Revert};
+        let tracked = git::tracked(&self.core.path(""));
+        let contents = self.core.contents().ok();
+        let text = |state: &FileState| match (state, &contents) {
+            (FileState::Absent, _) => Some(Vec::new()),
+            // Counting the lines of a huge file is not worth a pause.
+            (FileState::File { content, bytes, .. }, Some(contents)) if *bytes < 4 << 20 => {
+                contents.bytes(content).ok()
+            }
+            _ => None,
+        };
+        let shown = |path: &Path| self.core.name(path);
+        let files = plan
+            .files
+            .iter()
+            .filter(|file| !matches!(file.after, FileState::Folder { .. }))
+            .collect::<Vec<_>>();
+        report::RewindPlan {
+            to_event: plan.to_event,
+            prompt,
+            file_count: files.len() as u64,
+            files: files
+                .iter()
+                .take(most)
+                .map(|file| report::FileRewind {
+                    path: shown(&file.path),
+                    action: match (&file.before, &file.after) {
+                        (FileState::Absent, _) => Restore,
+                        (_, FileState::Absent) => Remove,
+                        _ => Revert,
+                    },
+                    lines: text(&file.before)
+                        .zip(text(&file.after))
+                        .and_then(|(old, new)| git::lines(&old, &new)),
+                    not_in_git: file.after != FileState::Absent
+                        && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
+                })
+                .collect(),
+            conflicts: plan.conflicts.iter().map(|conflict| shown(&conflict.path)).collect(),
+            uncovered: plan
+                .uncovered
+                .iter()
+                .map(|one| report::Uncovered { path: shown(&one.path), reason: one.reason.to_string() })
+                .collect(),
+        }
+    }
+
+    /// Bytes on disk that are only there for undo in this project.
+    pub fn disk_used(&self) -> Result<u64> {
+        self.core.disk_used()
+    }
+
+    pub(crate) fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
+        self.core.clean(session_exists)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineState {
+    NotStarted,
+    /// So many files are saved.
+    Building {
+        files: usize,
+    },
+    Ready,
+}
+
+/// The project as it was before a command. When it is dropped without
+/// [`finish`](Self::finish), what changed is found at the next look and still belongs to
+/// this command.
+#[must_use = "what the command changed is found when it is finished"]
+pub struct CommandWatch {
+    core: Arc<Core>,
+    call: String,
+    agent: Option<String>,
+    /// `None` when the project was not saved in time.
+    watch: Option<i64>,
+    uncovered: Vec<Uncovered>,
+}
+
+impl CommandWatch {
+    /// What undo won't cover for this command, known before it runs.
+    pub fn uncovered(&self) -> &[Uncovered] {
+        &self.uncovered
+    }
+
+    /// Compare, save and record. Call it when the command has ended, however it ended.
+    pub fn finish(self) -> Result<CommandChanges> {
+        let Some(watch) = self.watch else {
+            let uncovered =
+                self.uncovered.into_iter().map(|one| Uncovered { changed: true, ..one }).collect();
+            return Ok(CommandChanges { files: Vec::new(), uncovered });
+        };
+        let origin = self.core.origin(&self.call, self.agent.as_deref());
+        self.core.look(Some(&origin), Some(watch))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandChanges {
+    pub files: Vec<ChangedFile>,
+    /// What is not covered. Those with `changed` can't be taken back.
+    pub uncovered: Vec<Uncovered>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncovered {
+    pub path: PathBuf,
+    pub reason: UncoveredReason,
+    /// It did change, as far as can be told, and that change can't be undone.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UncoveredReason {
+    Ignored,
+    Excluded,
+    VersionControl,
+    TooLarge,
+    TooManyFiles,
+    Unreadable,
+    Busy,
+    NoSpace,
+    NotReady,
+    Forgotten,
+}
+
+impl std::fmt::Display for UncoveredReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Ignored => "large folder that can be made again",
+            Self::Excluded => "excluded in your settings",
+            Self::VersionControl => "belongs to version control",
+            Self::TooLarge => "too large to keep a copy",
+            Self::TooManyFiles => "the project has too many files",
+            Self::Unreadable => "it can't be read",
+            Self::Busy => "it kept changing while it was saved",
+            Self::NoSpace => "no space left for undo",
+            Self::NotReady => "the project was not saved yet",
+            Self::Forgotten => "older changes were cleaned up",
+        })
+    }
+}
+
+/// Names a content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ContentId(pub(crate) String);
+
+/// What was, or is, at a path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FileState {
+    Absent,
+    File {
+        content: ContentId,
+        bytes: u64,
+        mode: u32,
+    },
+    Link {
+        #[serde(with = "path_text")]
+        target: PathBuf,
+    },
+    Folder {
+        mode: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: PathBuf,
+    pub before: FileState,
+    pub after: FileState,
+    pub source: ChangeSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeSource {
+    Edit,
+    Command,
+    Rewind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RewindScope {
+    Both,
+    Files,
+    Conversation,
+}
+
+/// What a rewind would do, to show before it happens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindPlan {
+    pub to_event: u64,
+    pub scope: RewindScope,
+    /// Each file as it is now (`before`) and as it will be (`after`).
+    pub files: Vec<ChangedFile>,
+    /// Files among them that somebody else changed since the agent did.
+    pub conflicts: Vec<Conflict>,
+    /// Changes in this stretch that can't be taken back.
+    pub uncovered: Vec<Uncovered>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub path: PathBuf,
+    /// What the agent left there.
+    pub expected: FileState,
+    /// What somebody else made of it.
+    pub found: FileState,
+}
+
+/// What to do with files somebody else changed since. There is no default on purpose: the
+/// person chooses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnConflict {
+    /// Change nothing at all when there is a conflict.
+    Stop,
+    /// Leave those files as they are and restore the rest.
+    Keep,
+    /// Restore these too. Their present content is saved first.
+    Overwrite(Vec<PathBuf>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RewindReport {
+    pub restored: Vec<PathBuf>,
+    /// Left alone because somebody else had changed them.
+    pub kept: Vec<PathBuf>,
+    /// The `Rewound` event. Rewind to it to take this back.
+    pub event: Option<u64>,
+}

@@ -143,7 +143,8 @@ impl Emitter {
     pub fn call_arguments(&mut self, index: usize, piece: &str) {
         let Some(call) = self.calls.get_mut(index) else { return };
         let piece = call.halves.join(piece, self.halves);
-        // Some servers send the whole once more at the end.
+        // Some servers send the whole once more at the end. That can be told only when what we
+        // have is complete: `{"filter":` and then `{"filter":1}}` is one object inside another.
         let repeated = piece.starts_with('{') && piece == call.arguments && is_json(&call.arguments);
         if piece.is_empty() || repeated {
             return;
@@ -252,6 +253,11 @@ impl Emitter {
 
     pub fn has_finished(&self) -> bool {
         self.finish.is_some()
+    }
+
+    /// Tokens were counted. Servers that charge nothing send no more than this.
+    pub fn has_usage(&self) -> bool {
+        self.usage.is_some()
     }
 
     pub fn has_price(&self) -> bool {

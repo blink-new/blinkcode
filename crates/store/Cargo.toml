@@ -13,7 +13,9 @@ blinkcode-api.workspace = true
 blinkcode-protocol.workspace = true
 blake3 = "1.8"
 getrandom = "0.4"
+ignore = "0.4"
 memchr = "2.8"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -21,9 +23,12 @@ zstd = { version = "0.14", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
+blake3 = "1.8"
 memchr = "2.8"
+rusqlite = "0.44"
 tempfile = "3"
 
 [lints]
@@ -31,3 +36,6 @@ workspace = true
 
 [target.'cfg(windows)'.dependencies]
 file-id = "0.2"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }

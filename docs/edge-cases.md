@@ -1,19 +1,7 @@
-# Permission edge cases
+# Edge cases
 
-The tests below name the safety corpus IDs they cover. Cases that require process spawning,
-sandbox enforcement, prompt focus, or a symlink race belong to the engine and sandbox crates.
-This crate reports the command facts that those layers need and fails closed when the facts are
-not inspectable.
+What makes programs like this one lose work, leak something, run what they shouldn't, hang, cost money or confuse people. Most rows come from a public bug report or a standard, the others from attacking our own design.
 
-| IDs | Coverage |
-|---|---|
-| SAFE-020, 021, 026–030, 073–077, 097–101 | Tree-sitter parsing, substitutions, heredocs, environment prefixes, wrappers and bounded nesting. |
-| SAFE-038–043, 078–079, 089–095 | Path normalization, protected paths, device paths, rule boundaries and loader variables. |
-| SAFE-086–098 | Rule precedence, wildcard boundaries, confusables, option injection and operators. |
-| SAFE-102–104, 115, 141 | Safe previews, size hashing, bidi/newline controls, filename data and environment redaction. |
-| SAFE-147, 156, 161, 164–166, 204, 212–213 | Protected host paths and fail-closed decisions surfaced to sandbox integration. |
-| AG-060, CC-581 | Malformed rules report a nearest correction and force a question, while bare tool and MCP-server rules remain valid. |
+There is one file for each crate that owns some, in [edge-cases/](edge-cases/). A row says how to cause the case and what must happen; both are concrete enough to write the test from. **Harm** says what it costs a person, and how often it happens.
 
-Prompt lifecycle rows SAFE-081–085, SAFE-105–113 and all terminal/load rows require the engine's
-request IDs and the sandbox's process supervisor. They are intentionally not claimed by this
-leaf crate.
+Any test proves an edge case by naming its id in the comment above it: `/// MODEL-014`. Which ones are proved is worked out from the tests, as [parity.md](parity.md) explains. A case that can't happen here moves to [not-planned.md](edge-cases/not-planned.md) with the reason.

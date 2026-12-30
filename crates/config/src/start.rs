@@ -7,13 +7,15 @@
 
 use std::{
     collections::BTreeMap,
-    io,
+    fmt, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+use serde::Serialize;
+
 use crate::{
-    Config, HeldBack, Hook, McpServer, Origin,
+    Config, HeldBack, Hook, McpEntry, McpServer, Origin, State, Transport,
     check::clean,
     files::{self, Unread},
     jsonc::{Kind, Node},
@@ -35,16 +37,54 @@ const KEPT: usize = 20;
 pub(crate) type Hashes = Arc<BTreeMap<String, String>>;
 
 /// A file of the project that a held back command runs, new or changed since the last yes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RunFile {
     pub path: PathBuf,
     /// The text the person said yes to before. `None` for a file that is new here.
     pub before: Option<String>,
     /// The text it has now, with hidden characters written out. `None` when it isn't text.
     pub now: Option<String>,
+    #[serde(skip)]
     pub(crate) key: String,
+    #[serde(skip)]
     pub(crate) sha256: String,
+    #[serde(skip)]
     pub(crate) raw: Option<String>,
+}
+
+/// A script can hold a key, and this ends up in logs. So its text is not printed.
+impl fmt::Debug for RunFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunFile")
+            .field("path", &self.path)
+            .field("is_new", &self.before.is_none())
+            .field("is_text", &self.now.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why something may not start now.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// Something it runs is new or changed since the person's yes. This is the whole question:
+    /// pass it on as it is, give it to [`Config::approve`] after the yes, and start again.
+    #[error("{0}")]
+    Held(Box<HeldBack>),
+    /// For the person: what is wrong, and what to do.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<Box<HeldBack>> for Refusal {
+    fn from(question: Box<HeldBack>) -> Self {
+        Self::Held(question)
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
 }
 
 /// Something that is about to be started.
@@ -59,34 +99,141 @@ pub enum Start<'a> {
     },
 }
 
-/// The files of a command were the approved ones a moment ago.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Files a command runs, with the hash of the content that was approved.
+pub(crate) type Approved = Vec<(PathBuf, String)>;
+
+/// One start of one command. Only [`Config::clear_to_start`] makes it, and [`Cleared::start`]
+/// uses it up. What starts a hook, a server, the status line or a command of a plugin takes this
+/// and not a text, so that a start without the check doesn't compile.
+#[must_use = "nothing has started yet"]
+#[derive(Debug)]
 pub struct Cleared {
-    files: Vec<(PathBuf, String)>,
+    program: Program,
+    files: Approved,
+}
+
+/// What to start. It is here only inside [`Cleared::start`].
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Program {
+    /// The program itself when there are `args`, otherwise a line for a shell. Variables such as
+    /// `${TOKEN}` are not filled in.
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    /// The line is written for PowerShell.
+    pub powershell: bool,
+    /// Variables its entry sets, as written.
+    pub env: BTreeMap<String, String>,
+    /// The folder it was cleared for.
+    pub folder: PathBuf,
+    /// The folder its entry asks for, as written and seen from the project.
+    pub cwd: Option<String>,
+}
+
+/// Values of variables may be secrets, so only their names are printed.
+impl fmt::Debug for Program {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Program")
+            .field("command", &self.command)
+            .field("args", &self.args.as_ref().map(Vec::len))
+            .field("env", &self.env.keys())
+            .field("folder", &self.folder)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotStarted<E> {
+    #[error("{0}")]
+    Failed(E),
+    /// It was started and is stopped again.
+    #[error("{} was changed while it started, so it was stopped.", .0.display())]
+    Swapped(PathBuf),
 }
 
 impl Cleared {
-    /// Ask right after the start too. When it is false, somebody swapped a file in between:
-    /// stop the command and tell the person.
-    pub fn still_holds(&self) -> bool {
-        self.files.iter().all(|(path, hash)| hash_of(path).is_ok_and(|(now, _)| now == *hash))
+    /// Starts it. `run` gets what to start and gives what is running then, or for something short
+    /// what came out of it. The files are read once more after that. When one was swapped, the
+    /// result of `run` is dropped, and **dropping it must end the program**.
+    pub async fn start<T, E, Running>(self, run: impl FnOnce(Program) -> Running) -> Result<T, NotStarted<E>>
+    where
+        Running: Future<Output = Result<T, E>>,
+    {
+        let running = run(self.program).await.map_err(NotStarted::Failed)?;
+        let same = |(path, hash): &(PathBuf, String)| hash_of(path).is_ok_and(|(now, _)| now == *hash);
+        match self.files.into_iter().find(|file| !same(file)) {
+            None => Ok(running),
+            Some((path, _)) => {
+                drop(running);
+                Err(NotStarted::Swapped(path))
+            }
+        }
+    }
+}
+
+impl Start<'_> {
+    fn program(&self, folder: &Path) -> Option<Program> {
+        let line = |command: &str| Program {
+            command: command.to_owned(),
+            args: None,
+            powershell: false,
+            env: BTreeMap::new(),
+            folder: folder.to_owned(),
+            cwd: None,
+        };
+        match self {
+            Self::Hook(hook) => {
+                let handler = &hook.handler;
+                let powershell = handler.shell.as_deref() == Some("powershell");
+                handler.command.as_deref().map(|command| Program {
+                    args: handler.args.clone(),
+                    powershell,
+                    ..line(command)
+                })
+            }
+            Self::Server(server) if server.transport() == Transport::Stdio => {
+                let McpEntry { command, args, env, cwd, .. } = &server.entry;
+                command.as_deref().map(|command| Program {
+                    args: Some(args.clone()),
+                    env: env.clone(),
+                    cwd: cwd.clone(),
+                    ..line(command)
+                })
+            }
+            Self::Server(server) => server.entry.headers_helper.as_deref().map(line),
+            Self::Line { line: text, .. } => Some(line(text)),
+        }
     }
 }
 
 impl Config {
-    /// Call this right before a hook, an MCP server or a line of the settings is started in
-    /// `folder`, each time. It reads the files the command runs as they are now. An error is
-    /// what to show: say yes with [`Config::approve`], and start with the new `Config`.
-    pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Box<HeldBack>> {
-        let folders = [folder.to_owned(), self.project().root.clone()];
-        match start {
-            Start::Hook(hook) => self.checker().check(&Item::of_hook(hook), &folders),
-            Start::Server(server) => self.checker().check(&Item::of_server(server), &folders),
-            Start::Line { name, line } => {
-                let origin = self.origin(name).unwrap_or_default();
-                self.checker().check(&Item::of_line(name, line, origin), &folders)
-            }
+    /// The way to start a hook, the program of an MCP server or the command that prints its
+    /// headers, or a line of the settings. Ask right before each start in `folder`: it reads the
+    /// files the command runs as they are now. After a yes to [`Refusal::Held`] start with the
+    /// `Config` that [`Config::approve`] gives.
+    pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Refusal> {
+        let files = self.check_start(start, folder)?;
+        let program = start.program(folder).ok_or_else(|| "There is no command to start.".to_owned())?;
+        Ok(Cleared { program, files })
+    }
+
+    /// The files behind something that may start, or the question about it.
+    pub(crate) fn check_start(&self, start: Start<'_>, folder: &Path) -> Result<Approved, Box<HeldBack>> {
+        // One that waits since the files were read has only its name here.
+        if let Start::Server(server) = start
+            && server.state == State::Held
+            && let Some(held) =
+                self.held_back().iter().find(|held| held.kind == "mcpServers" && held.name == server.name)
+        {
+            return Err(Box::new(held.clone()));
         }
+        let folders = [folder.to_owned(), self.project().root.clone()];
+        let item = match start {
+            Start::Hook(hook) => Item::of_hook(hook),
+            Start::Server(server) => Item::of_server(server),
+            Start::Line { name, line } => Item::of_line(name, line, self.origin(name).unwrap_or_default()),
+        };
+        self.checker().check(&item, &folders)
     }
 
     pub(crate) fn checker(&self) -> Checker<'_> {
@@ -152,7 +299,7 @@ impl Item {
     }
 }
 
-fn shown(lines: &[Line]) -> String {
+pub(crate) fn shown(lines: &[Line]) -> String {
     let line = |line: &Line| match &line.args {
         Some(args) => std::iter::once(&line.text).chain(args).cloned().collect::<Vec<_>>().join(" "),
         None => line.text.clone(),
@@ -170,9 +317,9 @@ pub(crate) struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    pub fn check(&self, item: &Item, folders: &[PathBuf]) -> Result<Cleared, Box<HeldBack>> {
+    pub fn check(&self, item: &Item, folders: &[PathBuf]) -> Result<Approved, Box<HeldBack>> {
         let runs = self.runs_of(item, folders);
-        let mut cleared = Cleared::default();
+        let mut cleared = Approved::new();
         let mut held = HeldBack {
             kind: item.kind.clone(),
             name: item.name.clone(),
@@ -194,7 +341,7 @@ impl Checker<'_> {
                 .and_then(|folder| path.strip_prefix(folder).ok());
             match (hash_of(&path), of_plugin) {
                 (Ok((hash, _)), Some(inside)) if item.hashes.get(&slashed(inside)) == Some(&hash) => {
-                    cleared.files.push((path, hash))
+                    cleared.push((path, hash))
                 }
                 (_, Some(_)) => {
                     fine = false;
@@ -203,7 +350,7 @@ impl Checker<'_> {
                         path.display()
                     ));
                 }
-                (Ok((hash, _)), None) if self.is_approved(&path, &hash) => cleared.files.push((path, hash)),
+                (Ok((hash, _)), None) if self.is_approved(&path, &hash) => cleared.push((path, hash)),
                 (Ok((hash, bytes)), None) => {
                     fine = false;
                     held.files.push(self.describe(path, hash, bytes));

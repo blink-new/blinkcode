@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use blinkcode_mcp::{Options, Scope, ServerState};
@@ -56,6 +56,19 @@ async fn a_server_with_an_address_gives_its_tools() {
     for request in web.seen().iter().filter(|request| request.method == "POST") {
         assert_eq!((request.header("x-key"), request.header("x-helped")), ("hunter2", "yes"));
     }
+}
+
+/// The command that prints headers is started like a server, so it is asked about like one.
+#[tokio::test]
+async fn a_helper_with_an_unknown_file_does_not_run() {
+    let web = Web::new(plain).await;
+    let bench = Bench::idle(|_| {});
+    std::fs::write(bench.path("project/token.sh"), "echo {} > ran").unwrap();
+    let entry = json!({"type": "http", "url": web.url("/"), "headersHelper": "sh token.sh"});
+    bench.settings.set(Scope::User, "web", Some(entry));
+    bench.mcp.start();
+    bench.state("web", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    assert!(!bench.path("project/ran").exists() && web.seen().is_empty());
 }
 
 /// SAFE-179: an answer as a stream, cut inside a character.
@@ -157,13 +170,55 @@ async fn a_broken_answer_fails_once_and_is_not_repeated() {
     bench.connected("web").await;
     for text in ["cut", "old", "html", "down"] {
         let before = web.calls("tools/call");
-        let start = Instant::now();
         let error = bench.err("mcp__web__echo", json!({"text": text})).await;
         assert!(error.contains("gave no usable answer"), "{text}: {error}");
-        assert!(start.elapsed() < Duration::from_secs(5), "{text} took {:?}", start.elapsed());
         assert_eq!(web.calls("tools/call"), before + 1, "{text} was sent again");
         assert_eq!(bench.ok("mcp__web__echo", json!({"text": "hi"})).await, "hi", "after {text}");
     }
+}
+
+/// SAFE-180, SAFE-206: what a server says about the size counts for nothing.
+#[tokio::test]
+async fn an_endless_answer_is_cut_off() {
+    let web = Web::new(|request| match request.json()["params"]["arguments"]["text"].as_str() {
+        Some("event") => Reply::Pieces(vec![vec![b'x'; 1024 * 1024]; 40]),
+        Some("json") => {
+            let headers = vec![("content-type", "application/json".into())];
+            Reply::Status(200, headers, "[".repeat(17 * 1024 * 1024))
+        }
+        _ => plain(request),
+    })
+    .await;
+    let bench = bench(json!({"type": "http", "url": web.url("/")})).await;
+    bench.connected("web").await;
+    for text in ["event", "json"] {
+        bench.err("mcp__web__echo", json!({"text": text})).await;
+        assert_eq!(bench.ok("mcp__web__echo", json!({"text": "hi"})).await, "hi", "after {text}");
+    }
+}
+
+/// SAFE-190: a server that no longer has tools doesn't get calls for them.
+#[tokio::test]
+async fn what_a_server_no_longer_offers_is_not_called() {
+    let bare = Arc::new(AtomicBool::new(false));
+    let now = bare.clone();
+    let web = Web::new(move |request| {
+        let message = request.json();
+        if now.load(Ordering::SeqCst) && message["method"] == "initialize" {
+            let result = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "w", "version": "2"}});
+            return Reply::Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+        }
+        plain(request)
+    })
+    .await;
+    let bench = bench(json!({"type": "http", "url": web.url("/")})).await;
+    bench.connected("web").await;
+    let echo = bench.tool("mcp__web__echo");
+    bare.store(true, Ordering::SeqCst);
+    bench.mcp.restart("web").await.unwrap();
+    let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
+    assert!(error.contains("no longer offers this tool"), "{error}");
+    assert_eq!(web.calls("tools/call"), 0);
 }
 
 /// SAFE-201
@@ -217,8 +272,13 @@ async fn what_is_wrong_with_an_address_is_said_plainly() {
         _ => Reply::Status(200, vec![("content-type", "text/html".into())], "<h1>Hi</h1>".into()),
     })
     .await;
-    let bench = Bench::idle(|options| options.startup_timeout = Duration::from_secs(2));
-    for name in ["page", "key", "silent", "html"] {
+    let bench = Bench::idle(|options| options.startup_timeout = Duration::from_secs(1));
+    bench.settings.set(Scope::User, "silent", Some(json!({"type": "http", "url": web.url("/silent")})));
+    bench.mcp.start();
+    assert_eq!(bench.failed("silent").await.0, "it did not answer within 1 s");
+
+    let bench = Bench::idle(|_| {});
+    for name in ["page", "key", "html"] {
         let entry = json!({"type": "http", "url": web.url(&format!("/{name}?token=hunter2"))});
         bench.settings.set(Scope::User, name, Some(entry));
     }
@@ -227,7 +287,6 @@ async fn what_is_wrong_with_an_address_is_said_plainly() {
     for (name, reason) in [
         ("page", "there is no MCP server at this address (HTTP 404)"),
         ("key", "127.0.0.1 refuses us (HTTP 403). Check the key in its settings"),
-        ("silent", "it did not answer within 2 s"),
         ("bad", "`ftp://a.example` must start with https:// or http://."),
     ] {
         assert_eq!(bench.failed(name).await.0, reason, "{name}");

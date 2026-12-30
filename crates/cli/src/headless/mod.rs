@@ -11,9 +11,10 @@ use std::{
 
 use blinkcode_engine::Session;
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Role, ToolCall, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Receipt, Role, ToolCall, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
 
 pub mod args;
 mod schema;
-mod stdin;
+pub mod stdin;
 
 use args::{InputFormat, OutputFormat, RunArgs};
 use schema::{CORRECTIONS, Schema};
@@ -65,9 +66,10 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         InputFormat::Text => Input::Task(stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?),
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start } =
+    let Assembled { session, session_id, start, scratch, .. } =
         session::assemble(Request { args: &args, attended: false }).await?;
     let run = Run {
+        _scratch: scratch,
         format: args.output_format,
         partial_messages: args.include_partial_messages,
         schema,
@@ -82,6 +84,8 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
 }
 
 struct Run {
+    /// Temporary files, deleted when the run is over.
+    _scratch: Option<TempDir>,
     format: OutputFormat,
     partial_messages: bool,
     schema: Option<Schema>,
@@ -144,7 +148,11 @@ async fn drive(
     match input {
         Input::Task(task) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            session.send(prompt(task + &schema.unwrap_or_default())).await;
+            let command = match compact(&task) {
+                Some(instructions) => Command::Compact { instructions },
+                None => prompt(task + &schema.unwrap_or_default()),
+            };
+            session.send(command).await;
         }
         Input::Lines => lines = Some(read_lines()),
     }
@@ -154,7 +162,7 @@ async fn drive(
     let quiet = tokio::time::sleep(BACKGROUND);
     tokio::pin!(quiet);
     loop {
-        let waits_for_background = report.background > 0 && !run.keep_running;
+        let waits_for_background = report.agents > 0 || report.background > 0 && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -192,7 +200,7 @@ async fn drive(
                     None => return forced,
                 }
             }
-            () = &mut quiet, if lines.is_none() && waits_for_background && !report.in_turn => {
+            () = &mut quiet, if lines.is_none() && report.background > 0 && report.agents == 0 && !report.in_turn => {
                 let count = report.background;
                 note(&format!("{count} background commands said nothing for 10 minutes and are ended."));
                 return None;
@@ -215,6 +223,14 @@ async fn drive(
             }
         }
     }
+}
+
+/// `/compact` makes room, and what stands behind it says what matters.
+fn compact(task: &str) -> Option<Option<String>> {
+    let rest = task.trim().strip_prefix("/compact")?;
+    let wishes = rest.trim();
+    (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .then(|| (!wishes.is_empty()).then(|| wishes.to_owned()))
 }
 
 fn prompt(text: String) -> Command {
@@ -281,8 +297,12 @@ struct Report {
     outcome: Option<TurnOutcome>,
     error: Option<(ErrorKind, String, Option<String>)>,
     denials: Vec<Value>,
+    /// What the last turn proved.
+    receipt: Option<Receipt>,
     models: BTreeMap<String, (Usage, Option<Cost>)>,
     background: usize,
+    /// Agents at work.
+    agents: usize,
     in_turn: bool,
 }
 
@@ -318,6 +338,8 @@ impl Report {
         match &event.body {
             EventBody::BackgroundStarted { .. } => self.background += 1,
             EventBody::BackgroundFinished { .. } => self.background = self.background.saturating_sub(1),
+            EventBody::AgentStarted { .. } => self.agents += 1,
+            EventBody::AgentFinished { .. } => self.agents = self.agents.saturating_sub(1),
             EventBody::UsageUpdated { model, usage, cost, .. } => self.count(model, *usage, *cost),
             EventBody::PermissionDenied { call, reason, .. } => self.denials.push(denial(call, reason)),
             _ if event.agent_id.is_some() => {}
@@ -330,6 +352,7 @@ impl Report {
             EventBody::Error { kind, message, url } => {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
+            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
@@ -357,10 +380,21 @@ fn denial(call: &ToolCall, reason: &str) -> Value {
     json!({"tool_name": call.name, "tool_use_id": call.id, "tool_input": input, "reason": reason})
 }
 
+/// Parts of something that comes whole later.
+fn is_piece(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::TextDelta { .. }
+            | EventBody::ReasoningDelta { .. }
+            | EventBody::ToolCallDelta { .. }
+            | EventBody::ToolOutputDelta { .. }
+    )
+}
+
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
     if run.format == OutputFormat::StreamJson {
-        if (event.body.is_recorded() || run.partial_messages)
+        if (!is_piece(&event.body) || run.partial_messages)
             && let Ok(line) = serde_json::to_string(event)
         {
             printer.line(line).await;
@@ -447,6 +481,7 @@ fn result(session: &Session, run: &Run, report: &Report, exit: Exit, took: Durat
         "usage": usage(&spent.usage),
         "modelUsage": models,
         "permission_denials": report.denials,
+        "receipt": report.receipt,
     });
     if let Some(value) = &report.structured {
         result["structured_output"] = value.clone();

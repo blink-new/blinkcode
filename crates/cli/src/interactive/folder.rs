@@ -1,0 +1,180 @@
+//! The folder the person works in, as the screen shows it and finds files in it.
+
+use std::{fs, path::PathBuf};
+
+use blinkcode_config::Paths;
+use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
+use blinkcode_tui::{Choice, Host, Trusted};
+use ignore::WalkBuilder;
+
+use super::{look, trust::Waiting};
+
+/// Files are handed over in pieces of this size, so that the first ones can be shown early.
+const PIECE: usize = 2_000;
+
+pub struct Folder {
+    path: PathBuf,
+    waiting: Waiting,
+}
+
+impl Folder {
+    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
+        Self { path, waiting }
+    }
+
+    /// `~/code/orders`
+    pub fn name(&self) -> String {
+        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+            None => self.path.display().to_string(),
+        }
+    }
+
+    /// The Git branch, read from its file: no program is started before the first frame.
+    pub fn branch(&self) -> Option<String> {
+        let git = self.path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
+        // In a worktree `.git` is a file that names the real folder.
+        let git = match fs::read_to_string(&git) {
+            Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+            Err(_) => git,
+        };
+        let head = fs::read_to_string(git.join("HEAD")).ok()?;
+        let head = head.trim();
+        Some(
+            head.strip_prefix("ref: refs/heads/")
+                .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
+        )
+    }
+}
+
+impl Host for Folder {
+    /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        let mut piece = Vec::new();
+        let walk = WalkBuilder::new(&self.path)
+            .hidden(false)
+            .require_git(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build();
+        // A folder that can't be read has no files to offer.
+        for entry in walk.flatten() {
+            let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let mut name = path.display().to_string();
+            if cfg!(windows) {
+                name = name.replace('\\', "/");
+            }
+            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                name.push('/');
+            }
+            piece.push(name);
+            if piece.len() == PIECE && !found(std::mem::take(&mut piece)) {
+                return;
+            }
+        }
+        found(piece);
+    }
+
+    /// Without words the last used ones, with words those in which they were said.
+    fn sessions(&self, query: &str) -> Vec<Choice> {
+        let find = || {
+            let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+            let project = Some(store.project(&self.path).ok()?.id);
+            if query.trim().is_empty() {
+                let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
+                return Some(page.sessions.iter().map(|session| earlier(session, None)).collect());
+            }
+            let query = SearchQuery { text: query.trim().into(), project, limit: 0 };
+            let hits = store.search(&query).ok()?;
+            Some(hits.iter().map(|hit| earlier(&hit.session, Some(&hit.snippet))).collect())
+        };
+        // A list that can't be read is an empty one, and the session goes on.
+        find().unwrap_or_default()
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<(), String> {
+        look::save(&self.path, key, value)
+    }
+
+    fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
+        self.waiting.trust(which)
+    }
+
+    /// The models of the Blink gateway as this program knows them, without asking anybody.
+    fn models(&self) -> Vec<Choice> {
+        let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
+        let mut models = Catalog::new(&Endpoint::blink().id, cache).list();
+        // The newest are what people look for.
+        models.sort_by_key(|model| std::cmp::Reverse(model.released));
+        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+    }
+}
+
+/// `Retry payments that time out   2 hours ago   $0.41`
+fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
+    let mut detail = ago(now.saturating_sub(session.used_at));
+    match said.filter(|said| !said.trim().is_empty()) {
+        Some(said) => detail.push_str(&format!("   {said}")),
+        None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
+        None => {}
+    }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+}
+
+fn ago(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    let (count, what) = match minutes {
+        0 => return "just now".into(),
+        1..60 => (minutes, "minute"),
+        60..1_440 => (minutes / 60, "hour"),
+        _ => (minutes / 1_440, "day"),
+    };
+    format!("{count} {what}{} ago", if count == 1 { "" } else { "s" })
+}
+
+/// `1M context   $0.25 in, $1.00 out`
+fn choice(model: &ModelInfo) -> Choice {
+    let mut detail = Vec::new();
+    if let Some(window) = model.context_window {
+        let window = if window >= 1_000_000 {
+            format!("{}M", window / 1_000_000)
+        } else {
+            format!("{}k", window / 1_000)
+        };
+        detail.push(format!("{window} context"));
+    }
+    if let Some(prices) = &model.prices {
+        detail.push(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output));
+    }
+    if let Some(why) = &model.unavailable {
+        detail.push(why.clone());
+    }
+    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago;
+
+    #[test]
+    fn time_is_said_in_words() {
+        let minute = 60_000;
+        let cases = [
+            (0, "just now"),
+            (minute, "1 minute ago"),
+            (59 * minute, "59 minutes ago"),
+            (60 * minute, "1 hour ago"),
+            (47 * 60 * minute, "1 day ago"),
+            (48 * 60 * minute, "2 days ago"),
+        ];
+        for (ms, said) in cases {
+            assert_eq!(ago(ms), said);
+        }
+    }
+}

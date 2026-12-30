@@ -109,13 +109,18 @@ impl Bench {
 
     pub async fn ok(&self, name: &str, input: Value) -> String {
         match self.call(name, input).await {
-            Ok(output) => text(&output),
+            Ok(output) => {
+                assert!(!output.is_error, "{name} failed: {}", text(&output));
+                text(&output)
+            }
             Err(error) => panic!("{name} failed: {error}"),
         }
     }
 
+    /// The words of a refusal, or of a result that is marked as an error.
     pub async fn err(&self, name: &str, input: Value) -> String {
         match self.call(name, input).await {
+            Ok(output) if output.is_error => text(&output),
             Ok(output) => panic!("{name} should have failed, but said: {}", text(&output)),
             Err(error) => error.to_string(),
         }

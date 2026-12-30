@@ -10,6 +10,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use blinkcode_protocol::{PermissionMode, model::Effort};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{HookHandler, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
@@ -238,11 +239,24 @@ impl std::fmt::Debug for McpServer {
 pub struct Hook {
     pub event: String,
     pub matcher: Option<String>,
-    pub handler: HookHandler,
+    pub(crate) handler: HookHandler,
     pub origin: Origin,
     /// The plugin it came with, and the folder `${CLAUDE_PLUGIN_ROOT}` stands for.
     pub plugin: Option<(String, PathBuf)>,
     pub(crate) hashes: Hashes,
+}
+
+impl Hook {
+    /// What it does and how, without the command line. That comes only out of
+    /// [`Config::clear_to_start`](crate::Config::clear_to_start), which looks at what it runs.
+    pub fn handler(&self) -> HookHandler {
+        HookHandler { command: None, args: None, ..self.handler.clone() }
+    }
+
+    /// The command line, to show it to a person. Not to run it: hidden characters are written out.
+    pub fn shown(&self) -> String {
+        crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
+    }
 }
 
 /// One permission rule. Relative paths in it start at `origin.base()`.
@@ -261,8 +275,9 @@ pub enum Behavior {
 }
 
 /// Something a project brings that can run, open or pay for something, and that the person
-/// has not said yes to.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// has not said yes to. This is the whole question: show it, and hand it to
+/// [`Config::approve`](crate::Config::approve) after a yes. As text it is one sentence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct HeldBack {
     /// The key it has in the file, such as `hooks` or `mcpServers`, or what it is.
     pub kind: String,
@@ -277,7 +292,26 @@ pub struct HeldBack {
     pub files: Vec<RunFile>,
     /// What can't be told about what it runs. Say this in the question.
     pub unclear: Vec<String>,
+    #[serde(skip)]
     pub(crate) lines: Vec<Line>,
+}
+
+impl std::fmt::Display for HeldBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}` waits for your yes", self.what)?;
+        let names = |known: bool| {
+            let files = self.files.iter().filter(|file| file.before.is_some() == known);
+            files.map(|file| file.key.as_str()).collect::<Vec<_>>().join(", ")
+        };
+        let (changed, new) = (names(true), names(false));
+        if !changed.is_empty() {
+            write!(f, ". Changed since your last yes: {changed}")?;
+        }
+        if !new.is_empty() {
+            write!(f, ". Files you haven't approved yet: {new}")?;
+        }
+        Ok(())
+    }
 }
 
 /// One value for one key, for the view that explains where a setting comes from.

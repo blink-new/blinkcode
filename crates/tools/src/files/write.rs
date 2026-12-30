@@ -9,11 +9,12 @@ use serde_json::{Value, json};
 
 use super::{
     diff::Diff,
+    errors::{self, Changed},
     open::{self, Encoding, Kind},
 };
 use crate::{
     args::parse,
-    tool::{Shared, shown, spec},
+    tool::{Form, Shared, shown, spec},
 };
 
 const SHORT_DIFF: usize = 2_000;
@@ -21,7 +22,7 @@ const SHORT_DIFF: usize = 2_000;
 const COMPARE: u64 = 20 * 1024 * 1024;
 
 pub struct Write {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -36,8 +37,7 @@ impl Write {
         Self {
             spec: spec(
                 "Write",
-                "Create a file, or replace all of it. Read an existing file first. For a part of a \
-                 file use Edit. Missing folders are made.",
+                "Create or replace a file. Read an existing one first.",
                 json!({"file_path": {"type": "string"}, "content": {"type": "string"}}),
                 &["file_path", "content"],
             ),
@@ -49,7 +49,7 @@ impl Write {
 #[async_trait::async_trait]
 impl Tool for Write {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        self.spec.sent()
     }
 
     fn prepare(&self, mut input: Value) -> Result<Value, ToolError> {
@@ -74,16 +74,19 @@ impl Tool for Write {
         let args: Args = parse(&self.spec, input)?;
         let path = self.shared.claim(&args.file_path, &context)?;
         let shared = Arc::clone(&self.shared);
-        crate::tool::blocking(move || write(&shared, &path, &args.content, &context)).await
+        let here = context.clone();
+        let done = crate::tool::blocking(move || write(&shared, &path, &args.content, &here)).await?;
+        Ok(errors::after(&self.shared, &context, done).await)
     }
 }
 
+/// The second part is absent when nothing had to change.
 pub fn write(
     shared: &Shared,
     path: &Path,
     content: &str,
     context: &ToolContext,
-) -> Result<ToolOutput, ToolError> {
+) -> Result<(ToolOutput, Option<Changed>), ToolError> {
     let name = shared.shown(path, context);
     if path.is_dir() {
         return Err(ToolError::Failed(format!("{name} is a folder.")));
@@ -94,6 +97,7 @@ pub fn write(
         Err(error) => return Err(open::failed(shared, path, context, &error)),
     };
     let is_new = before.is_none();
+    open::writable(path, &name)?;
     let mut encoding = Encoding::Utf8;
     let mut old = String::new();
     if let Some(opened) = before
@@ -108,7 +112,7 @@ pub fn write(
     let content =
         if is_crlf { content.replace("\r\n", "\n").replace('\n', "\r\n") } else { content.to_owned() };
     if !is_new && old == content && !(old.is_empty() && path.metadata().is_ok_and(|about| about.len() > 0)) {
-        return Ok(ToolOutput::text(format!("{name} already has exactly this content.")));
+        return Ok((ToolOutput::text(format!("{name} already has exactly this content.")), None));
     }
     let bytes = open::encode(&content, encoding);
     context
@@ -120,5 +124,6 @@ pub fn write(
     } else {
         format!("Wrote {name}, {}\n{}", diff.counts(), diff.short(SHORT_DIFF))
     };
-    Ok(ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) })
+    let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
+    Ok((output, Some(Changed { path: path.to_owned(), before: (!is_new).then_some(old), after: content })))
 }

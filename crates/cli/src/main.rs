@@ -11,8 +11,12 @@ mod logout;
 mod out;
 mod provider_key;
 mod secret_field;
+mod servers;
 mod session;
+mod uninstall;
 mod update;
+
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -30,6 +34,11 @@ use headless::args::RunArgs;
 struct Arguments {
     #[command(flatten)]
     run: RunArgs,
+    #[command(flatten)]
+    screen: interactive::ScreenArgs,
+    /// Work in this folder instead of the one you are in
+    #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
+    folder: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -43,20 +52,32 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Add, list and sign in to MCP servers, which give the agent more tools
+    Mcp(servers::command::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
+    /// Remove Blink Code; your sessions and settings stay unless you say so
+    Uninstall(uninstall::Arguments),
 }
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let arguments = Arguments::parse();
+    if let Some(folder) = &arguments.folder
+        && let Err(error) = std::env::set_current_dir(folder)
+    {
+        out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
-        None => interactive::run(),
+        None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
+        Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }

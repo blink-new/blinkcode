@@ -17,7 +17,9 @@ use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
 use serde_json::{Map, Value};
 
 use crate::{
-    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature, estimate_request,
+    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature,
+    endpoint::safe_address,
+    estimate_request,
     failure::{Place, Refusal, retry_after, window_in},
     history::Origin,
     json::Read,
@@ -35,6 +37,8 @@ const LARGEST_REFUSAL: usize = 1024 * 1024;
 const LARGEST_BODY: usize = crate::sse::MAX_EVENT_BYTES;
 /// After its last word an answer gets this long to send its price and hang up.
 const WAIT_FOR_PRICE: Duration = Duration::from_secs(10);
+/// Many servers count tokens and never name a price, and some keep the line open.
+const WAIT_AFTER_USAGE: Duration = Duration::from_secs(4);
 const WAIT_FOR_END: Duration = Duration::from_secs(2);
 /// A connection that says nothing this long after the computer woke up is dead.
 const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
@@ -136,22 +140,24 @@ impl Client {
             Endpoint::presets().iter().filter(|preset| preset.is_local()).cloned(),
             net,
             options,
+            LOCAL_PATIENCE,
         )
         .await
     }
 
-    /// Those of the given endpoints that answer within a second and have a model.
+    /// Those of the given endpoints that answer in time and have a model.
     pub async fn find_running(
         endpoints: impl IntoIterator<Item = Endpoint>,
         net: &Net,
         options: &ClientOptions,
+        patience: Duration,
     ) -> Vec<Self> {
         let asked: Vec<_> = endpoints
             .into_iter()
             .map(|endpoint| {
                 let client = Self::new(endpoint, net.clone(), options.clone());
                 tokio::spawn(async move {
-                    let answer = tokio::time::timeout(LOCAL_PATIENCE, client.refresh_models()).await;
+                    let answer = tokio::time::timeout(patience, client.refresh_models()).await;
                     matches!(answer, Ok(Ok(count)) if count > 0).then_some(client)
                 })
             })
@@ -263,7 +269,7 @@ impl Client {
     fn place(&self, url: &str, model: &str, key: Option<&Secret>) -> Place {
         Place {
             provider: self.0.endpoint.title().to_owned(),
-            url: url.split('?').next().unwrap_or_default().to_owned(),
+            url: safe_address(url),
             model: model.to_owned(),
             masker: Masker::new(key.cloned()),
         }
@@ -430,7 +436,7 @@ impl Client {
                     "{} did not begin to answer in {} seconds ({}).",
                     endpoint.title(),
                     patience.as_secs(),
-                    prepared.url
+                    place.url
                 );
                 return Err(
                     ModelError::Unavailable { message: place.clean(&message), retry_after: None }.into()
@@ -588,6 +594,9 @@ fn is_about_old_reasoning(said: &str) -> bool {
 
 /// The optional field an error is about. The words come from many servers, so both have to be
 /// there: the name of a field we sent, and that it is not welcome.
+///
+/// Settings of the person, such as the temperature, are not on the list: a refusal of those is
+/// told, and not worked around behind their back.
 fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
     const OPTIONAL: &[&str] = &[
         "stream_options",
@@ -607,10 +616,13 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
         "usage",
         "reasoning",
     ];
+    /// Those of them that also turn up in ordinary sentences.
+    const WORDS: &[&str] = &["thinking", "display", "include", "store", "usage", "reasoning"];
     const UNWELCOME: &[&str] = &[
         "unknown",
         "unsupported",
         "not support",
+        "n't support",
         "unrecognized",
         "unexpected",
         "extra",
@@ -625,17 +637,67 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
     {
         return None;
     }
+    // "acme/reasoning-1 is not supported" is about the model.
+    let model = body.get("model").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+    let said = without_name(said, &model);
     let sent = Value::Object(body.clone()).to_string();
-    let named = |field: &str| {
-        said.match_indices(field).any(|(at, _)| {
-            let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-            !said[..at].ends_with(is_part) && !said[at + field.len()..].starts_with(is_part)
-        })
-    };
-    OPTIONAL
-        .iter()
-        .find(|field| named(field) && sent.contains(&format!("\"{field}\"")))
-        .map(ToString::to_string)
+    // The first one named is what the error is about; others come up in the advice behind it.
+    paths(&said).find_map(|(path, before, after)| {
+        // Some servers send back what they got. There it is the key of an object.
+        let is_key = after.starts_with("\":") || after.starts_with("':");
+        let is_echo = is_key && before.trim_end_matches(['"', '\'', ' ', '\n']).ends_with(['{', ',']);
+        let is_model = before.trim_end_matches([' ', '`', '"', '\'']).ends_with("model");
+        if is_echo || is_model || before.ends_with('/') || after.starts_with('/') {
+            return None;
+        }
+        // In `thinking.adaptive.display` it is the last one that is refused.
+        let field = path.rsplit('.').find_map(|part| OPTIONAL.iter().find(|field| **field == part))?;
+        let is_meant = !WORDS.contains(field) || path.contains('.') || is_singled_out(before, after);
+        (is_meant && sent.contains(&format!("\"{field}\""))).then(|| (*field).to_owned())
+    })
+}
+
+/// The text without this name, where it stands by itself.
+fn without_name(text: &str, name: &str) -> String {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices(name).filter(|_| !name.is_empty()) {
+        let end = at + name.len();
+        if !text[..at].ends_with(is_part) && !text[end..].starts_with(is_part) {
+            out.push_str(&text[done..at]);
+            done = end;
+        }
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Names and dotted paths in a text, each with what stands before and behind it.
+fn paths(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + text[at..].find(is_part)?;
+        let end = text[start..].find(|c| !is_part(c)).map_or(text.len(), |length| start + length);
+        at = end;
+        // The full stop of a sentence is no part of the name.
+        let path = text[start..end].trim_end_matches('.');
+        Some((path, &text[..start], &text[start + path.len()..]))
+    })
+}
+
+/// Whether an ordinary word is meant as the name of a field: "temperature is not supported
+/// with reasoning models" is not about `reasoning`.
+fn is_singled_out(before: &str, after: &str) -> bool {
+    let before = before.trim_end();
+    before.ends_with([':', '`', '"', '\'', '['])
+        || ["field", "parameter", "property", "argument", "name", "key", "support"]
+            .iter()
+            .any(|word| before.ends_with(word))
+        || [":", " is not support", " is unsupported", " is not allowed", " is not permitted"]
+            .iter()
+            .any(|words| after.starts_with(words))
 }
 
 fn header(response: &Response, name: &str) -> Option<String> {
@@ -752,6 +814,7 @@ impl Live {
             // After its last word the answer has little time left, before that it has plenty.
             let limit = match (self.reading.has_finished(), self.reading.has_price()) {
                 (false, _) => self.idle,
+                (true, false) if self.reading.has_usage() => WAIT_AFTER_USAGE.min(self.idle),
                 (true, false) => WAIT_FOR_PRICE.min(self.idle),
                 (true, true) => WAIT_FOR_END.min(self.idle),
             };
@@ -808,9 +871,78 @@ mod tests {
             find("`reasoning_effort` is not supported by this model").as_deref(),
             Some("reasoning_effort")
         );
+        assert_eq!(find("reasoning_effort: unknown field").as_deref(), Some("reasoning_effort"));
+        assert_eq!(
+            find("reasoning_effort is not supported with this model").as_deref(),
+            Some("reasoning_effort")
+        );
         assert_eq!(find("The reasoning_content in the thinking mode must be passed back to the API."), None);
         assert_eq!(find("unknown field `session_id`"), None, "it was not sent");
         assert_eq!(find("Unsupported model"), None);
+        assert_eq!(find("Unsupported model `zai/reasoning_effort`"), None);
+        assert_eq!(find("Unsupported model foo.reasoning_effort"), None);
         assert_eq!(find("messages must not be empty"), None);
+    }
+
+    /// MODEL-141, MODEL-176: the shapes of refusals in public bug reports, and variants of them.
+    #[test]
+    fn the_refused_field_is_found_in_every_shape() {
+        let body = json!({"model": "acme/reasoning-1", "stream_options": {}, "reasoning_effort": "max",
+            "parallel_tool_calls": true, "store": false, "include": [], "reasoning": {},
+            "thinking": {"type": "adaptive", "display": "summarized"}, "output_config": {"effort": "high"},
+            "tools": [{"eager_input_streaming": true}],
+            "messages": [{"reasoning_content": "x", "cache_control": {}}]});
+        let body = body.as_object().unwrap();
+        for (said, field) in [
+            // A path without quotes, as Anthropic and Bedrock write it.
+            (
+                "tools.0.custom.eager_input_streaming: Extra inputs are not permitted",
+                Some("eager_input_streaming"),
+            ),
+            ("messages.0.content.0.cache_control: Extra inputs are not permitted", Some("cache_control")),
+            ("thinking.adaptive.display: Extra inputs are not permitted", Some("display")),
+            ("adaptive thinking is not supported on this model", Some("thinking")),
+            ("This model does not support the effort parameter.", None),
+            // OpenAI's sentences.
+            (
+                "Unsupported parameter: 'reasoning.effort' is not supported with this model.",
+                Some("reasoning"),
+            ),
+            ("Unrecognized request argument supplied: reasoning_effort", Some("reasoning_effort")),
+            (
+                "Unsupported value: 'reasoning_effort' does not support 'max' with this model.",
+                Some("reasoning_effort"),
+            ),
+            // The person's own setting, and a word that is only a word.
+            ("Unsupported parameter: 'temperature' is not supported with reasoning models.", None),
+            ("Your request must not include unexpected keys", None),
+            // Lists of a Python checker, as vLLM sends them.
+            (
+                "[{'type': 'extra_forbidden', 'loc': ('body', 'stream_options'), 'msg': 'Extra inputs are not permitted', 'input': {'include_usage': True}}]",
+                Some("stream_options"),
+            ),
+            (
+                r#"{"detail":[{"type":"extra_forbidden","loc":["body","messages",2,"assistant","reasoning_content"],"msg":"Extra inputs are not permitted"}]}"#,
+                Some("reasoning_content"),
+            ),
+            // Other sentences around a quoted name.
+            (
+                r#"Invalid JSON payload received. Unknown name "stream_options": Cannot find field."#,
+                Some("stream_options"),
+            ),
+            (r#"json: unknown field "store""#, Some("store")),
+            (
+                "'messages.2' : for 'role:assistant' the following must be satisfied: property 'reasoning_content' is unsupported",
+                Some("reasoning_content"),
+            ),
+            (r#"parameter "messages[2].reasoning_content" is not supported"#, Some("reasoning_content")),
+            // The advice behind it names another one.
+            ("`thinking` is not supported. Use `reasoning_effort` instead.", Some("thinking")),
+            // Our own request, sent back to us, and our model.
+            (r#"unexpected role. Got {"reasoning_effort":"max","thinking":{"type":"adaptive"}}"#, None),
+            ("The model acme/reasoning-1 is not supported", None),
+        ] {
+            assert_eq!(refused_field(&said.to_lowercase(), body).as_deref(), field, "{said}");
+        }
     }
 }

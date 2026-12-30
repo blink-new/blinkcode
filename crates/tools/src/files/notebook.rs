@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, ToolContent};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{image, open};
 use crate::{
     args::parse,
-    tool::{Shared, floor, from_spec, shown, spec},
+    tool::{Form, Shared, floor, from_spec, shown, spec},
 };
 
 const OUTPUT: usize = 4_000;
@@ -84,7 +84,7 @@ fn said(output: &Value) -> (String, Option<Vec<u8>>) {
 }
 
 pub struct NotebookEdit {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -139,6 +139,7 @@ impl Tool for NotebookEdit {
         crate::tool::blocking(move || {
             let name = shared.shown(&path, &context);
             open::open(&path).map_err(|error| open::failed(&shared, &path, &context, &error))?;
+            open::writable(&path, &name)?;
             let before = context.files.read(&path)?;
             let mut notebook: Value = serde_json::from_slice(&before)
                 .map_err(|error| ToolError::Failed(format!("{name} is not a notebook: {error}")))?;

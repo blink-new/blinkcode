@@ -11,6 +11,7 @@ use std::{
 };
 
 use blinkcode_protocol::EventBody;
+use blinkcode_store::{ChangeLimits, IndexState, ListQuery, OnConflict, RewindScope, SearchQuery, Store};
 use common::*;
 
 /// The quickest of a few, which is the one other programs disturbed least.
@@ -130,4 +131,162 @@ fn an_event_is_saved_in_no_time() {
     times.sort();
     within("the middle one", times[2500], Duration::from_micros(200));
     within("99 of 100", times[4950], Duration::from_millis(2));
+}
+
+/// 50,000 files in 1,000 folders, most of them small, as in a large repository.
+fn many_files(root: &std::path::Path) -> usize {
+    let text = noise(1 << 20, 9);
+    let mut bytes = 0;
+    for folder in 0..1000 {
+        let dir = root.join(format!("part{}/pkg{folder}/src", folder % 20));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..50 {
+            let size = if i == 0 { 90_000 } else { 300 + (folder * 37 + i * 91) % 5000 };
+            let from = (folder * 50 + i) * 17 % (text.len() - size);
+            fs::write(dir.join(format!("f{i}.rs")), format!("{folder} {i} {}", &text[from..from + size]))
+                .unwrap();
+            bytes += size;
+        }
+    }
+    bytes
+}
+
+/// STATE-078, STATE-179: undo of `rm -rf` of 50,000 files, and what it costs until then.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
+    let place = Place::new();
+    println!("{} MB in 50,000 files", many_files(&place.project) >> 20);
+    let root = place.project.canonicalize().unwrap();
+    let session = place.start();
+    let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+    // What was written a moment ago is read again. An old project is not that new.
+    std::thread::sleep(Duration::from_millis(100));
+    within(
+        "save the project for the first time",
+        best(1, || journal.prepare().unwrap()),
+        Duration::from_secs(20),
+    );
+    println!("on disk for undo: {} MB", journal.disk_used().unwrap() >> 20);
+    let look = || journal.watch_command("c", Duration::from_secs(9)).unwrap().finish().unwrap();
+    within("before and after a command that changes nothing", best(5, look), Duration::from_millis(600));
+
+    let prompt = add(&session, user("x"));
+    let watch = journal.watch_command("c", Duration::from_secs(9)).unwrap();
+    for part in fs::read_dir(&root).unwrap() {
+        fs::remove_dir_all(part.unwrap().path()).unwrap();
+    }
+    let start = Instant::now();
+    let changes = watch.finish().unwrap();
+    println!("find out that all is gone: {:?}", start.elapsed());
+    assert!(changes.files.len() > 50_000);
+    let start = Instant::now();
+    let plan = journal.plan_rewind(prompt, RewindScope::Both).unwrap();
+    println!("plan: {:?}", start.elapsed());
+    let mut took = Duration::MAX;
+    let mut back = plan;
+    for _ in 0..3 {
+        // The round before is still being forced to the disk in the background.
+        #[cfg(unix)]
+        rustix::fs::sync();
+        let start = Instant::now();
+        let done = journal.rewind(&back, OnConflict::Stop).unwrap();
+        took = took.min(start.elapsed());
+        assert_eq!(done.restored.len(), changes.files.len());
+        // Delete them all again, which is redo, and once more back.
+        let again = journal.plan_rewind(done.event.unwrap(), RewindScope::Files).unwrap();
+        let redone = journal.rewind(&again, OnConflict::Stop).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        back = journal.plan_rewind(redone.event.unwrap(), RewindScope::Files).unwrap();
+    }
+    journal.rewind(&back, OnConflict::Stop).unwrap();
+    let clones = std::env::var_os("BLINKCODE_TEST_CLONES").is_some();
+    within("restore 50,000 files", took, Duration::from_secs(if clones { 2 } else { 6 }));
+    let last = root.join("part19/pkg999/src/f49.rs");
+    assert!(fs::read_to_string(last).unwrap().starts_with("999 49 "));
+}
+
+/// STATE-027, STATE-177: 50,000 saved sessions.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
+    let place = Place::new();
+    let words = noise(1 << 20, 11);
+    let start = Instant::now();
+    // As the program writes them, but without waiting for the disk 50,000 times.
+    let model = place.start();
+    let line = |body: EventBody, seq: u64| {
+        let event = blinkcode_protocol::Event { seq, at: 1_798_000_000_000 + seq, agent_id: None, body };
+        serde_json::to_string(&event).unwrap()
+    };
+    let sessions = place.store.data().join("sessions");
+    for project in 0..100u64 {
+        let folder = sessions.join(format!("project-{project:08}"));
+        fs::create_dir_all(&folder).unwrap();
+        for i in 0..500u64 {
+            let id = format!("s{project:03}x{i:04}");
+            let mut text = format!(
+                "{{\"blinkcode_session\":1,\"id\":\"{id}\",\"created_at\":{}}}\n",
+                1_798_000_000_000 + i
+            );
+            for turn in 0..5 {
+                let from =
+                    ((project * 7919 + i * 104_729 + turn * 1009) % (words.len() as u64 - 700)) as usize;
+                text += &line(
+                    user(&format!("please fix part {i} of {}", &words[from..from + 100])),
+                    turn * 2 + 1,
+                );
+                text.push('\n');
+                text += &line(
+                    assistant(&format!("The answer is common. {}", &words[from + 100..from + 700])),
+                    turn * 2 + 2,
+                );
+                text.push('\n');
+            }
+            fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+        }
+    }
+    drop(model);
+    println!("made in {:?}", start.elapsed());
+    let project = blinkcode_store::ProjectId::from_folder_name("project-00000042");
+    let here = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+    let all = ListQuery::default();
+    let fresh = || Store::open(place.store.data()).unwrap();
+
+    // The very first list, when nothing was made yet. It must not wait for the index.
+    let store = fresh();
+    let begin = Instant::now();
+    assert_eq!(store.list(&here).unwrap().sessions.len(), 50);
+    within("first page of a project without an index", begin.elapsed(), Duration::from_millis(200));
+    let begin = Instant::now();
+    while store.index_state() != IndexState::Ready {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("index made in the background in {:?}", begin.elapsed());
+    let size = fs::metadata(sessions.join("index-v1.sqlite")).unwrap().len();
+    println!("index: {} MB", size >> 20);
+
+    let page = best(5, || assert_eq!(fresh().list(&here).unwrap().sessions.len(), 50));
+    within("first page of a project, from a new start", page, Duration::from_millis(20));
+    let page = best(5, || assert_eq!(fresh().list(&all).unwrap().sessions.len(), 50));
+    within("first page of everything", page, Duration::from_millis(20));
+    let rare = words[5000..5040].split(' ').nth(1).unwrap().to_owned();
+    for (what, text) in [
+        ("a rare word", rare.as_str()),
+        ("a word in every answer", "common"),
+        ("two words in every prompt", "please part"),
+        ("one letter", "a"),
+        ("nothing that exists", "zzzzzz"),
+    ] {
+        let query = SearchQuery { text: text.into(), ..SearchQuery::default() };
+        println!("{} hits", store.search(&query).unwrap().len());
+        within(what, best(5, || store.search(&query).unwrap()), Duration::from_millis(100));
+        let query = SearchQuery { project: Some(project.clone()), ..query };
+        within("  in one project", best(5, || store.search(&query).unwrap()), Duration::from_millis(100));
+    }
+    within(
+        "nothing new since the last start",
+        best(3, || fresh().refresh_index().unwrap()),
+        Duration::from_secs(2),
+    );
 }

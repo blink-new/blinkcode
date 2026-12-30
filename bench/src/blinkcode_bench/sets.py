@@ -174,12 +174,18 @@ def _read(file: Path) -> dict[str, Any]:
     return written
 
 
-def _commit() -> str:
+def listed(name: Name, file: Path = FILE) -> list[Task]:
+    """The names alone, to count what a run would cost. A run takes `tasks`."""
+    return [Task(task["benchmark"], task["name"], task["ref"]) for task in _read(file)["sets"][name]]
+
+
+def commit() -> str:
+    """Names the code of this checkout; it ends with `-dirty` if files were changed after the commit."""
     done = subprocess.run(
         ["git", "describe", "--always", "--dirty", "--abbrev=40"],
-        cwd=FILE.parent, capture_output=True, text=True, check=False,
+        cwd=FILE.parent, capture_output=True, text=True, check=True,
     )  # fmt: skip
-    return done.stdout.strip() or "unknown"
+    return done.stdout.strip()
 
 
 def tasks(
@@ -195,13 +201,13 @@ def tasks(
             )
         line = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "commit": _commit(),
+            "commit": commit(),
             "why": why.strip(),
             "tasks": written["sha256"],
         }
         with uses.open("a", encoding="utf-8") as log:
             log.write(json.dumps(line) + "\n")
-    return [Task(task["benchmark"], task["name"], task["ref"]) for task in written["sets"][name]]
+    return listed(name, file)
 
 
 def main() -> None:

@@ -221,4 +221,43 @@ mod tests {
             .collect();
         assert_eq!(joined, text);
     }
+
+    /// Whatever a program prints, the text is the same for every way it is cut, and holds no
+    /// control code.
+    #[test]
+    fn the_text_never_depends_on_the_chunks() {
+        let mut state = 5_u64;
+        let mut next = move |below: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        let parts: [&[u8]; 16] = [
+            b"a",
+            b"text ",
+            b"\n",
+            b"\r",
+            b"\r\n",
+            b"\t",
+            b"\x08",
+            b"\x1b",
+            b"\x1b[31m",
+            b"\x1b]0;t\x07",
+            b"\x1bPx\x1b\\",
+            "é🦀".as_bytes(),
+            b"\xff",
+            b"\xc2\x9b",
+            b"\0",
+            b"[",
+        ];
+        for _ in 0..20_000 {
+            let input: Vec<u8> = (0..next(12)).flat_map(|_| parts[next(parts.len())].to_vec()).collect();
+            let whole = lines(&input, input.len().max(1));
+            assert_eq!(whole, lines(&input, 1 + next(5)), "{input:?}");
+            for found in whole {
+                if let Found::Line(text) = found {
+                    assert!(!text.chars().any(|c| c.is_control() && c != '\t'), "{text:?} from {input:?}");
+                }
+            }
+        }
+    }
 }

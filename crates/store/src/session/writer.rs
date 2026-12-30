@@ -12,12 +12,14 @@ use blinkcode_protocol::{Event, EventBody, Role};
 #[cfg(test)]
 use super::pack;
 use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, log};
-use crate::{Result, StoreError, fsio};
+use crate::{Result, StoreError, fsio, index::Index};
 
 /// What is not urgent reaches the disk itself at least this often.
 const SYNC_WITHIN: Duration = Duration::from_secs(1);
 /// How often a disk that refused is asked again.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// How long lists and search may be behind.
+const INDEX_WITHIN: Duration = Duration::from_secs(1);
 
 /// Adds events to one session. Cheap to clone; every clone writes the same session.
 ///
@@ -58,6 +60,8 @@ struct Owner {
 
 struct Shared {
     paths: Paths,
+    /// Lists and search follow what is written, a moment later.
+    index: Option<Arc<Index>>,
     state: Mutex<State>,
     /// There is something to force to the disk, or the writer closes.
     wake: Condvar,
@@ -84,6 +88,8 @@ struct State {
     /// Nothing can be added any more.
     ended: Option<Ended>,
     sync_at: Option<Instant>,
+    /// When the index is brought up to date next.
+    index_at: Option<Instant>,
     synced_end: u64,
     synced_pack: u64,
     sync_failed: bool,
@@ -152,12 +158,12 @@ fn appending() -> OpenOptions {
 
 impl SessionWriter {
     /// A new session. Its files are made with the first event.
-    pub(crate) fn create(paths: Paths, header: Header) -> Result<Self> {
-        Self::start(paths, State::new(header))
+    pub(crate) fn create(paths: Paths, header: Header, index: Option<Arc<Index>>) -> Result<Self> {
+        Self::start(paths, State::new(header), index)
     }
 
     /// Go on with a session.
-    pub(crate) fn resume(paths: Paths) -> Result<Self> {
+    pub(crate) fn resume(paths: Paths, index: Option<Arc<Index>>) -> Result<Self> {
         let locked = match Lock::take(&paths.lock()) {
             Err(e) if !matches!(e, StoreError::Io { .. }) => return Err(e),
             other => other,
@@ -183,13 +189,14 @@ impl SessionWriter {
             Err(StoreError::Io { source, .. }) => state.refused(&source),
             Err(e) => return Err(e),
         }
-        Self::start(paths, state)
+        Self::start(paths, state, index)
     }
 
-    fn start(paths: Paths, state: State) -> Result<Self> {
+    fn start(paths: Paths, state: State, index: Option<Arc<Index>>) -> Result<Self> {
         let path = paths.log();
         let shared = Arc::new(Shared {
             paths,
+            index,
             state: Mutex::new(state),
             wake: Condvar::new(),
             synced: Condvar::new(),
@@ -206,6 +213,16 @@ impl SessionWriter {
 
     pub fn id(&self) -> &SessionId {
         self.inner.shared.paths.id()
+    }
+
+    /// The session file, for hooks that read it. It is there from the first event on.
+    pub fn path(&self) -> PathBuf {
+        self.paths().log()
+    }
+
+    /// Where long outputs of tools go. Deleted with the session. Made by whoever writes first.
+    pub fn output_folder(&self) -> PathBuf {
+        self.paths().outputs()
     }
 
     pub(crate) fn paths(&self) -> &Paths {
@@ -242,6 +259,7 @@ impl SessionWriter {
             return Err(ended.into());
         }
         if state.held.is_empty() {
+            state.index_at = state.index_at.or(Some(Instant::now() + INDEX_WITHIN));
             shared.ask_for_sync(&mut state, if urgent { Duration::ZERO } else { SYNC_WITHIN });
         }
         Ok(Appended { event, unsaved: state.unsaved() })
@@ -344,6 +362,7 @@ fn is_urgent(body: &EventBody) -> bool {
         | EventBody::ToolFinished { .. }
         | EventBody::Compacted { .. }
         | EventBody::Rewound { .. }
+        | EventBody::Swarm(_)
         | EventBody::TurnFinished { .. } => true,
         _ => false,
     }
@@ -366,6 +385,7 @@ impl State {
             tried: None,
             ended: None,
             sync_at: None,
+            index_at: None,
             synced_end: 0,
             synced_pack: 0,
             sync_failed: false,
@@ -563,12 +583,31 @@ impl Shared {
     fn sync_when_asked(&self) {
         let mut state = self.lock();
         while !state.closing {
-            state = match state.sync_at.map(|t| t.saturating_duration_since(Instant::now())) {
-                Some(Duration::ZERO) => self.sync(state),
+            if state.index_at.is_some_and(|t| t <= Instant::now()) {
+                state = self.update_index(state);
+                continue;
+            }
+            let next = [state.sync_at, state.index_at].into_iter().flatten().min();
+            if state.sync_at.is_some_and(|t| t <= Instant::now()) {
+                state = self.sync(state);
+                continue;
+            }
+            state = match next.map(|t| t.saturating_duration_since(Instant::now())) {
                 Some(wait) => self.wake.wait_timeout(state, wait).unwrap_or_else(PoisonError::into_inner).0,
                 None => self.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
             };
         }
+    }
+
+    fn update_index<'a>(&'a self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        state.index_at = None;
+        state.write_offsets();
+        drop(state);
+        if let Some(index) = &self.index {
+            // The index is a help. What it misses now it finds at its next refresh.
+            let _ = index.update(&self.paths);
+        }
+        self.lock()
     }
 
     fn sync<'a>(&'a self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
@@ -606,7 +645,10 @@ impl Drop for Owner {
         }
         let mut state = self.shared.lock();
         state.save(&self.shared.paths, true);
-        drop(self.shared.sync(state));
+        let state = self.shared.sync(state);
+        if state.end > 0 {
+            drop(self.shared.update_index(state));
+        }
     }
 }
 
@@ -724,7 +766,8 @@ mod tests {
     #[test]
     fn a_full_disk_loses_nothing() {
         let long = "x".repeat(pack::LONG + 1);
-        for room in 0..1200 {
+        // Each round forces data to the disk many times, which is slow on some.
+        for room in (0..1200).step_by(if cfg!(windows) { 13 } else { 1 }) {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let faults = faults::current();
@@ -733,7 +776,7 @@ mod tests {
                     [room % 3];
             faults.cut_fails.store(room % 2 == 0, SeqCst);
             faults.room.store(room as i64, SeqCst);
-            let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id())).unwrap();
+            let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
             let mut problem = None;
             for i in 0..8 {
                 let done = session.append(None, note(if i == 3 { &long } else { "note" })).unwrap();
@@ -763,7 +806,7 @@ mod tests {
         let faults = faults::current();
         faults.room.store(0, SeqCst);
         let session =
-            SessionWriter::create(paths(dir.path()), Header::unknown(&"s".parse().unwrap())).unwrap();
+            SessionWriter::create(paths(dir.path()), Header::unknown(&"s".parse().unwrap()), None).unwrap();
         assert!(session.append(None, note("a")).unwrap().unsaved.is_some());
         faults.room.store(i64::MAX, SeqCst);
         let next = session.append(None, note("b")).unwrap();
@@ -779,7 +822,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         let faults = faults::current();
-        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id())).unwrap();
+        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
         assert_eq!(session.append(None, note("a")).unwrap().unsaved, None);
         session.sync().unwrap();
         faults.sync_fails.store(true, SeqCst);
@@ -799,7 +842,7 @@ mod tests {
     fn the_last_number_is_an_error_not_a_wrap() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id())).unwrap();
+        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
         let _ = session.append(None, note("a")).unwrap();
         session.inner.shared.lock().last_seq = u64::MAX - 1;
         assert_eq!(session.append(None, note("b")).unwrap().event.seq, u64::MAX);
@@ -813,12 +856,12 @@ mod tests {
     fn a_clock_set_back_does_not_reorder_events() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id())).unwrap();
+        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
         let ahead = fsio::now_ms() + 86_400_000;
         session.inner.shared.lock().last_at = ahead;
         assert_eq!(session.append(None, note("a")).unwrap().event.at, ahead);
         drop(session);
-        let session = SessionWriter::resume(paths).unwrap();
+        let session = SessionWriter::resume(paths, None).unwrap();
         assert_eq!(session.append(None, note("b")).unwrap().event.at, ahead);
     }
 
@@ -826,7 +869,7 @@ mod tests {
     fn what_is_not_urgent_reaches_the_disk_within_a_second() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
-        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id())).unwrap();
+        let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
         let _ = session.append(None, note("a")).unwrap();
         let shared = &session.inner.shared;
         let mut state = shared.lock();

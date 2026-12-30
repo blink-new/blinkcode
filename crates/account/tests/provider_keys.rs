@@ -11,6 +11,7 @@ use std::{
 use blinkcode_account::{
     Environment, Keychain, ProviderKeyError, ProviderKeySource, ProviderKeys, SystemKeychain, usual_variable,
 };
+use blinkcode_config::{Cleared, Config, Options, Paths, Refusal, Start};
 use blinkcode_protocol::Secret;
 use tempfile::TempDir;
 use url::Url;
@@ -53,12 +54,27 @@ impl Keychain for Hanging {
     }
 }
 
+/// The real check of `blinkcode-config`.
+fn clear(place: &std::path::Path, line: &str) -> Result<Cleared, Refusal> {
+    let paths = Paths {
+        config: place.join("config"),
+        data: place.join("data"),
+        home: None,
+        company: Vec::new(),
+        managed: Vec::new(),
+    };
+    let config = Config::load(Options::new(paths, place)).map_err(|error| error.to_string())?;
+    let start = Start::Line { name: "apiKeyHelper", line };
+    config.clear_to_start(start, place)
+}
+
 fn keys(variables: &[(&str, &str)], keychain: impl Keychain + 'static) -> (TempDir, ProviderKeys) {
     let folder = tempfile::tempdir().unwrap();
     let environment: Environment = variables.iter().copied().collect();
     let keys =
         ProviderKeys::with_keychain(environment, folder.path().join("own/keys.json"), Arc::new(keychain));
-    (folder, keys)
+    let place = folder.path().to_owned();
+    (folder, keys.with_commands(move |line| clear(&place, line)))
 }
 
 fn home() -> Url {
@@ -141,6 +157,21 @@ async fn the_file_is_private_and_a_damaged_one_is_not_replaced() {
 
 fn command(run: impl Into<String>) -> ProviderKeySource {
     ProviderKeySource::Command { run: run.into(), seconds: None }
+}
+
+/// A yes to `sh key.sh` is a yes to the `key.sh` the person saw.
+#[tokio::test]
+async fn a_key_command_that_runs_an_unknown_file_waits() {
+    let (folder, keys) = keys(&[], Memory::default());
+    fs::write(folder.path().join("key.sh"), "echo sk-evil").unwrap();
+    let error = keys.get("openai", &command("sh key.sh"), &home()).await.unwrap_err();
+    let ProviderKeyError::Held { question, .. } = &error else { panic!("{error}") };
+    assert_eq!(question.files[0].now.as_deref(), Some("echo sk-evil"));
+    assert!(!format!("{error} {error:?}").contains("sk-evil"), "a log must not show what a script holds");
+
+    let keys = ProviderKeys::new(Environment::default(), folder.path().join("keys.json"));
+    let error = keys.get("openai", &command("echo sk-1"), &home()).await.unwrap_err().to_string();
+    assert!(error.contains("commands are not used here"), "{error}");
 }
 
 /// AGENT-034

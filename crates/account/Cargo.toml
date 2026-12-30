@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+blinkcode-config.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 getrandom = "0.4"
@@ -28,6 +29,8 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Several threads: the store waits in a runtime of its own, and with one thread nothing would move.
+zbus = { version = "6", default-features = false, features = ["proxy", "tokio-multithread"] }
 zbus-secret-service-keyring-store = { version = "2.1", default-features = false, features = ["crypto-rust", "rt-tokio"] }
 
 [dev-dependencies]

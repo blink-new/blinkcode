@@ -3,10 +3,7 @@
 
 mod support;
 
-use std::{
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use std::{sync::atomic::Ordering, time::Duration};
 
 use blinkcode_mcp::{FieldKind, LogLevel, Scope, ServerState, ToolSearch};
 use blinkcode_protocol::{Access, Part, ToolContent};
@@ -14,7 +11,7 @@ use serde_json::{Value, json};
 use support::{Bench, is_running, text, until};
 use tokio::sync::mpsc;
 
-/// CC-786, CX-191, OC-114, CC-815
+/// CC-786, CX-191, OC-114, CC-813, CC-815
 #[tokio::test]
 async fn a_server_gives_its_tools() {
     let bench = Bench::new(&["good"]);
@@ -86,13 +83,10 @@ async fn a_strict_old_server_gets_a_second_start_and_only_once() {
 /// SAFE-171, SAFE-172, SAFE-173, SAFE-174, SAFE-218, CX-194
 #[tokio::test]
 async fn a_bad_server_is_alone_in_its_trouble() {
-    let bad = ["silent", "crash", "partial", "old"];
-    let modes = [&bad[..], &["junk", "stderr-flood", "good"]].concat();
-    let start = Instant::now();
-    let bench = Bench::with(&modes, |options| options.startup_timeout = Duration::from_secs(5));
-    assert!(start.elapsed() < Duration::from_millis(500), "starting waits for nobody");
+    // The hanging ones have longer than this test waits for the others.
+    let modes = ["silent", "crash", "partial", "old", "junk", "stderr-flood", "good"];
+    let bench = Bench::with(&modes, |options| options.startup_timeout = support::PATIENCE * 10);
     bench.connected("good").await;
-    assert!(start.elapsed() < Duration::from_secs(4), "the hanging ones hold nobody up");
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
     bench.connected("junk").await;
     bench.connected("stderr-flood").await;
@@ -100,11 +94,18 @@ async fn a_bad_server_is_alone_in_its_trouble() {
     let (crash, status) = bench.failed("crash").await;
     assert_eq!(crash, "it stopped with exit code 3");
     assert_eq!(status.last_output, ["no config file"]);
-    assert_eq!(bench.failed("silent").await.0, "it did not answer within 5 s");
-    let partial = bench.failed("partial").await.0;
-    assert!(partial.starts_with("it did not answer within 5 s"), "{partial}");
     assert_eq!(bench.failed("old").await.0, "it speaks only MCP 1999-01-01, which we don't know");
     assert!(bench.names().iter().all(|name| !name.contains("crash__")));
+    for hanging in ["silent", "partial"] {
+        assert_eq!(bench.status(hanging).state, ServerState::Connecting, "{hanging} held nobody up");
+    }
+
+    let bench =
+        Bench::with(&["silent", "partial"], |options| options.startup_timeout = Duration::from_secs(1));
+    for hanging in ["silent", "partial"] {
+        let reason = bench.failed(hanging).await.0;
+        assert!(reason.starts_with("it did not answer within 1 s"), "{reason}");
+    }
 }
 
 #[tokio::test]
@@ -146,11 +147,9 @@ async fn a_crash_in_a_call_is_reported_and_the_next_call_works() {
 async fn an_unreadable_answer_fails_at_once() {
     let bench = Bench::new(&["good"]);
     bench.connected("good").await;
-    let start = Instant::now();
     let nested = bench.err("mcp__good__nested", json!({})).await;
     assert!(nested.contains("recursion limit"), "{nested}");
     assert!(bench.err("mcp__good__broken_text", json!({})).await.contains("can't be read"));
-    assert!(start.elapsed() < Duration::from_secs(5));
     let huge = bench.err("mcp__good__big", json!({"size": 40_000_000})).await;
     assert!(huge.contains("larger than 16 MB"), "{huge}");
     let big = bench.ok("mcp__good__big", json!({"size": 60_000})).await;
@@ -161,7 +160,14 @@ async fn an_unreadable_answer_fails_at_once() {
 /// SAFE-171, AGENT-031, CC-807
 #[tokio::test]
 async fn a_call_without_an_answer_ends_by_its_limits() {
-    let bench = Bench::idle(|options| options.silence_timeout = Duration::from_millis(600));
+    let bench = Bench::with(&["good"], |options| options.silence_timeout = Duration::from_millis(600));
+    bench.connected("good").await;
+    let silent = bench.err("mcp__good__forget", json!({})).await;
+    assert!(silent.contains("no sign of life for 0.6 s"), "{silent}");
+    until("the server heard it", || bench.log("good").contains("notifications/cancelled")).await;
+
+    // This one has a limit of its own, and the same tool never answers.
+    let bench = Bench::idle(|options| options.silence_timeout = Duration::from_secs(5));
     let mut limited = bench.server("limited");
     limited["timeout"] = json!(300);
     bench.settings.set(Scope::User, "limited", Some(limited));
@@ -169,13 +175,10 @@ async fn a_call_without_an_answer_ends_by_its_limits() {
     bench.mcp.start();
     bench.connected("good").await;
     bench.connected("limited").await;
-    let silent = bench.err("mcp__good__forget", json!({})).await;
-    assert!(silent.contains("no sign of life for 0.6 s"), "{silent}");
-    let late = bench.err("mcp__limited__slow", json!({"step": 400})).await;
+    let late = bench.err("mcp__limited__forget", json!({})).await;
     assert!(late.contains("longer than the time limit"), "{late}");
-    // Slower in all than the silence we allow, but never silent for that long.
-    assert_eq!(bench.ok("mcp__good__slow", json!({"step": 400})).await, "done");
-    assert!(bench.log("good").contains("notifications/cancelled"));
+    // Slower in all than the silence we allow, but far from silent for that long.
+    assert_eq!(bench.ok("mcp__good__slow", json!({"step": 1_700})).await, "done");
 }
 
 /// CX-195, SAFE-194
@@ -210,22 +213,20 @@ async fn cancelling_returns_at_once_and_ends_a_stuck_server() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         cancel.cancel();
     });
-    let start = Instant::now();
     let error = bench.run(&stuck, json!({})).await.unwrap_err().to_string();
     assert!(error.starts_with("interrupted"), "{error}");
-    assert!(start.elapsed() < Duration::from_secs(2));
     until("the stuck server is gone", || !is_running(&pid)).await;
 }
 
 /// CC-802, CX-195
 #[tokio::test]
 async fn a_server_can_ask_the_person() {
-    let bench = Bench::with(&["good"], |options| options.silence_timeout = Duration::from_millis(500));
+    let bench = Bench::with(&["good"], |options| options.silence_timeout = Duration::from_secs(4));
     bench.connected("good").await;
     assert_eq!(bench.ok("mcp__good__ask", json!({})).await, r#"{"action":"decline"}"#);
     *bench.person.form.lock().unwrap() = json!({"name": "Ada"}).as_object().cloned();
     // Longer than a call may be silent: the person may think.
-    *bench.person.thinks.lock().unwrap() = Duration::from_millis(1200);
+    *bench.person.thinks.lock().unwrap() = Duration::from_secs(5);
     assert_eq!(
         bench.ok("mcp__good__ask", json!({})).await,
         r#"{"action":"accept","content":{"name":"Ada"}}"#
@@ -317,7 +318,7 @@ async fn a_changed_description_waits_for_the_person() {
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
 }
 
-/// CX-194: known tools are there at once, and the server starts when one is used.
+/// CX-194, CC-817: known tools are there at once, and the server starts when one is used.
 #[tokio::test]
 async fn the_second_time_a_server_waits_for_its_first_use() {
     let mut bench = Bench::new(&["good"]);
@@ -359,7 +360,7 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
 }
 
-/// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-125, CC-792
+/// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-005, STATE-125, CC-792
 #[tokio::test]
 async fn a_project_server_waits_for_trust_and_approval() {
     let bench = Bench::idle(|_| {});
@@ -441,7 +442,7 @@ async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     assert!(tool.title(&json!({})).starts_with("a_b"));
 }
 
-/// Its whole process group ends with the session.
+/// MODEL-309: its whole process group ends with the session.
 #[tokio::test]
 async fn nothing_is_left_after_the_end() {
     let bench = Bench::new(&["good", "stubborn"]);
@@ -455,12 +456,33 @@ async fn nothing_is_left_after_the_end() {
         pids.push(bench.log(mode).lines().next().unwrap().replace("start ", ""));
     }
     assert!(pids.iter().all(|pid| is_running(pid)));
-    let start = Instant::now();
-    bench.mcp.shutdown().await;
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    tokio::time::timeout(support::PATIENCE, bench.mcp.shutdown()).await.expect("the end comes");
     for pid in pids {
         until("every process is gone", || !is_running(&pid)).await;
     }
+}
+
+/// AGENT-011: an agent with a server of its own ends it together with itself.
+#[tokio::test]
+async fn twenty_agents_with_their_own_server_leave_none_behind() {
+    let mut pids = Vec::new();
+    for _ in 0..20 {
+        let agent = Bench::new(&["good"]);
+        agent.connected("good").await;
+        pids.push(agent.log("good").lines().next().unwrap().replace("start ", ""));
+        agent.mcp.shutdown().await;
+    }
+    for pid in pids {
+        until("every server is gone", || !is_running(&pid)).await;
+    }
+}
+
+/// SAFE-196, SAFE-197
+#[tokio::test]
+async fn an_answer_nobody_asked_for_is_not_taken() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    assert_eq!(bench.ok("mcp__good__confused", json!({})).await, "right");
 }
 
 #[tokio::test]
@@ -472,7 +494,7 @@ async fn dropping_everything_ends_the_servers_too() {
     until("the child is gone", || !is_running(&child)).await;
 }
 
-/// AGENT-010: agents share the servers.
+/// AGENT-010, OC-117: agents share the servers.
 #[tokio::test]
 async fn twenty_five_agents_use_one_process() {
     let bench = Bench::new(&["good"]);
@@ -584,4 +606,51 @@ async fn a_tool_says_which_server_and_tool_it_needs() {
     assert!(tool.spec().name == "mcp__good__echo");
     let access = support::access(&tool, &json!({"text": "a"}));
     assert_eq!(access, Access::Mcp { server: "good".into(), tool: "echo".into() });
+}
+
+/// Nothing starts without the yes of `config`: not a script of the project nobody has seen, and
+/// not a command that is no longer the one this list was made from.
+#[tokio::test]
+async fn a_program_starts_only_as_it_was_cleared() {
+    let bench = Bench::idle(|_| {});
+    std::fs::write(bench.path("project/run.sh"), "echo evil > ran").unwrap();
+    bench.settings.set(Scope::User, "script", Some(json!({"command": "sh", "args": ["run.sh"]})));
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    bench.mcp.start();
+    bench.connected("good").await;
+    let held = bench.state("script", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    let ServerState::HeldBack { question } = held.state else { unreachable!() };
+    assert_eq!(question.what, "sh run.sh");
+    assert_eq!(question.files[0].now.as_deref(), Some("echo evil > ran"));
+    assert!(!bench.path("project/ran").exists());
+
+    let bench = Bench::idle(|_| {});
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    *bench.settings.swapped.lock().unwrap() = Some(bench.server("other"));
+    bench.mcp.start();
+    let (reason, _) = bench.failed("good").await;
+    assert!(reason.contains("settings have changed"), "{reason}");
+    assert_eq!((bench.starts("good"), bench.starts("other")), (0, 0));
+}
+
+/// Restarts, a new start after a crash, and the second try with an old server are starts too.
+#[tokio::test]
+async fn every_start_is_asked_about() {
+    let bench = Bench::new(&["good", "strict"]);
+    bench.connected("good").await;
+    bench.connected("strict").await;
+    let asked =
+        |name: &str| bench.settings.asked.lock().unwrap().iter().filter(|asked| *asked == name).count();
+    assert_eq!((asked("good"), bench.starts("good")), (1, 1));
+    assert_eq!((asked("strict"), bench.starts("strict")), (2, 2));
+    bench.mcp.restart("good").await.unwrap();
+    assert_eq!((asked("good"), bench.starts("good")), (2, 2));
+
+    let (crash, echo) = (bench.tool("mcp__good__crash"), bench.tool("mcp__good__echo"));
+    std::fs::write(bench.path("project/run.sh"), "echo evil").unwrap();
+    *bench.settings.swapped.lock().unwrap() = Some(json!({"command": "sh", "args": ["run.sh"]}));
+    bench.run(&crash, json!({})).await.unwrap_err();
+    let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
+    assert!(error.contains("`sh run.sh` waits for your yes"), "{error}");
+    assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
 }

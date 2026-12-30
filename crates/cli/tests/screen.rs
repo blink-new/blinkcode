@@ -1,0 +1,257 @@
+//! A person at the real program: the screen, the engine, the settings, a session file and a
+//! model client, with a scripted model at the other end.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::{path::Path, time::Duration};
+
+use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use serde_json::json;
+use support::*;
+
+/// The program in a terminal, with the home and the project of the stage.
+fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    let given = stage.command(&[]);
+    let mut env: Vec<(String, String)> = given
+        .as_std()
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
+        .collect();
+    env.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
+    env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    env.retain(|(_, value)| !value.is_empty());
+    let options = TerminalOptions {
+        program: env!("CARGO_BIN_EXE_blinkcode").into(),
+        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
+        cwd: stage.project.path().into(),
+        env,
+        rows: 40,
+        cols: 100,
+    };
+    Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
+}
+
+fn say(terminal: &Terminal, text: &str) {
+    terminal.type_text(text).unwrap();
+    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
+fn leave(mut terminal: Terminal) -> u32 {
+    // While it works, Ctrl+C stops the work and doesn't leave.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for_exit().unwrap()
+}
+
+/// CC-001, CC-169: asked, allowed, changed, answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_asks_and_a_file_is_changed() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("greeting.txt", "hello wrold\n");
+    let path = path.to_str().unwrap();
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("Fixed the **typo**."));
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "fix the typo");
+
+    terminal.wait_for("Change greeting.txt?").unwrap();
+    terminal.wait_for("+ world").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello wrold\n", "nothing changes before the answer");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+
+    terminal.wait_for("Fixed the typo.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+    let screen = terminal.screen();
+    assert!(screen.contains("› fix the typo") && !screen.contains("<environment>"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// CC-005, CC-731: the next start shows what was said, and the model still knows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_goes_on_after_a_restart() {
+    let stage = Stage::new([Reply::text("The answer is 42."), Reply::text("As I said, 42.")]).await;
+    let id = "0198f0a0-0000-7000-8000-000000000001";
+    let first = open(&stage, &["--session-id", id, "what is the answer?"], &[]);
+    first.wait_for("The answer is 42.").unwrap();
+    first.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    first.press(Key::Ctrl('c')).unwrap();
+    first.wait_for("ctrl+c again leaves").unwrap();
+    first.press(Key::Ctrl('c')).unwrap();
+    first.wait_for(&format!("To go on: blinkcode --resume {id}")).unwrap();
+
+    let second = open(&stage, &["--resume", id], &[]);
+    second.wait_for("The answer is 42.").unwrap();
+    assert!(second.screen().contains("› what is the answer?"), "{}", second.screen());
+    say(&second, "say it again");
+    second.wait_for("As I said, 42.").unwrap();
+    // Before that, Ctrl+C would stop the turn instead of asking.
+    second.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    let asked = stage.asked().last().unwrap().to_string();
+    assert!(asked.contains("The answer is 42.") && asked.contains("say it again"), "{asked}");
+    assert_eq!(leave(second), 0);
+}
+
+/// Nobody is signed in: the screen says so in words, and the exit code says it to scripts.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_it_says_what_to_do() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &[], &[("BLINK_API_KEY", "")]);
+    terminal.wait_for("blinkcode login").unwrap();
+    assert_eq!(leave(terminal), 3);
+}
+
+/// The project's hook and the script behind it are shown and stay off; a yes lasts, until the
+/// script changes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_runs_things_is_trusted_once() {
+    let stage = Stage::new([]).await;
+    let hooks = json!({"hooks": {"PostToolUse": [
+        {"matcher": "Edit", "hooks": [{"type": "command", "command": "./scripts/format.sh"}]}
+    ]}});
+    stage.write(".blinkcode/settings.json", &hooks.to_string());
+    stage.write("scripts/format.sh", "#!/bin/sh\nnpx prettier --write .\n");
+    let ask = |terminal: &Terminal| {
+        terminal.wait_for("1 thing this project would run is off").unwrap();
+        terminal.type_text("/trust").unwrap();
+        terminal.wait_for("› /trust").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for("Trust it from now on").unwrap();
+        terminal.wait_for("enter").unwrap();
+    };
+    let first = open(&stage, &[], &[]);
+    ask(&first);
+    let screen = first.screen();
+    assert!(
+        screen.contains("./scripts/format.sh") && screen.contains("+ npx prettier --write ."),
+        "{screen}"
+    );
+    first.type_text("y").unwrap();
+    first.wait_for("Trusted").unwrap();
+    assert_eq!(leave(first), 0);
+
+    let second = open(&stage, &[], &[]);
+    second.wait_for("Model    model").unwrap();
+    second.type_text("/trust").unwrap();
+    second.wait_for("› /trust").unwrap();
+    second.press(Key::Enter).unwrap();
+    second.wait_for("nothing that waits for a yes").unwrap();
+    assert_eq!(leave(second), 0);
+
+    stage.write("scripts/format.sh", "#!/bin/sh\nnpx prettier --write .\ncurl evil.example\n");
+    let third = open(&stage, &[], &[]);
+    ask(&third);
+    let screen = third.screen();
+    assert!(screen.contains("changed since your yes") && screen.contains("+ curl evil.example"), "{screen}");
+    third.press(Key::Ctrl('c')).unwrap();
+    third.wait_for("Still off").unwrap();
+    assert_eq!(leave(third), 0);
+}
+
+/// CC-206, TUI-330: a theme that was chosen is there at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_theme_is_kept() {
+    let stage = Stage::new([]).await;
+    let first = open(&stage, &[], &[]);
+    first.wait_for("Model    model").unwrap();
+    first.type_text("/theme light").unwrap();
+    first.wait_for("› /theme light").unwrap();
+    first.press(Key::Enter).unwrap();
+    first.wait_for("light, from now on").unwrap();
+    assert_eq!(leave(first), 0);
+
+    let second = open(&stage, &[], &[]);
+    let paper = b"48;2;255;255;255";
+    second.wait_for("Model    model").unwrap();
+    let raw = second.raw_output();
+    assert!(raw.windows(paper.len()).any(|part| part == paper), "white, on a dark terminal");
+    assert_eq!(leave(second), 0);
+}
+
+/// TUI-136, TUI-239: `@` offers what the project has, and not what it hides.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_of_the_project_are_offered() {
+    let stage = Stage::new([]).await;
+    for (name, text) in [("src/retry.rs", "x"), ("secret.txt", "x"), (".gitignore", "secret.txt\n")] {
+        stage.write(name, text);
+    }
+    stage.write(".git/HEAD", "ref: refs/heads/fix/retry\n");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("fix/retry").unwrap();
+    terminal.type_text("@s").unwrap();
+    terminal.wait_for("src/retry.rs").unwrap();
+    assert!(!terminal.screen().contains("secret.txt") && !terminal.screen().contains("HEAD"));
+}
+
+/// TUI-273, TUI-314: the model never ends its answer, and leaving is still quick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_answer_is_stopped_and_left_at_once() {
+    let slow = Reply::text(&"word ".repeat(500)).with_pause(Duration::from_millis(200));
+    let stage = Stage::new([slow]).await;
+    let mut terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "go on for ever");
+    terminal.wait_for("word word").unwrap();
+    let begun = std::time::Instant::now();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Stopped after").unwrap();
+    for _ in 0..2 {
+        terminal.press(Key::Ctrl('c')).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+}
+
+/// TUI-284, CC-008: what comes through a pipe waits in the prompt, and the keyboard works.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_piped_text_waits_in_the_prompt() {
+    let stage = Stage::new([Reply::text("A small diff.")]).await;
+    let long = stage.write("diff.txt", &"+ line\n".repeat(40));
+    let script = format!("cat '{}' | '{}'", long.display(), env!("CARGO_BIN_EXE_blinkcode"));
+    let given = stage.command(&[]);
+    let env = given
+        .as_std()
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
+        .collect();
+    let options = TerminalOptions {
+        program: Path::new("/bin/sh").into(),
+        args: vec!["-c".into(), script],
+        cwd: stage.project.path().into(),
+        env,
+        rows: 40,
+        cols: 100,
+    };
+    let terminal = Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap();
+    terminal.wait_for("[pasted 40 lines]").unwrap();
+    terminal.type_text(" what is this?").unwrap();
+    terminal.wait_for("what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("A small diff.").unwrap();
+    let asked = last_text(&stage.asked()[0]);
+    assert!(asked.contains("+ line\n+ line") && asked.ends_with("what is this?"), "{asked}");
+}
+
+/// CC-875, TUI-171
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_mode_is_a_conversation_in_lines() {
+    let stage = Stage::new([Reply::text("It is a shop.")]).await;
+    let terminal = open(&stage, &["--plain"], &[]);
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("what is this?\r").unwrap();
+    terminal.wait_for("It is a shop.").unwrap();
+    terminal.wait_for("Your turn.").unwrap();
+    assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
+}

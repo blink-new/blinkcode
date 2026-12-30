@@ -3,26 +3,27 @@
 use std::{path::Path, sync::Arc};
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     diff::Diff,
+    errors::{self, Changed},
     matching::{self, Miss},
     open::{self, Encoding, Kind},
 };
 use crate::{
     EditForm,
     args::{parse, refusal},
-    tool::{Shared, from_spec, shown, spec},
+    tool::{Form, Shared, from_spec, quiet, shown, spec},
 };
 
 const LARGEST: u64 = 100 * 1024 * 1024;
 const SHORT_DIFF: usize = 4_000;
 
 pub struct Edit {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -62,37 +63,36 @@ struct AnchorEdit {
 impl Edit {
     pub fn new(shared: Arc<Shared>) -> Self {
         let spec = match shared.options.edit_form {
-            EditForm::Replace => replace_spec(),
+            EditForm::Replace | EditForm::Patch => replace_spec(),
             EditForm::Anchors => anchor_spec(),
         };
         Self { spec, shared }
     }
 }
 
-fn replace_spec() -> ToolSpec {
+fn replace_spec() -> Form {
     let text = json!({"type": "string"});
     let edit = json!({
         "type": "object",
-        "properties": {"old_string": text, "new_string": text, "replace_all": {"type": "boolean"}},
+        "properties": {"old_string": text, "new_string": text, "replace_all": quiet(json!({"type": "boolean"}))},
         "required": ["old_string", "new_string"],
     });
     spec(
         "Edit",
-        "Replace text in a file. old_string is the exact text that is there now, with enough lines \
-         around it to be the only such place. Put several changes to one file in `edits`: they are \
-         made in order, all or none. The result shows the diff, so don't read the file again.",
+        "Replace text in a file. old_string is the exact text there now, with enough lines around it to \
+         be unique. `edits` makes several changes in one step. The result shows the diff.",
         json!({
             "file_path": text,
             "old_string": text,
             "new_string": text,
-            "replace_all": {"type": "boolean", "description": "Change every place"},
+            "replace_all": {"type": "boolean"},
             "edits": {"type": "array", "items": edit},
         }),
         &["file_path"],
     )
 }
 
-fn anchor_spec() -> ToolSpec {
+fn anchor_spec() -> Form {
     let anchor = json!({"type": "string"});
     let edit = json!({
         "type": "object",
@@ -124,25 +124,27 @@ impl Tool for Edit {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let shared = Arc::clone(&self.shared);
+        let (shared, here) = (Arc::clone(&self.shared), context.clone());
         if self.shared.options.edit_form == EditForm::Anchors {
             let args: AnchorArgs = parse(&self.spec, input)?;
             let path = self.shared.claim(&args.file_path, &context)?;
-            return crate::tool::blocking(move || {
-                change(&shared, &path, &context, |_, text| Ok((by_anchor(text, &args.edits)?, Vec::new())))
+            let done = crate::tool::blocking(move || {
+                change(&shared, &path, &here, |_, text| Ok((by_anchor(text, &args.edits)?, Vec::new())))
             })
-            .await;
+            .await?;
+            return Ok(errors::after(&self.shared, &context, done).await);
         }
         let mut args: Args = parse(&self.spec, input)?;
         let edits = self.edits(&mut args)?;
         let path = self.shared.claim(&args.file_path, &context)?;
-        crate::tool::blocking(move || {
+        let done = crate::tool::blocking(move || {
             if !path.exists() && edits.len() == 1 && edits[0].old_string.is_empty() {
-                return super::write::write(&shared, &path, &edits[0].new_string, &context);
+                return super::write::write(&shared, &path, &edits[0].new_string, &here);
             }
-            change(&shared, &path, &context, |name, text| by_text(name, text, &edits))
+            change(&shared, &path, &here, |name, text| by_text(name, text, &edits))
         })
-        .await
+        .await?;
+        Ok(errors::after(&self.shared, &context, done).await)
     }
 }
 
@@ -168,7 +170,7 @@ fn change(
     path: &Path,
     context: &ToolContext,
     edit: impl FnOnce(&str, &str) -> Result<(String, Vec<&'static str>), ToolError>,
-) -> Result<ToolOutput, ToolError> {
+) -> Result<(ToolOutput, Option<Changed>), ToolError> {
     let name = shared.shown(path, context);
     let (encoding, before) = current(shared, path, &name, context)?;
     let (after, notes) = edit(&name, &before)?;
@@ -182,15 +184,16 @@ fn change(
     let diff = Diff::of(&name, &before, &after);
     let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
     let shown = match shared.options.edit_form {
-        EditForm::Replace => diff.short(SHORT_DIFF),
+        EditForm::Replace | EditForm::Patch => diff.short(SHORT_DIFF),
         EditForm::Anchors => with_anchors(&before, &after),
     };
     let text = format!("Edited {name}, {}{notes}\n{shown}", diff.counts());
-    Ok(ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) })
+    let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
+    Ok((output, Some(Changed { path: path.to_owned(), before: Some(before), after })))
 }
 
 /// The text that is in a file now, if it can be written back byte for byte.
-fn current(
+pub fn current(
     shared: &Shared,
     path: &Path,
     name: &str,
@@ -213,6 +216,7 @@ fn current(
             "{name} is too large to edit ({size}). Use a command such as `sed`."
         )));
     }
+    open::writable(path, name)?;
     let bytes = context.files.read(path)?;
     let text = open::decode(&bytes, encoding).ok_or_else(|| {
         ToolError::Failed(format!(

@@ -46,6 +46,8 @@ pub struct Options {
     /// How long a call may stay silent. Progress starts it again, and it stands still while the
     /// person answers a question of the server.
     pub silence_timeout: Duration,
+    /// A call that takes longer goes on in the background, and the model is told when it is done.
+    pub background_after: Option<Duration>,
     /// Characters of one result the model gets. The rest goes to a file it can read.
     pub result_limit: usize,
     /// Characters of one description.
@@ -74,6 +76,7 @@ impl Options {
             data_dir,
             startup_timeout: Duration::from_secs(30),
             silence_timeout: Duration::from_secs(300),
+            background_after: Some(Duration::from_secs(120)),
             result_limit: 50_000,
             description_limit: 2_048,
             tool_search: ToolSearch::default(),
@@ -97,6 +100,7 @@ pub struct Mcp {
 pub(crate) struct Inner {
     shared: Arc<Shared>,
     pub(crate) shelf: Shelf,
+    pub(crate) background_after: Option<Duration>,
     tool_search: ToolSearch,
     client_document: Option<String>,
     /// By their part in tool names.
@@ -114,8 +118,10 @@ impl Mcp {
     /// Reads nothing and starts nothing.
     pub fn new(settings: Arc<dyn Settings>, host: Arc<dyn Host>, options: Options) -> Self {
         let place = options.data_dir.join("mcp");
+        let vault = options.vault.unwrap_or_else(|| Arc::new(NoVault));
         let context = Context {
             client: options.client,
+            tokens: TokenPlace::new(vault, place.join("tokens"), Arc::clone(&host)),
             host,
             variables: Arc::new(Variables {
                 environment: options.environment,
@@ -125,7 +131,6 @@ impl Mcp {
             sampling: options.sampling,
             silence_timeout: options.silence_timeout,
             net: options.net,
-            tokens: TokenPlace::new(options.vault.unwrap_or_else(|| Arc::new(NoVault)), place.join("tokens")),
         };
         let shared = Shared {
             settings,
@@ -141,6 +146,7 @@ impl Mcp {
         let inner = Inner {
             shared: Arc::new(shared),
             shelf: Shelf::new(place.join("results"), options.result_limit),
+            background_after: options.background_after,
             tool_search: options.tool_search,
             client_document: options.client_document,
             servers: RwLock::default(),
@@ -476,7 +482,12 @@ impl Inner {
             for (name, entry) in entries {
                 let part = parts[&name].clone();
                 let server = match before.remove(&part) {
-                    Some(server) if server.fingerprint == entry.fingerprint() => server,
+                    Some(server)
+                        if server.fingerprint == entry.fingerprint()
+                            && server.entry.approved == entry.approved =>
+                    {
+                        server
+                    }
                     other => {
                         ended.extend(other);
                         Server::new(entry, part.clone(), Arc::clone(&self.shared))

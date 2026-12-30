@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,11 +15,14 @@ blinkcode-account = { path = "crates/account" }
 blinkcode-api = { path = "crates/api" }
 blinkcode-config = { path = "crates/config" }
 blinkcode-engine = { path = "crates/engine" }
+blinkcode-mcp = { path = "crates/mcp" }
 blinkcode-models = { path = "crates/models" }
+blinkcode-lsp = { path = "crates/lsp" }
 blinkcode-net = { path = "crates/net" }
 blinkcode-protocol = { path = "crates/protocol" }
 blinkcode-testkit = { path = "crates/testkit" }
 blinkcode-store = { path = "crates/store" }
+blinkcode-tui = { path = "crates/tui" }
 blinkcode-update = { path = "crates/update" }
 
 anyhow = "1"
