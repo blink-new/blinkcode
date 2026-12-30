@@ -96,6 +96,8 @@ pub struct Wanted<'a> {
     /// Writable, and nobody's project.
     pub ours: &'a [PathBuf],
     pub homes: &'a [PathBuf],
+    /// Folders of ours with what the sandbox relies on. They are protected as wholes.
+    pub kept: &'a [PathBuf],
     /// Whether something is only ours, put there to keep a missing place from being made.
     pub is_placeholder: &'a dyn Fn(&Path) -> bool,
 }
@@ -165,13 +167,20 @@ impl Plan {
         self.around.dedup();
     }
 
-    /// Every folder around a protected place stays where it is.
+    /// Every folder around a protected or a hidden place stays where it is. Somewhere else, the
+    /// next command would find it without its rule.
     fn pin(&mut self) {
-        let protected = self.rules.iter().filter(|(_, rule)| *rule == Rule::ReadOnly).map(|(path, _)| path);
-        let around: Vec<_> = protected
+        let paths = |wanted: fn(Rule) -> bool| {
+            self.rules.iter().filter(move |(_, rule)| wanted(*rule)).map(|(path, _)| path)
+        };
+        let writable: Vec<_> = paths(|rule| rule == Rule::Writable).collect();
+        let around: Vec<_> = paths(|rule| matches!(rule, Rule::ReadOnly | Rule::Hidden))
             .chain(self.missing.iter().map(|(path, _)| path))
             .flat_map(|place| place.ancestors().skip(1))
+            // Few of the places to hide lie in a writable folder, and asking for the rule is slow.
+            .filter(|folder| writable.iter().any(|root| folder.starts_with(root)))
             .filter(|folder| matches!(self.rule(folder), Some(Rule::Writable | Rule::Pinned)))
+            .filter(|folder| folder.is_dir())
             .map(|folder| (folder.to_owned(), Rule::Pinned))
             .collect();
         self.rules.extend(around);
@@ -236,19 +245,23 @@ impl Guard<'_> {
     /// opened on purpose.
     fn homes(&mut self, roots: &[PathBuf]) -> Result<(), String> {
         let known = RefCell::default();
+        let mut places = self.wanted.kept.to_vec();
         for home in self.wanted.homes {
-            for place in PROTECTED_AT_HOME {
-                let named = home.join(place);
-                // By its name, and where that leads.
-                for path in [real_among(&known, home).join(place), real_among(&known, &named)] {
-                    let inside = roots.iter().filter_map(|root| Some((root, path.strip_prefix(root).ok()?)));
-                    let Some((root, rest)) = inside.max_by_key(|(root, _)| root.components().count()) else {
-                        continue;
-                    };
-                    if !rest.as_os_str().is_empty() {
-                        self.place(root, rest, Filler::Folder, Yes::Opens)?;
-                    }
-                }
+            // By its name, and where that leads.
+            places.extend(PROTECTED_AT_HOME.iter().map(|place| real_among(&known, home).join(place)));
+            places.extend(PROTECTED_AT_HOME.iter().map(|place| home.join(place)));
+        }
+        places.extend(places.clone().iter().map(|place| real_among(&known, place)));
+        places.sort();
+        places.dedup();
+        for path in places {
+            // The folder itself may be named too. Whether that opens it is settled below.
+            let inside = roots.iter().filter_map(|root| Some((root, path.strip_prefix(root).ok()?)));
+            let inside = inside.filter(|(_, rest)| !rest.as_os_str().is_empty());
+            if let Some((root, rest)) = inside.max_by_key(|(root, _)| root.components().count()) {
+                let is_ours = self.wanted.kept.iter().any(|kept| path == real_among(&known, kept));
+                let yes = if is_ours { Yes::ChangesNothing } else { Yes::Opens };
+                self.place(root, rest, Filler::Folder, yes)?;
             }
         }
         Ok(())
@@ -424,6 +437,7 @@ mod tests {
             shown: &[],
             ours: &[],
             homes: &[],
+            kept: &[],
             is_placeholder: &|_| false,
         })
     }
@@ -453,6 +467,7 @@ mod tests {
             shown: &[],
             ours: &[],
             homes: &[],
+            kept: &[],
             is_placeholder: &|_| false,
         });
         assert_eq!(both.unwrap().rule(&root.join("d/x")), Some(Rule::Hidden), "a refusal wins a tie");

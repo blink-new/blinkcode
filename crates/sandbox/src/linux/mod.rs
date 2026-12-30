@@ -76,12 +76,14 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
          `sudo apt install bubblewrap`",
     )?;
     let locks = crate::folders::cache().join("locks");
-    let mut hidden = confined.hidden.to_vec();
-    hidden.push(locks.clone());
-    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
     // Which places are missing, and that they stay so, is settled in one go.
     let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
     turn.sweep();
+    let mut hidden = confined.hidden.to_vec();
+    hidden.push(locks.clone());
+    // Nothing can be laid over what isn't there, and most of the list isn't.
+    hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
+    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
@@ -89,6 +91,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         shown: confined.shown,
         ours: confined.ours,
         homes: confined.homes,
+        kept: &[crate::folders::cache()],
         is_placeholder: &|place| turn.is_placeholder(place),
     })?;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
