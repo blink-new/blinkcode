@@ -443,7 +443,7 @@ mod tests {
         }
     }
 
-    /// MODEL-242, MODEL-243, MODEL-249, MODEL-286: the table of the gateway's codes.
+    /// MODEL-227, MODEL-242, MODEL-243, MODEL-249, MODEL-286: the table of the gateway's codes.
     #[test]
     fn every_code_of_the_gateway_leads_to_the_right_next_step() {
         for (status, code, expected) in [
