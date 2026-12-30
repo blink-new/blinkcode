@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::Launch;
+use crate::{Launch, Remote};
 
 /// The person's environment, and the folder of the project.
 #[derive(Debug, Clone, Default)]
@@ -69,6 +69,11 @@ pub(crate) struct ReadyLaunch {
     pub(crate) cwd: Option<PathBuf>,
 }
 
+pub(crate) struct ReadyRemote {
+    pub(crate) url: String,
+    pub(crate) headers: BTreeMap<String, String>,
+}
+
 impl Variables {
     pub(crate) fn launch(&self, launch: &Launch) -> Result<ReadyLaunch, String> {
         let mut env: BTreeMap<String, String> = self
@@ -96,6 +101,11 @@ impl Variables {
             env,
             cwd,
         })
+    }
+
+    pub(crate) fn remote(&self, remote: &Remote) -> Result<ReadyRemote, String> {
+        let headers = remote.headers.iter().map(|(name, value)| Ok((name.clone(), self.fill(value)?)));
+        Ok(ReadyRemote { url: self.fill(&remote.url)?, headers: headers.collect::<Result<_, String>>()? })
     }
 
     /// `${NAME}` and `${NAME:-default}`. Anything else with a `$` stays as it is.

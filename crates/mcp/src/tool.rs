@@ -62,7 +62,7 @@ impl Tool for McpTool {
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }
-        Ok(ToolOutput { content, display: None })
+        Ok(ToolOutput { content, ..ToolOutput::default() })
     }
 }
 
@@ -72,6 +72,9 @@ pub(crate) fn failed(server: &str, error: CallError) -> ToolError {
             "the MCP server {server:?} was told to stop; it may have partly run"
         )),
         CallError::Refused(reason) => ToolError::Failed(reason),
+        CallError::SignIn(_) => ToolError::Failed(format!(
+            "nothing was run: the MCP server {server:?} needs a sign-in. The user can do it in `/mcp`"
+        )),
         CallError::Broken(reason) => ToolError::Failed(format!(
             "the MCP server {server:?} gave no usable answer: {reason}. The call may have run, so look before you \
              send it again"
@@ -224,6 +227,8 @@ impl Tool for ReadResource {
         let (server, mcp) =
             server.ok_or_else(|| ToolError::Failed(format!("there is no MCP server named {name:?}")))?;
         let content = mcp.read(&server, uri, &context.call_id, &context.cancel).await;
-        content.map(|content| ToolOutput { content, display: None }).map_err(|error| failed(name, error))
+        content
+            .map(|content| ToolOutput { content, ..ToolOutput::default() })
+            .map_err(|error| failed(name, error))
     }
 }
