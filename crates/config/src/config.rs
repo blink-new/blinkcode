@@ -18,7 +18,7 @@ use crate::{
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Member, Node},
     merge::{force, from_claude, merge, take},
-    origin::{Level, Origin, Problem, Severity},
+    origin::{Level, Levels, Origin, Problem, Severity},
     policy::{Policies, PolicyError, PolicySource, Refused},
     project::Project,
     pull_request::View,
@@ -47,6 +47,8 @@ pub struct Options {
     pub company: Vec<ExtraPolicy>,
     /// Folders to use as plugins for this session.
     pub plugin_folders: Vec<PathBuf>,
+    /// Whose files count. All of them, unless somebody leaves some out for a run.
+    pub levels: Levels,
     /// Set in CI with [`PullRequest::detect`]. The project's settings, instructions and skills are
     /// then read from the base branch, and [`Config::project_files`] says what was used.
     pub pull_request: Option<PullRequest>,
@@ -69,6 +71,7 @@ impl Options {
                 .collect(),
             company: Vec::new(),
             plugin_folders: Vec::new(),
+            levels: Levels::ALL,
             pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
@@ -187,6 +190,11 @@ impl Config {
     /// All levels together.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Whose files count in this session.
+    pub fn levels(&self) -> Levels {
+        self.options.levels
     }
 
     pub fn paths(&self) -> &Paths {
@@ -815,6 +823,10 @@ impl<'a> Loader<'a> {
 
     /// `.mcp.json` holds what `mcpServers` holds in the settings.
     fn mcp_json(&mut self, file: &Path) {
+        // Nothing in it only protects.
+        if !self.options.levels.has(Level::Project) {
+            return;
+        }
         self.stamps.push((file.into(), Stamp::of(file)));
         match self.text(Level::Project, file) {
             Ok(text) => self.document(
@@ -876,9 +888,17 @@ impl<'a> Loader<'a> {
                 let mut check = Check::new(Origin { level, file: file.into(), line: 0 }, Some(&self.trust));
                 check.foreign = foreign;
                 let node = check.settings(read(root));
-                self.problems.append(&mut check.problems);
-                self.held.append(&mut check.held);
-                node
+                if self.options.levels.has(level) {
+                    self.problems.append(&mut check.problems);
+                    self.held.append(&mut check.held);
+                    node
+                } else {
+                    // A refusal that can't be read makes the session careful here too. The rest of
+                    // the file is nobody's concern now.
+                    let is_unsafe = |problem: &Problem| problem.severity == Severity::Unsafe;
+                    self.problems.extend(check.problems.into_iter().filter(is_unsafe));
+                    limits_of(node).0
+                }
             }
             None => Node::new(Kind::Object(Vec::new())),
         };

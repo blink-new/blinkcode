@@ -136,6 +136,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Whose settings, instructions and skills count: user, project, local, or some of them with
+    /// commas. Refusals and limits of the others stay
+    #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
+    pub setting_sources: Option<blinkcode_config::Levels>,
+
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]

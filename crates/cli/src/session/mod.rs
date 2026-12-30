@@ -285,6 +285,7 @@ fn failed(error: StoreError) -> Failure {
 /// The command line counts as the strongest settings, so that one place decides what holds.
 fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
+    options.levels = cli.setting_sources.unwrap_or_default();
     for given in &cli.settings {
         let (name, text) = if given.trim_start().starts_with('{') {
             ("<--settings>".into(), given.clone())
