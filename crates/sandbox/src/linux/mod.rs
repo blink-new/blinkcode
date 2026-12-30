@@ -79,7 +79,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     // Which places are missing, and that they stay so, is settled in one go. A command that can
     // write nowhere can make none of them. It still clears away what a killed run left, and where
     // none has been it leaves no file of ours behind.
-    let turn = if confined.writable.is_empty() && !locks.exists() {
+    let turn = if confined.writable.is_empty() && !locks.join("made").is_dir() {
         None
     } else {
         Some(Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?)
