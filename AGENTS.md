@@ -23,6 +23,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/config` | Everything read from files: settings, company policy, trust, instructions, notes, skills, agents, plugins |
 | `crates/models` | Endpoints, a profile for each model family, the model list, prices |
 | `crates/net` | The one HTTP client: proxy, certificates, errors a person can act on |
+| `crates/lsp` | Errors an edit makes, from the language servers a person has installed |
 | `crates/tools` | The built-in tools, and the repair of their arguments |
 | `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
