@@ -1,0 +1,45 @@
+{
+  "family": "claude",
+  "match": ["claude"],
+  "sources": [
+    "https://platform.claude.com/docs/en/build-with-claude/effort (2026-12-10): effort words per model, and which ones can't stop thinking",
+    "https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking (2026-12-10): models from 4.7 on refuse a token budget and a temperature"
+  ],
+  "notes": "Thinking blocks hold only in the conversation that made them: history may be added to and never edited.",
+  "formats": ["messages", "chat", "responses"],
+  "effort": { "values": ["low", "medium", "high", "xhigh", "max"] },
+  "thinking": "always",
+  "temperature": "fixed",
+  "replay": "keep",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 64000,
+  "system_midway": true,
+  "review": false,
+  "tool_call_marks": ["<invoke name=", "<function_calls>"],
+  "think_tags": false,
+  "variants": [
+    {
+      "match": ["claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-haiku-5"],
+      "thinking": "optional"
+    },
+    { "match": ["claude-sonnet-5-5", "claude-sonnet-5-6"], "thinking": "always" },
+    { "match": ["claude-sonnet-5", "claude-opus-4"], "system_midway": false },
+    { "match": ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-4-8"], "system_midway": true },
+    {
+      "match": ["claude-opus-4-6", "claude-sonnet-4-6"],
+      "effort": { "values": ["low", "medium", "high", "max"], "instead": { "xhigh": "high" } },
+      "thinking": "optional",
+      "temperature": "send",
+      "system_midway": false
+    },
+    {
+      "match": ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-3"],
+      "effort": { "values": [] },
+      "thinking": "budget",
+      "temperature": "send",
+      "system_midway": false
+    },
+    { "match": ["claude-3"], "thinking": "never", "output_tokens": 8192 }
+  ]
+}

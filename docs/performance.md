@@ -4,13 +4,18 @@ Measured on the release build, in CI, against a scripted model on the same machi
 
 | What | Limit |
 |---|---|
-| Start to first frame | 50 ms ([benchmark](benchmarks.md)) |
-| `--version` | 10 ms ([benchmark](benchmarks.md)) |
-| Key press to screen | 16 ms, also while an answer streams and in a session of 10,000 messages ([benchmark](benchmarks.md)) |
-| Memory, idle in a new session | 40 MB ([benchmark](benchmarks.md)) |
-| Memory, session of 10,000 messages | 150 MB ([benchmark](benchmarks.md)) |
-| CPU, idle | 0.1% of one core ([benchmark](benchmarks.md)) |
-| Binary, compressed download | 20 MB ([benchmark](benchmarks.md)) |
-| Time our own code adds to each model call | 5 ms ([benchmark](benchmarks.md)) |
+| Start to first frame | 50 ms |
+| `--version` | 10 ms |
+| Key press to screen | 16 ms, also while an answer streams and in a session of 10,000 messages |
+| Memory, idle in a new session | 40 MB |
+| Memory, session of 10,000 messages | 150 MB |
+| CPU, idle | 0.1% of one core |
+| Binary, compressed download | 20 MB |
+| Time our own code adds to each model call | 5 ms; the engine's part, with 4 MB of history, in [speed.rs](../crates/engine/tests/speed.rs) |
+
+| Open a session of 100,000 events and 1 GB of tool output | 200 ms ([load.rs](../crates/store/tests/load.rs)) |
+| Read one screen of it, anywhere | 8 ms (same) |
+| Read a piece of a single result of 1 GB | 8 ms (same) |
+| Save one event | 200 µs (same) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.

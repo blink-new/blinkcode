@@ -1,0 +1,157 @@
+[
+  {
+    "id": "blink",
+    "name": "Blink",
+    "base_url": "https://core.blink.new/api/v1/ai",
+    "formats": ["chat", "responses", "messages"],
+    "key": { "env": ["BLINK_API_KEY"] },
+    "headers": { "X-Title": "Blink Code" },
+    "dialect": {
+      "reasoning": "object",
+      "reasoning_field": "reasoning",
+      "conversation_field": "session_id",
+      "ask_for_usage": false
+    }
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "base_url": "https://api.anthropic.com",
+    "formats": ["messages"],
+    "key": { "env": ["ANTHROPIC_API_KEY"] },
+    "key_header": "x-api-key",
+    "dialect": { "eager_tools": true }
+  },
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "base_url": "https://api.openai.com/v1",
+    "formats": ["responses", "chat"],
+    "key": { "env": ["OPENAI_API_KEY"] },
+    "dialect": {
+      "reasoning": "effort",
+      "conversation_field": "prompt_cache_key",
+      "max_tokens_field": "max_completion_tokens",
+      "parallel_tool_calls": true
+    }
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "formats": ["chat", "messages"],
+    "key": { "env": ["OPENROUTER_API_KEY"] },
+    "headers": { "X-Title": "Blink Code" },
+    "dialect": {
+      "reasoning": "object",
+      "reasoning_field": "reasoning",
+      "conversation_field": "session_id",
+      "body": { "usage": { "include": true } }
+    }
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "base_url": "https://api.deepseek.com",
+    "formats": ["chat"],
+    "urls": { "chat": "https://api.deepseek.com/chat/completions" },
+    "models_url": "https://api.deepseek.com/models",
+    "key": { "env": ["DEEPSEEK_API_KEY"] },
+    "dialect": { "reasoning": "thinking" }
+  },
+  {
+    "id": "moonshot",
+    "name": "Moonshot",
+    "base_url": "https://api.moonshot.ai/v1",
+    "formats": ["chat"],
+    "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
+    "dialect": { "reasoning": "effort" }
+  },
+  {
+    "id": "zai",
+    "name": "Z.ai",
+    "base_url": "https://api.z.ai/api/paas/v4",
+    "formats": ["chat"],
+    "key": { "env": ["ZAI_API_KEY"] },
+    "dialect": { "reasoning": "thinking" }
+  },
+  {
+    "id": "zai-coding",
+    "name": "Z.ai Coding Plan",
+    "base_url": "https://api.z.ai/api/coding/paas/v4",
+    "formats": ["chat"],
+    "key": { "env": ["ZAI_CODING_API_KEY"] },
+    "dialect": { "reasoning": "thinking" }
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax",
+    "base_url": "https://api.minimax.io/anthropic",
+    "formats": ["messages"],
+    "models_url": "",
+    "key": { "env": ["MINIMAX_API_KEY"] },
+    "key_header": "x-api-key"
+  },
+  {
+    "id": "google",
+    "name": "Google",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "formats": ["chat"],
+    "key": { "env": ["GEMINI_API_KEY", "GOOGLE_API_KEY"] },
+    "dialect": { "reasoning": "effort" }
+  },
+  {
+    "id": "bedrock",
+    "name": "Amazon Bedrock",
+    "base_url": "https://bedrock-runtime.${AWS_REGION}.amazonaws.com/openai/v1",
+    "formats": ["chat"],
+    "urls": {
+      "messages": "https://bedrock-runtime.${AWS_REGION}.amazonaws.com/anthropic/v1/messages"
+    },
+    "models_url": "",
+    "key": { "env": ["AWS_BEARER_TOKEN_BEDROCK"] },
+    "dialect": { "reasoning": "effort" }
+  },
+  {
+    "id": "vertex",
+    "name": "Google Vertex AI",
+    "base_url": "https://aiplatform.googleapis.com/v1/projects/${GOOGLE_CLOUD_PROJECT}/locations/${GOOGLE_CLOUD_LOCATION:-global}/endpoints/openapi",
+    "formats": ["chat"],
+    "urls": {
+      "messages": "https://aiplatform.googleapis.com/v1/projects/${GOOGLE_CLOUD_PROJECT}/locations/${GOOGLE_CLOUD_LOCATION:-global}/publishers/anthropic/models/{model}:streamRawPredict"
+    },
+    "models_url": "",
+    "key": { "command": ["gcloud", "auth", "print-access-token"] },
+    "dialect": { "reasoning": "effort", "version_in_body": "vertex-2023-10-16" }
+  },
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "base_url": "${OLLAMA_HOST:-http://127.0.0.1:11434}/v1",
+    "first_byte_seconds": 1800,
+    "idle_seconds": 600
+  },
+  {
+    "id": "lmstudio",
+    "name": "LM Studio",
+    "base_url": "http://127.0.0.1:1234/v1",
+    "models_url": "http://127.0.0.1:1234/api/v0/models",
+    "first_byte_seconds": 1800,
+    "idle_seconds": 600
+  },
+  {
+    "id": "llamacpp",
+    "name": "llama.cpp",
+    "base_url": "http://127.0.0.1:8080/v1",
+    "first_byte_seconds": 1800,
+    "idle_seconds": 600
+  },
+  {
+    "id": "vllm",
+    "name": "vLLM",
+    "base_url": "http://127.0.0.1:8000/v1",
+    "key": { "env": ["VLLM_API_KEY"] },
+    "first_byte_seconds": 1800,
+    "idle_seconds": 600
+  }
+]

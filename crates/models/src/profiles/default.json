@@ -1,0 +1,15 @@
+{
+  "family": "default",
+  "match": [""],
+  "notes": "For a model nobody described. It sends only what every server understands.",
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": [] },
+  "thinking": "never",
+  "temperature": "send",
+  "replay": "keep",
+  "parallel_tool_calls": false,
+  "edit": "replace",
+  "system_midway": false,
+  "review": false,
+  "think_tags": true
+}
