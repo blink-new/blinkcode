@@ -24,7 +24,15 @@ It is for a developer who runs coding agents for hours a day and wants open mode
 | Environment | `BLINKCODE_*`; `BLINKCODE_HOME` moves settings and data together, for tests |
 | Sign-in shared with the `blink` CLI | `~/.config/blink/config.toml` |
 
-Settings are JSON with comments. A wrong key or value is reported with its line and ignored; the rest still applies. **Precedence, strongest first:** company policy, command line, project local, project, user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins.
+Settings are JSON with comments. A wrong key or value is reported with its line and left out; the rest still applies. Every value knows its file and line. [settings.schema.json](settings.schema.json) is made from the code and completes keys in an editor.
+
+**Precedence, strongest first:** company policy, command line, `BLINKCODE_*` variables, project local, project (the nearest folder first), user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins. Of a spending limit the smallest counts. A person's own "off" beats a project's "on".
+
+**A mistake never switches off a protection.** This holds for `deny`, `ask`, the sandbox, spending limits and company policy:
+- A misspelled key such as `dney` is read as the one that was meant, and the person is told.
+- If a refusal can't be read at all, or the file is cut off, the program becomes careful until it is corrected: no allow rule counts, the sandbox stays on, and every call is asked about.
+- A company policy with any mistake in it stops the start, and the message names the file.
+- A file that breaks while a session runs keeps its last good content.
 
 **No migration.** Where another tool's public format exists, we read it as it is: `AGENTS.md`, `CLAUDE.md`, `.claude/{settings.json,agents,skills,commands,rules}`, `.agents/skills`, `.mcp.json`. Our own file wins over a foreign one with the same name. The `/context` screen shows which file each instruction came from.
 
@@ -43,6 +51,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 |---|---|---|
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
+| `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
 | `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
@@ -55,7 +64,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
-A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
+Everything that talks to the network does it through `net`, so a proxy or a company certificate is set once. A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
 
 **One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
 
@@ -66,9 +75,10 @@ A leaf crate never depends on the engine, and `tui` never on anything but `proto
 1. Collect the prompt, attachments, and notes about what changed since the last turn.
 2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
-4. For each tool call: repair and validate the arguments, ask `access`, ask the permission engine, run `PreToolUse` hooks, run it, run `PostToolUse` hooks. Calls that only read run side by side.
+4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
@@ -110,7 +120,9 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
-**Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings.
+**Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
+
+**Company policy** is `managed.json`, then `managed.d/*.json` in order of name. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits.
 
 ## Files on disk
 

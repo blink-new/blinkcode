@@ -1,0 +1,8 @@
+[work]
+api_key = "blnk_ak_2222222222222222two2"
+workspace_id = "wsp_two"
+note = "kept"
+
+[default]
+api_key = "blnk_ak_1111111111111111one1"
+workspace_id = "wsp_one"

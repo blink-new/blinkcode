@@ -1,0 +1,183 @@
+//! The small web server the browser comes back to. It answers one address, to this computer only.
+
+use std::{io, net::Ipv4Addr, net::Ipv6Addr, sync::Arc, time::Duration};
+
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinSet,
+    time::timeout,
+};
+
+use crate::{
+    SignInError,
+    sign_in::{Callback, Flow},
+};
+
+const LARGEST_REQUEST: usize = 16 * 1024;
+const SLOWEST_BROWSER: Duration = Duration::from_secs(5);
+const MOST_CONNECTIONS: usize = 64;
+
+/// One free port on both loopback addresses, because browsers disagree on what `localhost` is.
+/// A port that somebody else has on either of them is not used: they would get the code.
+pub(crate) async fn listen() -> io::Result<(Vec<TcpListener>, u16)> {
+    let mut last = io::Error::from(io::ErrorKind::AddrInUse);
+    for _ in 0..50 {
+        let four = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                last = error;
+                // A machine that speaks only IPv6.
+                let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.map_err(|_| last)?;
+                let port = six.local_addr()?.port();
+                return Ok((vec![six], port));
+            }
+        };
+        let port = four.local_addr()?.port();
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+            Ok(six) => return Ok((vec![four, six], port)),
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
+            {
+                last = error;
+            }
+            // A machine without IPv6.
+            Err(_) => return Ok((vec![four], port)),
+        }
+    }
+    Err(last)
+}
+
+pub(crate) async fn serve(listener: TcpListener, port: u16, flow: Arc<Flow>) {
+    let mut open = JoinSet::new();
+    loop {
+        while open.try_join_next().is_some() {}
+        if open.len() >= MOST_CONNECTIONS {
+            open.join_next().await;
+        }
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let flow = Arc::clone(&flow);
+                open.spawn(async move { answer(stream, port, &flow).await });
+            }
+            // Out of file handles, most likely. Give others a moment to close theirs.
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+async fn answer(mut stream: TcpStream, port: u16, flow: &Flow) {
+    let Ok(Some(head)) = timeout(SLOWEST_BROWSER, read_head(&mut stream)).await else { return };
+    let (page, result) = match route(&head, port) {
+        Route::Callback(query) => match flow.take_callback(query).await {
+            Callback::Finished(result) => (finished(&result), Some(*result)),
+            Callback::AlreadyUsed => {
+                (page("200 OK", "You can close this page", "This sign-in is already done."), None)
+            }
+            Callback::WrongState => {
+                (page("403 Forbidden", "Not this sign-in", "Go back to the terminal and start again."), None)
+            }
+            Callback::NoCode => (page("400 Bad Request", "Nothing here", "Go back to the terminal."), None),
+        },
+        Route::Refused => (page("403 Forbidden", "Not allowed", "Go back to the terminal."), None),
+        Route::Nothing => (page("404 Not Found", "Nothing here", "Go back to the terminal."), None),
+    };
+    // The page first: reporting ends the sign-in, and with it this server.
+    let _ = timeout(SLOWEST_BROWSER, async {
+        stream.write_all(page.as_bytes()).await?;
+        stream.shutdown().await
+    })
+    .await;
+    if let Some(result) = result {
+        flow.report(result).await;
+    }
+}
+
+async fn read_head(stream: &mut TcpStream) -> Option<String> {
+    let mut buffer = Vec::new();
+    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+        if buffer.len() > LARGEST_REQUEST || stream.read_buf(&mut buffer).await.ok()? == 0 {
+            return None;
+        }
+    }
+    String::from_utf8(buffer).ok()
+}
+
+#[derive(Debug, PartialEq)]
+enum Route<'a> {
+    Callback(&'a str),
+    Refused,
+    Nothing,
+}
+
+/// A page elsewhere can point a name of its own at this computer; the Host header gives it away.
+fn route(head: &str, port: u16) -> Route<'_> {
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let (method, target) = (first.next().unwrap_or_default(), first.next().unwrap_or_default());
+    let host = lines
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim().to_ascii_lowercase());
+    let ours = ["localhost", "127.0.0.1", "[::1]"].map(|name| format!("{name}:{port}"));
+    if !host.is_some_and(|host| ours.contains(&host)) {
+        return Route::Refused;
+    }
+    match target.split_once('?') {
+        Some(("/callback", query)) if method == "GET" => Route::Callback(query),
+        _ => Route::Nothing,
+    }
+}
+
+fn finished(result: &Result<crate::SignedIn, SignInError>) -> String {
+    match result {
+        Ok(_) => page("200 OK", "You are signed in", "You can close this page and go back to the terminal."),
+        Err(SignInError::Cancelled) => page("200 OK", "Sign-in cancelled", "You can close this page."),
+        Err(_) => page("200 OK", "That did not work", "Go back to the terminal to see why and start again."),
+    }
+}
+
+/// Every word on it is ours: nothing from the request is ever repeated.
+fn page(status: &str, title: &str, text: &str) -> String {
+    let body = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>{title} · Blink Code</title>\
+         <meta name=\"viewport\" content=\"width=device-width\"><meta name=\"color-scheme\" content=\"light dark\">\
+         <style>body{{font:16px/1.5 system-ui,sans-serif;display:grid;place-content:center;min-height:90vh;\
+         margin:0;padding:16px;text-align:center}}h1{{font-size:22px;margin:0 0 4px}}p{{margin:0;opacity:.7}}</style>\
+         <h1>{title}</h1><p>{text}</p>"
+    );
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\n\
+         cache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-frame-options: DENY\r\n\
+         content-security-policy: default-src 'none'; style-src 'unsafe-inline'\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MODEL-279
+    #[test]
+    fn only_this_computer_by_its_own_name_reaches_the_callback() {
+        let ask = |line: &str, host: &str| {
+            let head = format!("{line} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            match route(&head, 9) {
+                Route::Callback(query) => format!("callback {query}"),
+                Route::Refused => "refused".into(),
+                Route::Nothing => "nothing".into(),
+            }
+        };
+        for host in ["localhost:9", "LOCALHOST:9", "127.0.0.1:9", "[::1]:9"] {
+            assert_eq!(ask("GET /callback?a=1", host), "callback a=1");
+        }
+        for host in ["evil.example:9", "localhost", "localhost:10", "localhost:9.evil.example"] {
+            assert_eq!(ask("GET /callback?a=1", host), "refused");
+        }
+        assert_eq!(route("GET /callback?a=1 HTTP/1.1\r\n\r\n", 9), Route::Refused);
+        for line in ["POST /callback?a=1", "GET /callback", "GET /favicon.ico", "GET /callback/x?a=1", ""] {
+            assert_eq!(ask(line, "localhost:9"), "nothing", "{line}");
+        }
+    }
+}
