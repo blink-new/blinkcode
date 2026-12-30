@@ -3,7 +3,8 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    time::Duration,
 };
 
 use blinkcode_api::{ToolContext, ToolError};
@@ -112,4 +113,16 @@ pub async fn blocking<T: Send + 'static>(
         Ok(done) => done,
         Err(error) => Err(ToolError::Failed(format!("the tool stopped unexpectedly: {error}"))),
     }
+}
+
+/// Read a document somebody else made. One made to do harm can nest without end or never
+/// finish, so it gets a thread with room and a limit of time, and can't take the program along.
+pub fn guarded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    const ROOM: usize = 32 * 1024 * 1024;
+    const LONGEST: Duration = Duration::from_secs(30);
+    let (done, wait) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new().name("document".into()).stack_size(ROOM);
+    // When the time is up nobody listens any more.
+    thread.spawn(move || drop(done.send(work()))).ok()?;
+    wait.recv_timeout(LONGEST).ok()
 }

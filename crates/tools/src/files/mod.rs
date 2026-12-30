@@ -2,11 +2,11 @@
 
 mod diff;
 mod edit;
-mod image;
+pub mod image;
 mod matching;
 mod notebook;
-mod open;
-mod pdf;
+pub mod open;
+pub mod pdf;
 mod read;
 mod write;
 

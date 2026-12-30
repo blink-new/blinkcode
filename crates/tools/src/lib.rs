@@ -16,6 +16,7 @@ mod session_tools;
 mod shell;
 mod tool;
 mod walk;
+mod web;
 
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use blinkcode_api::Tool;
 use tool::Shared;
 
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};
+pub use web::BlinkSearch;
 
 /// Every built-in tool, for one session.
 pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
@@ -36,8 +38,12 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(search::Glob::new(Arc::clone(&shared))),
         Arc::new(shell::Bash::new(Arc::clone(&shared))),
         Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
-        Arc::new(shell::KillShell::new(shared)),
+        Arc::new(shell::KillShell::new(Arc::clone(&shared))),
+        Arc::new(web::WebFetch::new(Arc::clone(&shared))),
     ];
+    if !shared.options.search.is_empty() {
+        tools.push(Arc::new(web::WebSearch::new(shared)));
+    }
     tools.extend(session_tools::all());
     tools
 }

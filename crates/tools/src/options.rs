@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_api::ToolError;
+use blinkcode_net::{Net, Settings};
 
 /// What differs between models, front ends and tests.
 #[derive(Clone)]
@@ -22,6 +23,9 @@ pub struct ToolOptions {
     pub keep_running: bool,
     /// The longer side of a picture sent to the model, in pixels.
     pub image_side: u32,
+    pub net: Net,
+    /// Let `WebFetch` open addresses of this machine and of the network around it.
+    pub local_pages: bool,
     /// Asked in this order until one answers. Without any there is no `WebSearch`.
     pub search: Vec<Arc<dyn SearchProvider>>,
 }
@@ -36,6 +40,8 @@ impl ToolOptions {
             background_limit: None,
             keep_running: false,
             image_side: 1568,
+            net: Net::new(Settings::from_env()),
+            local_pages: false,
             search: Vec::new(),
         }
     }
