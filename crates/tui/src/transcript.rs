@@ -973,7 +973,8 @@ fn told(parts: &[Part]) -> Option<String> {
         _ => None,
     })?;
     let text = text.trim().trim_end_matches("</program-note>").trim();
-    Some(format!("Told the model: {}", one_line(text)))
+    // Its beginning says what it is about, and that is enough for a row.
+    Some(format!("Told the model: {}", text::shorten(&one_line(text), 60)))
 }
 
 /// One row of the ledger.
