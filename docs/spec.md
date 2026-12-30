@@ -110,6 +110,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Read` | `file_path`, `offset`, `limit`, `pages` |
 | `Write` | `file_path`, `content` |
 | `Edit` | `file_path`, `old_string`, `new_string`, `replace_all`, or `edits: [{old_string, new_string, replace_all}]` |
+| `NotebookEdit` | `file_path`, `cell_id`, `new_source`, `cell_type`, `edit_mode` |
 | `Glob` | `pattern`, `path` |
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
 | `Bash` | `command`, `timeout`, `description`, `run_in_background`, `unconfined_reason` |
@@ -120,6 +121,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - After an edit the model gets a short diff, and the errors a language server reports, when one is there.
