@@ -53,9 +53,17 @@ impl Placeholders {
         Ok(Turn { folder: folder.to_owned(), _turn: turn })
     }
 
-    /// For the sandbox to hold, if there is anything to hold.
+    /// For the sandbox to hold, if there is anything to hold. These are locks of its own: a copy
+    /// of ours would let a command that takes over the sandbox unlock ours.
     pub fn lock(&self) -> io::Result<Option<OwnedFd>> {
-        self.used.as_ref().map(|used| Ok(used.try_clone()?.into())).transpose()
+        if self.used.is_none() {
+            return Ok(None);
+        }
+        let used = open(&self.folder.join("used"))?;
+        for (place, _) in &self.places {
+            lock(&used, libc::F_RDLCK, byte(place))?;
+        }
+        Ok(Some(used.into()))
     }
 }
 
@@ -196,6 +204,18 @@ mod tests {
         drop(sandbox);
         drop(hold());
         assert!(!place.exists() && !Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    /// Whoever takes over the first process of a sandbox has its files, and could unlock this one.
+    #[test]
+    fn the_sandbox_can_not_let_go_for_us() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".claude"));
+        let held = Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::Folder)]).unwrap();
+        let theirs = File::from(held.lock().unwrap().unwrap());
+        assert!(super::lock(&theirs, libc::F_UNLCK, byte(&place)).unwrap());
+        Placeholders::turn(&locks).unwrap().sweep();
+        assert!(place.is_dir());
     }
 
     #[test]

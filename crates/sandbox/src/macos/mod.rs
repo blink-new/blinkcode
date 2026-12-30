@@ -78,6 +78,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         shown: confined.shown,
         ours: confined.ours,
         homes: confined.homes,
+        kept: &[crate::folders::cache()],
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
@@ -86,8 +87,10 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     if let Some(terminal) = confined.terminal {
         let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
         let name = policy.path(&name);
-        let _ =
-            writeln!(policy.rules, "(allow file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))");
+        let _ = writeln!(
+            policy.rules,
+            "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
+        );
     }
     policy.servers(confined.session)?;
     // Two commands to the disk that change a file which is only open for reading.
