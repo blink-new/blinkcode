@@ -20,6 +20,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 |---|---|
 | `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |
 | `crates/api` | The traits the engine is assembled from: `ModelClient`, `Tool`, `CommandRunner`, `FileJournal` |
+| `crates/config` | Everything read from files: settings, company policy, trust, instructions, notes, skills, agents, plugins |
 | `crates/net` | The one HTTP client: proxy, certificates, errors a person can act on |
 | `crates/tools` | The built-in tools, and the repair of their arguments |
 | `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
