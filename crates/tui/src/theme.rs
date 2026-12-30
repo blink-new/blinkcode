@@ -1,0 +1,408 @@
+//! Colors, mixed from the terminal's own.
+//!
+//! The person has already chosen a background and a text color. Every grey here is a mix of
+//! those two, so the screen looks at home in any terminal theme; the accent and the few
+//! signal colors are moved towards the text color until they are readable.
+
+use crate::style::{Ink, Paper, Style};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// How many colors the terminal can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Depth {
+    /// `NO_COLOR`, or a terminal without colors: weight and signs carry the meaning.
+    None,
+    Sixteen,
+    #[default]
+    Many,
+    True,
+}
+
+/// The accent of Blink.
+const ACCENT: Rgb = Rgb(0x4c, 0x7d, 0xff);
+const GOOD: Rgb = Rgb(0x3f, 0xb0, 0x6b);
+const BAD: Rgb = Rgb(0xe5, 0x53, 0x4b);
+const WARN: Rgb = Rgb(0xd0, 0x8b, 0x1d);
+const KEYWORD: Rgb = Rgb(0x9a, 0x7c, 0xf0);
+const STRING: Rgb = Rgb(0x4f, 0xa8, 0x7a);
+const NUMBER: Rgb = Rgb(0xc9, 0x8a, 0x4b);
+const TYPE: Rgb = Rgb(0x3e, 0xa3, 0xb8);
+
+/// Contrast that text needs to be read with ease (WCAG AA).
+const READABLE: f32 = 4.5;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Theme {
+    pub depth: Depth,
+    /// `None` until the terminal said what they are.
+    ground: Option<Ground>,
+    palette: Palette,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ground {
+    pub text: Rgb,
+    pub paper: Rgb,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Palette {
+    soft: Rgb,
+    faint: Rgb,
+    accent: Rgb,
+    good: Rgb,
+    bad: Rgb,
+    warn: Rgb,
+    keyword: Rgb,
+    string: Rgb,
+    number: Rgb,
+    kind: Rgb,
+    papers: Option<Papers>,
+}
+
+/// Backgrounds are only used when the terminal's own is known: a guess could hide the text.
+#[derive(Debug, Clone, PartialEq)]
+struct Papers {
+    panel: Rgb,
+    added: Rgb,
+    added_word: Rgb,
+    removed: Rgb,
+    removed_word: Rgb,
+    selected: Rgb,
+    found: Rgb,
+    current: Rgb,
+}
+
+impl Ground {
+    pub const DARK: Self = Self { text: Rgb(0xd9, 0xdc, 0xe3), paper: Rgb(0x0e, 0x10, 0x15) };
+    pub const LIGHT: Self = Self { text: Rgb(0x1f, 0x23, 0x2b), paper: Rgb(0xff, 0xff, 0xff) };
+
+    pub fn is_dark(self) -> bool {
+        luminance(self.paper) < luminance(self.text)
+    }
+}
+
+impl Theme {
+    pub fn new(depth: Depth, ground: Option<Ground>) -> Self {
+        // Text and background too close to tell apart: the answer can't be right.
+        let ground = ground.filter(|ground| contrast(ground.text, ground.paper) >= 3.0);
+        let palette = ground.map_or_else(Palette::for_any_ground, Palette::mixed);
+        Self { depth, ground, palette }
+    }
+
+    pub fn ground(&self) -> Option<Ground> {
+        self.ground
+    }
+
+    /// Write the codes that turn on `style`, starting from a reset.
+    pub fn write(&self, style: Style, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"\x1b[0");
+        for (on, code) in
+            [(style.bold, b"1"), (style.italic, b"3"), (style.underline, b"4"), (style.strike, b"9")]
+        {
+            if on {
+                out.push(b';');
+                out.extend_from_slice(code);
+            }
+        }
+        match self.depth {
+            Depth::None => self.write_plain(style, out),
+            Depth::Sixteen => write_sixteen(style, out),
+            Depth::Many | Depth::True => self.write_mixed(style, out),
+        }
+        out.push(b'm');
+    }
+
+    fn write_plain(&self, style: Style, out: &mut Vec<u8>) {
+        if matches!(style.paper, Paper::Selected | Paper::CurrentMatch) {
+            out.extend_from_slice(b";7");
+        } else if matches!(style.paper, Paper::Match | Paper::AddedWord | Paper::RemovedWord) {
+            out.extend_from_slice(b";4");
+        } else if style.ink == Ink::Accent && !style.bold {
+            out.extend_from_slice(b";1");
+        }
+    }
+
+    fn write_mixed(&self, style: Style, out: &mut Vec<u8>) {
+        if let Ink::Ansi(index) = style.ink {
+            write_number(b";38;5;", index, out);
+        } else if let Some(color) = self.palette.ink(style.ink) {
+            self.write_color(b'3', color, out);
+        }
+        match (self.palette.paper(style.paper), style.paper) {
+            (Some(color), _) => self.write_color(b'4', color, out),
+            (None, Paper::Selected | Paper::CurrentMatch) => out.extend_from_slice(b";7"),
+            (None, Paper::Match | Paper::AddedWord | Paper::RemovedWord) => out.extend_from_slice(b";4"),
+            (None, _) => {}
+        }
+    }
+
+    fn write_color(&self, layer: u8, color: Rgb, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[b';', layer, b'8']);
+        if self.depth == Depth::True {
+            out.extend_from_slice(b";2");
+            for part in [color.0, color.1, color.2] {
+                write_number(b";", part, out);
+            }
+        } else {
+            write_number(b";5;", nearest_of_256(color), out);
+        }
+    }
+
+    /// The colors of `style` for a picture: text, background.
+    pub fn colors(&self, style: Style) -> (Rgb, Option<Rgb>) {
+        let ground = self.ground.unwrap_or(Ground::DARK);
+        (self.palette.ink(style.ink).unwrap_or(ground.text), self.palette.paper(style.paper))
+    }
+}
+
+impl Palette {
+    fn mixed(ground: Ground) -> Self {
+        let Ground { text, paper } = ground;
+        let readable = |color: Rgb| until_readable(color, text, paper);
+        let tint = |color: Rgb, amount: f32| mix(paper, color, amount);
+        // Colored code sits closer to the text color, so a page of it stays quiet.
+        let quiet = |color: Rgb| readable(mix(color, text, 0.22));
+        Self {
+            soft: until_readable(mix(paper, text, 0.56), text, paper),
+            faint: mix(paper, text, 0.22),
+            accent: readable(ACCENT),
+            good: readable(GOOD),
+            bad: readable(BAD),
+            warn: readable(WARN),
+            keyword: quiet(KEYWORD),
+            string: quiet(STRING),
+            number: quiet(NUMBER),
+            kind: quiet(TYPE),
+            papers: Some(Papers {
+                panel: mix(paper, text, if ground.is_dark() { 0.055 } else { 0.04 }),
+                added: tint(GOOD, 0.13),
+                added_word: tint(GOOD, 0.32),
+                removed: tint(BAD, 0.12),
+                removed_word: tint(BAD, 0.30),
+                selected: tint(ACCENT, 0.28),
+                found: tint(WARN, 0.25),
+                current: tint(WARN, 0.55),
+            }),
+        }
+    }
+
+    /// Readable on black and on white alike, for a terminal that doesn't say which it is.
+    fn for_any_ground() -> Self {
+        let middle = between_black_and_white;
+        Self {
+            soft: Rgb(0x76, 0x76, 0x76),
+            faint: Rgb(0x76, 0x76, 0x76),
+            accent: middle(ACCENT),
+            good: middle(GOOD),
+            bad: middle(BAD),
+            warn: middle(WARN),
+            keyword: middle(KEYWORD),
+            string: middle(STRING),
+            number: middle(NUMBER),
+            kind: middle(TYPE),
+            papers: None,
+        }
+    }
+
+    fn ink(&self, ink: Ink) -> Option<Rgb> {
+        Some(match ink {
+            Ink::Text | Ink::Ansi(_) => return None,
+            Ink::Soft | Ink::Comment => self.soft,
+            Ink::Faint => self.faint,
+            Ink::Accent => self.accent,
+            Ink::Good => self.good,
+            Ink::Bad => self.bad,
+            Ink::Warn => self.warn,
+            Ink::Keyword => self.keyword,
+            Ink::Str => self.string,
+            Ink::Number => self.number,
+            Ink::Type => self.kind,
+        })
+    }
+
+    fn paper(&self, paper: Paper) -> Option<Rgb> {
+        let papers = self.papers.as_ref()?;
+        Some(match paper {
+            Paper::None => return None,
+            Paper::Panel => papers.panel,
+            Paper::Added => papers.added,
+            Paper::AddedWord => papers.added_word,
+            Paper::Removed => papers.removed,
+            Paper::RemovedWord => papers.removed_word,
+            Paper::Selected => papers.selected,
+            Paper::Match => papers.found,
+            Paper::CurrentMatch => papers.current,
+        })
+    }
+}
+
+/// The terminal's own 16 colors. Bright black is never used: many themes hide it.
+fn write_sixteen(style: Style, out: &mut Vec<u8>) {
+    let code: &[u8] = match style.ink {
+        Ink::Text | Ink::Soft | Ink::Faint | Ink::Comment | Ink::Ansi(_) => b"",
+        Ink::Accent => b";34",
+        Ink::Good | Ink::Str => b";32",
+        Ink::Bad => b";31",
+        Ink::Warn | Ink::Number => b";33",
+        Ink::Keyword => b";35",
+        Ink::Type => b";36",
+    };
+    out.extend_from_slice(code);
+    if let Ink::Ansi(index @ 0..=7) = style.ink {
+        out.extend_from_slice(&[b';', b'3', b'0' + index]);
+    }
+    match style.paper {
+        Paper::Selected | Paper::CurrentMatch => out.extend_from_slice(b";7"),
+        Paper::Match | Paper::AddedWord | Paper::RemovedWord => out.extend_from_slice(b";4"),
+        Paper::None | Paper::Panel | Paper::Added | Paper::Removed => {}
+    }
+}
+
+fn write_number(before: &[u8], number: u8, out: &mut Vec<u8>) {
+    out.extend_from_slice(before);
+    if number >= 100 {
+        out.push(b'0' + number / 100);
+    }
+    if number >= 10 {
+        out.push(b'0' + number / 10 % 10);
+    }
+    out.push(b'0' + number % 10);
+}
+
+/// `amount` of `b` in `a`.
+fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
+    let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
+    Rgb(part(a.0, b.0), part(a.1, b.1), part(a.2, b.2))
+}
+
+fn luminance(color: Rgb) -> f32 {
+    let part = |value: u8| {
+        let value = f32::from(value) / 255.0;
+        if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * part(color.0) + 0.7152 * part(color.1) + 0.0722 * part(color.2)
+}
+
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn until_readable(color: Rgb, text: Rgb, paper: Rgb) -> Rgb {
+    // As much as the text itself has, when the person's own colors have less than we ask for.
+    let wanted = READABLE.min(contrast(text, paper) * 0.8);
+    (0..=20)
+        .map(|step| mix(color, text, step as f32 / 20.0))
+        .find(|color| contrast(*color, paper) >= wanted)
+        .unwrap_or(text)
+}
+
+fn between_black_and_white(color: Rgb) -> Rgb {
+    let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+    let balance = |color: Rgb| contrast(color, black) - contrast(color, white);
+    let towards = if balance(color) > 0.0 { black } else { white };
+    (0..=100)
+        .map(|step| mix(color, towards, step as f32 / 100.0))
+        .min_by(|a, b| balance(*a).abs().total_cmp(&balance(*b).abs()))
+        .unwrap_or(color)
+}
+
+fn nearest_of_256(color: Rgb) -> u8 {
+    let level = |value: u8| match value {
+        0..48 => 0u8,
+        48..115 => 1,
+        _ => (value - 35) / 40,
+    };
+    let value = |level: u8| if level == 0 { 0u8 } else { 55 + level * 40 };
+    let cube = [level(color.0), level(color.1), level(color.2)];
+    let in_cube = Rgb(value(cube[0]), value(cube[1]), value(cube[2]));
+    let mean = (u16::from(color.0) + u16::from(color.1) + u16::from(color.2)) / 3;
+    let step = (mean.saturating_sub(3) / 10).min(23) as u8;
+    let grey = Rgb(8 + step * 10, 8 + step * 10, 8 + step * 10);
+    let distance = |other: Rgb| {
+        [(color.0, other.0), (color.1, other.1), (color.2, other.2)]
+            .iter()
+            .map(|(a, b)| u32::from(a.abs_diff(*b)).pow(2))
+            .sum::<u32>()
+    };
+    if distance(grey) < distance(in_cube) { 232 + step } else { 16 + 36 * cube[0] + 6 * cube[1] + cube[2] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{self, TEXT};
+
+    const GROUNDS: [(&str, Rgb, Rgb); 6] = [
+        ("dark", Ground::DARK.text, Ground::DARK.paper),
+        ("light", Ground::LIGHT.text, Ground::LIGHT.paper),
+        ("black", Rgb(255, 255, 255), Rgb(0, 0, 0)),
+        ("solarized dark", Rgb(0x83, 0x94, 0x96), Rgb(0x00, 0x2b, 0x36)),
+        ("solarized light", Rgb(0x65, 0x7b, 0x83), Rgb(0xfd, 0xf6, 0xe3)),
+        ("dracula", Rgb(0xf8, 0xf8, 0xf2), Rgb(0x28, 0x2a, 0x36)),
+    ];
+
+    const WORDS: [Ink; 10] = [
+        Ink::Soft,
+        Ink::Accent,
+        Ink::Good,
+        Ink::Bad,
+        Ink::Warn,
+        Ink::Keyword,
+        Ink::Str,
+        Ink::Number,
+        Ink::Type,
+        Ink::Comment,
+    ];
+
+    /// TUI-161, TUI-162, TUI-167
+    #[test]
+    fn everything_with_words_is_readable_in_every_theme() {
+        for (name, text, paper) in GROUNDS {
+            let theme = Theme::new(Depth::True, Some(Ground { text, paper }));
+            let wanted = 4.5f32.min(contrast(text, paper) * 0.8);
+            for ink in WORDS {
+                let (color, _) = theme.colors(Style::ink(ink));
+                assert!(contrast(color, paper) >= wanted - 0.01, "{name}: {ink:?} {color:?}");
+            }
+            for paper in [Paper::Panel, Paper::Added, Paper::Removed, Paper::Selected] {
+                let (color, behind) = theme.colors(TEXT.on(paper));
+                assert!(contrast(color, behind.unwrap()) >= wanted * 0.75, "{name}: {paper:?}");
+            }
+        }
+    }
+
+    /// TUI-157
+    #[test]
+    fn without_an_answer_the_colors_work_on_black_and_on_white() {
+        for ground in [None, Some(Ground { text: Rgb(9, 9, 9), paper: Rgb(0, 0, 0) })] {
+            let theme = Theme::new(Depth::True, ground);
+            for ink in WORDS {
+                let (color, _) = theme.colors(Style::ink(ink));
+                assert!(contrast(color, Rgb(0, 0, 0)) >= 4.4, "{ink:?} on black");
+                assert!(contrast(color, Rgb(255, 255, 255)) >= 4.4, "{ink:?} on white");
+            }
+            assert_eq!(theme.colors(TEXT.on(Paper::Added)).1, None);
+        }
+    }
+
+    fn codes(depth: Depth, style: Style) -> String {
+        let mut out = Vec::new();
+        Theme::new(depth, Some(Ground::DARK)).write(style, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    /// TUI-160, TUI-163
+    #[test]
+    fn only_codes_the_terminal_knows_are_sent() {
+        assert_eq!(codes(Depth::True, style::ACCENT), "\x1b[0;38;2;76;125;255m");
+        assert_eq!(codes(Depth::Many, style::ACCENT), "\x1b[0;38;5;69m");
+        assert_eq!(codes(Depth::Sixteen, style::ACCENT.bold()), "\x1b[0;1;34m");
+        assert_eq!(codes(Depth::None, style::ACCENT), "\x1b[0;1m");
+        assert_eq!(codes(Depth::None, TEXT.on(Paper::Selected)), "\x1b[0;7m");
+        assert_eq!(codes(Depth::None, style::BAD), "\x1b[0m");
+    }
+}
