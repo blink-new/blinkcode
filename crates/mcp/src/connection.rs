@@ -26,11 +26,12 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, ServerConfig, Transport,
+    Held, Host, ServerConfig, Transport,
     client::{Client, Progress},
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
     remote::{Site, Trouble},
+    start::Gatekeeper,
     text::one_line,
     tokens::TokenPlace,
     variables::{ReadyLaunch, Variables},
@@ -93,15 +94,23 @@ pub(crate) struct Failure {
     pub(crate) passing: bool,
     /// It wants a sign-in, and this is what it said about it.
     pub(crate) challenge: Option<String>,
+    /// It was not started, because of this.
+    pub(crate) held: Option<Box<Held>>,
 }
 
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
-        Self { reason, output: Vec::new(), again: false, passing: false, challenge: None }
+        Self { reason, output: Vec::new(), again: false, passing: false, challenge: None, held: None }
     }
 }
 
 impl Failure {
+    pub(crate) fn held(held: Held) -> Self {
+        let reason =
+            "something it runs is new or changed since the last yes, and the person has to look at it first";
+        Self { held: Some(Box::new(held)), ..Self::from(reason.to_owned()) }
+    }
+
     pub(crate) fn sign_in(challenge: String) -> Self {
         Self { challenge: Some(challenge), ..Self::from("it needs a sign-in".to_owned()) }
     }
@@ -143,15 +152,16 @@ impl Connection {
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
+        gate: &Gatekeeper,
     ) -> Result<Self, Failure> {
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
                 let launch = context.variables.launch(launch)?;
-                return Self::open_program(name, &launch, context, era, clues).await;
+                return Self::open_program(name, &launch, context, era, clues, gate).await;
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, &context.variables, &context.net, &context.tokens).await?;
+        let site = Site::new(name, remote, &context.variables, &context.net, &context.tokens, gate).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
@@ -182,6 +192,7 @@ impl Connection {
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
+        gate: &Gatekeeper,
     ) -> Result<Self, Failure> {
         let modes = match era {
             Some(Era::Handshake) => [ClientLifecycleMode::Initialize, any_version()],
@@ -190,12 +201,16 @@ impl Connection {
         };
         let mut failure = None;
         for mode in modes {
-            let (process, stdout, stdin) = Process::start(launch).map_err(|error| match error.kind() {
-                std::io::ErrorKind::NotFound => {
-                    format!("the program {:?} was not found. Is it installed, and in PATH?", launch.command)
-                }
-                _ => format!("{:?} could not be started: {error}", launch.command),
-            })?;
+            let (process, stdout, stdin) =
+                Process::start(launch, gate).await?.map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => {
+                        format!(
+                            "the program {:?} was not found. Is it installed, and in PATH?",
+                            launch.command
+                        )
+                    }
+                    _ => format!("{:?} could not be started: {error}", launch.command),
+                })?;
             let stray = Stray::default();
             clues.set(&stray, process.output());
             let transport = Lines::new(stdout, stdin, stray.clone());

@@ -15,13 +15,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus, Settings,
-    SignIn, ToolStatus, Transport,
+    Choices, Error, Held, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus,
+    Settings, SignIn, ToolStatus, Transport,
     config::OAuthConfig,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
-    offer::{Held, Offer, ToolDef},
+    offer::{HeldTool, Offer, ToolDef},
     sign_in,
+    start::Gatekeeper,
     tokens::Tokens,
     variables::{Variables, names_in},
 };
@@ -92,7 +93,9 @@ impl Live {
         self.again = failure.again;
         self.output.clone_from(&failure.output);
         self.challenge.clone_from(&failure.challenge);
-        self.phase = if failure.challenge.is_some() {
+        self.phase = if let Some(held) = &failure.held {
+            Phase::HeldBack(Held::clone(held))
+        } else if failure.challenge.is_some() {
             Phase::NeedsSignIn
         } else {
             Phase::Failed(failure.reason.clone())
@@ -117,6 +120,7 @@ enum Phase {
     Connected,
     Failed(String),
     NeedsSignIn,
+    HeldBack(Held),
 }
 
 /// Why a server may not run.
@@ -210,6 +214,7 @@ impl Server {
             (Ok(()), Phase::Connected) => ServerState::Connected,
             (Ok(()), Phase::Failed(reason)) => ServerState::Failed { reason: reason.clone() },
             (Ok(()), Phase::NeedsSignIn) => ServerState::NeedsSignIn,
+            (Ok(()), Phase::HeldBack(held)) => ServerState::HeldBack { held: held.clone() },
         };
         let off = choices.disabled_tools.get(&self.entry.name);
         let config = self.config.as_ref().ok();
@@ -231,7 +236,7 @@ impl Server {
                 })
                 .collect(),
             skipped_tools: live.offer.skipped.clone(),
-            changed_tools: live.offer.held.iter().map(Held::change).collect(),
+            changed_tools: live.offer.held.iter().map(HeldTool::change).collect(),
             resources: live.offer.resources.len(),
             prompts: live.offer.prompts.len(),
             last_output: if matches!(state, ServerState::Failed { .. }) {
@@ -248,6 +253,11 @@ impl Server {
     pub(crate) fn should_start(&self) -> bool {
         let first = {
             let mut live = self.live();
+            if matches!(live.phase, Phase::HeldBack(_)) {
+                // Asked again: the person may have said yes since.
+                live.phase = Phase::Idle;
+                return true;
+            }
             live.phase == Phase::Idle && !std::mem::replace(&mut live.looked, true)
         };
         first && !self.recall()
@@ -346,12 +356,19 @@ impl Server {
         let limit = config.startup_timeout.unwrap_or(self.shared.startup_timeout);
         let memory = Memory::load(&self.shared.lists, &self.fingerprint).unwrap_or_default();
         let clues = Clues::default();
+        let gate = Gatekeeper::new(Arc::clone(&self.shared.settings), self.entry.clone());
         let open = async {
             let _place = self.shared.places.acquire().await;
             let work = async {
-                let connection =
-                    Connection::open(&self.entry.name, config, &self.shared.context, memory.era, &clues)
-                        .await?;
+                let connection = Connection::open(
+                    &self.entry.name,
+                    config,
+                    &self.shared.context,
+                    memory.era,
+                    &clues,
+                    &gate,
+                )
+                .await?;
                 let connection = Arc::new(connection);
                 match connection.list().await {
                     Ok(listing) => Ok((connection, listing)),

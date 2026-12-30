@@ -160,6 +160,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 - One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
 - **Before a server from the project folder runs**, the folder is trusted and the person has seen its exact command or address. A changed entry is asked about again. `mcp add` counts as the answer.
+- **Right before every start**, restarts and reconnects included, the files a server's program or header command runs are checked again, and once more right after it. One whose files are new or changed is held back and shown with the difference; the others go on.
 - A server that is a program gets the variables every program needs and those its entry names, no others.
 - Its tools are `mcp__server__tool`, up to 64 characters. A tool whose description changed is held back until the person has read it. Unknown arguments stop a call: a misspelled `dryRun` must not become the real thing.
 - Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.

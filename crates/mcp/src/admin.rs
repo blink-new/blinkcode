@@ -217,6 +217,13 @@ mod tests {
             change(&mut self.0.lock().unwrap().1);
             Ok(())
         }
+        fn clear_to_start(
+            &self,
+            _: &ServerEntry,
+            _: &std::path::Path,
+        ) -> Result<crate::Clearance, crate::Held> {
+            Ok(crate::Clearance::new(|| true))
+        }
         fn write_server(&self, scope: Scope, name: &str, entry: Option<&Value>) -> Result<PathBuf, Error> {
             let servers = &mut self.0.lock().unwrap().0;
             servers.retain(|other| (other.scope, other.name.as_str()) != (scope, name));

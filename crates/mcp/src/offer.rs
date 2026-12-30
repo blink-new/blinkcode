@@ -25,15 +25,15 @@ pub(crate) const MAX_OTHERS: usize = 5_000;
 pub(crate) struct Offer {
     pub(crate) tools: Vec<Arc<ToolDef>>,
     pub(crate) skipped: Vec<(String, String)>,
-    /// Held back until the person has read the new description.
-    pub(crate) held: Vec<Held>,
+    /// HeldTool back until the person has read the new description.
+    pub(crate) held: Vec<HeldTool>,
     pub(crate) resources: Vec<ResourceDef>,
     pub(crate) prompts: Vec<PromptDef>,
     pub(crate) instructions: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Held {
+pub(crate) struct HeldTool {
     pub(crate) tool: Arc<ToolDef>,
     pub(crate) before: String,
 }
@@ -87,7 +87,7 @@ impl From<&ToolDef> for SeenTool {
     }
 }
 
-impl Held {
+impl HeldTool {
     pub(crate) fn change(&self) -> ToolChange {
         ToolChange { name: self.tool.full_name(), before: self.before.clone(), after: said_about(&self.tool) }
     }
@@ -237,7 +237,7 @@ impl Offer {
         let mut held = Vec::new();
         self.tools.retain(|tool| match seen.get(&tool.original) {
             Some(before) if before.hash != tool.hash => {
-                held.push(Held { tool: Arc::clone(tool), before: before.description.clone() });
+                held.push(HeldTool { tool: Arc::clone(tool), before: before.description.clone() });
                 false
             }
             Some(_) => true,

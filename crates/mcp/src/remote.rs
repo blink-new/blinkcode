@@ -1,7 +1,9 @@
 //! Servers with an address: what goes into a request, the transport of 2024, and saying in
 //! plain words why one can't be reached.
 
-use std::{collections::HashMap, error::Error as StdError, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap, error::Error as StdError, path::Path, process::Stdio, sync::Arc, time::Duration,
+};
 
 use blinkcode_net::{
     Net,
@@ -31,6 +33,7 @@ use crate::{
     client::Client as McpClient,
     connection::Failure,
     sign_in,
+    start::Gatekeeper,
     text::one_line,
     tokens::TokenPlace,
     variables::{ReadyRemote, Variables},
@@ -58,6 +61,7 @@ impl Site {
         variables: &Variables,
         net: &Net,
         place: &TokenPlace,
+        gate: &Gatekeeper,
     ) -> Result<Self, Failure> {
         let ReadyRemote { url, headers } = variables.remote(remote)?;
         let client = net.client(&url).await.map_err(|error| error.message)?.clone();
@@ -67,7 +71,7 @@ impl Site {
             add_header(&mut all, &name, &value)?;
         }
         if let Some(command) = &remote.headers_helper {
-            for (header, value) in ask_helper(command, name, &url, variables).await? {
+            for (header, value) in ask_helper(command, name, &url, variables, gate).await? {
                 let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
                 add_header(&mut all, &header, &value)?;
             }
@@ -313,7 +317,8 @@ async fn ask_helper(
     server: &str,
     url: &Url,
     variables: &Variables,
-) -> Result<Map<String, Value>, String> {
+    gate: &Gatekeeper,
+) -> Result<Map<String, Value>, Failure> {
     let command = variables.fill(command)?;
     let mut shell = shell(&command);
     if let Some(project) = &variables.project {
@@ -326,19 +331,21 @@ async fn ask_helper(
             .env(format!("{prefix}_MCP_SERVER_URL"), url.as_str());
     }
     shell.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    let output = async { shell.spawn()?.wait_with_output().await };
     let failed = |why: String| format!("the command for its headers {why}");
-    let output = tokio::time::timeout(HELPER_TIME, output)
+    let folder = variables.project.as_deref().unwrap_or(Path::new("."));
+    let child = gate.start(folder, || shell.spawn()).await?;
+    let child = child.map_err(|error| failed(format!("could not be run: {error}")))?;
+    let output = tokio::time::timeout(HELPER_TIME, child.wait_with_output())
         .await
         .map_err(|_| failed(format!("took longer than {} s", HELPER_TIME.as_secs())))?
         .map_err(|error| failed(format!("could not be run: {error}")))?;
     if !output.status.success() {
-        return Err(failed(format!("failed ({})", output.status)));
+        return Err(failed(format!("failed ({})", output.status)).into());
     }
     // What it printed may be a key, so it is not repeated.
     let printed = output.stdout.get(..output.stdout.len().min(HELPER_OUTPUT)).unwrap_or_default();
     serde_json::from_slice(printed)
-        .map_err(|_| failed("must print a JSON object, such as {\"Authorization\": \"…\"}".into()))
+        .map_err(|_| failed("must print a JSON object, such as {\"Authorization\": \"…\"}".into()).into())
 }
 
 /// The transport of 2024: one long stream from the server, and a second address to post to.

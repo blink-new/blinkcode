@@ -5,7 +5,8 @@ pub mod nothing;
 pub mod web;
 
 use std::{
-    path::PathBuf,
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,8 +16,8 @@ use std::{
 
 use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
-    ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Address, Answer, Choices, Clearance, Error, Form, Held, Host, LogLevel, Mcp, Options, Sample,
+    SampleRequest, Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, ToolContent};
 use nothing::context;
@@ -32,6 +33,12 @@ pub struct Memory {
     /// Names the company doesn't allow.
     pub denied: Mutex<Vec<String>>,
     pub trusted: AtomicBool,
+    /// Servers whose files changed since the yes.
+    pub held: Mutex<HashMap<String, Held>>,
+    /// Every server that was asked about before a start, in order.
+    pub asked: Mutex<Vec<String>>,
+    /// Swap a file during the start that is asked about as this one.
+    pub swapped: Mutex<Option<usize>>,
 }
 
 impl Memory {
@@ -56,6 +63,19 @@ impl Settings for Memory {
     fn change_choices(&self, change: &mut dyn FnMut(&mut Choices)) -> Result<(), Error> {
         change(&mut self.choices.lock().unwrap());
         Ok(())
+    }
+
+    fn clear_to_start(&self, server: &ServerEntry, _folder: &Path) -> Result<Clearance, Held> {
+        let count = {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(server.name.clone());
+            asked.len()
+        };
+        if let Some(held) = self.held.lock().unwrap().get(&server.name) {
+            return Err(held.clone());
+        }
+        let swap = *self.swapped.lock().unwrap() == Some(count);
+        Ok(Clearance::new(move || !swap))
     }
 
     fn write_server(&self, scope: Scope, name: &str, definition: Option<&Value>) -> Result<PathBuf, Error> {
@@ -148,6 +168,9 @@ impl Bench {
             choices: Mutex::default(),
             denied: Mutex::default(),
             trusted: AtomicBool::new(true),
+            held: Mutex::default(),
+            asked: Mutex::default(),
+            swapped: Mutex::default(),
         });
         let person = Arc::new(Person::default());
         let mcp = connect(&folder, &settings, &person, change);

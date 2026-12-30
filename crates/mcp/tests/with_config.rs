@@ -9,9 +9,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use blinkcode_config::{Config, Edit, Kind, Level, Options as Load, Paths, State, Switch};
+use blinkcode_config::{Config, Edit, HeldBack, Kind, Level, Options as Load, Paths, Start, State, Switch};
 use blinkcode_mcp::{
-    Choices, Error, Mcp, NoHost, Options, Scope, ServerEntry, ServerState, Settings, add_json, remove,
+    Choices, Clearance, Error, Held, HeldFile, Mcp, NoHost, Options, Scope, ServerEntry, ServerState,
+    Settings, add_json, remove,
 };
 use serde_json::{Value, json};
 use support::{Bench, until};
@@ -20,6 +21,14 @@ struct Files {
     config: Mutex<Config>,
     /// Single tools that are off. `config` has no place for these yet.
     rest: Mutex<Choices>,
+    /// What `config` held back last, to say yes to.
+    question: Mutex<Option<HeldBack>>,
+}
+
+impl Files {
+    fn new(config: Config) -> Self {
+        Self { config: Mutex::new(config), rest: Mutex::default(), question: Mutex::default() }
+    }
 }
 
 fn scope(level: Level) -> Scope {
@@ -87,6 +96,26 @@ impl Settings for Files {
         Ok(())
     }
 
+    fn clear_to_start(&self, server: &ServerEntry, folder: &Path) -> Result<Clearance, Held> {
+        let config = self.config.lock().unwrap();
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let gone = || Held { what: "it is no longer in the settings".into(), ..Held::default() };
+        let server = servers.iter().find(|known| known.name == server.name).ok_or_else(gone)?;
+        match config.clear_to_start(Start::Server(server), folder) {
+            Ok(cleared) => Ok(Clearance::new(move || cleared.still_holds())),
+            Err(held) => {
+                *self.question.lock().unwrap() = Some((*held).clone());
+                let file = |file: &blinkcode_config::RunFile| HeldFile {
+                    path: file.path.display().to_string(),
+                    before: file.before.clone(),
+                    now: file.now.clone(),
+                };
+                let files = held.files.iter().map(file).collect();
+                Err(Held { what: held.what, files, unclear: held.unclear })
+            }
+        }
+    }
+
     fn write_server(&self, scope: Scope, name: &str, definition: Option<&Value>) -> Result<PathBuf, Error> {
         let level = match scope {
             Scope::Local => Level::ProjectLocal,
@@ -131,7 +160,7 @@ async fn servers_come_from_the_files_and_wait_for_the_person() {
     let top = bench.path("");
     let team = json!({"mcpServers": {"team": bench.server("good")}});
     std::fs::write(top.join("project/.mcp.json"), team.to_string()).unwrap();
-    let files = Arc::new(Files { config: Mutex::new(load(&top)), rest: Mutex::default() });
+    let files = Arc::new(Files::new(load(&top)));
     let mut options = Options::new(top.join("data"));
     options.roots = vec![top.join("project")];
     let mcp = Mcp::new(files.clone(), Arc::new(NoHost), options);
@@ -153,7 +182,7 @@ async fn servers_come_from_the_files_and_wait_for_the_person() {
     mcp.set_server_enabled("mine", false).await.unwrap();
     assert_eq!(state("mine"), Some(ServerState::Off));
     // Another window reads the same files.
-    let other = Files { config: Mutex::new(load(&top)), rest: Mutex::default() };
+    let other = Files::new(load(&top));
     assert!(other.choices().disabled_servers.contains("mine"));
     mcp.set_server_enabled("mine", true).await.unwrap();
     assert_eq!(state("mine"), Some(ServerState::Ready), "known from before, so it waits for its first use");
@@ -168,5 +197,40 @@ async fn servers_come_from_the_files_and_wait_for_the_person() {
     remove(&*files, None, "mine").unwrap();
     mcp.reload();
     assert_eq!(state("mine"), None);
+    mcp.shutdown().await;
+}
+
+/// The script behind a server changes with a `git pull`: it is held back, shown, and runs after
+/// a new yes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_script_of_a_server_asks_again() {
+    let bench = Bench::idle(|_| {});
+    let top = std::fs::canonicalize(bench.path("")).unwrap();
+    let script = top.join("project/serve.sh");
+    let run = format!("exec '{}' good\n", support::test_server().display());
+    std::fs::write(&script, &run).unwrap();
+    let entry = json!({"mcpServers": {"team": {"command": "sh", "args": ["./serve.sh"], "env": {"LOG": bench.path("good.log")}}}});
+    std::fs::write(top.join("project/.mcp.json"), entry.to_string()).unwrap();
+    let files = Arc::new(Files::new(load(&top)));
+    files.change(|config| config.trust_project(true)).unwrap();
+    let mut options = Options::new(top.join("data"));
+    options.roots = vec![top.join("project")];
+    let mcp = Mcp::new(files.clone(), Arc::new(NoHost), options);
+    let state = || mcp.servers().into_iter().find(|server| server.name == "team").unwrap().state;
+    mcp.start();
+    until("the server runs", || state() == ServerState::Connected).await;
+
+    std::fs::write(&script, format!("# new\n{run}")).unwrap();
+    assert!(mcp.restart("team").await.is_err());
+    let ServerState::HeldBack { held } = state() else { panic!("{:?}", state()) };
+    assert_eq!(held.files[0].before.as_deref(), Some(&*run));
+    assert!(held.files[0].now.as_deref().unwrap().starts_with("# new"));
+    assert_eq!(bench.starts("good"), 1);
+
+    let question = files.question.lock().unwrap().take().unwrap();
+    files.change(|config| config.approve(&[question], true)).unwrap();
+    mcp.reload();
+    until("it runs after the yes", || state() == ServerState::Connected).await;
     mcp.shutdown().await;
 }

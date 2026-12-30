@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     io,
+    path::Path,
     process::Stdio,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -15,7 +16,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{text, variables::ReadyLaunch, wire::Flow};
+use crate::{connection::Failure, start::Gatekeeper, text, variables::ReadyLaunch, wire::Flow};
 
 /// Between closing its input and asking it to stop, and between asking and forcing.
 const GRACE: Duration = Duration::from_millis(500);
@@ -36,8 +37,15 @@ pub(crate) struct Process {
 
 impl Process {
     /// Start it as the leader of a group of its own, without a shell in between: an argument is
-    /// never read as syntax.
-    pub(crate) fn start(launch: &ReadyLaunch) -> io::Result<(Self, ChildStdout, ChildStdin)> {
+    /// never read as syntax. The only way to start one, and it asks the gatekeeper.
+    pub(crate) async fn start(
+        launch: &ReadyLaunch,
+        gate: &Gatekeeper,
+    ) -> Result<io::Result<(Self, ChildStdout, ChildStdin)>, Failure> {
+        gate.start(launch.cwd.as_deref().unwrap_or(Path::new(".")), || Self::spawn(launch)).await
+    }
+
+    fn spawn(launch: &ReadyLaunch) -> io::Result<(Self, ChildStdout, ChildStdin)> {
         let mut command = Command::new(program(launch)?);
         command
             .args(&launch.args)

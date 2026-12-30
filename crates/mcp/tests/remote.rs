@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_mcp::{Options, Scope, ServerState};
+use blinkcode_mcp::{Held, Options, Scope, ServerState};
 use serde_json::{Value, json};
 use support::{
     Bench,
@@ -56,6 +56,21 @@ async fn a_server_with_an_address_gives_its_tools() {
     for request in web.seen().iter().filter(|request| request.method == "POST") {
         assert_eq!((request.header("x-key"), request.header("x-helped")), ("hunter2", "yes"));
     }
+}
+
+/// The command that prints headers is started like a server, so it is asked about like one.
+#[tokio::test]
+async fn a_helper_whose_files_changed_does_not_run() {
+    let web = Web::new(plain).await;
+    let bench = Bench::idle(|_| {});
+    bench.settings.held.lock().unwrap().insert("web".into(), Held::default());
+    let mark = bench.path("ran");
+    let helper = format!("echo {{}} > \"{}\"", mark.display());
+    let entry = json!({"type": "http", "url": web.url("/"), "headersHelper": helper});
+    bench.settings.set(Scope::User, "web", Some(entry));
+    bench.mcp.start();
+    bench.state("web", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    assert!(!mark.exists() && web.seen().is_empty());
 }
 
 /// SAFE-179: an answer as a stream, cut inside a character.

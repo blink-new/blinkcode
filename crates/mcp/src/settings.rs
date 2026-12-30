@@ -1,12 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, config::fingerprint};
+use crate::{Clearance, Error, Held, config::fingerprint};
 
 /// Where a server was configured, strongest first: the same name in two places uses the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -88,6 +88,11 @@ pub trait Settings: Send + Sync {
 
     /// Change the choices as one step, so that two windows don't undo each other's change.
     fn change_choices(&self, change: &mut dyn FnMut(&mut Choices)) -> Result<(), Error>;
+
+    /// Called right before each start of anything of this server in `folder`: its program, and
+    /// the command that prints its headers. Read the files it runs as they are now. There is no
+    /// default on purpose: a yes covers what a command runs, not only its line.
+    fn clear_to_start(&self, server: &ServerEntry, folder: &Path) -> Result<Clearance, Held>;
 
     /// Add, replace or (with `None`) remove one entry, and say which file changed.
     fn write_server(&self, scope: Scope, name: &str, definition: Option<&Value>) -> Result<PathBuf, Error>;

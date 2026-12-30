@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::Scope;
+use crate::{Held, Scope};
 
 /// One server, for `/mcp` and `blinkcode mcp list`. Holds no secret: values from the
 /// environment are shown by the name of their variable.
@@ -39,6 +39,10 @@ pub enum ServerState {
     /// address. Show the review, then call [`Mcp::approve_server`](crate::Mcp::approve_server).
     NeedsApproval {
         review: ServerReview,
+    },
+    /// Something it runs is new or changed since the person's yes, so it was not started.
+    HeldBack {
+        held: Held,
     },
     /// Its tools are known from last time. It starts when one of them is used.
     Ready,

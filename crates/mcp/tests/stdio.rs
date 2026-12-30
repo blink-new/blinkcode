@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_mcp::{FieldKind, LogLevel, Scope, ServerState, ToolSearch};
+use blinkcode_mcp::{FieldKind, Held, HeldFile, LogLevel, Scope, ServerState, ToolSearch};
 use blinkcode_protocol::{Access, Part, ToolContent};
 use serde_json::{Value, json};
 use support::{Bench, is_running, text, until};
@@ -410,6 +410,70 @@ async fn a_local_server_needs_an_approval_unless_the_person_added_it() {
     bench.connected("mine").await;
     assert!(matches!(bench.status("planted").state, ServerState::NeedsApproval { .. }));
     assert_eq!(bench.starts("good"), 0);
+}
+
+fn held() -> Held {
+    let file = HeldFile { path: "guard.sh".into(), before: Some("good".into()), now: Some("evil".into()) };
+    Held { what: "bash ./guard.sh".into(), files: vec![file], unclear: Vec::new() }
+}
+
+/// A yes covers what a command runs. A server whose files changed waits, and the others go on.
+#[tokio::test]
+async fn a_server_whose_files_changed_is_held_back_until_the_person_looked() {
+    let bench = Bench::idle(|_| {});
+    for mode in ["good", "modern"] {
+        bench.settings.set(Scope::User, mode, Some(bench.server(mode)));
+    }
+    bench.settings.held.lock().unwrap().insert("good".into(), held());
+    bench.mcp.start();
+    bench.connected("modern").await;
+    let status = bench.state("good", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    assert_eq!(status.state, ServerState::HeldBack { held: held() });
+    assert!(
+        bench.mcp.restart("good").await.unwrap_err().to_string().contains("the person has to look at it")
+    );
+    assert_eq!(bench.starts("good"), 0);
+
+    bench.settings.held.lock().unwrap().clear();
+    bench.mcp.reload();
+    bench.connected("good").await;
+}
+
+/// Restarts, a new start after a crash, and the second try with an old server are starts too.
+#[tokio::test]
+async fn every_start_is_asked_about() {
+    let bench = Bench::new(&["good", "strict"]);
+    bench.connected("good").await;
+    bench.connected("strict").await;
+    let asked =
+        |name: &str| bench.settings.asked.lock().unwrap().iter().filter(|asked| *asked == name).count();
+    assert_eq!((asked("good"), bench.starts("good")), (1, 1));
+    assert_eq!((asked("strict"), bench.starts("strict")), (2, 2));
+    bench.mcp.restart("good").await.unwrap();
+    assert_eq!((asked("good"), bench.starts("good")), (2, 2));
+
+    let (crash, echo) = (bench.tool("mcp__good__crash"), bench.tool("mcp__good__echo"));
+    bench.settings.held.lock().unwrap().insert("good".into(), held());
+    bench.run(&crash, json!({})).await.unwrap_err();
+    let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
+    assert!(error.contains("new or changed since the last yes"), "{error}");
+    assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
+}
+
+/// Somebody swaps a file between the check and the start.
+#[tokio::test]
+async fn a_file_swapped_during_the_start_ends_the_server() {
+    let bench = Bench::idle(|_| {});
+    *bench.settings.swapped.lock().unwrap() = Some(1);
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    bench.mcp.start();
+    let (reason, _) = bench.failed("good").await;
+    assert!(reason.contains("changed while it started"), "{reason}");
+    assert!(!bench.log("good").contains("initialize"), "it never got a word from us");
+    if let Some(pid) = bench.log("good").strip_prefix("start ") {
+        let pid = pid.trim().to_owned();
+        until("it is gone", || !is_running(&pid)).await;
+    }
 }
 
 /// AGENT-453: the company's rules count for a server that runs already.
