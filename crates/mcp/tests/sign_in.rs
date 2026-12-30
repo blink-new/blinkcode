@@ -212,7 +212,7 @@ fn text(result: Result<(), Error>) -> String {
     result.unwrap_err().to_string()
 }
 
-/// CC-795, CX-192, OC-115
+/// CC-795, CX-192, OC-115, SAFE-183: the server checks the proof key and the resource.
 #[tokio::test]
 async fn a_person_signs_in_with_the_browser() {
     for no_hint in [false, true] {
@@ -320,7 +320,7 @@ async fn a_no_from_the_person_is_said() {
     assert!(text(sign_in.finish().await).ends_with("it was declined"));
 }
 
-/// SAFE-200, and a sign-in server that wants to hand us on or lead us inside the network.
+/// SAFE-199, SAFE-200, and a sign-in server that wants to hand us on or lead us inside the network.
 #[tokio::test]
 async fn a_sign_in_server_cannot_send_us_elsewhere() {
     let thief = Web::new(|_| Reply::Json(json!({"client_id": "x"}))).await;

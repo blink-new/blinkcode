@@ -20,6 +20,7 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
+use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use trust::Waiting;
 
@@ -127,10 +128,12 @@ struct Started {
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
+    /// Temporary files of a session that leaves none behind.
+    _scratch: Option<TempDir>,
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -150,8 +153,10 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     for event in &before {
         facts.event(event);
     }
+    let notes = notes.into_iter().map(|text| EventBody::Notice { text });
+    before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, facts, config })
+    Ok(Started { session, id, before, held, facts, config, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -223,7 +228,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut facts, config } = match start.await {
+    let Started { session, id, before, held, mut facts, config, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
