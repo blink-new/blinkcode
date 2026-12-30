@@ -135,16 +135,33 @@ impl Policy {
         std::mem::take(&mut *self.0.looked_up.lock().unwrap())
     }
 
-    /// Every address of a host that belongs to the internet, and to nobody nearby. The second is
-    /// how many there are in all.
-    pub async fn find(&self, host: &str, port: u16) -> io::Result<(Vec<SocketAddr>, usize)> {
+    /// The networks of this computer. Without them nobody can tell what is private.
+    fn near(&self) -> io::Result<Vec<neighbours::Network>> {
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut near = neighbours::networks()?;
         #[cfg(test)]
-        near.extend(self.0.near.lock().unwrap().iter());
+        {
+            let mine = self.0.near.lock().unwrap();
+            // A test takes them away with one that shares all of nothing.
+            if mine.iter().any(|(_, shared)| *shared == u32::MAX) {
+                return Err(Error::other("the networks are not known"));
+            }
+            near.extend(mine.iter());
+        }
+        Ok(near)
+    }
+
+    /// Every address of a host that belongs to the internet, and to nobody nearby. The second is
+    /// how many there are in all.
+    pub async fn find(
+        &self,
+        host: &str,
+        port: u16,
+        near: &[neighbours::Network],
+    ) -> io::Result<(Vec<SocketAddr>, usize)> {
         let mut all = self.look_up(host, port).await?;
         let count = all.len();
-        all.retain(|address| is_public(address.ip()) && !neighbours::is_near(address.ip(), &near));
+        all.retain(|address| is_public(address.ip()) && !neighbours::is_near(address.ip(), near));
         Ok((all, count))
     }
 
@@ -211,12 +228,13 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
         return Ok((TcpStream::connect(address).await.map_err(|error| error.to_string())?, head));
     }
     let failed = |error: Error| format!("{host} can't be reached: {error}");
+    let near = policy.near().map_err(failed)?;
     let private =
         || format!("{host} leads to this computer or a private network, which the sandbox never allows");
     if let Some(upstream) = policy.upstream(request)? {
         // A name that nobody here knows is for the proxy to find. One that is known and leads to
         // a private address stays closed.
-        let found = timeout(LONGEST_LOOK, policy.find(host, *port)).await;
+        let found = timeout(LONGEST_LOOK, policy.find(host, *port, &near)).await;
         if let Ok(Ok((public, count))) = found
             && public.len() < count
         {
@@ -229,7 +247,7 @@ pub async fn connect(request: &Request, policy: &Policy) -> Result<(TcpStream, O
             _ => Ok((upstream.connect(host, *port).await?, head)),
         };
     }
-    let (addresses, _) = policy.find(host, *port).await.map_err(failed)?;
+    let (addresses, _) = policy.find(host, *port, &near).await.map_err(failed)?;
     if addresses.is_empty() {
         return Err(private());
     }

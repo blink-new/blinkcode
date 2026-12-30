@@ -182,7 +182,7 @@ async fn a_name_is_looked_up_once_and_only_when_it_is_allowed() {
     assert!(why.contains("leads to this computer"), "{why}");
     assert_eq!(hosts.looked_up(), ["changes.test"]);
     hosts.answer("mixed.test", &[here, there]);
-    assert_eq!(hosts.find("mixed.test", 80).await.unwrap(), (vec![there], 2));
+    assert_eq!(hosts.find("mixed.test", 80, &[]).await.unwrap(), (vec![there], 2));
     why_not("secret.refused.test", &hosts).await;
     assert_eq!(hosts.looked_up(), ["mixed.test"]);
 }
@@ -201,7 +201,7 @@ async fn a_public_address_nearby_is_refused() {
     }
     let far: SocketAddr = "8.8.5.1:80".parse().unwrap();
     hosts.answer("far.test", &[far]);
-    assert_eq!(hosts.find("far.test", 80).await.unwrap(), (vec![far], 1));
+    assert_eq!(hosts.find("far.test", 80, &[]).await.unwrap(), (vec![far], 1));
 }
 
 /// There is no way out but the proxy, whatever a program does with the variables.
@@ -523,6 +523,10 @@ async fn an_allowed_host_is_reached_through_the_proxy_of_a_company() {
         let (_, said) = ask(&format!("http://{host}/")).await;
         assert!(said.contains(why), "{host}: {said}");
     }
+    // Nor of anything when nobody can tell what is private here.
+    hosts.live_in("0.0.0.0", u32::MAX);
+    let (_, said) = ask("http://far.test/").await;
+    assert!(said.contains("the networks are not known"), "{said}");
     assert_eq!(*heard.lock().unwrap(), [""; 0]);
     let (_, all) = session.run("env; cat /proc/self/environ 2>/dev/null", Some(true)).await;
     assert!(!all.contains("p%40ss") && !all.contains("p@ss"), "{all}");
