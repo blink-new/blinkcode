@@ -11,6 +11,6 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Memory, session of 10,000 messages | 150 MB |
 | CPU, idle | 0.1% of one core |
 | Binary, compressed download | 20 MB |
-| Time our own code adds to each model call | 5 ms |
+| Time our own code adds to each model call | 5 ms; the engine's part, with 4 MB of history, in [speed.rs](../crates/engine/tests/speed.rs) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.

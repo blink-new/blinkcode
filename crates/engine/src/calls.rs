@@ -1,0 +1,436 @@
+//! Runs the tool calls of one answer and gives back exactly one result for each, in order.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use blinkcode_api::{Confinement, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_protocol::{Access, Decision, EventBody, Masker, ToolCall, ToolContent, ToolResult};
+use serde_json::Value;
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    PermissionCheck, Verdict,
+    arguments::parse_arguments,
+    host::{AgentHost, PermissionQuestion},
+    lock,
+    loop_guard::LoopGuard,
+};
+
+/// Calls that only read run side by side, up to this many.
+const SIDE_BY_SIDE: usize = 10;
+/// How long an interrupted tool may take to clean up and say what it had done.
+const GRACE: Duration = Duration::from_secs(2);
+/// A last line of defence. Tools limit their results far below this and say where the rest is.
+const LONGEST_RESULT: usize = 400_000;
+
+/// What came of the calls of one answer.
+pub(crate) struct CallsDone {
+    pub results: Vec<ToolResult>,
+    /// Every call was unreadable, so the answer brought the work no further.
+    pub all_unreadable: bool,
+}
+
+enum Plan {
+    Run(Ready),
+    /// The same writing call as an earlier one of this answer.
+    SameAs(usize),
+    /// Not run, with the reason for the model.
+    Refused(String),
+}
+
+/// A call that was understood. What is shown, asked, recorded and run is this one input.
+#[derive(Clone)]
+struct Ready {
+    call: ToolCall,
+    tool: Arc<dyn Tool>,
+    input: Value,
+    only_reads: bool,
+}
+
+impl AgentHost {
+    pub async fn run_calls(
+        self: &Arc<Self>,
+        calls: Vec<ToolCall>,
+        guard: &mut LoopGuard,
+        cancel: &CancellationToken,
+    ) -> CallsDone {
+        let plans = self.plan(&calls);
+        let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
+        let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
+        let mut at = 0;
+        while at < plans.len() {
+            let together =
+                plans[at..].iter().take_while(|plan| matches!(plan, Plan::Run(r) if r.only_reads)).count();
+            if together > 1 {
+                self.run_side_by_side(&plans[at..at + together], &mut results[at..], cancel).await;
+                at += together;
+                continue;
+            }
+            results[at] = Some(match &plans[at] {
+                Plan::Run(ready) => Arc::clone(self).run_one(ready.clone(), cancel.clone()).await,
+                Plan::Refused(reason) => self.refuse(&calls[at], reason),
+                Plan::SameAs(first) => self.repeat(&calls[at], results[*first].as_ref()),
+            });
+            at += 1;
+        }
+        let results = calls
+            .iter()
+            .zip(&plans)
+            .zip(results)
+            .map(|((call, plan), result)| {
+                let result =
+                    result.unwrap_or_else(|| ToolResult::error(&call.id, "The tool stopped by itself."));
+                hinted(result, plan, guard)
+            })
+            .collect();
+        CallsDone { results, all_unreadable }
+    }
+
+    fn plan(&self, calls: &[ToolCall]) -> Vec<Plan> {
+        let mut plans: Vec<Plan> = Vec::with_capacity(calls.len());
+        for call in calls {
+            let plan = match self.understand(call) {
+                Err(reason) => Plan::Refused(reason),
+                Ok(ready) => {
+                    let earlier = plans.iter().position(|plan| {
+                        matches!(plan, Plan::Run(other) if !ready.only_reads
+                            && other.call.name == ready.call.name && other.input == ready.input)
+                    });
+                    earlier.map_or(Plan::Run(ready), Plan::SameAs)
+                }
+            };
+            plans.push(plan);
+        }
+        plans
+    }
+
+    fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
+        let tool = self.find_tool(&call.name)?;
+        let name = tool.spec().name.clone();
+        let input = parse_arguments(&call.arguments).map_err(|error| {
+            format!(
+                "The call was not run, because its arguments can't be read: {error}. Send one JSON object."
+            )
+        })?;
+        let input = tool.prepare(input).map_err(|error| error.to_string())?;
+        let only_reads = tool.runs_in_parallel(&input);
+        let call = ToolCall { id: call.id.clone(), name, arguments: input.to_string() };
+        Ok(Ready { call, tool, input, only_reads })
+    }
+
+    /// Finds a tool by its name, also inside the wrappers some models put around it. A name
+    /// that could mean two tools means none.
+    fn find_tool(&self, name: &str) -> Result<Arc<dyn Tool>, String> {
+        if let Some(tool) = self.tools.iter().find(|tool| tool.spec().name == name) {
+            return Ok(Arc::clone(tool));
+        }
+        let bare = name.split("<|").next().unwrap_or(name).trim();
+        let bare = bare.strip_prefix("functions.").unwrap_or(bare);
+        let mut matching = self.tools.iter().filter(|tool| tool.spec().name.eq_ignore_ascii_case(bare));
+        if let (Some(tool), None) = (matching.next(), matching.next()) {
+            return Ok(Arc::clone(tool));
+        }
+        let names: Vec<&str> = self.tools.iter().map(|tool| tool.spec().name.as_str()).collect();
+        let what = if bare.is_empty() {
+            "The call has no tool name.".into()
+        } else {
+            format!("There is no tool named {bare}.")
+        };
+        Err(format!("{what} The tools are: {}.", names.join(", ")))
+    }
+
+    async fn run_side_by_side(
+        self: &Arc<Self>,
+        plans: &[Plan],
+        results: &mut [Option<ToolResult>],
+        cancel: &CancellationToken,
+    ) {
+        let places = Arc::new(Semaphore::new(SIDE_BY_SIDE));
+        let mut running = JoinSet::new();
+        for (at, plan) in plans.iter().enumerate() {
+            let Plan::Run(ready) = plan else { continue };
+            let (host, ready, cancel) = (Arc::clone(self), ready.clone(), cancel.clone());
+            let places = Arc::clone(&places);
+            running.spawn(async move {
+                let _place = places.acquire().await;
+                (at, host.run_one(ready, cancel).await)
+            });
+        }
+        while let Some(done) = running.join_next().await {
+            if let Ok((at, result)) = done {
+                results[at] = Some(result);
+            }
+        }
+    }
+
+    async fn run_one(self: Arc<Self>, ready: Ready, cancel: CancellationToken) -> ToolResult {
+        let id = ready.call.id.clone();
+        if cancel.is_cancelled() {
+            return self.finish(&id, not_run(&id), Duration::ZERO, None);
+        }
+        let (live, mut pieces) = mpsc::unbounded_channel();
+        let mut context = ToolContext {
+            call_id: id.clone(),
+            agent_id: self.id.clone(),
+            cwd: self.shared.cwd.clone(),
+            cancel: cancel.child_token(),
+            live,
+            commands: Arc::clone(&self.shared.parts.commands),
+            confinement: Confinement::Sandbox {
+                writable: Vec::new(),
+                unreadable: Vec::new(),
+                network: false,
+            },
+            files: Arc::clone(&self.shared.parts.files),
+            session: Arc::clone(&self) as Arc<dyn blinkcode_api::SessionHost>,
+        };
+        let access = match ready.tool.access(&ready.input, &context) {
+            Ok(access) => access,
+            Err(error) => {
+                return self.finish(&id, ToolResult::error(&id, error.to_string()), Duration::ZERO, None);
+            }
+        };
+        match self.permit(&ready, &access, &cancel).await {
+            Ok(confinement) => context.confinement = confinement,
+            Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
+        }
+        // The question may have been open for an hour, and Esc may have come with the answer.
+        if cancel.is_cancelled() {
+            return self.finish(&id, not_run(&id), Duration::ZERO, None);
+        }
+        let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
+        self.emit(EventBody::ToolStarted { call: ready.call.clone(), access, title });
+        let started = Instant::now();
+        let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        let (result, display) = to_result(&id, outcome, cancel.is_cancelled());
+        self.finish(&id, result, started.elapsed(), display)
+    }
+
+    /// Runs the tool, passes its live output on, and ends it soon after an interrupt.
+    async fn drive(
+        &self,
+        ready: &Ready,
+        context: ToolContext,
+        pieces: &mut mpsc::UnboundedReceiver<String>,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut mask = self.shared.masker.stream();
+        let show = |text: String| {
+            if !text.is_empty() {
+                self.emit(EventBody::ToolOutputDelta { call_id: ready.call.id.clone(), text });
+            }
+        };
+        let run = ready.tool.run(ready.input.clone(), context);
+        tokio::pin!(run);
+        let out_of_time = async {
+            cancel.cancelled().await;
+            tokio::time::sleep(GRACE).await;
+        };
+        tokio::pin!(out_of_time);
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                outcome = &mut run => break outcome,
+                Some(piece) = pieces.recv() => show(mask.push(&piece)),
+                () = &mut out_of_time => break Err(ToolError::Interrupted("it did not stop in time and was ended".into())),
+            }
+        };
+        while let Ok(piece) = pieces.try_recv() {
+            show(mask.push(&piece));
+        }
+        show(mask.finish());
+        outcome
+    }
+
+    async fn permit(
+        &self,
+        ready: &Ready,
+        access: &Access,
+        cancel: &CancellationToken,
+    ) -> Result<Confinement, ToolResult> {
+        let id = &ready.call.id;
+        let mode = *lock(&self.shared.mode);
+        let check = PermissionCheck {
+            tool: &ready.call.name,
+            input: &ready.input,
+            access,
+            mode,
+            cwd: &self.shared.cwd,
+        };
+        let (reason, suggested_rule, confinement) = match self.shared.parts.permissions.check(&check) {
+            Verdict::Allow { confinement, .. } => return Ok(confinement),
+            Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
+            Verdict::Ask { reason, .. } if !self.shared.attended => {
+                let reason =
+                    format!("It needs a person's permission, and nobody is here to give it. {reason}");
+                return Err(self.deny(ready, access, reason));
+            }
+            Verdict::Ask { reason, suggested_rule, confinement } => (reason, suggested_rule, confinement),
+        };
+        let question =
+            PermissionQuestion { call: &ready.call, input: &ready.input, access, reason, suggested_rule };
+        match self.shared.ask_permission(self.id.as_deref(), question, cancel).await {
+            None => Err(not_run(id)),
+            Some(answered) => match answered.decision {
+                Decision::Allow | Decision::AllowAlways { .. } => Ok(confinement),
+                Decision::Deny { feedback } => Err(ToolResult::error(
+                    id,
+                    match feedback.filter(|text| !text.trim().is_empty()) {
+                        Some(words) => {
+                            format!("The person said no to this call, so it was not run. They said: {words}")
+                        }
+                        None => {
+                            "The person said no to this call, so it was not run. Don't try the same thing in \
+                                 another way. Ask what they want instead, or go on with something else."
+                                .into()
+                        }
+                    },
+                )),
+            },
+        }
+    }
+
+    fn deny(&self, ready: &Ready, access: &Access, reason: String) -> ToolResult {
+        self.emit(EventBody::PermissionDenied {
+            call: ready.call.clone(),
+            access: access.clone(),
+            reason: reason.clone(),
+        });
+        ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run. {reason}"))
+    }
+
+    fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
+        self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, None)
+    }
+
+    fn repeat(&self, call: &ToolCall, first: Option<&ToolResult>) -> ToolResult {
+        let mut result = first.cloned().unwrap_or_else(|| ToolResult::error(&call.id, "It was not run."));
+        result.call_id.clone_from(&call.id);
+        let note =
+            "This was the same call as an earlier one in this answer, so it ran only once. Its result:";
+        result.content.insert(0, ToolContent::Text { text: note.into() });
+        self.finish(&call.id, result, Duration::ZERO, None)
+    }
+
+    /// Every call ends here, once, whether it ran or not.
+    fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
+        clean(&mut result, &self.shared.masker);
+        self.emit(EventBody::ToolFinished {
+            call_id: id.to_owned(),
+            result: result.clone(),
+            duration_ms: took.as_millis() as u64,
+            display: display.map(|value| masked(value, &self.shared.masker)),
+        });
+        result
+    }
+}
+
+fn not_run(id: &str) -> ToolResult {
+    ToolResult::error(id, "Interrupted by the user before it ran.")
+}
+
+fn to_result(
+    id: &str,
+    outcome: Result<ToolOutput, ToolError>,
+    interrupted: bool,
+) -> (ToolResult, Option<Value>) {
+    match outcome {
+        Ok(output) => {
+            let mut content = output.content;
+            if interrupted {
+                let text = "The user interrupted the work while this ran.".into();
+                content.push(ToolContent::Text { text });
+            }
+            (ToolResult { call_id: id.into(), content, is_error: false }, output.display)
+        }
+        Err(ToolError::Failed(text)) => (ToolResult::error(id, text), None),
+        Err(ToolError::Interrupted(text)) => {
+            (ToolResult::error(id, format!("Interrupted by the user; it may have partly run: {text}")), None)
+        }
+    }
+}
+
+/// Makes a result fit for the model, the screen and the disk.
+fn clean(result: &mut ToolResult, masker: &Masker) {
+    for content in &mut result.content {
+        let ToolContent::Text { text } = content else { continue };
+        if text.contains('\0') {
+            *text = text.replace('\0', "\u{fffd}");
+        }
+        if let std::borrow::Cow::Owned(hidden) = masker.mask(text) {
+            *text = hidden;
+        }
+        shorten(text);
+    }
+    result.content.retain(|content| !matches!(content, ToolContent::Text { text } if text.trim().is_empty()));
+    if result.content.is_empty() {
+        result.content.push(ToolContent::Text { text: "(no output)".into() });
+    }
+}
+
+/// Keeps a third from the start and two thirds from the end, where errors usually are.
+fn shorten(text: &mut String) {
+    if text.len() <= LONGEST_RESULT {
+        return;
+    }
+    let mut head = LONGEST_RESULT / 3;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - LONGEST_RESULT * 2 / 3;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    let left_out = format!("\n[{} bytes left out here]\n", tail - head);
+    text.replace_range(head..tail, &left_out);
+}
+
+fn masked(value: Value, masker: &Masker) -> Value {
+    match value {
+        Value::String(text) => Value::String(masker.mask(&text).into_owned()),
+        Value::Array(items) => items.into_iter().map(|item| masked(item, masker)).collect(),
+        Value::Object(fields) => {
+            fields.into_iter().map(|(name, item)| (name, masked(item, masker))).collect()
+        }
+        other => other,
+    }
+}
+
+fn hinted(mut result: ToolResult, plan: &Plan, guard: &mut LoopGuard) -> ToolResult {
+    if let Plan::Run(ready) = plan
+        && let Some(text) = guard.record(&ready.call.name, &ready.input, &result, ready.only_reads)
+    {
+        result.content.push(ToolContent::Text { text });
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_huge_result_keeps_its_start_and_its_end() {
+        let mut text = format!("start{}end", "é".repeat(LONGEST_RESULT));
+        shorten(&mut text);
+        assert!(text.starts_with("start") && text.ends_with("end") && text.contains("bytes left out here"));
+        assert!(text.len() < LONGEST_RESULT + 100);
+    }
+
+    /// MODEL-132, MODEL-134, MODEL-301
+    #[test]
+    fn a_result_is_clean_before_anyone_reads_it() {
+        let mut result = ToolResult::ok("c", "a\0b blnk_ak_TESTTESTTEST");
+        clean(&mut result, &Masker::default());
+        assert_eq!(result, ToolResult::ok("c", "a\u{fffd}b blnk_ak_[hidden]"));
+        let mut empty = ToolResult { call_id: "c".into(), content: Vec::new(), is_error: false };
+        clean(&mut empty, &Masker::default());
+        assert_eq!(empty, ToolResult::ok("c", "(no output)"));
+    }
+}
