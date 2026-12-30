@@ -23,31 +23,47 @@ impl Shared {
 
     /// Like [`path`](Self::path), and remember where it really leads for [`Self::claim`].
     pub(crate) fn ask_for(&self, given: &str, context: &ToolContext) -> Result<PathBuf, ToolError> {
-        let path = self.path(given, context)?;
+        self.ask_for_all(&[given], context).map(|mut paths| paths.remove(0))
+    }
+
+    pub(crate) fn ask_for_all(
+        &self,
+        given: &[&str],
+        context: &ToolContext,
+    ) -> Result<Vec<PathBuf>, ToolError> {
+        let paths: Vec<PathBuf> =
+            given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
         let mut asked = lock(&self.asked);
         // Calls that were refused never come back for theirs.
         if asked.len() > 1000 {
             asked.clear();
         }
-        asked.insert(context.call_id.clone(), real(&path));
-        Ok(path)
+        asked.insert(context.call_id.clone(), paths.iter().map(|path| real(path)).collect());
+        Ok(paths)
     }
 
     /// The path of a call that may run now. It must still lead where it led when the person
     /// or a rule allowed it: a folder may have become a symlink in between.
     pub(crate) fn claim(&self, given: &str, context: &ToolContext) -> Result<PathBuf, ToolError> {
-        let path = self.path(given, context)?;
+        self.claim_all(&[given], context).map(|mut paths| paths.remove(0))
+    }
+
+    pub(crate) fn claim_all(&self, given: &[&str], context: &ToolContext) -> Result<Vec<PathBuf>, ToolError> {
+        let paths: Vec<PathBuf> =
+            given.iter().map(|given| self.path(given, context)).collect::<Result<_, _>>()?;
         let asked = lock(&self.asked).remove(&context.call_id);
-        if asked.is_some_and(|asked| asked != real(&path)) {
-            let path = path.display();
-            return Err(ToolError::Failed(format!(
-                "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
-            )));
+        for (index, path) in paths.iter().enumerate() {
+            if asked.as_ref().is_some_and(|asked| asked.get(index) != Some(&real(path))) {
+                let path = path.display();
+                return Err(ToolError::Failed(format!(
+                    "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
+                )));
+            }
+            if is_hidden(path, &context.confinement) {
+                return Err(ToolError::Failed(format!("{} may not be read.", path.display())));
+            }
         }
-        if is_hidden(&path, &context.confinement) {
-            return Err(ToolError::Failed(format!("{} may not be read.", path.display())));
-        }
-        Ok(path)
+        Ok(paths)
     }
 
     /// Short, for reading: relative when it is inside the agent's folder.
@@ -123,8 +139,15 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 pub fn is_hidden(path: &Path, confinement: &Confinement) -> bool {
-    let Confinement::Sandbox { unreadable, .. } = confinement else { return false };
     let real = real(path);
+    // The variables and the memory of running programs, our own keys among them. No rule and no
+    // mode opens these.
+    if real.starts_with("/proc")
+        && matches!(real.file_name().and_then(OsStr::to_str), Some("environ" | "mem"))
+    {
+        return true;
+    }
+    let Confinement::Sandbox { unreadable, .. } = confinement else { return false };
     unreadable.iter().any(|hidden| path.starts_with(hidden) || real.starts_with(hidden))
 }
 
@@ -150,12 +173,13 @@ pub fn printable(name: &str) -> String {
 }
 
 /// The answer to a path that does not exist: what it was, and what may have been meant.
-pub fn missing(path: &Path, folder: &Path, project: &Path) -> ToolError {
+pub fn missing(path: &Path, folder: &Path, context: &ToolContext) -> ToolError {
+    let project = context.cwd.as_path();
     let mut text = format!("{} does not exist.", short(path, folder));
     if folder != project {
         text.push_str(&format!(" Relative paths start at {}.", folder.display()));
     }
-    let near = similar(path, folder, project);
+    let near = similar(path, folder, project, &context.confinement);
     if !near.is_empty() {
         let names: Vec<String> = near.iter().map(|path| short(path, folder)).collect();
         text.push_str(&format!(" Did you mean: {}?", names.join(", ")));
@@ -169,7 +193,7 @@ fn nearest_folder(path: &Path) -> Option<&Path> {
     path.ancestors().skip(1).find(|parent| parent.is_dir())
 }
 
-fn similar(path: &Path, folder: &Path, project: &Path) -> Vec<PathBuf> {
+fn similar(path: &Path, folder: &Path, project: &Path, confinement: &Confinement) -> Vec<PathBuf> {
     let Some(name) = path.file_name() else { return Vec::new() };
     // The same relative path from the other starting point, and `/src/a.rs` for `src/a.rs`.
     let relative = path.strip_prefix(folder).or_else(|_| path.strip_prefix(project)).unwrap_or(path);
@@ -185,7 +209,7 @@ fn similar(path: &Path, folder: &Path, project: &Path) -> Vec<PathBuf> {
     if found.is_empty() {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project)
+        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement)
             .build()
             .take_while(|_| Instant::now() < until)
             .flatten()

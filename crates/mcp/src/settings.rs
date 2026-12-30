@@ -3,6 +3,7 @@ use std::{
     path::PathBuf,
 };
 
+use blinkcode_config::Cleared;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -93,4 +94,9 @@ pub trait Settings: Send + Sync {
     fn company_allows(&self, _server: &ServerEntry) -> Result<(), String> {
         Ok(())
     }
+
+    /// The yes for the program of a server, or for the command that prints its headers, asked
+    /// right before each start: `Config::clear_to_start` with this server and the folder of the
+    /// project. The error is for the person and says what to do.
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String>;
 }

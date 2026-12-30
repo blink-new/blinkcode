@@ -1,0 +1,667 @@
+//! Commands that run, each driven by a task of its own.
+
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use blinkcode_api::{CommandOutput, RunningCommand, SessionHost};
+use regex::Regex;
+use tokio::{
+    sync::{mpsc, watch},
+    time::{Instant, MissedTickBehavior},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    clean::{Cleaner, Found},
+    output::Output,
+};
+use crate::tool::{floor, lock};
+
+/// How long a command gets to end by itself when it is stopped.
+const GRACE: Duration = Duration::from_secs(2);
+/// Output that arrives this long after the shell has ended belongs to something it left behind.
+const LAST_WORDS: Duration = Duration::from_millis(150);
+/// More than a pipe and the queue behind it can hold.
+const MOST_UNDERWAY: usize = 8 * 1024 * 1024;
+const TICK: Duration = Duration::from_millis(50);
+/// Live text for the screen beyond this in one tick is dropped: nobody can read it.
+const LIVE_PER_TICK: usize = 16 * 1024;
+/// A chatty command wakes the model for its first matching line, then at most this often.
+const BETWEEN_MATCHES: Duration = Duration::from_secs(20);
+const MATCHES_IN_A_NOTE: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Running,
+    /// The shell ended with this code, and something it started goes on.
+    LeftRunning(i32),
+    Ended(i32),
+}
+
+impl Phase {
+    pub fn code(self) -> Option<i32> {
+        match self {
+            Self::Running => None,
+            Self::LeftRunning(code) | Self::Ended(code) => Some(code),
+        }
+    }
+}
+
+/// When the model wants to hear from a command, besides its end.
+#[derive(Default)]
+pub struct Wake {
+    pub on: Option<Regex>,
+    pub after: Option<Duration>,
+}
+
+pub struct Running {
+    pub id: String,
+    pub command: String,
+    /// A person, or the model, can type into it.
+    pub terminal: bool,
+    pub started: Instant,
+    phase: watch::Sender<Phase>,
+    /// Counts output, so that a reader can wait for more.
+    heard: watch::Sender<u64>,
+    output: Mutex<Output>,
+    facts: Mutex<Facts>,
+    stop: CancellationToken,
+    input: mpsc::Sender<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Facts {
+    /// Output since the model last looked.
+    fresh: String,
+    fresh_cut: bool,
+    open_line: String,
+    last_output: Option<Instant>,
+    folder: Option<PathBuf>,
+    /// Someone returns the end of this command as a result, so no note is needed.
+    watched: usize,
+    host: Option<Arc<dyn SessionHost>>,
+    wake: Wake,
+    stopped_because: Option<String>,
+}
+
+pub struct Start {
+    pub id: String,
+    pub command: String,
+    pub terminal: bool,
+    pub output: Output,
+    pub live: Option<mpsc::UnboundedSender<String>>,
+    /// What the shell writes in front of the folder it ended in.
+    pub folder_mark: Vec<u8>,
+    /// The command writes here instead of to us, so that it can outlive us.
+    pub writes_to: Option<PathBuf>,
+    pub limit: Option<Duration>,
+    pub keep_running: bool,
+}
+
+/// Keep fresh text for a reader small: what is older is in the file.
+const FRESH: usize = 256 * 1024;
+
+impl Running {
+    pub fn start(command: Box<dyn RunningCommand>, start: Start, stop: CancellationToken) -> Arc<Self> {
+        let (input, input_of) = mpsc::channel(16);
+        let running = Arc::new(Self {
+            id: start.id,
+            command: start.command,
+            terminal: start.terminal,
+            started: Instant::now(),
+            phase: watch::Sender::new(Phase::Running),
+            heard: watch::Sender::new(0),
+            output: Mutex::new(start.output),
+            facts: Mutex::default(),
+            stop,
+            input,
+        });
+        let driver = Driver {
+            running: Arc::clone(&running),
+            command: Some(command),
+            cleaner: Cleaner::default(),
+            live: start.live,
+            live_text: String::new(),
+            folder_mark: start.folder_mark,
+            matches: Vec::new(),
+            next_note: None,
+            tail: start.writes_to.map(|path| Tail { path, read: 0 }),
+            limit: start.limit,
+            keep_running: start.keep_running,
+        };
+        tokio::spawn(driver.drive(input_of));
+        running
+    }
+
+    pub fn phase(&self) -> Phase {
+        *self.phase.borrow()
+    }
+
+    fn has_ended(&self) -> bool {
+        matches!(self.phase(), Phase::Ended(_))
+    }
+
+    /// Until the shell itself has ended.
+    pub async fn shell_ended(&self) -> i32 {
+        let mut phase = self.phase.subscribe();
+        loop {
+            if let Some(code) = phase.borrow_and_update().code() {
+                return code;
+            }
+            if phase.changed().await.is_err() {
+                return -1;
+            }
+        }
+    }
+
+    pub async fn all_ended(&self) {
+        let mut phase = self.phase.subscribe();
+        while !matches!(*phase.borrow_and_update(), Phase::Ended(_)) {
+            if phase.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    pub fn heard(&self) -> watch::Receiver<u64> {
+        self.heard.subscribe()
+    }
+
+    /// The whole output so far, limited.
+    pub fn text(&self) -> String {
+        let mut text = lock(&self.output).text();
+        text.push_str(&lock(&self.facts).open_line);
+        text
+    }
+
+    pub fn file(&self) -> Option<PathBuf> {
+        let mut output = lock(&self.output);
+        output.flush();
+        output.file().map(Path::to_owned)
+    }
+
+    /// What came since the last call, and whether its start is missing.
+    pub fn take_fresh(&self) -> (String, bool) {
+        let mut facts = lock(&self.facts);
+        (std::mem::take(&mut facts.fresh), std::mem::take(&mut facts.fresh_cut))
+    }
+
+    pub fn peek_fresh(&self) -> String {
+        lock(&self.facts).fresh.clone()
+    }
+
+    /// The folder the shell was in when it ended.
+    pub fn folder(&self) -> Option<PathBuf> {
+        lock(&self.facts).folder.clone()
+    }
+
+    /// How long nothing has come, and the unfinished line at the end.
+    pub fn quiet(&self) -> (Duration, String) {
+        let facts = lock(&self.facts);
+        (facts.last_output.unwrap_or(self.started).elapsed(), facts.open_line.clone())
+    }
+
+    /// From here on nobody waits for this command, so its host hears about it. Gives the exit
+    /// code instead when it has just ended.
+    pub fn to_background(&self, host: Arc<dyn SessionHost>, wake: Wake) -> Option<i32> {
+        lock(&self.output).save();
+        let mut facts = lock(&self.facts);
+        // The end is announced under the same lock, so it can't slip in between.
+        if let Phase::Ended(code) = self.phase() {
+            return Some(code);
+        }
+        host.background_started(&self.id, short(&self.command));
+        facts.host = Some(host);
+        facts.wake = wake;
+        None
+    }
+
+    pub fn watch(self: &Arc<Self>) -> Watching {
+        lock(&self.facts).watched += 1;
+        Watching(Arc::clone(self))
+    }
+
+    pub async fn write(&self, input: Vec<u8>) -> bool {
+        self.input.send(input).await.is_ok()
+    }
+
+    pub fn was_stopped(&self) -> bool {
+        lock(&self.facts).stopped_because.is_some()
+    }
+
+    pub fn stop(&self, because: &str) {
+        lock(&self.facts).stopped_because.get_or_insert_with(|| because.to_owned());
+        self.stop.cancel();
+    }
+}
+
+/// While this lives, the end of the command is told by whoever holds it.
+pub struct Watching(Arc<Running>);
+
+impl Watching {
+    /// Stop watching. If the command has not ended by now, its host will hear of the end.
+    pub fn done(self) -> Phase {
+        let running = Arc::clone(&self.0);
+        drop(self);
+        let _facts = lock(&running.facts);
+        running.phase()
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        lock(&self.0.facts).watched -= 1;
+    }
+}
+
+/// The file a command writes to by itself.
+struct Tail {
+    path: PathBuf,
+    read: u64,
+}
+
+struct Driver {
+    running: Arc<Running>,
+    /// Gone when it has ended.
+    command: Option<Box<dyn RunningCommand>>,
+    cleaner: Cleaner,
+    live: Option<mpsc::UnboundedSender<String>>,
+    live_text: String,
+    folder_mark: Vec<u8>,
+    matches: Vec<String>,
+    next_note: Option<Instant>,
+    tail: Option<Tail>,
+    limit: Option<Duration>,
+    keep_running: bool,
+}
+
+impl Drop for Driver {
+    /// The program ends while the command runs.
+    fn drop(&mut self) {
+        if let Some(command) = self.command.take()
+            && self.keep_running
+            && lock(&self.running.facts).host.is_some()
+        {
+            command.detach();
+        }
+    }
+}
+
+impl Driver {
+    async fn drive(mut self, mut input: mpsc::Receiver<Vec<u8>>) {
+        let Some(command) = &mut self.command else { return };
+        // Taken out, so that output can be read while we wait for the end.
+        let mut output = std::mem::replace(command.output(), mpsc::channel(1).1);
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let stop = self.running.stop.clone();
+        let mut open = true;
+        let code = loop {
+            let Some(command) = &mut self.command else { return };
+            // What arrives is taken before the end is looked at.
+            let next = tokio::select! {
+                biased;
+                () = stop.cancelled() => Next::Stop,
+                chunk = output.recv(), if open => Next::Output(chunk),
+                Some(bytes) = input.recv() => {
+                    // A program that closed its input still runs, and its output says why.
+                    let _ = command.write(&bytes).await;
+                    Next::Tick
+                }
+                code = command.wait() => Next::End(code.unwrap_or(-1)),
+                _ = tick.tick() => Next::Tick,
+            };
+            match next {
+                Next::Stop => {
+                    self.end_now().await;
+                    break match &mut self.command {
+                        Some(command) => match tokio::time::timeout(GRACE, command.wait()).await {
+                            Ok(code) => code.unwrap_or(-1),
+                            // Stuck in the system. It can't be ended, but we can go on.
+                            Err(_) => -1,
+                        },
+                        None => -1,
+                    };
+                }
+                Next::Output(Some(chunk)) => self.hear(&chunk.bytes),
+                Next::Output(None) => open = false,
+                Next::End(code) => break code,
+                Next::Tick => self.tick(),
+            }
+        };
+        self.last_words(&mut output, &mut open).await;
+        self.settle();
+        if !stop.is_cancelled() && self.left_something().await {
+            self.running.phase.send_replace(Phase::LeftRunning(code));
+            self.follow_the_rest(output, open).await;
+            self.settle();
+        }
+        // Before anyone hears of the end: whoever does may ask for the port or the lock.
+        drop(self.command.take());
+        let told = {
+            let facts = lock(&self.running.facts);
+            self.running.phase.send_replace(Phase::Ended(code));
+            facts.host.clone().map(|host| (host, self.last_note(&facts, code)))
+        };
+        if let Some((host, note)) = told {
+            host.background_event(&self.running.id, note, true);
+        }
+    }
+
+    fn is_alive(&mut self) -> bool {
+        self.command.as_mut().is_some_and(|command| command.is_alive())
+    }
+
+    /// A child that is just ending is not a server that stays.
+    async fn left_something(&mut self) -> bool {
+        for _ in 0..4 {
+            if !self.is_alive() {
+                return false;
+            }
+            tokio::time::sleep(TICK).await;
+        }
+        self.is_alive()
+    }
+
+    /// What was printed before the end is still on its way, and all of it counts. Something
+    /// that was left behind and keeps talking must not hold up the result, though.
+    async fn last_words(&mut self, output: &mut mpsc::Receiver<CommandOutput>, open: &mut bool) {
+        let until = Instant::now() + 3 * LAST_WORDS;
+        let mut read = 0;
+        while *open && read < MOST_UNDERWAY {
+            let next = match output.try_recv() {
+                Ok(chunk) => Some(chunk),
+                Err(mpsc::error::TryRecvError::Empty) if Instant::now() < until => {
+                    match tokio::time::timeout(LAST_WORDS, output.recv()).await {
+                        Ok(next) => next,
+                        Err(_) => return,
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => return,
+                Err(mpsc::error::TryRecvError::Disconnected) => None,
+            };
+            match next {
+                Some(chunk) => {
+                    read += chunk.bytes.len();
+                    self.hear(&chunk.bytes);
+                }
+                None => *open = false,
+            }
+        }
+    }
+
+    /// The shell is gone, a server it started is not.
+    async fn follow_the_rest(&mut self, mut output: mpsc::Receiver<CommandOutput>, mut open: bool) {
+        let mut look = tokio::time::interval(Duration::from_millis(500));
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let stop = self.running.stop.clone();
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => return self.end_now().await,
+                chunk = output.recv(), if open => match chunk {
+                    Some(chunk) => self.hear(&chunk.bytes),
+                    None => open = false,
+                },
+                _ = look.tick() => {
+                    self.tick();
+                    if !self.is_alive() {
+                        while let Ok(chunk) = output.try_recv() {
+                            self.hear(&chunk.bytes);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn end_now(&mut self) {
+        if let Some(command) = &mut self.command
+            && let Err(error) = command.stop(GRACE).await
+        {
+            lock(&self.running.output).line(&format!("[could not be stopped: {error}]"));
+        }
+    }
+
+    fn hear(&mut self, bytes: &[u8]) {
+        let mut found = Vec::new();
+        self.cleaner.push(bytes, &mut found);
+        let mut output = lock(&self.running.output);
+        let mut facts = lock(&self.running.facts);
+        for item in found {
+            match item {
+                Found::Line(line) => {
+                    output.line(&line);
+                    if facts.wake.on.as_ref().is_some_and(|on| on.is_match(&line)) {
+                        self.matches.push(line.clone());
+                    }
+                    self.live_text.push_str(&line);
+                    self.live_text.push('\n');
+                    fresh(&mut facts, &line, "\n");
+                }
+                Found::Piece(piece) => {
+                    output.piece(&piece);
+                    self.live_text.push_str(&piece);
+                    fresh(&mut facts, &piece, "");
+                }
+                Found::Command(body) => {
+                    if let Some(path) = body.strip_prefix(&*self.folder_mark) {
+                        facts.folder = Some(PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+                    }
+                }
+            }
+        }
+        facts.open_line = self.cleaner.open_line();
+        facts.last_output = Some(Instant::now());
+        drop((output, facts));
+        self.running.heard.send_modify(|count| *count += 1);
+        if self.live_text.len() > LIVE_PER_TICK {
+            let from = floor(&self.live_text, self.live_text.len() - LIVE_PER_TICK / 2);
+            self.live_text.drain(..from);
+        }
+    }
+
+    fn settle(&mut self) {
+        self.follow_file();
+        if let Some(line) = self.cleaner.finish() {
+            let mut facts = lock(&self.running.facts);
+            facts.open_line.clear();
+            lock(&self.running.output).line(&line);
+            fresh(&mut facts, &line, "\n");
+            self.live_text.push_str(&line);
+        }
+        self.tick();
+        lock(&self.running.output).flush();
+    }
+
+    fn tick(&mut self) {
+        self.follow_file();
+        if !self.live_text.is_empty() {
+            let text = std::mem::take(&mut self.live_text);
+            lock(&self.running.output).flush();
+            if let Some(live) = &self.live {
+                // The screen may be gone; the command goes on.
+                let _ = live.send(text);
+            }
+        }
+        if self.limit.is_some_and(|limit| self.running.started.elapsed() > limit)
+            && lock(&self.running.facts).host.is_some()
+        {
+            self.running.stop("it reached the time limit for background commands");
+        }
+        self.wake();
+    }
+
+    /// Read what the command has added to its own file. A little at a time, so that a flood
+    /// can't stop us from seeing an interrupt.
+    fn follow_file(&mut self) {
+        let Some(tail) = &mut self.tail else { return };
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&tail.path).and_then(|mut file| {
+            std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(tail.read))?;
+            file.take(4 << 20).read_to_end(&mut bytes)
+        });
+        if read.is_ok() && !bytes.is_empty() {
+            tail.read += bytes.len() as u64;
+            self.hear(&bytes);
+        }
+    }
+
+    /// Tell the model about a matching line, or that its time is up.
+    fn wake(&mut self) {
+        let mut facts = lock(&self.running.facts);
+        let Some(host) = facts.host.clone() else { return };
+        if facts.watched > 0 {
+            self.matches.clear();
+            return;
+        }
+        let mut notes = Vec::new();
+        if !self.matches.is_empty() && self.next_note.is_none_or(|at| at <= Instant::now()) {
+            let all = std::mem::take(&mut self.matches);
+            let last = &all[all.len().saturating_sub(MATCHES_IN_A_NOTE)..];
+            let last: Vec<&str> = last.iter().map(|line| short(line)).collect();
+            notes.push(format!("{} printed:\n{}", self.running.id, last.join("\n")));
+            self.next_note = Some(Instant::now() + BETWEEN_MATCHES);
+        }
+        if facts.wake.after.is_some_and(|after| self.running.started.elapsed() >= after) {
+            let after = facts.wake.after.take().unwrap_or_default();
+            notes.push(format!(
+                "{} still runs after {} s. Its last lines:\n{}",
+                self.running.id,
+                after.as_secs(),
+                last_lines(&facts.fresh, &facts.open_line)
+            ));
+        }
+        drop(facts);
+        for note in notes {
+            host.background_event(&self.running.id, note, false);
+        }
+    }
+
+    /// Empty when the model knows already, or will from the result it waits for.
+    fn last_note(&self, facts: &Facts, code: i32) -> String {
+        if facts.watched > 0 || facts.stopped_because.as_deref() == Some(BY_THE_MODEL) {
+            return String::new();
+        }
+        let why = match &facts.stopped_because {
+            Some(why) => format!("was stopped: {why}"),
+            None => {
+                format!("ended with exit code {code} after {} s", self.running.started.elapsed().as_secs())
+            }
+        };
+        format!(
+            "{} ({}) {why}. Its last lines:\n{}",
+            self.running.id,
+            short(&self.running.command),
+            last_lines(&facts.fresh, "")
+        )
+    }
+}
+
+enum Next {
+    Stop,
+    Output(Option<CommandOutput>),
+    End(i32),
+    Tick,
+}
+
+pub const BY_THE_MODEL: &str = "KillShell";
+
+fn fresh(facts: &mut Facts, text: &str, end: &str) {
+    facts.fresh.push_str(text);
+    facts.fresh.push_str(end);
+    if facts.fresh.len() > 2 * FRESH {
+        let from = floor(&facts.fresh, facts.fresh.len() - FRESH);
+        facts.fresh.drain(..from);
+        facts.fresh_cut = true;
+    }
+}
+
+fn last_lines(text: &str, open_line: &str) -> String {
+    let lines: Vec<&str> = text.lines().chain((!open_line.is_empty()).then_some(open_line)).collect();
+    let last: Vec<&str> = lines[lines.len().saturating_sub(15)..].iter().map(|line| short(line)).collect();
+    if last.is_empty() { "(no new output)".to_owned() } else { last.join("\n") }
+}
+
+pub fn short(line: &str) -> &str {
+    let line = line.lines().next().unwrap_or_default();
+    &line[..floor(line, 300)]
+}
+
+/// How many commands may run at once in a session, and how many ended ones are remembered.
+const MOST_ALIVE: usize = 64;
+const MOST_ENDED: usize = 50;
+
+/// All background commands of a session.
+pub struct Shells {
+    all: Mutex<HashMap<String, Arc<Running>>>,
+    next: OnceLock<AtomicU64>,
+    stop: CancellationToken,
+    pub keep_running: bool,
+}
+
+impl Drop for Shells {
+    fn drop(&mut self) {
+        if !self.keep_running {
+            self.stop.cancel();
+        }
+    }
+}
+
+impl Shells {
+    pub fn new(keep_running: bool) -> Self {
+        Self { all: Mutex::default(), next: OnceLock::new(), stop: CancellationToken::new(), keep_running }
+    }
+
+    pub fn token(&self) -> CancellationToken {
+        self.stop.child_token()
+    }
+
+    /// Numbers go on where an earlier run of this session stopped: its outputs are still there.
+    pub fn next_id(&self, folder: &Path) -> String {
+        let next = self.next.get_or_init(|| {
+            let numbers = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| {
+                let name = entry.file_name();
+                let number = name.to_str()?.strip_prefix("shell_")?;
+                number[..number.find(|c: char| !c.is_ascii_digit())?].parse::<u64>().ok()
+            });
+            AtomicU64::new(numbers.max().unwrap_or(0) + 1)
+        });
+        format!("shell_{}", next.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn keep(&self, running: Arc<Running>) {
+        let mut all = lock(&self.all);
+        let mut ended: Vec<(Instant, String)> =
+            all.values().filter(|r| r.has_ended()).map(|r| (r.started, r.id.clone())).collect();
+        ended.sort_unstable();
+        for (_, id) in ended.iter().rev().skip(MOST_ENDED) {
+            all.remove(id);
+        }
+        all.insert(running.id.clone(), running);
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.alive().len() >= MOST_ALIVE
+    }
+
+    pub fn get(&self, id: &str) -> Option<Arc<Running>> {
+        let all = lock(&self.all);
+        // Models shorten `shell_3` to `3`.
+        all.get(id.trim()).or_else(|| all.get(&format!("shell_{}", id.trim()))).cloned()
+    }
+
+    pub fn alive(&self) -> Vec<Arc<Running>> {
+        let mut alive: Vec<_> = lock(&self.all).values().filter(|r| !r.has_ended()).cloned().collect();
+        alive.sort_by_key(|running| running.started);
+        alive
+    }
+}

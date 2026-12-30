@@ -1,0 +1,349 @@
+//! `Bash`, `BashOutput` and `KillShell` with a real shell.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use blinkcode_protocol::Access;
+use serde_json::json;
+use support::Bench;
+
+/// CC-250, CC-254
+#[tokio::test]
+async fn output_and_exit_codes_reach_the_model() {
+    let bench = Bench::new();
+    assert_eq!(bench.ok("Bash", json!({"cmd": "echo out; echo err >&2"})).await.lines().count(), 2);
+    assert_eq!(bench.ok("Bash", json!({"command": "true"})).await, "(no output)");
+    let error = bench.err("Bash", json!({"command": "echo no; exit 3"})).await;
+    assert_eq!(error, "no\n[exit code 3]");
+    assert!(
+        bench
+            .err("Bash", json!({"command": "nosuchprogram"}))
+            .await
+            .contains("[exit code 127: a program was not found]")
+    );
+    assert_eq!(bench.ok("Bash", json!({"command": "echo a | grep b"})).await, "[exit code 1]");
+    let quoted = json!({"command": "echo a | grep -E 'b|c;d'"});
+    assert_eq!(bench.ok("Bash", quoted).await, "[exit code 1]");
+    assert!(bench.err("Bash", json!({"command": "grep x f; false"})).await.contains("[exit code 1]"));
+    assert!(bench.err("Bash", json!({"command": "kill -SEGV $$"})).await.contains("139: it crashed"));
+}
+
+/// The receipt of a turn is made from the exit code: there when a command has ended by itself,
+/// and only then.
+#[tokio::test]
+async fn an_exit_code_says_how_a_command_really_ended() {
+    let bench = Bench::new();
+    let code = |name: &'static str, input: serde_json::Value| {
+        let bench = &bench;
+        async move {
+            let output = bench.call(name, input).await.unwrap();
+            (output.exit_code, output.is_error)
+        }
+    };
+    assert_eq!(code("Bash", json!({"command": "true"})).await, (Some(0), false));
+    assert_eq!(code("Bash", json!({"command": "exit 3"})).await, (Some(3), true));
+    assert_eq!(code("Bash", json!({"command": "echo a | grep b"})).await, (Some(1), false));
+    let background = json!({"command": "sleep 1.3; exit 4", "run_in_background": true});
+    assert_eq!(code("Bash", background).await, (None, false));
+    assert_eq!(code("BashOutput", json!({"shell_id": "shell_4", "timeout": 10_000})).await, (Some(4), false));
+    assert_eq!(code("Bash", json!({"command": "sleep 30", "timeout": 1000})).await, (None, false));
+    assert_eq!(code("KillShell", json!({"shell_id": "shell_5"})).await, (None, false));
+    assert_eq!(code("BashOutput", json!({"shell_id": "shell_5"})).await, (None, false));
+}
+
+/// CC-251, SAFE-037
+#[tokio::test]
+async fn the_folder_is_kept_and_variables_are_not() {
+    let bench = Bench::new();
+    bench.write("sub/a.txt", "here\n");
+    let sub = bench.root().join("sub");
+    let moved = bench.ok("Bash", json!({"command": "cd sub && export A=1"})).await;
+    assert_eq!(moved, format!("[you are now in {}]\n", sub.display()));
+    assert_eq!(
+        bench.ok("Bash", json!({"command": "pwd; echo \"[$A]\""})).await,
+        format!("{}\n[]\n", sub.display())
+    );
+    // Every tool starts from there, and says so when something is not found.
+    assert_eq!(bench.ok("Read", json!({"file_path": "a.txt"})).await, "1\there\n");
+    let error = bench.err("Read", json!({"file_path": "b.md"})).await;
+    assert!(error.contains(&format!("Relative paths start at {}", sub.display())), "{error}");
+    assert!(
+        matches!(bench.access("Bash", json!({"command": "ls"})).unwrap(), Access::Execute { cwd, .. } if cwd == sub)
+    );
+
+    std::fs::remove_dir_all(&sub).unwrap();
+    let error = bench.err("Bash", json!({"command": "touch made"})).await;
+    assert!(error.contains("is gone. You are back in") && !bench.root().join("made").exists(), "{error}");
+    assert_eq!(bench.ok("Bash", json!({"command": "pwd"})).await, format!("{}\n", bench.root().display()));
+    // A failed command moves the shell as well, like any shell.
+    std::fs::create_dir(bench.root().join("x")).unwrap();
+    assert!(bench.err("Bash", json!({"command": "cd x; false"})).await.contains("you are now in"));
+}
+
+/// Two agents have two shells.
+#[tokio::test]
+async fn an_agent_moves_only_itself() {
+    let mut bench = Bench::new();
+    bench.write("sub/a.txt", "");
+    bench.agent = Some("one".into());
+    bench.ok("Bash", json!({"command": "cd sub"})).await;
+    bench.agent = None;
+    assert_eq!(bench.ok("Bash", json!({"command": "pwd"})).await, format!("{}\n", bench.root().display()));
+}
+
+/// CC-252, CX-126, OC-079
+#[tokio::test]
+async fn a_flood_keeps_its_start_and_its_end() {
+    let bench = Bench::new();
+    let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 2000000"})).await;
+    assert!(text.len() < 31_000, "{}", text.len());
+    assert!(text.starts_with("1\n2\n") && text.ends_with("1999999\n2000000\n"), "{text}");
+    let file = std::fs::read_dir(bench.outputs()).unwrap().next().unwrap().unwrap().path();
+    assert!(text.contains(file.to_str().unwrap()));
+    assert_eq!(std::fs::read_to_string(file).unwrap().lines().count(), 2_000_000);
+}
+
+#[tokio::test]
+async fn progress_is_folded() {
+    let bench = Bench::new();
+    let bar = "for i in $(seq 0 100); do printf '\\rLoading %d%%' $i; done; echo; \
+               for i in $(seq 0 100); do echo \"Step $i%\"; done; for i in 1 2 3 4; do echo same; done";
+    let text = bench.ok("Bash", json!({"command": bar})).await;
+    assert!(
+        text.starts_with("Loading 100%\nStep 100%\nsame\n[the line above 3 more times]\n[100 progress lines"),
+        "{text}"
+    );
+}
+
+/// SAFE-066, SAFE-067, and an output that pretends to be the shell.
+#[tokio::test]
+async fn control_codes_do_nothing() {
+    let bench = Bench::new();
+    let command = r"printf '\033[31mred\033[0m\033]52;c;U2VjcmV0\007\033]7773;0;/\007\033[2J\n'";
+    assert_eq!(bench.ok("Bash", json!({"command": command})).await, "red\n");
+}
+
+/// SAFE-015, SAFE-016, SAFE-017, SAFE-018, SAFE-062, SAFE-064
+#[tokio::test]
+async fn odd_commands_are_refused_or_run_as_shown() {
+    let bench = Bench::new();
+    assert!(bench.err("Bash", json!({"command": " \n"})).await.contains("`command` is empty"));
+    assert!(bench.err("Bash", json!({"command": "a\0b"})).await.contains("NUL"));
+    assert!(bench.err("Bash", json!({"command": "x".repeat(1_000_000)})).await.contains("too long"));
+    let lines = json!({"command": "printf a\r\nprintf b\r\n"});
+    assert!(
+        matches!(bench.access("Bash", lines.clone()).unwrap(), Access::Execute { command, .. } if command == "printf a\nprintf b\n")
+    );
+    assert_eq!(bench.ok("Bash", lines).await, "ab\n");
+    assert!(bench.err("Bash", json!({"command": "echo \"open"})).await.contains("exit code 2"));
+    // SAFE-018
+    let title = bench.tool("Bash").title(&json!({"command": "echo safe \u{202e}; rm -rf x\nls"}));
+    assert_eq!(title, "echo safe \\u{202e}; rm -rf x ls");
+    let reason = json!({"command": "ls", "unconfined_reason": ""});
+    assert!(matches!(bench.access("Bash", reason).unwrap(), Access::Execute { unconfined_reason: None, .. }));
+}
+
+/// SAFE-009: a program that wants input gets an end at once instead of a wait.
+#[tokio::test]
+async fn nothing_waits_for_input_that_never_comes() {
+    let bench = Bench::new();
+    let started = Instant::now();
+    assert_eq!(bench.ok("Bash", json!({"command": "cat; read x; echo done"})).await, "done\n");
+    assert_eq!(bench.ok("Bash", json!({"command": "cat <<'END'\nsome 'text'\nEND"})).await, "some 'text'\n");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn a_question_nobody_can_answer_is_reported() {
+    let bench = Bench::new();
+    let text = bench.ok("Bash", json!({"command": "printf 'Overwrite? [y/N] '; sleep 60"})).await;
+    assert!(text.contains("wait for an answer to `Overwrite? [y/N]`") && text.contains("shell_1"), "{text}");
+    assert!(bench.ok("KillShell", json!({"shell_id": "shell_1"})).await.starts_with("Stopped shell_1"));
+}
+
+/// CX-124, CX-125: a program in a terminal can be answered.
+#[tokio::test]
+async fn a_program_in_a_terminal_is_answered() {
+    let bench = Bench::new();
+    let ask = "test -t 0 && read -p 'Name? ' name && echo \"Hello $name\"";
+    let text = bench.ok("Bash", json!({"command": ask, "tty": true})).await;
+    assert!(text.starts_with("Name?") && text.contains("BashOutput `input`"), "{text}");
+    let typed = json!({"shell_id": "1", "input": "Ada\n"});
+    assert!(
+        matches!(bench.access("BashOutput", typed.clone()).unwrap(), Access::Execute { command, .. } if command == "Ada\n")
+    );
+    let text = bench.ok("BashOutput", typed).await;
+    assert!(text.contains("Hello Ada\n") && text.ends_with("[ended with exit code 0]"), "{text}");
+    bench.ok("Bash", json!({"command": "sleep 30", "run_in_background": true})).await;
+    assert!(
+        bench
+            .err("BashOutput", json!({"shell_id": "shell_2", "input": "x"}))
+            .await
+            .contains("start it with tty")
+    );
+}
+
+/// CC-253, OC-067: nothing is lost when the time is up.
+#[tokio::test]
+async fn a_long_command_goes_on_in_the_background() {
+    let bench = Bench::new();
+    let text = bench.ok("Bash", json!({"command": "echo one; sleep 2; echo two", "timeout": 1000})).await;
+    assert!(
+        text.starts_with("one\n[It still runs after 1 s, so it goes on in the background as shell_1."),
+        "{text}"
+    );
+    let note = bench.host.event(|_, ended| ended).await;
+    assert!(note.contains("shell_1 (echo one; sleep 2; echo two) ended with exit code 0"), "{note}");
+    assert!(note.ends_with("Its last lines:\ntwo"), "{note}");
+}
+
+/// CC-253, CC-279: woken at the end, at a line, and after a time.
+#[tokio::test]
+async fn the_model_is_woken_and_need_not_ask() {
+    let bench = Bench::new();
+    let build = "sleep 1.5; echo 'error: bad'; sleep 1; echo fine; exit 4";
+    let start = json!({"command": build, "run_in_background": "true", "wake_after": 1200});
+    let text = bench.ok("Bash", start).await;
+    assert!(text.contains("shell_1 runs in the background. You are told when it ends"), "{text}");
+    assert_eq!(bench.host.started.lock().unwrap()[0].0, "shell_1");
+    bench.host.event(|note, ended| !ended && note.contains("still runs after 1 s")).await;
+    let end = bench.host.event(|_, ended| ended).await;
+    assert!(end.contains("exit code 4") && end.contains("error: bad\nfine"), "{end}");
+    let left = bench.ok("BashOutput", json!({"shell_id": "shell_1"})).await;
+    assert_eq!(left, "error: bad\nfine\n[ended with exit code 4]");
+    let again = bench.ok("BashOutput", json!({"shell_id": "shell_1"})).await;
+    assert_eq!(again, "[ended with exit code 4]");
+}
+
+#[tokio::test]
+async fn a_server_is_ready_when_its_line_comes() {
+    let bench = Bench::new();
+    let server = "sleep 0.5; echo listening on 8080; while true; do sleep 0.5; echo tick; done";
+    let started = Instant::now();
+    let start = json!({"command": server, "run_in_background": true, "wake_on": "listening|panic"});
+    let text = bench.ok("Bash", start).await;
+    assert!(text.starts_with("listening on 8080\n[shell_1 runs"), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let ticks =
+        bench.ok("BashOutput", json!({"shell_id": "shell_1", "filter": "tick", "timeout": 5000})).await;
+    assert!(ticks.starts_with("tick\n"), "{ticks}");
+    assert!(bench.ok("KillShell", json!({"shell_id": "shell_1"})).await.contains("Stopped"));
+    // It was the model itself that ended it: gone from the list, and no reason to wake it.
+    assert_eq!(bench.host.event(|_, ended| ended).await, "");
+    assert!(bench.ok("KillShell", json!({"shell_id": "shell_1"})).await.contains("had already ended"));
+    let error = bench.err("BashOutput", json!({"shell_id": "9"})).await;
+    assert_eq!(error, "There is no command `9`. None is running.");
+}
+
+#[tokio::test]
+async fn a_background_command_that_fails_at_once_says_so() {
+    let bench = Bench::new();
+    let error = bench.err("Bash", json!({"command": "nosuchserver", "run_in_background": true})).await;
+    assert!(error.contains("exit code 127"), "{error}");
+    assert!(bench.host.started.lock().unwrap().is_empty());
+}
+
+/// SAFE-006: what a command leaves behind is named, watched and ended with the session.
+#[tokio::test]
+async fn a_server_started_with_an_ampersand_survives_the_call() {
+    let bench = Bench::new();
+    let text =
+        bench.ok("Bash", json!({"command": "(while true; do date > beat; sleep 0.1; done) & echo $!"})).await;
+    assert!(text.contains("[something it started goes on as shell_1; KillShell stops it]"), "{text}");
+    let beats = || {
+        std::fs::metadata(bench.root().join("beat"))
+            .is_ok_and(|about| about.modified().unwrap().elapsed().unwrap() < Duration::from_millis(900))
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(beats(), "it was stopped with the call");
+    bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!beats(), "it outlived KillShell");
+}
+
+/// One that never stops talking doesn't hold up the result either.
+#[tokio::test]
+async fn a_talkative_leftover_does_not_hold_the_call() {
+    let bench = Bench::new();
+    let started = Instant::now();
+    let text = bench
+        .ok("Bash", json!({"command": "(while true; do echo talk; sleep 0.01; done) & echo done"}))
+        .await;
+    assert!(text.contains("done") && text.contains("goes on as shell_1"), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
+}
+
+/// SAFE-001, SAFE-002, SAFE-003
+#[tokio::test]
+async fn an_interrupt_ends_everything_and_keeps_the_output() {
+    let bench = Bench::new();
+    let cancel = bench.cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        cancel.cancel();
+    });
+    let error = bench.err("Bash", json!({"command": "echo started; sleep 61 & sleep 62 | cat"})).await;
+    assert!(error.starts_with("interrupted: stopped after") && error.contains("started\n"), "{error}");
+    let left = std::process::Command::new("pgrep").args(["-f", "sleep 6[12]"]).output().unwrap();
+    assert!(left.stdout.is_empty(), "{left:?}");
+}
+
+/// Nothing is left behind when the session ends, unless that was asked for.
+#[tokio::test]
+async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
+    for keep in [false, true] {
+        let bench = Bench::with(|options| options.keep_running = keep);
+        let beat = bench.root().join("beat");
+        let server = "echo up; while true; do echo beat; date > beat; sleep 0.1; done";
+        let text = bench.ok("Bash", json!({"command": server, "run_in_background": true})).await;
+        assert!(text.starts_with("up\nbeat\n"), "{text}");
+        let runs = || {
+            beat.metadata()
+                .is_ok_and(|about| about.modified().unwrap().elapsed().unwrap() < Duration::from_millis(900))
+        };
+        assert!(runs());
+        let bench = support::without_tools(bench);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(runs(), keep);
+        let _ = std::process::Command::new("pkill").args(["-f", "date > beat"]).status();
+        drop(bench);
+    }
+}
+
+#[tokio::test]
+async fn an_unwatched_command_has_a_limit() {
+    let bench = Bench::with(|options| options.background_limit = Some(Duration::from_secs(2)));
+    bench.ok("Bash", json!({"command": "sleep 60", "run_in_background": true})).await;
+    let note = bench.host.event(|_, ended| ended).await;
+    assert!(note.contains("was stopped: it reached the time limit"), "{note}");
+}
+
+/// The end of a command is told exactly once: by a result or by a note.
+#[tokio::test]
+async fn the_end_is_never_lost_between_looking_and_waking() {
+    let bench = Bench::new();
+    for n in 1..=12 {
+        let start = json!({"command": format!("sleep 1.{n:02}; echo end"), "run_in_background": true});
+        bench.ok("Bash", start).await;
+    }
+    for n in 1..=12 {
+        let id = format!("shell_{n}");
+        let said = bench.ok("BashOutput", json!({"shell_id": id, "timeout": 1})).await;
+        let told = said.contains("[ended");
+        let limit = Instant::now() + Duration::from_secs(10);
+        let note = loop {
+            let events = bench.host.events.lock().unwrap().clone();
+            if let Some((_, note, _)) = events.into_iter().find(|(event, _, ended)| *event == id && *ended) {
+                break note;
+            }
+            assert!(Instant::now() < limit, "{id}: no event");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(told || !note.is_empty(), "{id} ended and nobody said so");
+    }
+}

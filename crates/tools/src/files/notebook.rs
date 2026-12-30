@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, ToolContent};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{image, open};
 use crate::{
     args::parse,
-    tool::{Shared, floor, from_spec, shown, spec},
+    tool::{Form, Shared, floor, from_spec, shown, spec},
 };
 
 const OUTPUT: usize = 4_000;
@@ -84,7 +84,7 @@ fn said(output: &Value) -> (String, Option<Vec<u8>>) {
 }
 
 pub struct NotebookEdit {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 

@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, fuzzy};
+use crate::{app::RESULTS, commands::Choice, fuzzy};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -18,6 +18,11 @@ pub trait Host: Send + Sync {
     /// them over in pieces, and stop when `found` returns false.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         found(Vec::new());
+    }
+
+    /// The models to choose from, and what to say about each. Asked once, after the first frame.
+    fn models(&self) -> Vec<Choice> {
+        Vec::new()
     }
 }
 
