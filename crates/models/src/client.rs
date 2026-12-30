@@ -1060,7 +1060,7 @@ impl Live {
                 self.client.0.net.renew().await;
                 let why = format!(
                     "nothing came for {} seconds. If this happens often, a proxy may hold the stream back; \
-                     raise `idleSeconds` of this provider in the settings",
+                     raise `idleTimeoutMs` of this provider in the settings",
                     limit.as_secs()
                 );
                 return Err(self.place.interrupted(&why));
