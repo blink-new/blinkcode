@@ -12,7 +12,7 @@ use support::Ground;
 
 /// The virtual Mac of GitHub takes three to four times as long as a real one for each part of it:
 /// `sandbox-exec` alone, without a rule of ours, is most of the time.
-const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 75 } else { 15 });
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 50 } else { 15 });
 
 /// In a project with the usual files, and with everything there is to hide and to protect.
 #[tokio::test]
