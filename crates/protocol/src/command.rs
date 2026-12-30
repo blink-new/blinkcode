@@ -13,6 +13,8 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// Don't wait any longer to send a failed call again.
+    RetryNow,
     Permission {
         request_id: String,
         decision: Decision,
@@ -34,7 +36,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instructions: Option<String>,
     },
-    /// Go back to just before an earlier prompt.
+    /// Go back to just before an earlier prompt, or, to redo, before the `Rewound` event.
     Rewind {
         to_event: u64,
         files: bool,

@@ -1,0 +1,55 @@
+use blinkcode_protocol::{Question, Todo, ToolSpec};
+
+use crate::{ToolError, ToolOutput};
+
+/// What a tool may ask of the session it runs in. The engine implements it, once per agent.
+#[async_trait::async_trait]
+pub trait SessionHost: Send + Sync {
+    /// Put questions to the person and wait for one answer each. Fails at once when nobody is
+    /// there to answer, as in a script.
+    async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError>;
+
+    fn set_todos(&self, todos: Vec<Todo>);
+
+    /// Show a plan for approval. The text says what was decided and is meant for the model.
+    async fn propose_plan(&self, plan: String) -> Result<ToolOutput, ToolError>;
+
+    /// Run a subagent. Returns its report, or at once with its id when it goes on by itself.
+    async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError>;
+
+    /// The instructions of a skill, with `args` filled in.
+    async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError>;
+
+    /// Find tools that are not in the request yet, and add them from the next call on.
+    fn find_tools(&self, query: &str) -> Vec<ToolSpec>;
+
+    /// A command goes on after its call returned. The session shows it, and a script waits for
+    /// it before it ends.
+    fn background_started(&self, id: &str, title: &str);
+
+    /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
+    /// empty note wakes nobody, because the model already knows.
+    fn background_event(&self, id: &str, note: String, ended: bool);
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentRequest {
+    pub description: String,
+    pub prompt: String,
+    /// The name of an agent definition. The general one when absent.
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub background: bool,
+    pub isolation: Isolation,
+    /// Go on with an earlier agent, with everything it knows.
+    pub resume: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Isolation {
+    /// The same files as its parent.
+    #[default]
+    Shared,
+    /// A Git worktree of its own.
+    Worktree,
+}

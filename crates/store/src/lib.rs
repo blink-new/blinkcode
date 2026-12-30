@@ -1,0 +1,45 @@
+//! Nothing a person did with the agent is lost, and everything the agent did to their files
+//! can be taken back.
+//!
+//! * [`Store`] finds, lists, searches, forks, exports and deletes sessions.
+//! * [`SessionWriter`] adds events to one session. One program at a time holds it.
+//! * [`SessionReader`] reads a session, also while another program writes it, and touches
+//!   only the part that is asked for.
+//! * [`ChangeJournal`] is the [`FileJournal`](blinkcode_api::FileJournal) of the program. It
+//!   covers edits and what shell commands changed, and takes both back.
+//! * [`foreign`] reads the sessions other agents keep on this disk, and never changes them.
+//!
+//! On disk:
+//!
+//! ```text
+//! sessions/<project>/project.json     where the project is, and how to know it again
+//! sessions/<project>/<id>.jsonl       the session: a header, then one event a line
+//! sessions/<project>/<id>.meta.json   name, tags, archived, deleted
+//! sessions/<project>/<id>.big         long texts and pictures the lines only point to
+//! sessions/<project>/<id>.out/        complete output of tools, as plain files
+//! sessions/<project>/<id>.idx         where each line starts; can be rebuilt
+//! sessions/index-v1.sqlite            lists and search; can be rebuilt
+//! changes/<project>.sqlite            old contents of changed files, once each, compressed
+//! ```
+//!
+//! Every call here blocks for as long as the disk takes. Appending an event is a single
+//! small write. Call the rest from `spawn_blocking`.
+
+mod changes;
+mod error;
+pub mod foreign;
+mod index;
+mod session;
+mod store;
+
+pub use changes::{
+    ChangeJournal, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, CommandWatch, Conflict,
+    ContentId, FileState, OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
+};
+pub use error::{Result, StoreError};
+pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
+pub use session::{
+    Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record, RecordBody,
+    Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter,
+};
+pub use store::{CleanReport, CleanRules, ExportFormat, ExportOptions, Project, ProjectId, Store};
