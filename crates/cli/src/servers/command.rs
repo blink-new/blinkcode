@@ -201,9 +201,9 @@ pub fn run(arguments: Arguments) -> Exit {
 }
 
 async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
-    let mcp = super::start(&files.only(name)?);
-    let done = mcp.sign_out(name).await;
-    mcp.shutdown().await;
+    let servers = super::start(&files.only(name)?);
+    let done = servers.sign_out(name).await;
+    servers.mcp.shutdown().await;
     done
 }
 
