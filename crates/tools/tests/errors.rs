@@ -23,6 +23,7 @@ fn bench(mode: &str) -> Bench {
         endings: vec![("t".into(), "test".into())],
         markers: vec!["root.toml".into()],
         outermost: false,
+        must_be_asked: mode == "asked",
         settings: json!({"a": 1}),
     };
     let servers = Servers::new(Confinement::None).with_server(server).with_wait(Duration::from_secs(5));
@@ -49,6 +50,24 @@ async fn only_new_errors_are_reported() {
     // Gone and back again is new again.
     bench.ok("Edit", edit("a.t", "BAD two", "two")).await;
     assert!(bench.ok("Edit", edit("a.t", "two", "BAD two")).await.contains("New errors"));
+}
+
+/// TypeScript 7 says nothing by itself.
+#[tokio::test]
+async fn a_server_that_must_be_asked_is_asked() {
+    let bench = bench("asked");
+    bench.write("a.t", "BAD before\none\n");
+    let bad = bench.ok("Edit", edit("a.t", "one", "BAD one")).await;
+    assert!(bad.ends_with("New errors, says test-server:\na.t:2: this is bad"), "{bad}");
+}
+
+/// rust-analyzer first says that all is well, and then lets the compiler look.
+#[tokio::test]
+async fn a_server_that_is_still_busy_is_waited_for() {
+    let bench = bench("busy");
+    bench.write("a.t", "one\n");
+    let bad = bench.ok("Edit", edit("a.t", "one", "BAD one")).await;
+    assert!(bad.ends_with("a.t:1: this is bad"), "{bad}");
 }
 
 #[tokio::test]
@@ -88,29 +107,41 @@ async fn an_edit_works_without_a_server() {
     assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
 }
 
-/// The servers people really have. Run it where they are installed:
-/// `cargo nextest run -p blinkcode-tools --run-ignored only -E 'test(real_servers)'`
-#[tokio::test]
-#[ignore = "needs rust-analyzer, typescript-language-server, pyright and gopls"]
-async fn real_servers_find_a_type_error() {
-    let servers = Servers::new(Confinement::None).with_wait(Duration::from_secs(60));
+/// The servers people really have. Run them where they are installed:
+/// `cargo nextest run -p blinkcode-tools --run-ignored only -E 'test(finds_a_type_error)'`
+async fn finds(file: &str, content: &str, project: &[(&str, &str)], server: &str) {
+    let servers = Servers::new(Confinement::None).with_wait(Duration::from_secs(50));
     let bench = Bench::with(|options| options.language_servers = Some(Arc::new(servers)));
-    bench.write("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n");
-    bench.write("src/lib.rs", "pub fn f() -> u32 {\n    1\n}\n");
-    bench.write("tsconfig.json", "{\"compilerOptions\": {\"strict\": true}}");
-    bench.write("a.ts", "export const n: number = 1;\n");
-    bench.write("a.py", "n: int = 1\n");
-    bench.write("go.mod", "module a\n\ngo 1.21\n");
-    bench.write("a.go", "package a\n\nvar N int = 1\n");
-    for (file, server) in
-        [("a.ts", "typescript"), ("a.py", "pyright"), ("a.go", "gopls"), ("src/lib.rs", "rust-analyzer")]
-    {
-        let started = Instant::now();
-        let said = bench.ok("Edit", edit(file, "1", "\"x\"")).await;
-        assert!(
-            said.contains("New errors") && said.contains(server),
-            "{file} after {:?}: {said}",
-            started.elapsed()
-        );
+    for (name, content) in project {
+        bench.write(name, content);
     }
+    bench.write(file, content);
+    let started = Instant::now();
+    let said = bench.ok("Edit", edit(file, "1", "\"x\"")).await;
+    assert!(said.contains(&format!("New errors, says {server}")), "after {:?}: {said}", started.elapsed());
+}
+
+#[tokio::test]
+#[ignore = "needs TypeScript 7, or typescript-language-server"]
+async fn typescript_finds_a_type_error() {
+    finds("a.ts", "export const n: number = 1;\n", &[("tsconfig.json", "{}")], "tsc").await;
+}
+
+#[tokio::test]
+#[ignore = "needs pyright"]
+async fn pyright_finds_a_type_error() {
+    finds("a.py", "n: int = 1\n", &[("pyproject.toml", "")], "pyright").await;
+}
+
+#[tokio::test]
+#[ignore = "needs gopls"]
+async fn gopls_finds_a_type_error() {
+    finds("a.go", "package a\n\nvar N int = 1\n", &[("go.mod", "module a\n\ngo 1.21\n")], "gopls").await;
+}
+
+#[tokio::test]
+#[ignore = "needs rust-analyzer"]
+async fn rust_analyzer_finds_a_type_error() {
+    let project = [("Cargo.toml", "[package]\nname = \"a\"\nedition = \"2024\"\n")];
+    finds("src/lib.rs", "pub fn f() -> u32 {\n    1\n}\n", &project, "rust-analyzer").await;
 }

@@ -28,7 +28,7 @@ mode = sys.argv[1]
 print("a greeting", flush=True)
 if mode == "broken":
     sys.exit(1)
-texts = {}
+texts, errors = {}, {}
 while True:
     message = read()
     method, params = message.get("method"), message.get("params", {})
@@ -55,5 +55,15 @@ while True:
                     found.append({"range": place, "severity": 2, "message": "only a warning"})
                 if "use thing" in line and "def thing" not in everything:
                     found.append({"range": place, "message": "unknown thing"})
-            write({"method": "textDocument/publishDiagnostics",
-                   "params": {"uri": uri, "version": version, "diagnostics": found}})
+            if mode == "asked":
+                errors[uri] = found
+                continue
+            told = {"uri": uri, "version": version, "diagnostics": found}
+            if mode == "busy":
+                write({"method": "textDocument/publishDiagnostics", "params": {**told, "diagnostics": []}})
+                write({"method": "$/progress", "params": {"token": "check", "value": {"kind": "begin", "title": "x"}}})
+                time.sleep(0.8)
+                write({"method": "$/progress", "params": {"token": "check", "value": {"kind": "end"}}})
+            write({"method": "textDocument/publishDiagnostics", "params": told})
+    elif method == "textDocument/diagnostic":
+        write({"id": message["id"], "result": {"kind": "full", "items": errors[params["textDocument"]["uri"]]}})

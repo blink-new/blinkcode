@@ -16,6 +16,8 @@ pub struct Server {
     pub markers: Vec<String>,
     /// Take the outermost folder with a marker, as for a Cargo workspace.
     pub outermost: bool,
+    /// It tells errors only when it is asked for them.
+    pub must_be_asked: bool,
     pub settings: Value,
 }
 
@@ -24,8 +26,17 @@ impl Server {
         self.endings.iter().find(|(known, _)| known == ending).map(|(_, language)| language.as_str())
     }
 
-    pub(crate) fn is_installed(&self) -> bool {
-        self.command.first().is_some_and(|program| on_path(program))
+    /// Where the program is: on `PATH`, or installed for this project.
+    pub(crate) fn program(&self, root: &Path, project: &Path) -> Option<PathBuf> {
+        let name = self.command.first()?;
+        if name.contains(['/', '\\']) {
+            return is_program(name.into());
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let inside = root.ancestors().take_while(|folder| folder.starts_with(project)).flat_map(|folder| {
+            ["node_modules/.bin", ".venv/bin", ".venv/Scripts"].map(|place| folder.join(place))
+        });
+        std::env::split_paths(&path).chain(inside).find_map(|folder| is_program(folder.join(name)))
     }
 
     pub(crate) fn root(&self, file: &Path, project: &Path) -> PathBuf {
@@ -37,22 +48,17 @@ impl Server {
     }
 }
 
-fn on_path(program: &str) -> bool {
-    let is_program = |path: PathBuf| {
-        if cfg!(windows) {
-            ["exe", "cmd", "bat"].iter().any(|ending| path.with_extension(ending).is_file())
-        } else {
-            path.is_file()
-        }
-    };
-    if program.contains(['/', '\\']) {
-        return Path::new(program).is_file();
+fn is_program(path: PathBuf) -> Option<PathBuf> {
+    if cfg!(windows) && path.extension().is_none() {
+        return ["exe", "cmd", "bat"]
+            .iter()
+            .map(|ending| path.with_extension(ending))
+            .find(|path| path.is_file());
     }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|folder| is_program(folder.join(program))))
+    path.is_file().then_some(path)
 }
 
-/// The first one that is installed wins, so the better one of a language comes first.
+/// The first one that is installed and works wins, so the better one of a language comes first.
 pub fn common() -> Vec<Server> {
     let server = |name: &str, command: &[&str], endings: &[(&str, &str)], markers: &[&str]| Server {
         name: name.to_owned(),
@@ -63,10 +69,22 @@ pub fn common() -> Vec<Server> {
             .collect(),
         markers: markers.iter().map(|marker| (*marker).to_owned()).collect(),
         outermost: false,
+        must_be_asked: false,
         settings: Value::Null,
     };
     let python: &[(&str, &str)] = &[("py", "python"), ("pyi", "python")];
     let python_markers: &[&str] = &["pyproject.toml", "pyrightconfig.json", "setup.py", "requirements.txt"];
+    let script: &[(&str, &str)] = &[
+        ("ts", "typescript"),
+        ("mts", "typescript"),
+        ("cts", "typescript"),
+        ("tsx", "typescriptreact"),
+        ("js", "javascript"),
+        ("mjs", "javascript"),
+        ("cjs", "javascript"),
+        ("jsx", "javascriptreact"),
+    ];
+    let script_markers: &[&str] = &["tsconfig.json", "jsconfig.json", "package.json"];
     let c: &[(&str, &str)] = &[
         ("c", "c"),
         ("h", "c"),
@@ -86,18 +104,11 @@ pub fn common() -> Vec<Server> {
         server(
             "typescript-language-server",
             &["typescript-language-server", "--stdio"],
-            &[
-                ("ts", "typescript"),
-                ("mts", "typescript"),
-                ("cts", "typescript"),
-                ("tsx", "typescriptreact"),
-                ("js", "javascript"),
-                ("mjs", "javascript"),
-                ("cjs", "javascript"),
-                ("jsx", "javascriptreact"),
-            ],
-            &["tsconfig.json", "jsconfig.json", "package.json"],
+            script,
+            script_markers,
         ),
+        // From version 7 on, TypeScript brings its own and the one above doesn't work.
+        Server { must_be_asked: true, ..server("tsc", &["tsc", "--lsp", "--stdio"], script, script_markers) },
         server("basedpyright", &["basedpyright-langserver", "--stdio"], python, python_markers),
         server("pyright", &["pyright-langserver", "--stdio"], python, python_markers),
         server("pylsp", &["pylsp"], python, python_markers),
@@ -138,7 +149,7 @@ mod tests {
     fn what_is_not_installed_is_not_used() {
         let mut server = common().remove(0);
         server.command = vec!["surely-not-installed-anywhere".into()];
-        assert!(!server.is_installed());
+        assert_eq!(server.program(Path::new("."), Path::new(".")), None);
         assert_eq!(server.language("rs"), Some("rust"));
     }
 }

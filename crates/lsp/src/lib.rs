@@ -92,38 +92,44 @@ impl Servers {
         before: Option<&str>,
         after: &str,
     ) -> Vec<Problem> {
-        let Some((server, language)) = self.server_for(path) else { return Vec::new() };
-        let root = server.root(path, project);
-        let key = (server.name.clone(), root.clone());
-        let client = {
-            let mut running = self.running.lock().await;
-            if let Some(Some(client)) = running.get(&key)
-                && client.has_ended()
-            {
-                running.insert(key.clone(), None);
-            }
-            match running.get(&key) {
-                Some(known) => known.clone(),
-                None => {
-                    let token = self.stop.child_token();
-                    let started = Client::start(server, &root, commands, &self.confinement, token).await;
-                    let started = started.map(Arc::new);
-                    running.insert(key, started.clone());
-                    started
-                }
-            }
+        let Some(ending) = path.extension().and_then(|ending| ending.to_str()).map(str::to_lowercase) else {
+            return Vec::new();
         };
-        match client {
-            Some(client) => client.errors_after(path, language, before, after, self.wait).await,
-            None => Vec::new(),
+        let candidates = self.known.iter().filter_map(|server| Some((server, server.language(&ending)?)));
+        for (server, language) in candidates {
+            let root = server.root(path, project);
+            let Some(client) = self.client(server, root, project, commands).await else { continue };
+            let found = client.errors_after(path, language, before, after, self.wait).await;
+            // One that is there but doesn't work leaves the file to the next one.
+            if !client.has_ended() {
+                return found;
+            }
         }
+        Vec::new()
     }
 
-    fn server_for(&self, path: &Path) -> Option<(&Server, &str)> {
-        let ending = path.extension()?.to_str()?.to_lowercase();
-        self.known
-            .iter()
-            .filter_map(|server| Some((server, server.language(&ending)?)))
-            .find(|(server, _)| server.is_installed())
+    async fn client(
+        &self,
+        server: &Server,
+        root: PathBuf,
+        project: &Path,
+        commands: &Arc<dyn CommandRunner>,
+    ) -> Option<Arc<Client>> {
+        let mut running = self.running.lock().await;
+        let key = (server.name.clone(), root);
+        if let Some(known) = running.get(&key) {
+            return known.clone().filter(|client| !client.has_ended());
+        }
+        let started = match server.program(&key.1, project) {
+            Some(program) => {
+                let token = self.stop.child_token();
+                Client::start(server, &program, &key.1, commands, &self.confinement, token)
+                    .await
+                    .map(Arc::new)
+            }
+            None => None,
+        };
+        running.insert(key, started.clone());
+        started
     }
 }

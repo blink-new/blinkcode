@@ -35,6 +35,7 @@ pub struct Client {
     to_server: mpsc::UnboundedSender<Value>,
     /// Counts what the server told us.
     heard: watch::Receiver<u64>,
+    must_be_asked: bool,
 }
 
 #[derive(Default)]
@@ -42,6 +43,11 @@ struct State {
     is_ready: bool,
     has_ended: bool,
     files: HashMap<PathBuf, File>,
+    /// Work the server has announced and not finished, such as a run of the compiler.
+    busy: HashSet<String>,
+    /// Our questions for errors, with the file and the version they are about.
+    asked: HashMap<u64, (PathBuf, i64)>,
+    questions: u64,
 }
 
 #[derive(Default)]
@@ -71,13 +77,15 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 impl Client {
     pub async fn start(
         server: &Server,
+        program: &Path,
         root: &Path,
         commands: &Arc<dyn CommandRunner>,
         confinement: &Confinement,
         stop: CancellationToken,
     ) -> Option<Self> {
-        let quoted: Vec<String> =
-            server.command.iter().map(|part| format!("'{}'", part.replace('\'', r"'\''"))).collect();
+        let program = program.to_string_lossy();
+        let parts = std::iter::once(&*program).chain(server.command.iter().skip(1).map(String::as_str));
+        let quoted: Vec<String> = parts.map(|part| format!("'{}'", part.replace('\'', r"'\''"))).collect();
         let request = CommandRequest {
             command: format!("exec {}", quoted.join(" ")),
             cwd: root.to_owned(),
@@ -111,6 +119,7 @@ impl Client {
             hear,
             settings: server.settings.clone(),
             waiting: Vec::new(),
+            refused: false,
         };
         tokio::spawn(async move {
             tokio::select! {
@@ -118,7 +127,7 @@ impl Client {
                 () = stop.cancelled() => {}
             }
         });
-        Some(Self { name: server.name.clone(), state, to_server, heard })
+        Some(Self { name: server.name.clone(), state, to_server, heard, must_be_asked: server.must_be_asked })
     }
 
     pub fn has_ended(&self) -> bool {
@@ -145,6 +154,7 @@ impl Client {
                     "uri": uri, "languageId": language, "version": 1, "text": first,
                 }}),
             );
+            self.ask();
             if before.is_some() {
                 self.first_errors(path, told, until, first, after).await;
             } else {
@@ -164,6 +174,7 @@ impl Client {
             );
         }
         self.tell("textDocument/didSave", json!({"textDocument": {"uri": uri}, "text": after}));
+        self.ask();
         self.told_since(path, if is_new && before.is_none() { 0 } else { told }, until).await;
         self.new_errors()
     }
@@ -178,6 +189,27 @@ impl Client {
             } else {
                 file.first = Some((changed_lines(before, after), std::mem::take(&mut file.lines)));
             }
+        }
+    }
+
+    /// Ask for the errors of every file we know, because an edit in one can break another.
+    fn ask(&self) {
+        if !self.must_be_asked {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let files: Vec<(PathBuf, i64)> =
+            state.files.iter().map(|(path, file)| (path.clone(), file.version)).collect();
+        for (path, version) in files {
+            let Ok(uri) = Url::from_file_path(&path).map(String::from) else { continue };
+            // Zero was the greeting.
+            state.questions += 1;
+            let id = state.questions;
+            state.asked.insert(id, (path, version));
+            let _ = self.to_server.send(json!({
+                "jsonrpc": "2.0", "id": id, "method": "textDocument/diagnostic",
+                "params": {"textDocument": {"uri": uri}},
+            }));
         }
     }
 
@@ -199,14 +231,14 @@ impl Client {
         let mut heard = self.heard.clone();
         loop {
             heard.mark_unchanged();
-            let is_told = {
+            let (is_told, is_busy) = {
                 let state = lock(&self.state);
                 if state.has_ended {
                     return false;
                 }
-                state.files.get(path).is_some_and(|file| file.told > before)
+                (state.files.get(path).is_some_and(|file| file.told > before), !state.busy.is_empty())
             };
-            let limit = if is_told { until.min(Instant::now() + SETTLED) } else { until };
+            let limit = if is_told && !is_busy { until.min(Instant::now() + SETTLED) } else { until };
             match timeout_at(limit, heard.changed()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_)) | Err(_) => return is_told,
@@ -273,6 +305,7 @@ struct Driver {
     settings: Value,
     /// Nothing may be sent before the server has answered the greeting.
     waiting: Vec<Value>,
+    refused: bool,
 }
 
 impl Driver {
@@ -286,7 +319,7 @@ impl Driver {
         let mut reader = Reader::default();
         let mut idle = Instant::now() + IDLE;
         let mut is_well = command.write(&framed(&hello)).await.is_ok();
-        while is_well {
+        while is_well && !self.refused {
             tokio::select! {
                 message = messages.recv() => match message {
                     Some(message) if lock(&self.state).is_ready => {
@@ -321,6 +354,7 @@ impl Driver {
         match (method, message.get("id")) {
             (None, Some(id)) if id == 0 => {
                 if message.get("result").is_none() {
+                    self.refused = true;
                     return Vec::new();
                 }
                 lock(&self.state).is_ready = true;
@@ -329,9 +363,34 @@ impl Driver {
                 out.append(&mut self.waiting);
                 out
             }
+            (None, Some(id)) => {
+                let question = id.as_u64().and_then(|id| lock(&self.state).asked.remove(&id));
+                if let (Some((path, version)), Some(items)) =
+                    (question, message["result"]["items"].as_array())
+                {
+                    self.errors(&path, Some(version), items);
+                }
+                Vec::new()
+            }
             (Some(method), Some(id)) => vec![self.answer(method, id, &message["params"])],
             (Some("textDocument/publishDiagnostics"), None) => {
-                self.errors(&message["params"]);
+                let params = &message["params"];
+                let uri = params["uri"].as_str().and_then(|uri| Url::parse(uri).ok());
+                if let (Some(path), Some(found)) =
+                    (uri.and_then(|uri| uri.to_file_path().ok()), params["diagnostics"].as_array())
+                {
+                    self.errors(&path, params["version"].as_i64(), found);
+                }
+                Vec::new()
+            }
+            (Some("$/progress"), None) => {
+                let token = message["params"]["token"].to_string();
+                match message["params"]["value"]["kind"].as_str() {
+                    Some("begin") => drop(lock(&self.state).busy.insert(token)),
+                    Some("end") => drop(lock(&self.state).busy.remove(&token)),
+                    _ => return Vec::new(),
+                }
+                self.hear.send_modify(|count| *count += 1);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -356,20 +415,13 @@ impl Driver {
         json!({"jsonrpc": "2.0", "id": id, "result": result})
     }
 
-    fn errors(&self, params: &Value) {
-        let path = params["uri"]
-            .as_str()
-            .and_then(|uri| Url::parse(uri).ok())
-            .and_then(|uri| uri.to_file_path().ok());
-        let Some(path) = path else { return };
+    fn errors(&self, path: &Path, version: Option<i64>, found: &[Value]) {
         let mut state = lock(&self.state);
         // Files the agent has not touched have their errors from before.
-        let Some(file) = state.files.get_mut(&path) else { return };
-        let is_old = params["version"].as_i64().is_some_and(|version| version < file.version);
-        let errors: Vec<Found> = params["diagnostics"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let Some(file) = state.files.get_mut(path) else { return };
+        let is_old = version.is_some_and(|version| version < file.version);
+        let errors: Vec<Found> = found
+            .iter()
             .filter(|found| found["severity"].as_i64().unwrap_or(1) == 1)
             .map(|found| Found {
                 line: usize::try_from(found["range"]["start"]["line"].as_u64().unwrap_or(0)).unwrap_or(0),
