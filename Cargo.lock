@@ -216,12 +216,19 @@ dependencies = [
 name = "blinkcode"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "blinkcode-account",
+ "blinkcode-api",
  "blinkcode-config",
+ "blinkcode-engine",
+ "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-protocol",
  "blinkcode-testkit",
+ "blinkcode-tui",
  "clap",
  "crossterm",
+ "ignore",
  "serde_json",
  "tempfile",
  "tokio",

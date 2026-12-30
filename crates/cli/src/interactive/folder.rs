@@ -1,0 +1,76 @@
+//! The folder the person works in, as the screen shows it and finds files in it.
+
+use std::{fs, path::PathBuf};
+
+use blinkcode_tui::Host;
+use ignore::WalkBuilder;
+
+/// Files are handed over in pieces of this size, so that the first ones can be shown early.
+const PIECE: usize = 2_000;
+
+pub struct Folder {
+    path: PathBuf,
+}
+
+impl Folder {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// `~/code/orders`
+    pub fn name(&self) -> String {
+        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+            None => self.path.display().to_string(),
+        }
+    }
+
+    /// The Git branch, read from its file: no program is started before the first frame.
+    pub fn branch(&self) -> Option<String> {
+        let git = self.path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
+        // In a worktree `.git` is a file that names the real folder.
+        let git = match fs::read_to_string(&git) {
+            Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+            Err(_) => git,
+        };
+        let head = fs::read_to_string(git.join("HEAD")).ok()?;
+        let head = head.trim();
+        Some(
+            head.strip_prefix("ref: refs/heads/")
+                .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
+        )
+    }
+}
+
+impl Host for Folder {
+    /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        let mut piece = Vec::new();
+        let walk = WalkBuilder::new(&self.path)
+            .hidden(false)
+            .require_git(false)
+            .filter_entry(|entry| entry.file_name() != ".git")
+            .build();
+        // A folder that can't be read has no files to offer.
+        for entry in walk.flatten() {
+            let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
+            if path.as_os_str().is_empty() {
+                continue;
+            }
+            let mut name = path.display().to_string();
+            if cfg!(windows) {
+                name = name.replace('\\', "/");
+            }
+            if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+                name.push('/');
+            }
+            piece.push(name);
+            if piece.len() == PIECE && !found(std::mem::take(&mut piece)) {
+                return;
+            }
+        }
+        found(piece);
+    }
+}
