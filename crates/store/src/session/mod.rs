@@ -1,5 +1,6 @@
 //! One session: its writer, its reader, and what they hand out.
 
+mod build;
 mod id;
 mod line;
 mod lock;
@@ -15,11 +16,13 @@ use blinkcode_protocol::EventBody;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) use build::Builder;
 pub use id::SessionId;
-pub(crate) use line::{Header, Origin};
+pub(crate) use line::{Header, Imported, Origin};
 pub(crate) use lock::Lock;
 pub(crate) use reader::Paths;
 pub use reader::SessionReader;
+pub(crate) use replay::visible;
 pub use replay::{Replay, Spent};
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 

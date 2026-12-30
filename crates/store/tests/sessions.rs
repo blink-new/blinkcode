@@ -61,14 +61,21 @@ fn resuming_goes_on_where_it_stopped() {
     add(&session, assistant("hi"));
     add(&session, spent("model-a", 5, Some(0.25)));
     add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let helper = |name: &str| EventBody::AgentStarted {
+        id: name.into(),
+        name: name.into(),
+        model: "model-c".into(),
+        task: "help".into(),
+    };
+    add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
     assert_eq!(agent.unsaved, None);
     let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
     drop(session);
 
     let session = place.store.resume(&id).unwrap();
-    assert_eq!(session.last_seq(), 8);
-    assert_eq!(add(&session, user("again")), 9);
+    assert_eq!(session.last_seq(), 9);
+    assert_eq!(add(&session, user("again")), 10);
     let reader = session.reader().unwrap();
     assert_eq!(reader.recovery(), &Default::default());
     let state = reader.replay(None).unwrap();
@@ -79,7 +86,8 @@ fn resuming_goes_on_where_it_stopped() {
     assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
     assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
     let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
-    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+    assert_eq!(prompts, [(3, "hello".into()), (10, "again".into())]);
+    assert_eq!(state.agents, 1, "STATE-190: the next agent gets a name of its own");
 }
 
 /// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
@@ -312,6 +320,14 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
     assert_eq!(messages[1].plain_text(), "another way");
     assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    // MODEL-270: what the parent spent is counted there, and only there.
+    let _ = child.append(None, spent("m", 1, Some(0.5))).unwrap();
+    let grandchild = place.store.fork(child.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = grandchild.append(None, spent("m", 1, Some(0.25))).unwrap();
+    let usd = |session: &blinkcode_store::SessionWriter| {
+        session.reader().unwrap().replay(None).unwrap().spent["m"].usd
+    };
+    assert_eq!((usd(&child), usd(&grandchild)), (0.5, 0.25));
     let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
@@ -519,6 +535,22 @@ fn values_json_cannot_hold_do_not_break_the_line() {
     assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
 }
 
+/// STATE-081, STATE-090, AGENT-103: the folder of the project goes away while it is open.
+#[test]
+fn a_session_outlives_its_project_folder() {
+    let place = Place::new();
+    let session = place.start();
+    let project = place.store.project(&place.project).unwrap();
+    fs::remove_dir(&place.project).unwrap();
+    add(&session, user("still saved"));
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.reader().unwrap().len(), 2);
+    assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
+    assert!(place.store.create(new_in(&place.project)).is_err());
+}
+
 /// CC-058, CC-749, STATE-046.
 #[test]
 fn a_chosen_id_is_used_once() {
@@ -619,4 +651,38 @@ fn an_offset_file_that_lies_is_not_believed() {
         assert_eq!(reader.kind(1), Some(EventKind::Prompt));
         assert_eq!(reader.prompts().unwrap().len(), 100);
     }
+}
+
+/// The last swarm comes back with its long texts and what it has cost, applying its result is a
+/// point to go back to, and a fork doesn't take the copies of the first session as its own.
+#[test]
+fn a_session_remembers_its_swarm_and_a_fork_has_none() {
+    use blinkcode_protocol::{Cost, SwarmPlan, SwarmStep, SwarmTask, Usage, swarm::Attempt};
+    let place = Place::new();
+    let session = place.start();
+    let step = |step: SwarmStep| add(&session, EventBody::Swarm(step));
+    add(&session, user("hello"));
+    step(SwarmStep::Planning { id: "s1".into(), job: "all".into(), agent: "a1".into() });
+    let tasks = vec![SwarmTask { name: "a".into(), ..SwarmTask::default() }];
+    let plan = SwarmPlan { tasks, budget_usd: 3.0, ..SwarmPlan::default() };
+    step(SwarmStep::Started { plan, home: "/copies".into(), base: "b0".into(), left_out: vec![] });
+    let (task, model) = ("a".to_owned(), "m".to_owned());
+    step(SwarmStep::TaskStarted { task: task.clone(), agent: "a2".into(), model, attempt: Attempt::First });
+    let cost = Some(Cost { usd: 0.25, reported: true });
+    let paid =
+        EventBody::UsageUpdated { model: "m".into(), usage: Usage::default(), cost, context_window: 1 };
+    session.append(Some("a2"), paid).unwrap();
+    let output = "every line of a long output\n".repeat(2_000);
+    step(SwarmStep::TaskReturned { task, reason: "it failed".into(), output: output.clone() });
+    step(SwarmStep::Applying);
+
+    let reader = session.reader().unwrap();
+    let swarm = reader.replay(None).unwrap().swarm.unwrap();
+    assert_eq!((swarm.home.as_str(), swarm.usd), ("/copies", 0.25));
+    assert_eq!(swarm.progress[0].problem.as_ref().unwrap().1, output);
+    let points: Vec<String> = reader.prompts().unwrap().into_iter().map(|point| point.text).collect();
+    assert_eq!(points, ["hello", "/swarm apply"]);
+
+    let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    assert_eq!(fork.reader().unwrap().replay(None).unwrap().swarm, None);
 }

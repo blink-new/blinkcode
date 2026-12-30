@@ -38,10 +38,12 @@ pub struct Replay {
     /// How many agents were started, also in turns that were rewound, so that new ones get
     /// names of their own.
     pub agents: u64,
-    /// Everything that was spent, rewound turns and subagents included, by model. A budget
-    /// goes on counting from here.
+    /// Everything that was spent in this session, rewound turns and subagents included, by
+    /// model. A budget goes on counting from here. What a fork copied was paid for in the
+    /// session it comes from, and is not in it.
     pub spent: BTreeMap<String, Spent>,
-    /// The last swarm of the session, whoever's conversation this is.
+    /// The last swarm of the session, whoever's conversation this is. A fork has none: its copies of
+    /// the project belong to the session it comes from.
     pub swarm: Option<Swarm>,
 }
 
@@ -101,8 +103,13 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
-            state.settle(record.known(), ours);
-            state.follow_swarm(reader, record);
+            let is_own = record.seq > reader.header().copied();
+            if is_own || reader.kind(at) != Some(EventKind::Usage) {
+                state.settle(record.known(), ours);
+            }
+            if is_own {
+                state.follow_swarm(reader, record);
+            }
         }
     }
 

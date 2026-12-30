@@ -38,6 +38,11 @@ pub(crate) struct Header {
 }
 
 impl Header {
+    /// The last event that was copied from another session. What it cost was counted there.
+    pub fn copied(&self) -> u64 {
+        self.forked_from.as_ref().map_or(0, |origin| origin.seq)
+    }
+
     /// For a file whose first line is damaged.
     pub fn unknown(id: &SessionId) -> Self {
         Self {
@@ -126,6 +131,7 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
+        | "agent_started"
         | "todos_changed"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
@@ -149,6 +155,7 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }
+        | EventBody::AgentStarted { .. }
         | EventBody::TodosChanged { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
@@ -165,7 +172,20 @@ pub(crate) type Seen = HashMap<[u8; 16], u64>;
 pub(crate) fn write(event: &Event, pack: &mut Vec<u8>, pack_at: u64, seen: &mut Seen) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(event)?;
     if line.len() > pack::LONG {
-        let mut value = serde_json::to_value(event)?;
+        return write_value(serde_json::to_value(event)?, pack, pack_at, seen);
+    }
+    line.push(b'\n');
+    Ok(line)
+}
+
+pub(crate) fn write_value(
+    mut value: Value,
+    pack: &mut Vec<u8>,
+    pack_at: u64,
+    seen: &mut Seen,
+) -> io::Result<Vec<u8>> {
+    let mut line = serde_json::to_vec(&value)?;
+    if line.len() > pack::LONG {
         let mut long = Vec::new();
         take_long(&mut value, &mut String::new(), pack, pack_at, seen, &mut long)?;
         if let (false, Value::Object(object)) = (long.is_empty(), &mut value) {
