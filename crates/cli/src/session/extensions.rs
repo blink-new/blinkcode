@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Refusal, Start};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Start};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -43,9 +43,18 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, notes: &Notes) -> Hooks {
+pub fn hooks(
+    config: &Config,
+    extensions: &Extensions,
+    folder: &Path,
+    net: Net,
+    variables: &Variables,
+    notes: &Notes,
+) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
+    env.retain(|(name, _)| !variables.iter().any(|(own, _)| own == name));
+    env.extend_from_slice(variables);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
         env.retain(|(known, _)| known != name);
@@ -212,6 +221,52 @@ fn environment() -> Variables {
     std::env::vars_os().filter_map(|(name, value)| Some((text(name)?, text(value)?))).collect()
 }
 
+/// The variables of the settings, for commands and hooks. `${NAME}` takes the value from the
+/// person's environment, also of a variable that commands don't get otherwise. So only the
+/// person and the company can write that, and no file of the project, trusted or not.
+pub fn variables(config: &Config, notes: &Notes) -> Variables {
+    let values = without_keys(config, &environment());
+    let mut all = Variables::new();
+    for (name, text) in &config.settings().env {
+        let level = config.origin_at(&["env", name]).unwrap_or_default().level;
+        let may_fill =
+            matches!(level, Level::User | Level::Environment | Level::CommandLine | Level::Company);
+        let value_of = |wanted: &str| values.iter().find(|(known, _)| known == wanted).filter(|_| may_fill);
+        match filled(text, |wanted| value_of(wanted).map(|(_, value)| value.as_str())) {
+            Ok(value) => all.push((name.clone(), value)),
+            Err(wanted) if may_fill => {
+                notes.add(format!("env.{name} is left out, because {wanted} isn't set."));
+            }
+            Err(_) => notes.add(format!(
+                "env.{name} is left out: a file of the project can't take values from your environment."
+            )),
+        }
+    }
+    all
+}
+
+/// Fills in `${NAME}` and nothing else, because a password can have a `$` in it. `Err` is a name
+/// that has no value.
+fn filled<'a>(text: &str, value: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {
+    let is_name =
+        |name: &&str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once("${") {
+        out.push_str(before);
+        match after.split_once('}').filter(|(name, _)| is_name(name)) {
+            Some((name, left)) => {
+                out.push_str(value(name).ok_or_else(|| name.to_owned())?);
+                rest = left;
+            }
+            None => {
+                out.push_str("${");
+                rest = after;
+            }
+        }
+    }
+    Ok(out + rest)
+}
+
 /// The person's environment without our key and those of providers: a hook that needs one gets
 /// it from where the person keeps it, and what we were started with isn't passed on.
 fn without_keys(config: &Config, environment: &Variables) -> Variables {
@@ -371,5 +426,16 @@ mod tests {
         for wrong in ["{", r#"{"a":{}}"#, r#"{"a":{"description":"","prompt":"","tols":[]}}"#] {
             assert!(read_agents(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn only_a_name_in_braces_is_filled_in() {
+        let value = |name: &str| (name == "PASSWORD").then_some("a$b${c}");
+        let fill = |text: &str| filled(text, value);
+        assert_eq!(fill("postgres://me:${PASSWORD}@db/x").unwrap(), "postgres://me:a$b${c}@db/x");
+        for same in ["pa$$word", "$PASSWORD", "${not a name}", "${", "5$ ${}", ""] {
+            assert_eq!(fill(same).unwrap(), same);
+        }
+        assert_eq!(fill("${PASSWORD}${OTHER}").unwrap_err(), "OTHER");
     }
 }

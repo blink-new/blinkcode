@@ -807,6 +807,27 @@ async fn a_formatter_that_hangs_is_left_out_from_then_on() {
     assert_eq!((stage.read("a.list"), stage.read("runs")), ("b\na\n".into(), "run\n".into()));
 }
 
+/// The person's `env` lets a variable through that commands don't get by themselves. A file of the
+/// project can set one, and never take one from the person, though the project is trusted.
+#[tokio::test]
+async fn the_settings_hand_variables_to_commands() {
+    let stage = stage().await;
+    at_home(
+        &stage,
+        "blinkcode/settings.json",
+        r#"{"env": {"LET": "pg://${DB_PASSWORD}@db", "GONE": "${NOT_SET}"}}"#,
+    );
+    stage.write(".blinkcode/settings.json", r#"{"env": {"PLAIN": "a$b", "TAKEN": "${DB_PASSWORD}"}}"#);
+    let args = [GO, &["--trust"]].concat();
+    plan(&stage, &[run("echo \"$PLAIN|$LET|$DB_PASSWORD|${TAKEN-none}|${GONE-none}\"")]);
+    let mut command = stage.command(&args);
+    command.env("DB_PASSWORD", "horse battery");
+    let ended = stage.end(command, None).await;
+    assert_eq!(results(&stage), ["a$b|pg://horse battery@db||none|none\n"], "{}", ended.stderr);
+    assert!(ended.stderr.contains("env.TAKEN is left out: a file of the project"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("env.GONE is left out, because NOT_SET isn't set"), "{}", ended.stderr);
+}
+
 /// A setting that does nothing yet is named, so that nobody counts on it.
 #[tokio::test]
 async fn a_setting_without_effect_is_named() {

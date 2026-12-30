@@ -227,6 +227,7 @@ impl Bash {
                 .iter()
                 .filter(|_| !args.tty)
                 .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .chain(options.env.iter().cloned())
                 .collect(),
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),

@@ -23,6 +23,8 @@ pub struct ToolOptions {
     /// Bytes of one command's output the model reads: a third from its start, two thirds
     /// from its end.
     pub output_limit: usize,
+    /// Variables for every command, from the settings.
+    pub env: Vec<(String, String)>,
     /// How long `Bash` waits when the model names no time. The command then goes on in the
     /// background.
     pub command_time: Duration,
@@ -54,6 +56,7 @@ impl ToolOptions {
             output_folder: output_folder.into(),
             room: Arc::new(disk_has_room),
             output_limit: 30_000,
+            env: Vec::new(),
             command_time: Duration::from_secs(300),
             background_limit: None,
             keep_running: false,
