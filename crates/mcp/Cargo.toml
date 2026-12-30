@@ -1,0 +1,22 @@
+[package]
+name = "blinkcode-mcp"
+description = "MCP for Blink Code: other people's servers as tools, their sign-in, and our own tools as a server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+blinkcode-api.workspace = true
+blinkcode-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true
