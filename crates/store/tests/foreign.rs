@@ -99,7 +99,8 @@ impl Case {
                 })
                 .as_path(),
         );
-        let (ours, report) = self.place.store.import(session, new_in(&self.place.project)).unwrap();
+        let (ours, report) =
+            self.place.store.import(session, new_in(&self.place.project), &|text| text.to_owned()).unwrap();
         let folder = session.path.ancestors().find(|p| p.parent() == Some(self.place.dir.path())).unwrap();
         assert!(picture(folder) == before, "the original was touched");
         let reader = ours.reader().unwrap();
@@ -239,7 +240,7 @@ fn a_claude_code_session_goes_on_here() {
     assert!((30..200).contains(&summary.tokens), "{}", summary.tokens);
     let offer = summary.takeover(&session, "deepseek".into(), "core.blink.new".into(), None);
     assert_eq!((offer.agent.as_str(), offer.steps, offer.files_changed), ("Claude Code", Some((1, 3)), 1));
-    assert_eq!(offer.stopped_because.as_deref(), Some("usage limit"));
+    assert_eq!(offer.stopped_because.as_deref(), Some("at its usage limit"));
 
     let (messages, report) = case.import(&session);
     assert_eq!(
@@ -262,7 +263,8 @@ fn a_claude_code_session_goes_on_here() {
     // The same again is the same session; one that has grown is a new one.
     case.place.store.refresh_index().unwrap();
     let count = || case.place.store.list(&ListQuery::default()).unwrap().sessions.len();
-    let (again, report) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (again, report) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     assert!(report.known_already);
     drop(again);
     assert_eq!(count(), 1);
@@ -287,7 +289,8 @@ fn a_claude_code_session_goes_on_here() {
     write(&path, &lines);
     let session = case.only();
     assert_eq!(case.homes.summary(&session).unwrap().stopped, Stopped::Interrupted);
-    let (ours, _) = case.place.store.import(&session, new_in(&case.place.project)).unwrap();
+    let (ours, _) =
+        case.place.store.import(&session, new_in(&case.place.project), &|text| text.to_owned()).unwrap();
     let reader = ours.reader().unwrap();
     let end = reader.records(0..reader.len()).unwrap().into_iter().rev().find_map(|r| match r.known() {
         Some(EventBody::TurnFinished { outcome, .. }) => Some(*outcome),
@@ -739,7 +742,7 @@ fn damaged_files_of_other_agents_hide_nothing_and_break_nothing() {
         assert!(all.iter().any(|s| s.path == path), "round {round}");
         for session in all.iter().filter(|s| s.path == other) {
             let _ = case.homes.summary(session);
-            let _ = case.place.store.import(session, new_in(&case.place.project));
+            let _ = case.place.store.import(session, new_in(&case.place.project), &|text| text.to_owned());
         }
     }
     for home in [&case.homes.claude_code, &case.homes.opencode].into_iter().flatten() {

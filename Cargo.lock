@@ -503,6 +503,7 @@ dependencies = [
  "blake3",
  "blinkcode-api",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "file-id",
  "getrandom 0.4.4",
  "ignore",

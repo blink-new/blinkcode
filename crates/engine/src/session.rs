@@ -13,7 +13,7 @@ use std::{
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Masker, Message, ModelRequest, Part, PermissionMode, Todo, TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -103,6 +103,9 @@ pub struct Resume {
     pub spent: Spent,
     /// How many agents it had started.
     pub agents: u64,
+    /// It was held in another program, so its model has not read `opening`. It goes in front of
+    /// the next prompt.
+    pub needs_opening: bool,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -176,14 +179,15 @@ impl Session {
         });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
-        agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             agent.resume(resume.messages, resume.turn);
+            agent.opening_due |= resume.needs_opening;
         }
+        agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
         let desk =
             Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
@@ -193,6 +197,14 @@ impl Session {
     /// False when the session has ended.
     pub async fn send(&self, command: Command) -> bool {
         self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// The first request that this prompt would make, for the person to read before anything
+    /// is sent. `None` while the session works, and when a hook at its start doesn't let it.
+    pub async fn would_send(&self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        let (tell, told) = oneshot::channel();
+        self.orders.send(Order::WouldSend(prompt, tell)).await.ok()?;
+        told.await.ok().flatten()
     }
 
     /// Returns when no turn runs and nothing is left that would start one, or when the
@@ -257,6 +269,7 @@ enum Order {
     Command(Command),
     /// Answer when nothing runs and nothing waits to be read.
     TellWhenIdle(oneshot::Sender<()>),
+    WouldSend(Vec<Part>, oneshot::Sender<Option<ModelRequest>>),
 }
 
 /// Takes the commands of the front end while an agent works.
@@ -297,6 +310,14 @@ impl Desk {
                     }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
+                    Some(Order::WouldSend(prompt, tell)) => {
+                        let request = match &mut self.resting {
+                            Some(agent) => agent.would_send(prompt).await,
+                            None => None,
+                        };
+                        // Whoever asked may have stopped waiting.
+                        tell.send(request).ok();
+                    }
                 },
                 done = finished(&mut self.running) => self.rest(done),
                 () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
@@ -346,7 +367,12 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
-            Command::TakeOver { .. } | Command::Swarm(_) => {
+            // The program that starts sessions takes these before they come here.
+            Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
+                let text = "Only the start screen can take over a session of another agent.".into();
+                self.host.emit(EventBody::Notice { text });
+            }
+            Command::Swarm(_) => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }

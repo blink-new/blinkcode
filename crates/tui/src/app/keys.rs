@@ -147,6 +147,9 @@ impl App {
             return true;
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
+        if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
+            return false;
+        }
         match key.code {
             Code::PageUp if !is_reading_question => self.transcript.scroll(-page),
             Code::PageDown if !is_reading_question => self.transcript.scroll(page),
@@ -827,7 +830,7 @@ impl App {
 
     /// Undo and trust stand where the prompt is.
     fn panel_covers_prompt(&self) -> bool {
-        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(_)))
+        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(..)))
     }
 
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
@@ -847,8 +850,25 @@ impl App {
         let is_empty = self.draft.is_empty();
         let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
+        if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
+            match key.code {
+                Code::Up => shown.iter_mut().for_each(|shown| shown.scroll(-1)),
+                Code::Down | Code::Enter => shown.iter_mut().for_each(|shown| shown.scroll(1)),
+                Code::PageUp => shown.iter_mut().for_each(|shown| shown.scroll(-20)),
+                Code::PageDown | Code::Char(' ') => shown.iter_mut().for_each(|shown| shown.scroll(20)),
+                Code::Home => shown.iter_mut().for_each(|shown| shown.scroll(isize::MIN)),
+                Code::End => shown.iter_mut().for_each(|shown| shown.scroll(isize::MAX)),
+                Code::Escape | Code::Char('v' | 'q') => {
+                    *shown = None;
+                    // What was read a moment ago can be answered again only after a quiet moment.
+                    panel.quiet_since = Some(self.now);
+                }
+                _ => {}
+            }
+            return;
+        }
         let (count, leaves, trusts) = match &panel.what {
-            What::Takeover(_) => (3, 2, false),
+            What::Takeover(..) => (3, 2, false),
             What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
             // What runs something never stands where Esc goes.
             What::Trust(question) => (question.choices().len(), 0, true),
@@ -859,6 +879,7 @@ impl App {
             Code::Enter => Some(panel.selected),
             Code::Escape => Some(leaves),
             Code::Char('y') if trusts => Some(1),
+            Code::Char('v') if matches!(panel.what, What::Takeover(..)) => Some(1),
             Code::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize).filter(|at| *at < count),
             _ => None,
         };
@@ -882,10 +903,13 @@ impl App {
     fn take_panel(&mut self, choice: usize) {
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
-            (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
-            // The full view of what would be sent comes with the transcript of the other agent.
-            (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
-            (What::Takeover(_), _) => {}
+            (What::Takeover(offer, _), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
+            // The card stays until the answer covers it.
+            (What::Takeover(offer, _), 1) => {
+                self.commands.push(Command::ShowTakeover { id: offer.id.clone() });
+                self.open(What::Takeover(offer, None));
+            }
+            (What::Takeover(offer, _), _) => self.commands.push(Command::DeclineTakeover { id: offer.id }),
             (What::Trust(question), choice) => match question.choose(choice) {
                 trust::Outcome::Next(question) => self.open(What::Trust(question)),
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),

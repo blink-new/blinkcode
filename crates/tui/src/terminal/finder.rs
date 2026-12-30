@@ -36,6 +36,9 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// The terminal came to the front, or went behind another window. Not every terminal says so.
+    fn in_front(&self, _is_front: bool) {}
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())

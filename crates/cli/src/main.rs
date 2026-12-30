@@ -13,6 +13,7 @@ mod logout;
 mod models;
 mod out;
 mod plugin;
+mod presence;
 mod provider_key;
 mod secret_field;
 mod servers;

@@ -62,6 +62,14 @@ pub enum Command {
     TakeOver {
         id: String,
     },
+    /// Show what `TakeOver` would send. `TakeoverShown` answers; nothing leaves this machine.
+    ShowTakeover {
+        id: String,
+    },
+    /// Start fresh, and don't offer this session again.
+    DeclineTakeover {
+        id: String,
+    },
     /// Message, or stop, one agent of a swarm or a subagent.
     AgentMessage {
         agent_id: String,
