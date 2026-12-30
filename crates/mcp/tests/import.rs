@@ -99,11 +99,11 @@ async fn servers_of_every_tool_are_found_in_their_own_form() {
     assert!(found(&all, "VS Code", "asks").problem.as_deref().unwrap().contains("${input:t}"));
     assert!(found(&all, "Cursor", "").problem.is_some(), "a broken file is told, not hidden");
 
-    let first = import(&*bench.settings, &all);
+    let first = import(&*bench.settings, &bench.keys(), &all).await;
     let added = first.iter().filter(|result| matches!(result, Imported::Added { .. })).count();
     assert_eq!(added, all.iter().filter(|found| found.problem.is_none()).count());
     let entries = bench.settings.servers().len();
-    let second = import(&*bench.settings, &all);
+    let second = import(&*bench.settings, &bench.keys(), &all).await;
     assert!(second.iter().all(|result| !matches!(result, Imported::Added { .. })));
     assert_eq!(bench.settings.servers().len(), entries, "importing twice adds nothing twice");
 }
@@ -114,7 +114,7 @@ async fn an_imported_server_works_and_never_replaces_one() {
     let entry = json!({"mcpServers": {"good": bench.server("good"), "taken": {"command": "other"}}});
     write(&bench.path("home"), ".cursor/mcp.json", &entry.to_string());
     bench.settings.set(Scope::User, "taken", Some(json!({"command": "mine"})));
-    let results = import(&*bench.settings, &find_foreign(&places(&bench)));
+    let results = import(&*bench.settings, &bench.keys(), &find_foreign(&places(&bench))).await;
     assert!(matches!(&results[0], Imported::Added { .. }));
     assert!(matches!(&results[1], Imported::Skipped { reason } if reason.contains("another server")));
     bench.mcp.start();

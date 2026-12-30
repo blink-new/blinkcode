@@ -10,7 +10,7 @@ use std::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::{Error, Scope, ServerConfig, Settings, add_json, text::one_line};
+use crate::{Added, Error, Kept, Keys, Scope, ServerConfig, Settings, add_json, text::one_line};
 
 /// Where to look.
 #[derive(Debug, Clone)]
@@ -45,6 +45,8 @@ pub struct Found {
 pub enum Imported {
     Added {
         file: PathBuf,
+        /// Where its key is, when the other tool had one in its settings.
+        kept: Option<Kept>,
     },
     /// The same server is there already.
     AlreadyThere,
@@ -87,29 +89,31 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
 }
 
 /// Add what was found and picked. Running it twice adds nothing twice, and a server that is
-/// there under the same name is never replaced.
-pub fn import(settings: &dyn Settings, picked: &[Found]) -> Vec<Imported> {
-    picked
-        .iter()
-        .map(|found| {
-            if let Some(problem) = &found.problem {
-                return Imported::Skipped { reason: problem.clone() };
-            }
-            let known = settings.servers().into_iter().find(|entry| entry.name == found.name);
-            match known {
-                Some(entry) if same(&entry.definition, &found.definition, &found.name) => {
-                    Imported::AlreadyThere
-                }
-                Some(_) => {
-                    Imported::Skipped { reason: "another server with this name is there already".into() }
-                }
-                None => match add_json(settings, found.scope, &found.name, &found.definition) {
-                    Ok(file) => Imported::Added { file },
-                    Err(error) => Imported::Skipped { reason: error.to_string() },
-                },
-            }
-        })
-        .collect()
+/// there under the same name is never replaced. A key goes where [`Keys`] keeps it.
+pub async fn import(settings: &dyn Settings, keys: &Keys, picked: &[Found]) -> Vec<Imported> {
+    let mut results = Vec::with_capacity(picked.len());
+    for found in picked {
+        results.push(import_one(settings, keys, found).await);
+    }
+    results
+}
+
+async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Imported {
+    if let Some(problem) = &found.problem {
+        return Imported::Skipped { reason: problem.clone() };
+    }
+    if let Some(entry) = settings.servers().into_iter().find(|entry| entry.name == found.name) {
+        let there = keys.put_back(&entry.name, &entry.definition).await;
+        return if same(&there, &found.definition, &found.name) {
+            Imported::AlreadyThere
+        } else {
+            Imported::Skipped { reason: "another server with this name is there already".into() }
+        };
+    }
+    match add_json(settings, keys, found.scope, &found.name, &found.definition).await {
+        Ok(Added { file, kept }) => Imported::Added { file, kept },
+        Err(error) => Imported::Skipped { reason: error.to_string() },
+    }
 }
 
 fn same(one: &Value, other: &Value, name: &str) -> bool {

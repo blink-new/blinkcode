@@ -2,6 +2,7 @@
 
 pub mod command;
 mod import;
+pub mod keys;
 mod show;
 mod sign_in;
 
@@ -206,7 +207,7 @@ impl Settings for ServerFiles {
     }
 }
 
-/// The system's keychain, for the tokens of servers.
+/// The system's keychain, for the sign-ins and keys of servers.
 struct Tokens(SystemKeychain);
 
 impl Tokens {
@@ -230,6 +231,10 @@ impl Vault for Tokens {
     }
 }
 
+fn vault() -> Arc<dyn Vault> {
+    Arc::new(Tokens(SystemKeychain))
+}
+
 /// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, and
 /// an environment without the person's Blink key.
 pub fn options(config: &Config) -> Options {
@@ -239,7 +244,7 @@ pub fn options(config: &Config) -> Options {
     for name in SECRET_VARIABLES {
         options.environment.remove(name);
     }
-    options.vault = Some(Arc::new(Tokens(SystemKeychain)));
+    options.vault = Some(vault());
     options
 }
 

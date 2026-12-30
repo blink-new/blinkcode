@@ -27,6 +27,9 @@ use tokio_util::sync::CancellationToken;
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     note(&format!("start {}", std::process::id()));
+    if let Ok(given) = std::env::var("GIVEN_TOKEN") {
+        note(&format!("given {given} {:?}", std::env::args().skip(2).collect::<Vec<_>>()));
+    }
     match mode.as_str() {
         "ourselves" => {
             let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -187,6 +187,11 @@ impl Bench {
         Self { folder, settings, person, mcp, tools, cancel: CancellationToken::new() }
     }
 
+    /// Where `mcp add` puts keys, with the folder of `connect` and without a keychain.
+    pub fn keys(&self) -> blinkcode_mcp::Keys {
+        blinkcode_mcp::Keys::new(None, &self.path("data"))
+    }
+
     /// The same person opens the program again.
     pub async fn restart(&mut self) {
         self.mcp.shutdown().await;

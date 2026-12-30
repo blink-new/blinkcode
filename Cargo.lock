@@ -390,6 +390,7 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-protocol",
+ "getrandom 0.4.4",
  "http",
  "process-wrap",
  "rmcp",

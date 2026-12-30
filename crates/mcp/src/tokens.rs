@@ -2,11 +2,7 @@
 
 use std::{
     fs, io,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,84 +12,15 @@ use rmcp::transport::auth::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Host, LogLevel, config::fingerprint, content::create_private};
+use crate::{
+    Host, Kept, LogLevel,
+    config::fingerprint,
+    place::{NotKept, Place, VaultError, make_private_folder},
+};
 
-/// A keychain can wait for a person who isn't there.
-const VAULT_PATIENCE: Duration = Duration::from_secs(10);
 const LOCK_PATIENCE: Duration = Duration::from_secs(40);
 /// A token that ends this soon may have been renewed by another window: look before using it.
 const SOON: u64 = 60;
-
-/// A place for secrets. The program passes the system's keychain. Calls may block.
-pub trait Vault: Send + Sync {
-    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError>;
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError>;
-    fn delete(&self, account: &str) -> Result<(), VaultError>;
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum VaultError {
-    /// This computer has no keychain. Then, and only then, tokens go to a private file.
-    #[error("there is no keychain")]
-    Missing,
-    /// There is one, and it is locked, broken, or the person said no.
-    #[error("the keychain refused: {0}")]
-    Refused(String),
-}
-
-/// Where the tokens of a sign-in are kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Kept {
-    Keychain,
-    /// This computer has no keychain. Tell the person about the file.
-    File(PathBuf),
-}
-
-/// Files only this person can read. Used where there is no keychain, as on many servers.
-#[derive(Debug, Clone)]
-pub(crate) struct PrivateFiles(PathBuf);
-
-impl PrivateFiles {
-    fn path(&self, account: &str) -> PathBuf {
-        self.0.join(format!("{account}.json"))
-    }
-
-    fn read(&self, account: &str) -> Result<Option<Secret>, String> {
-        match fs::read_to_string(self.path(account)) {
-            Ok(text) => Ok(Some(Secret::new(text))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        let save = || {
-            make_private_folder(&self.0)?;
-            let part = self.0.join(format!("{account}.{}.part", std::process::id()));
-            // Left behind by a crash.
-            fs::remove_file(&part).ok();
-            let mut file = create_private(&part)?;
-            io::Write::write_all(&mut file, secret.expose().as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&part, self.path(account))
-        };
-        save().map_err(|error: io::Error| error.to_string())
-    }
-
-    fn delete(&self, account: &str) -> Result<(), String> {
-        match fs::remove_file(self.path(account)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
-            _ => Ok(()),
-        }
-    }
-}
-
-fn make_private_folder(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    Ok(())
-}
 
 /// What is saved for one server.
 #[derive(Clone, Serialize, Deserialize)]
@@ -114,11 +41,8 @@ pub(crate) struct Tokens(Arc<Inner>);
 struct Inner {
     server: String,
     account: String,
-    vault: Arc<dyn Vault>,
-    files: PrivateFiles,
+    place: Place,
     host: Arc<dyn Host>,
-    /// Shared by all servers.
-    hangs: Arc<AtomicBool>,
     known: Mutex<Known>,
 }
 
@@ -137,41 +61,20 @@ struct Known {
 /// Where all tokens are.
 #[derive(Clone)]
 pub(crate) struct TokenPlace {
-    pub(crate) vault: Arc<dyn Vault>,
-    pub(crate) folder: PathBuf,
+    pub(crate) place: Place,
     host: Arc<dyn Host>,
-    hangs: Arc<AtomicBool>,
 }
 
 impl TokenPlace {
-    pub(crate) fn new(vault: Arc<dyn Vault>, folder: PathBuf, host: Arc<dyn Host>) -> Self {
-        Self { vault, folder, host, hangs: Arc::default() }
+    pub(crate) fn new(place: Place, host: Arc<dyn Host>) -> Self {
+        Self { place, host }
     }
 
     pub(crate) fn tokens(&self, server: &str, address: &url::Url) -> Tokens {
         let account = format!("mcp-{}", fingerprint(&serde_json::json!([server, address.as_str()])));
-        let (vault, files) = (Arc::clone(&self.vault), PrivateFiles(self.folder.clone()));
-        let (host, hangs) = (Arc::clone(&self.host), Arc::clone(&self.hangs));
+        let (place, host) = (self.place.clone(), Arc::clone(&self.host));
         let server = server.to_owned();
-        Tokens(Arc::new(Inner { server, account, vault, files, host, hangs, known: Mutex::default() }))
-    }
-}
-
-/// For a program without a keychain: everything goes to private files.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct NoVault;
-
-impl Vault for NoVault {
-    fn read(&self, _account: &str) -> Result<Option<Secret>, VaultError> {
-        Err(VaultError::Missing)
-    }
-
-    fn write(&self, _account: &str, _secret: &Secret) -> Result<(), VaultError> {
-        Err(VaultError::Missing)
-    }
-
-    fn delete(&self, _account: &str) -> Result<(), VaultError> {
-        Err(VaultError::Missing)
+        Tokens(Arc::new(Inner { server, account, place, host, known: Mutex::default() }))
     }
 }
 
@@ -191,8 +94,8 @@ impl Tokens {
     }
 
     async fn read(&self) -> Option<Record> {
-        let from_vault = self.ask(|inner| inner.vault.read(&inner.account)).await;
-        let from_file = self.0.files.read(&self.0.account);
+        let from_vault = self.0.place.in_vault(&self.0.account).await;
+        let from_file = self.0.place.in_file(&self.0.account);
         let parsed = |secret: Option<Secret>| serde_json::from_str::<Record>(secret?.expose()).ok();
         let mut known = self.known();
         // Locked since: what we have goes on.
@@ -232,28 +135,9 @@ impl Tokens {
             }
         };
         let secret = Secret::new(serde_json::to_string(&record).map_err(|error| error.to_string())?);
-        let kept = secret.clone();
-        // Read back, because some keychains cut a long value without a word.
-        let in_vault = self
-            .ask(move |inner| {
-                inner.vault.write(&inner.account, &kept)?;
-                if inner.vault.read(&inner.account)?.is_some_and(|there| there.expose() == kept.expose()) {
-                    return Ok(());
-                }
-                inner.vault.delete(&inner.account)?;
-                Err(VaultError::Refused("it gave back something else".into()))
-            })
-            .await;
-        let kept = match in_vault {
-            Ok(()) => {
-                // From a time without a keychain, and older than what is in it now.
-                self.0.files.delete(&self.0.account).ok();
-                Kept::Keychain
-            }
-            Err(VaultError::Missing) => {
-                self.0.files.write(&self.0.account, &secret)?;
-                Kept::File(self.0.files.path(&self.0.account))
-            }
+        let kept = match self.0.place.save(&self.0.account, &secret).await {
+            Ok(kept) => kept,
+            Err(NotKept::File(reason)) => return Err(reason),
             Err(refused) if self.known().signing_in => {
                 let refused = refused.to_string();
                 let refused = refused.trim_end_matches('.');
@@ -278,39 +162,7 @@ impl Tokens {
 
     pub(crate) async fn forget(&self) -> Result<(), String> {
         *self.known() = Known { read: true, ..Known::default() };
-        self.0.files.delete(&self.0.account)?;
-        match self.ask(|inner| inner.vault.delete(&inner.account)).await {
-            Ok(()) | Err(VaultError::Missing) => Ok(()),
-            Err(refused) => Err(refused.to_string()),
-        }
-    }
-
-    /// On a thread of its own, because it may never come back.
-    async fn ask<T: Send + 'static>(
-        &self,
-        question: impl FnOnce(&Inner) -> Result<T, VaultError> + Send + 'static,
-    ) -> Result<T, VaultError> {
-        const HANGS: &str = "it did not answer, and may be locked";
-        if self.0.hangs.load(Ordering::Relaxed) {
-            return Err(VaultError::Refused(HANGS.into()));
-        }
-        let (send, answer) = tokio::sync::oneshot::channel();
-        let inner = Arc::clone(&self.0);
-        // Nobody listens any more when we stopped waiting.
-        let work = move || drop(send.send(question(&inner)));
-        std::thread::Builder::new()
-            .name("keychain".into())
-            .spawn(work)
-            .map_err(|error| VaultError::Refused(error.to_string()))?;
-        match tokio::time::timeout(VAULT_PATIENCE, answer).await {
-            Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err(VaultError::Refused("it stopped working".into())),
-            Err(_) => {
-                // Waiting for it again with every server would take minutes.
-                self.0.hangs.store(true, Ordering::Relaxed);
-                Err(VaultError::Refused(HANGS.into()))
-            }
-        }
+        self.0.place.forget(&self.0.account).await
     }
 }
 
@@ -361,7 +213,7 @@ impl CredentialStore for Tokens {
     /// A refresh token often works once. All windows wait here, so that one renews and the
     /// others read what it got.
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
-        let path = self.0.files.0.join(format!("{}.lock", self.0.account));
+        let path = self.0.place.lock_of(&self.0.account);
         let lock = tokio::task::spawn_blocking(move || {
             if let Some(folder) = path.parent() {
                 make_private_folder(folder)?;

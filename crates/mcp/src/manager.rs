@@ -20,8 +20,9 @@ use crate::{
     content::Shelf,
     names::{full_name, server_parts},
     offer::{PromptDef, ToolDef},
+    place::Place,
     server::{Server, Shared},
-    tokens::{NoVault, TokenPlace},
+    tokens::TokenPlace,
     variables::Variables,
 };
 
@@ -118,14 +119,15 @@ impl Mcp {
     /// Reads nothing and starts nothing.
     pub fn new(settings: Arc<dyn Settings>, host: Arc<dyn Host>, options: Options) -> Self {
         let place = options.data_dir.join("mcp");
-        let vault = options.vault.unwrap_or_else(|| Arc::new(NoVault));
+        let vault = options.vault;
         let context = Context {
             client: options.client,
-            tokens: TokenPlace::new(vault, place.join("tokens"), Arc::clone(&host)),
+            tokens: TokenPlace::new(Place::new(vault, &options.data_dir), Arc::clone(&host)),
             host,
             variables: Arc::new(Variables {
                 environment: options.environment,
                 project: options.roots.first().cloned(),
+                keys: BTreeMap::new(),
             }),
             roots: Arc::new(RwLock::new(options.roots)),
             sampling: options.sampling,

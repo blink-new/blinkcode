@@ -15,6 +15,7 @@ blinkcode-api.workspace = true
 blinkcode-config.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
+getrandom = "0.4"
 http = "1"
 process-wrap = { version = "11", features = ["tokio1"] }
 rmcp = { version = "3.17.1", default-features = false, features = ["client", "auth", "elicitation", "server", "transport-streamable-http-client-reqwest"] }

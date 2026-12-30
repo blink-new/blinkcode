@@ -11,6 +11,7 @@ use std::{
 
 use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
+use blinkcode_mcp::Keys;
 use blinkcode_update::Installation;
 
 use crate::{account::Failure, exit::Exit, out};
@@ -30,7 +31,7 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 11] = [
+const DATA: [&str; 12] = [
     "sessions",
     "changes",
     "outputs",
@@ -39,6 +40,7 @@ const DATA: [&str; 11] = [
     "memory",
     "plugins",
     "locks",
+    "mcp",
     "trust.json",
     "profile",
     ".blinkcode.lock",
@@ -70,6 +72,8 @@ struct Plan {
     data: Vec<PathBuf>,
     paths: Paths,
     update: PathBuf,
+    /// Sign-ins and keys of MCP servers.
+    servers: Keys,
 }
 
 pub fn run(arguments: Arguments) -> Exit {
@@ -104,6 +108,8 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
     }
     // The program goes last: as long as something is left, it can be asked again.
     if data {
+        // First, because their names are in the folder.
+        forget_servers(&plan.servers)?;
         remove_all(&plan.data, &plan.paths.data)?;
     }
     if settings {
@@ -134,7 +140,8 @@ impl Plan {
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
         let (settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
-        Ok(Self { installation, settings, data, paths, update })
+        let servers = crate::servers::keys::in_folder(&paths.data);
+        Ok(Self { installation, settings, data, paths, update, servers })
     }
 
     fn show(&self, settings: bool, data: bool) -> Result<(), Failure> {
@@ -170,6 +177,10 @@ impl Plan {
                 if chosen { &mut goes } else { &mut stays }.push(format!("{what}{more}:{list}"));
             }
         }
+        if self.servers.count() > 0 {
+            let words = "The sign-ins and keys of MCP servers in the system keychain".to_owned();
+            if data { &mut goes } else { &mut stays }.push(words);
+        }
         if let Ok(shared) = Profiles::of_this_person()
             && shared.path().exists()
         {
@@ -195,6 +206,17 @@ impl Plan {
         }
         Ok(())
     }
+}
+
+fn forget_servers(servers: &Keys) -> Result<(), Failure> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(servers.forget_all()).map_err(|reason| {
+        let words = format!(
+            "A sign-in or key of an MCP server is still in the system keychain: {reason}\nThe program and your data \
+             are still there: try again."
+        );
+        Failure::new(words, Exit::Failed)
+    })
 }
 
 /// Only a clear yes counts, and only from a person.

@@ -124,6 +124,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let paths = Paths::from_env().map_err(usage)?;
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
+    let config = crate::servers::keys::put_away(config, |line| notes.add(line)).await;
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 

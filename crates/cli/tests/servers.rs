@@ -10,7 +10,12 @@ mod office;
 #[allow(dead_code, reason = "shared with the tests of the crate")]
 mod web;
 
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use office::{Manners, Office};
 use serde_json::{Value, json};
@@ -145,6 +150,214 @@ async fn a_bad_server_says_what_is_wrong_and_a_key_isnt_shared() {
     let refused = stage.run(&add).await;
     assert_ne!(refused.code, Some(0));
     assert!(refused.stderr.contains("shared with everyone"), "{}", refused.stderr);
+}
+
+/// Every file under these folders that holds one of the words.
+fn files_with(folders: &[&Path], words: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut waiting: Vec<PathBuf> = folders.iter().map(|folder| folder.to_path_buf()).collect();
+    while let Some(folder) = waiting.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                waiting.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                let text = String::from_utf8_lossy(&bytes);
+                if words.iter().any(|word| text.contains(word)) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A server with an address that remembers what it was asked.
+async fn web_server() -> web::Web {
+    web::Web::new(|request| match request.json()["method"].as_str() {
+        Some("initialize") => web::Reply::Json(json!({"jsonrpc": "2.0", "id": request.json()["id"], "result": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "web", "version": "1"}}})),
+        Some(_) if request.json()["id"].is_null() => web::status(202),
+        Some("tools/list") => web::Reply::Json(json!({"jsonrpc": "2.0", "id": request.json()["id"], "result": {"tools": []}})),
+        Some(_) => web::Reply::Json(json!({"jsonrpc": "2.0", "id": request.json()["id"],
+            "error": {"code": -32601, "message": "unknown"}})),
+        None => web::status(405),
+    })
+    .await
+}
+
+const KEYS: [&str; 6] =
+    ["hunter2header", "hunter2query", "hunter2env", "hunter2arg", "hunter2json", "hunter2old"];
+
+/// No key a person types for a server stays in a file others can read, and each server still
+/// gets its own.
+#[tokio::test]
+async fn a_key_goes_to_the_keychain_and_to_its_server() {
+    let stage = Stage::new([]).await;
+    keys_are_kept(&stage, &Keychain::here()).await;
+}
+
+/// The same with the keychain of a Linux desktop. CI has it installed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_key_goes_to_the_keychain_of_gnome() {
+    let stage = Stage::new([]).await;
+    match Keychain::gnome(&stage).await {
+        Some(keychain) => keys_are_kept(&stage, &keychain).await,
+        None => eprintln!("skipped: the keychain of GNOME isn't installed"),
+    }
+}
+
+async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
+    let run = async |args: &[&str]| {
+        let ended = stage.end(keychain.command(stage, args), None).await;
+        let said = format!("{}{}", ended.stdout, ended.stderr);
+        assert_eq!(ended.code, Some(0), "{args:?}: {said}");
+        assert!(!said.contains("hunter2"), "{said}");
+        said
+    };
+    let web = web_server().await;
+    // Not in the stage, because the server writes down what it got.
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    let log = log.to_str().unwrap();
+    let server = test_server();
+
+    let mut said = Vec::new();
+    let address = web.url("/mcp?api_key=hunter2query");
+    said.push(run(&["mcp", "add", "web", &address, "--header", "Authorization: Bearer hunter2header"]).await);
+    let (token, log_is) = ("GIVEN_TOKEN=hunter2env", format!("LOG={log}"));
+    let add =
+        ["mcp", "add", "--scope", "user", "tool", "--env", token, "--env", &log_is, "--", &server, "good"];
+    said.push(run(&[&add[..], &["--api-key", "hunter2arg"]].concat()).await);
+    let entry =
+        json!({"command": server, "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
+    said.push(run(&["mcp", "add-json", "json", &entry.to_string()]).await);
+
+    // Written by an earlier version, with a comment that stays.
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let old = json!({"command": server, "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2old", "LOG": log}});
+    let text =
+        text.replacen("\"mcpServers\": {", &format!("\"mcpServers\": {{ /* mine */ \"old\": {old},"), 1);
+    std::fs::write(&settings, &text).unwrap();
+    assert!(text.contains("hunter2old"));
+    let moved = run(&["mcp", "list", "--json"]).await;
+    assert!(moved.contains("The key of the MCP server old was moved out of"), "{moved}");
+    said.push(moved);
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("/* mine */") && text.contains("${secret:"), "{text}");
+
+    let private = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let (home, project) = (stage.home.path(), stage.project.path());
+    let holds = files_with(&[home, project], &KEYS);
+    if let Keychain::None = keychain {
+        assert_eq!(holds.len(), 4, "{holds:?}");
+        assert!(holds.iter().all(|file| file.starts_with(&private)), "{holds:?}");
+        assert!(said.iter().all(|said| said.contains("which only you can read")), "{said:?}");
+        #[cfg(unix)]
+        for file in &holds {
+            let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    } else {
+        // GNOME keeps its own file in this home, encrypted.
+        assert!(holds.is_empty(), "{holds:?}");
+        assert!(said.iter().all(|said| said.contains("in the system keychain")), "{said:?}");
+    }
+
+    let all: Vec<Value> = serde_json::from_str(&run(&["mcp", "list", "--json"]).await).unwrap();
+    let states: Vec<&str> = all.iter().filter_map(|server| server["state"].as_str()).collect();
+    assert_eq!(states, ["connected"; 4], "{all:?}");
+    let asked = web.seen().into_iter().next_back().unwrap();
+    assert_eq!(asked.path, "/mcp?api_key=hunter2query");
+    assert_eq!(asked.header("authorization"), "Bearer hunter2header");
+    let got = std::fs::read_to_string(log).unwrap();
+    for given in
+        ["given hunter2env [\"--api-key\", \"hunter2arg\"]", "given hunter2json []", "given hunter2old []"]
+    {
+        assert!(got.contains(given), "{given}: {got}");
+    }
+    let shown = run(&["mcp", "get", "web"]).await;
+    assert!(shown.contains("Authorization=Bearer ${secret}\n"), "{shown}");
+
+    // Whoever changes where a server leads doesn't get its key.
+    let local = stage.project.path().join(".blinkcode/settings.local.json");
+    let text = std::fs::read_to_string(&local).unwrap();
+    let other = web_server().await;
+    std::fs::write(&local, text.replace(&web.url("/"), &other.url("/"))).unwrap();
+    let ended = stage.end(keychain.command(stage, &["mcp", "list"]), None).await;
+    assert!(other.seen().is_empty(), "{:?}", other.seen());
+    assert!(!ended.stdout.contains("web: works"), "{}", ended.stdout);
+    std::fs::write(&local, text).unwrap();
+
+    for name in ["web", "tool", "json"] {
+        run(&["mcp", "remove", name]).await;
+    }
+    let left = |folder: &str| {
+        std::fs::read_dir(home.join("blinkcode/data/mcp").join(folder)).map_or(0, Iterator::count)
+    };
+    let of_old = if let Keychain::None = keychain { ("tokens", "kept") } else { ("kept", "tokens") };
+    assert_eq!((left(of_old.0), left(of_old.1)), (1, 0), "only the key of `old` is left");
+}
+
+/// A file that others get holds no key, and the refusal shows what to type instead.
+#[tokio::test]
+async fn a_key_for_the_project_is_refused_with_a_line_that_works() {
+    let stage = Stage::new([]).await;
+    let web = web_server().await;
+    let header = "Authorization: Bearer hunter2header";
+    let add = ["mcp", "add", "--scope", "project", "docs", &web.url("/mcp"), "-H", header];
+    let refused = stage.run(&add).await;
+    assert_eq!(refused.code, Some(2));
+    assert!(refused.stderr.contains("shared with everyone") && !refused.stderr.contains("hunter2"));
+    assert!(files_with(&[stage.home.path(), stage.project.path()], &KEYS).is_empty());
+
+    let line = refused.stderr.lines().find(|line| line.trim().starts_with("blinkcode mcp add")).unwrap();
+    assert!(line.contains("${DOCS_KEY}"), "{line}");
+    #[cfg(unix)]
+    {
+        let folder = Path::new(env!("CARGO_BIN_EXE_blinkcode")).parent().unwrap();
+        let like = stage.command(&[]);
+        let environment = like.as_std().get_envs().filter_map(|(name, value)| Some((name, value?)));
+        let mut shell = Command::new("sh");
+        shell.args(["-c", line]).current_dir(stage.project.path()).envs(environment).env("DOCS_KEY", "wrong");
+        shell.env("PATH", format!("{}:/usr/bin:/bin", folder.display()));
+        assert!(shell.output().await.unwrap().status.success());
+        let written = stage.read(".blinkcode/settings.json");
+        assert!(written.contains("Bearer ${DOCS_KEY}"), "{written}");
+    }
+}
+
+/// F-0334: a key in the settings of another tool isn't copied into ours.
+#[tokio::test]
+async fn the_key_of_another_tool_is_not_copied() {
+    let stage = Stage::new([]).await;
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    let file = claude_desktop(&stage);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
+    std::fs::write(&file, json!({"mcpServers": {"files": entry}}).to_string()).unwrap();
+    let keychain = Keychain::here();
+    let import = async || {
+        let ended = stage.end(keychain.command(&stage, &["mcp", "import", "--yes"]), None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        ended.stdout
+    };
+    // A real home has tools of its own.
+    if let Keychain::System = keychain {
+        return;
+    }
+    let first = import().await;
+    assert!(first.contains("Added files") && first.contains("which only you can read"), "{first}");
+    let private = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let holds = files_with(&[stage.home.path(), stage.project.path()], &KEYS);
+    let ours: Vec<_> = holds.iter().filter(|path| **path != file).collect();
+    assert!(ours.len() == 1 && ours[0].starts_with(private), "{holds:?}");
+    assert!(import().await.contains("files is there already"));
+    assert_eq!(servers(&stage).await[0]["state"], "connected");
+    assert!(std::fs::read_to_string(log).unwrap().contains("given hunter2json"));
 }
 
 fn claude_desktop(stage: &Stage) -> PathBuf {
