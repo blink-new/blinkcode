@@ -24,7 +24,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Live, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -107,6 +107,7 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Session,
+    live: Arc<Live>,
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
@@ -117,7 +118,7 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, config, live, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -133,9 +134,13 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    let notes = notes.into_iter().map(|text| EventBody::Notice { text });
-    before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
-    Ok(Started { session, id, before, held: waiting.hold(config, held), _scratch: scratch })
+    before.extend(notes.into_iter().map(notice));
+    Ok(Started { session, live, id, before, held: waiting.hold(config, held), _scratch: scratch })
+}
+
+/// Something the person should know, beside what the session says.
+fn notice(text: String) -> Event {
+    Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } }
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -207,7 +212,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, _scratch } = match start.await {
+    let Started { session, live, id, before, held, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -224,7 +229,10 @@ async fn relay(
     loop {
         tokio::select! {
             event = session.next_event() => match event {
-                Some(event) => inbox.send(event),
+                Some(event) => {
+                    inbox.send(event);
+                    live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+                }
                 None => break,
             },
             command = commands.recv(), if !is_leaving => {

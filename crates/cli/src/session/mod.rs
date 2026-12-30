@@ -5,6 +5,7 @@ mod careful;
 mod extensions;
 mod facts;
 mod files;
+mod live;
 mod parts;
 
 use std::{
@@ -18,7 +19,7 @@ use blinkcode_account::{
     choose_key,
 };
 use blinkcode_api::Tool;
-use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
@@ -39,6 +40,8 @@ use crate::{
 };
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
+pub use live::Live;
+use live::LivePermissions;
 use parts::{Log, Models};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -107,6 +110,8 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
+    /// The same settings, as they are at any moment of the session.
+    pub live: Arc<Live>,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
 }
@@ -192,8 +197,19 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
-    let permissions =
-        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let ignored = live::not_applied(&config);
+    if !ignored.is_empty() {
+        notes.add(format!(
+            "This version can't apply these rules yet, so it asks about every call: {}",
+            ignored.join(", ")
+        ));
+    }
+    let live = Live::new(config.clone());
+    let permissions = LivePermissions {
+        live: Arc::clone(&live),
+        usual: Arc::new(CarefulPermissions { roots: roots.clone(), cautious: false }),
+        careful: Arc::new(CarefulPermissions { roots, cautious: true }),
+    };
     let parts = Parts {
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
@@ -249,6 +265,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
+        live,
         held,
     })
 }
@@ -296,9 +313,7 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     own["budget"] = Value::Object(budget);
     options.command_line.push(("<command line>".into(), own.to_string()));
     let config = Config::load(options).map_err(usage)?;
-    for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
-        notes.add(format!("{}: {}", problem.origin, problem.message));
-    }
+    live::said(&config).for_each(|text| notes.add(text));
     Ok(config)
 }
 
@@ -559,27 +574,4 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
     }
     append.extend(cli.append_system_prompt.clone());
     Ok(SystemPrompt { replace, for_model, append })
-}
-
-/// Rules that forbid or ask need the permission engine, which is not part of this version yet.
-/// Until it is, one such rule makes every call a question, and none is passed over in silence.
-fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
-    let tool_only = |rule: &str| !rule.contains('(');
-    let ignored: Vec<String> = config
-        .permission_rules()
-        .into_iter()
-        .filter(|rule| match rule.behavior {
-            Behavior::Allow => false,
-            Behavior::Deny => !tool_only(&rule.rule),
-            Behavior::Ask => true,
-        })
-        .map(|rule| rule.rule)
-        .collect();
-    if !ignored.is_empty() {
-        notes.add(format!(
-            "This version can't apply these rules yet, so it asks about every call: {}",
-            ignored.join(", ")
-        ));
-    }
-    !ignored.is_empty()
 }
