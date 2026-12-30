@@ -307,6 +307,7 @@ async fn what_would_be_sent_can_be_read_first_and_has_no_key_in_it() {
             }
         }
     };
+    assert!(said_so_far(&terminal).contains("stopped here 2"), "over 20 minutes ago");
     until("show", "Nothing has been sent. Type yes");
     let shown = said_so_far(&terminal);
     assert!(shown.contains("This would be sent to 127.0.0.1"), "{shown}");

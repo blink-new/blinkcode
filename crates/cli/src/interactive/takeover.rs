@@ -7,7 +7,7 @@
 use std::{
     fmt::Write,
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use blinkcode_config::hide_secrets;
@@ -256,7 +256,9 @@ fn host_of(client: &Client) -> String {
 }
 
 fn event(body: EventBody) -> Event {
-    Event { seq: 0, at: 0, agent_id: None, body }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let at = u64::try_from(now.as_millis()).unwrap_or_default();
+    Event { seq: 0, at, agent_id: None, body }
 }
 
 fn say(inbox: &Inbox, text: String) {

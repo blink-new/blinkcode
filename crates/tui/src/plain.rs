@@ -32,8 +32,13 @@ const TOO_SOON_MS: u64 = 500;
 #[derive(Debug)]
 enum Waiting {
     Permission(Box<Permission>),
-    Questions { request_id: String, questions: Vec<Question>, answers: Vec<String> },
-    Takeover(Box<Takeover>),
+    Questions {
+        request_id: String,
+        questions: Vec<Question>,
+        answers: Vec<String>,
+    },
+    /// With the time of day it was made, because this clock starts with the program.
+    Takeover(Box<Takeover>, u64),
 }
 
 /// What has been said, and what is waited for. No input or output of its own.
@@ -131,7 +136,7 @@ impl Plain {
                 self.say(format!("{} back.", format::plural(files.len(), "file is", "files are")));
             }
             EventBody::TakeoverFound { takeover } if self.waiting.is_empty() => {
-                self.waiting.push(Waiting::Takeover(Box::new(takeover.clone())));
+                self.waiting.push(Waiting::Takeover(Box::new(takeover.clone()), event.at));
                 self.ask_first(now, 1);
             }
             EventBody::TakeoverShown { shown } => {
@@ -140,7 +145,7 @@ impl Plain {
                 self.say("That is all. Nothing has been sent. Type yes to go on, or no to start fresh.");
             }
             EventBody::TurnStarted { .. } => {
-                self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(_)));
+                self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
             }
             EventBody::RewindPlanned { plan } => {
                 self.say(format!(
@@ -197,7 +202,7 @@ impl Plain {
         let lines = match first {
             Waiting::Permission(permission) => permission.in_words(),
             Waiting::Questions { questions, answers, .. } => in_words(&questions[answers.len()]),
-            Waiting::Takeover(offer) => takeover::in_words(offer, now),
+            Waiting::Takeover(offer, at) => takeover::in_words(offer, *at),
         };
         self.asked_at = now;
         self.out.extend(lines);
@@ -211,7 +216,7 @@ impl Plain {
             return self.say("That came before the question. Please answer it now.");
         }
         match first {
-            Waiting::Takeover(offer) => {
+            Waiting::Takeover(offer, _) => {
                 let id = offer.id.clone();
                 match line.to_lowercase().as_str() {
                     "" => return,
@@ -302,7 +307,7 @@ impl Waiting {
         match self {
             Self::Permission(permission) => &permission.request_id,
             Self::Questions { request_id, .. } => request_id,
-            Self::Takeover(offer) => &offer.id,
+            Self::Takeover(offer, _) => &offer.id,
         }
     }
 }
