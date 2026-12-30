@@ -78,7 +78,7 @@ fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
 pub fn cache() -> PathBuf {
     let own = std::env::var_os("BLINKCODE_HOME").map(PathBuf::from).filter(|own| own.is_absolute());
     if let Some(own) = own {
-        return own.join("cache");
+        return own.join("data").join("cache");
     }
     let system = || {
         let home = crate::private::home()?;

@@ -45,7 +45,7 @@ const DATA: [&str; 12] = [
     ".blinkcode.lock",
 ];
 
-/// What the sandbox keeps in its cache folder, which is another one unless `BLINKCODE_HOME` is set.
+/// What the sandbox keeps in its cache folder. With `BLINKCODE_HOME` that is in the data folder.
 const CACHE: [&str; 2] = ["sandbox", "locks"];
 
 #[derive(clap::Args)]
@@ -140,7 +140,7 @@ impl Plan {
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
         let (settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
-        let cache = cache_folder();
+        let cache = cache_folder().filter(|cache| !cache.starts_with(&paths.data));
         data.extend(cache.iter().flat_map(|cache| there(cache, &CACHE)));
         Ok(Self { installation, settings, data, cache, paths, update })
     }
