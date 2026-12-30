@@ -11,7 +11,7 @@ const GIT_LINES: usize = 20;
 
 pub async fn opening(cwd: &Path, attended: bool) -> Opening {
     Opening {
-        date: jiff::Zoned::now().date().to_string(),
+        date: jiff::ZonedDateTime::now().date().to_string(),
         cwd: cwd.display().to_string(),
         system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         shell: std::env::var("SHELL").unwrap_or_default(),

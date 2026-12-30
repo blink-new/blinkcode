@@ -16,8 +16,8 @@ use blinkcode_account::{
 use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::{Config, Instructions, Options, Paths, Settings, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions,
-    Spent, SystemPrompt, Unrecorded,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
+    Unrecorded,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
@@ -398,7 +398,8 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     }
     .map_err(failed)?;
     let resume = earlier.map(|_| replay(&writer)).transpose()?;
-    Ok(Saved { id: writer.id().to_string(), log: Arc::new(Log(writer)), resume })
+    let path = Some(writer.path().to_path_buf());
+    Ok(Saved { id: writer.id().to_string(), path, log: Arc::new(Log(writer)), resume })
 }
 
 /// For a session that leaves no file. It names the conversation to the provider and nothing else.

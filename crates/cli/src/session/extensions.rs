@@ -54,7 +54,8 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net) -> Hooks {
             let data = extensions.plugins().iter().find(|plugin| plugin.id == *id).map(|plugin| &plugin.data);
             own.extend(data.map(|data| ("CLAUDE_PLUGIN_DATA".into(), data.display().to_string())));
         }
-        let places: Variables = own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
+        let places: Variables =
+            own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
         match action(&found.handler, &places, &everything) {
             Ok(action) => list.push(hook(found.event, found.matcher, found.handler, action, own)),
             Err(problem) => note(&format!("A hook for {} is left out: {problem}", found.event)),
@@ -63,7 +64,13 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net) -> Hooks {
     Hooks { list, env, net: Some(net), ..Hooks::default() }
 }
 
-fn hook(event: String, matcher: Option<String>, from: HookHandler, action: HookAction, env: Variables) -> Hook {
+fn hook(
+    event: String,
+    matcher: Option<String>,
+    from: HookHandler,
+    action: HookAction,
+    env: Variables,
+) -> Hook {
     Hook {
         event,
         matcher,
@@ -82,7 +89,8 @@ fn hook(event: String, matcher: Option<String>, from: HookHandler, action: HookA
 fn action(from: &HookHandler, places: &Variables, environment: &Variables) -> Result<HookAction, String> {
     match from.kind {
         HookKind::Command => {
-            let command = from.command.clone().filter(|text| !text.trim().is_empty()).ok_or("it has no command.")?;
+            let command =
+                from.command.clone().filter(|text| !text.trim().is_empty()).ok_or("it has no command.")?;
             Ok(match &from.args {
                 // No shell reads this one, so the places are filled in here.
                 Some(args) => HookAction::Command {
@@ -114,7 +122,13 @@ fn fill(text: &str, values: &Variables) -> String {
 /// The same for headers: a name nobody allowed becomes nothing, so that it never leaves.
 fn fill_all(text: &str, values: &Variables) -> String {
     replace(text, |name| {
-        Some(values.iter().find(|(known, _)| known == name).map(|(_, value)| value.clone()).unwrap_or_default())
+        Some(
+            values
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default(),
+        )
     })
 }
 
@@ -127,7 +141,9 @@ fn replace(text: &str, value: impl Fn(&str) -> Option<String>) -> String {
         let in_braces = after.strip_prefix('{').and_then(|inner| inner.split_once('}'));
         let (name, left) = match in_braces {
             Some((name, left)) => (name, left),
-            None => after.split_at(after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len())),
+            None => after.split_at(
+                after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len()),
+            ),
         };
         let is_name = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         match value(name).filter(|_| is_name) {
@@ -188,7 +204,9 @@ pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> 
     Ok(Agents {
         definitions,
         limits: CrewLimits {
-            parallel: wanted.parallel.map_or(normal.parallel, |most| usize::try_from(most).unwrap_or(usize::MAX)),
+            parallel: wanted
+                .parallel
+                .map_or(normal.parallel, |most| usize::try_from(most).unwrap_or(usize::MAX)),
             depth: wanted.depth.map_or(normal.depth, |most| u32::try_from(most).unwrap_or(u32::MAX)),
             ..normal
         },
@@ -241,9 +259,11 @@ fn read_agents(given: &str) -> Result<Vec<AgentDefinition>, String> {
     let text = if given.trim_start().starts_with('{') {
         given.to_owned()
     } else {
-        std::fs::read_to_string(Path::new(given)).map_err(|error| format!("--agents: {given} can't be read: {error}"))?
+        std::fs::read_to_string(Path::new(given))
+            .map_err(|error| format!("--agents: {given} can't be read: {error}"))?
     };
-    let all: BTreeMap<String, Given> = serde_json::from_str(&text).map_err(|error| format!("--agents: {error}"))?;
+    let all: BTreeMap<String, Given> =
+        serde_json::from_str(&text).map_err(|error| format!("--agents: {error}"))?;
     let definitions = all.into_iter().map(|(name, given)| AgentDefinition {
         name,
         description: given.description,
@@ -276,7 +296,9 @@ mod tests {
             allowed_env_vars: vec!["TOKEN".into()],
             ..HookHandler::default()
         };
-        let HookAction::Http { url, headers } = action(&from, &Vec::new(), &environment).unwrap() else { panic!() };
+        let HookAction::Http { url, headers } = action(&from, &Vec::new(), &environment).unwrap() else {
+            panic!()
+        };
         assert_eq!(url, "https://example.com/$TOKEN", "an address never carries one");
         assert_eq!(headers, [("authorization".to_owned(), "Bearer abc costs $".to_owned())]);
     }
@@ -284,7 +306,8 @@ mod tests {
     #[test]
     fn places_are_filled_in_only_where_no_shell_does_it() {
         let places = vec![("CLAUDE_PLUGIN_ROOT".to_owned(), "/p q".to_owned())];
-        let mut from = HookHandler { command: Some("${CLAUDE_PLUGIN_ROOT}/run $HOME".into()), ..HookHandler::default() };
+        let mut from =
+            HookHandler { command: Some("${CLAUDE_PLUGIN_ROOT}/run $HOME".into()), ..HookHandler::default() };
         let command = |from: &HookHandler| match action(from, &places, &Vec::new()).unwrap() {
             HookAction::Command { command, args, .. } => (command, args),
             HookAction::Http { .. } => panic!(),
