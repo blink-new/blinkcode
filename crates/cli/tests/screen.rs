@@ -265,16 +265,23 @@ async fn effort_and_thinking_change_with_the_next_request() {
     let glm = "zai/glm-5.4";
     let terminal = open(&stage, &["--model", glm], &[]);
     terminal.wait_for("Ask for anything").unwrap();
-    say(&terminal, "/effort medium");
+    // Text that follows Enter at once is a paste, so each command has to be gone first.
+    let command = |text: &str| {
+        say(&terminal, text);
+        terminal
+            .wait_until("the command to be taken", |screen| !screen.contains(&format!("› {text}")))
+            .unwrap();
+    };
+    command("/effort medium");
     say(&terminal, "one");
     terminal.wait_for("has no effort level medium, so it works at low").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    say(&terminal, "/model deepseek/deepseek-v4.1-flash-1214");
-    say(&terminal, "/effort off");
+    command("/model deepseek/deepseek-v4.1-flash-1214");
+    command("/effort off");
     say(&terminal, "two");
     terminal.wait_for("At once.").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    say(&terminal, "/effort max");
+    command("/effort max");
     say(&terminal, "three");
     terminal
         .wait_until("the third answer", |screen| screen.matches("Thought about it.").count() == 2)

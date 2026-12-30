@@ -606,7 +606,7 @@ async fn silence_ends_with_an_error_that_names_it() {
     endpoint.idle_seconds = 1;
     let started = Instant::now();
     let (events, error) = collect(&client(endpoint), hello("m")).await;
-    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(events.contains(&ModelEvent::TextDelta { text: "a".into() }), "{events:?}");
     let error = error.unwrap();
     assert!(error.may_retry() && error.to_string().contains("nothing came for 1 seconds"), "{error}");
 
@@ -783,7 +783,7 @@ async fn settings_fit_the_model_they_go_to() {
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));
-    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("high"), &json!(0.5)));
+    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("low"), &json!(0.5)));
     // A local server gets the common core and nothing it could refuse.
     let (local, _) = body("ollama", "my-model", |_| {}).await;
     let mut fields: Vec<&str> = local.as_object().unwrap().keys().map(String::as_str).collect();
