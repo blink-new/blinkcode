@@ -148,6 +148,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
+- **Web search** goes through the Blink account. With a key in `TAVILY_API_KEY` or `BRAVE_API_KEY` that service answers when Blink's is at its limit, or when no Blink account is used. A Blink key is never sent to another service.
 - After an edit the model gets a short diff and, when `ToolOptions::language_servers` is set, the errors that are new. Only servers the person has installed are used.
 
 ## Permissions

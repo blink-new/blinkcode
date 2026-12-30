@@ -3,7 +3,10 @@
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_net::Net;
+use blinkcode_net::{
+    Net,
+    reqwest::{self, Client, RequestBuilder},
+};
 use blinkcode_protocol::{Access, Secret};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -148,22 +151,6 @@ impl BlinkSearch {
     }
 }
 
-#[derive(Deserialize)]
-struct BlinkAnswer {
-    #[serde(default)]
-    results: Vec<BlinkHit>,
-}
-
-#[derive(Deserialize)]
-struct BlinkHit {
-    #[serde(default)]
-    title: String,
-    url: String,
-    #[serde(default)]
-    description: String,
-    published: Option<String>,
-}
-
 #[async_trait::async_trait]
 impl SearchProvider for BlinkSearch {
     fn name(&self) -> &str {
@@ -175,53 +162,161 @@ impl SearchProvider for BlinkSearch {
     }
 
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, ToolError> {
-        let failed = |text: String| ToolError::Failed(text);
         let Some(key) = (self.key)() else {
-            return Err(failed("not signed in. The person can do that with /login".into()));
+            return Err(ToolError::Failed("not signed in".into()));
         };
         let body = json!({"query": with_sites(query), "count": 10}).to_string();
-        let client = self.net.client(&self.url).await.map_err(|error| failed(error.to_string()))?;
-        let response = client
-            .post(&self.url)
-            .bearer_auth(key.expose())
-            .header("content-type", "application/json")
-            .body(body)
-            .send()
-            .await
-            .map_err(|error| failed(self.net.explain(&self.url, &error).to_string()))?;
-        let status = response.status();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| failed(self.net.explain(&self.url, &error).to_string()))?;
-        if !status.is_success() {
-            let said = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
-            let said =
-                said["error"].as_str().or_else(|| said["error"]["message"].as_str()).unwrap_or_default();
-            return Err(failed(match status.as_u16() {
-                401 => "the sign-in is no longer valid. The person can renew it with /login".into(),
-                402 => "the account has no credits left".into(),
-                429 => "too many searches at once; wait a little".into(),
-                _ => format!("{status} {}", &said[..floor(said, 200)]),
-            }));
-        }
-        let answer: BlinkAnswer =
-            serde_json::from_slice(&bytes).map_err(|_| failed("the answer can't be read".into()))?;
-        Ok(answer
-            .results
-            .into_iter()
-            .filter(|hit| !hit.url.is_empty())
-            .map(|hit| SearchHit {
-                title: hit.title,
-                url: hit.url,
-                summary: hit.description,
-                published: hit.published.filter(|date| !date.is_empty()),
-            })
-            .collect())
+        let request = |client: &Client| {
+            client
+                .post(&self.url)
+                .bearer_auth(key.expose())
+                .header("content-type", "application/json")
+                .body(body.clone())
+        };
+        let answer = ask_service(&self.net, &self.url, request).await?;
+        Ok(hits(&answer["results"], "description", "published"))
     }
 }
 
-/// The search engine behind it understands `site:`.
+/// Send one search and read its answer, or say what is wrong in a way that fits every service.
+async fn ask_service(
+    net: &Net,
+    url: &str,
+    request: impl Fn(&Client) -> RequestBuilder,
+) -> Result<Value, ToolError> {
+    let failed = |text: String| ToolError::Failed(text);
+    let broken = |error: &reqwest::Error| failed(net.explain(url, error).to_string());
+    let client = net.client(url).await.map_err(|error| failed(error.to_string()))?;
+    let response = request(client).send().await.map_err(|error| broken(&error))?;
+    let status = response.status();
+    let bytes = response.bytes().await.map_err(|error| broken(&error))?;
+    let answer = serde_json::from_slice::<Value>(&bytes);
+    if status.is_success() {
+        return answer.map_err(|_| failed("the answer can't be read".into()));
+    }
+    let answer = answer.unwrap_or_default();
+    let said = ["/error", "/error/message", "/error/detail", "/detail/error"];
+    let said = said.iter().find_map(|place| answer.pointer(place)?.as_str()).unwrap_or_default();
+    Err(failed(match status.as_u16() {
+        401 | 403 => "the key is not accepted".into(),
+        // 432 and 433 are what Tavily says when a plan or a budget is used up.
+        402 | 432 | 433 => "there is no credit left".into(),
+        429 => "it is at its limit".into(),
+        _ => format!("{status} {}", &said[..floor(said, 200)]),
+    }))
+}
+
+/// Search services the person has a key for, in their usual variables. A second one answers
+/// when the first is at its limit. `BLINKCODE_TAVILY_URL` and `BLINKCODE_BRAVE_URL` move them.
+pub fn searches_of_this_person(
+    net: &Net,
+    variable: impl Fn(&str) -> Option<String>,
+) -> Vec<Arc<dyn SearchProvider>> {
+    let given =
+        |name: &str| variable(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let mut found: Vec<Arc<dyn SearchProvider>> = Vec::new();
+    if let Some(key) = given("TAVILY_API_KEY") {
+        let url = given("BLINKCODE_TAVILY_URL").unwrap_or_else(|| "https://api.tavily.com/search".into());
+        found.push(Arc::new(TavilySearch { net: net.clone(), url, key: Secret::new(key) }));
+    }
+    if let Some(key) = given("BRAVE_API_KEY") {
+        let url = given("BLINKCODE_BRAVE_URL")
+            .unwrap_or_else(|| "https://api.search.brave.com/res/v1/web/search".into());
+        found.push(Arc::new(BraveSearch { net: net.clone(), url, key: Secret::new(key) }));
+    }
+    found
+}
+
+/// https://docs.tavily.com/api-reference/endpoint/search
+struct TavilySearch {
+    net: Net,
+    url: String,
+    key: Secret,
+}
+
+#[async_trait::async_trait]
+impl SearchProvider for TavilySearch {
+    fn name(&self) -> &str {
+        "Tavily"
+    }
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, ToolError> {
+        let body = json!({
+            "query": query.text,
+            "max_results": 10,
+            "include_domains": query.allowed_domains,
+            "exclude_domains": query.blocked_domains,
+        })
+        .to_string();
+        let request = |client: &Client| {
+            client
+                .post(&self.url)
+                .bearer_auth(self.key.expose())
+                .header("content-type", "application/json")
+                .body(body.clone())
+        };
+        let answer = ask_service(&self.net, &self.url, request).await?;
+        Ok(hits(&answer["results"], "content", "published_date"))
+    }
+}
+
+/// https://api-dashboard.search.brave.com/documentation/services/web-search
+struct BraveSearch {
+    net: Net,
+    url: String,
+    key: Secret,
+}
+
+#[async_trait::async_trait]
+impl SearchProvider for BraveSearch {
+    fn name(&self) -> &str {
+        "Brave"
+    }
+
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>, ToolError> {
+        let mut address = reqwest::Url::parse(&self.url)
+            .map_err(|_| ToolError::Failed(format!("`{}` is not a web address", self.url)))?;
+        address
+            .query_pairs_mut()
+            .append_pair("q", &with_sites(query))
+            .append_pair("count", "10")
+            .append_pair("text_decorations", "false");
+        let request = |client: &Client| {
+            client
+                .get(address.clone())
+                .header("accept", "application/json")
+                .header("x-subscription-token", self.key.expose())
+        };
+        let answer = ask_service(&self.net, &self.url, request).await?;
+        Ok(hits(&answer["web"]["results"], "description", "age"))
+    }
+}
+
+fn hits(results: &Value, summary: &str, published: &str) -> Vec<SearchHit> {
+    let text = |hit: &Value, name: &str| hit[name].as_str().unwrap_or_default().to_owned();
+    results
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|hit| hit["url"].is_string())
+        .map(|hit| SearchHit {
+            title: text(hit, "title"),
+            url: text(hit, "url"),
+            summary: text(hit, summary),
+            published: hit[published].as_str().filter(|date| !date.is_empty()).map(str::to_owned),
+        })
+        .collect()
+}
+
+/// For search engines that understand `site:`.
 fn with_sites(query: &SearchQuery) -> String {
     let mut text = query.text.clone();
     let allowed: Vec<String> = query.allowed_domains.iter().map(|domain| format!("site:{domain}")).collect();
