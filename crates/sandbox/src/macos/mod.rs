@@ -32,14 +32,17 @@ pub struct Session {
     door: tokio::sync::Mutex<Option<Door>>,
 }
 
-/// The port of the proxy. It is taken before the first command starts, so that every policy can
-/// name it, and nothing listens on it until a command may use the network. A command that may not
-/// would otherwise find it open one day.
+/// Every proxy of ours listens on one of these, whichever session, person and version it belongs
+/// to. A policy closes all of them but the command's own. So one that opens later, for commands
+/// that may reach more, is no way out for those that run already. The system gives none of these
+/// to a program that asks for any port.
+const DOORS: std::ops::Range<u16> = 42_600..42_664;
+
+/// The one of this session, once a command may use the network.
 #[derive(Debug)]
 struct Door {
     port: u16,
-    closed: Option<TcpSocket>,
-    proxy: Option<Proxy>,
+    _proxy: Proxy,
 }
 
 /// The process groups of the commands that run. They may talk to each other's servers.
@@ -53,24 +56,20 @@ impl Groups {
 }
 
 impl Session {
-    /// The port of the proxy, which listens from now on if there are hosts to reach.
-    async fn door(&self, hosts: Option<&Hosts>) -> io::Result<u16> {
-        let mut place = self.door.lock().await;
-        let door = match &mut *place {
-            Some(door) => door,
-            None => {
-                let socket = TcpSocket::new_v4()?;
-                socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())?;
-                let port = socket.local_addr()?.port();
-                place.insert(Door { port, closed: Some(socket), proxy: None })
-            }
-        };
-        if let Some(hosts) = hosts
-            && let Some(socket) = door.closed.take()
-        {
-            door.proxy = Some(Proxy::start(socket.listen(CALLERS_WAITING)?, hosts.clone()));
+    /// The port of the proxy, which listens from now on.
+    async fn open_door(&self, hosts: &Hosts) -> io::Result<u16> {
+        let mut door = self.door.lock().await;
+        if let Some(door) = &*door {
+            return Ok(door.port);
         }
-        Ok(door.port)
+        let listener = DOORS.into_iter().find_map(|port| {
+            let socket = TcpSocket::new_v4().ok()?;
+            socket.bind((std::net::Ipv4Addr::LOCALHOST, port).into()).ok()?;
+            Some((port, socket.listen(CALLERS_WAITING).ok()?))
+        });
+        let (port, listener) = listener.ok_or(io::ErrorKind::AddrInUse)?;
+        *door = Some(Door { port, _proxy: Proxy::start(listener, hosts.clone()) });
+        Ok(port)
     }
 }
 
@@ -136,11 +135,11 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     policy.servers(&confined.session.groups)?;
-    let port = confined.session.door(confined.network).await;
-    let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
-    let what = if confined.network.is_some() { "allow" } else { "deny" };
-    let _ = writeln!(policy.rules, "({what} network-outbound (remote ip \"localhost:{port}\"))");
-    if confined.network.is_some() {
+    policy.doors();
+    if let Some(hosts) = confined.network {
+        let port = confined.session.open_door(hosts).await;
+        let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote ip \"localhost:{port}\"))");
         confined.reach_through(port);
     }
     // Two commands to the disk that change a file which is only open for reading.
@@ -255,6 +254,18 @@ impl Policy {
         for socket in confined.sockets {
             let name = self.path(socket);
             let _ = writeln!(self.rules, "(allow network-outbound (remote unix-socket (literal {name})))");
+        }
+    }
+
+    /// Nor may a command take one of them, or none would be left one day.
+    fn doors(&mut self) {
+        for (what, side) in [("network-outbound", "remote ip \"localhost"), ("network-bind", "local ip \"*")]
+        {
+            let _ = write!(self.rules, "(deny {what}");
+            for port in DOORS {
+                let _ = write!(self.rules, " ({side}:{port}\")");
+            }
+            self.rules.push_str(")\n");
         }
     }
 

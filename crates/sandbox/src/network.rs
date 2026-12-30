@@ -8,7 +8,8 @@ pub struct NetworkPolicy {
 
 impl NetworkPolicy {
     /// `example.com` stands for the domain and everything below it, as does `*.example.com`.
-    /// `*` stands for every domain.
+    /// `*` stands for every domain, but not for addresses: by its number any host could be
+    /// reached, also a refused one. An address counts when it is named itself.
     pub fn new(allowed: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self::with_denied_domains(allowed, std::iter::empty::<String>())
     }
@@ -37,7 +38,15 @@ fn plain(domain: &str) -> String {
 }
 
 fn covers(rule: &str, domain: &str) -> bool {
-    rule == "*" || domain == rule || domain.strip_suffix(rule).is_some_and(|before| before.ends_with('.'))
+    let is_inside = || domain.strip_suffix(rule).is_some_and(|before| before.ends_with('.'));
+    domain == rule || !is_address(domain) && (rule == "*" || is_inside())
+}
+
+/// Also one written in a way that only the system understands, such as `0x7f.1`. No domain ends
+/// with a part that begins with a digit.
+fn is_address(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or(host);
+    host.contains(':') || last.starts_with(|first: char| first.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -63,5 +72,12 @@ mod tests {
         }
         assert!(!NetworkPolicy::default().allows_domain("example.com"));
         assert!(!NetworkPolicy::with_denied_domains(["*"], ["evil.test"]).allows_domain("a.evil.test"));
+        let policy = NetworkPolicy::new(["*", "1.1.1.1", "2606:4700::1111", "0.1"]);
+        for allowed in ["a.test", "1.1.1.1", "2606:4700::1111", "4.example.com", "3com.com"] {
+            assert!(policy.allows_domain(allowed), "{allowed}");
+        }
+        for address in ["8.8.8.8", "134744072", "0x8.0x8.0x8.0x8", "2001:4860:4860::8888", "10.0.0.1"] {
+            assert!(!policy.allows_domain(address), "{address}");
+        }
     }
 }

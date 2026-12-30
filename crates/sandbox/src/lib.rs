@@ -19,6 +19,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod neighbours;
+#[cfg(unix)]
 mod plan;
 #[cfg(unix)]
 mod private;

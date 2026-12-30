@@ -25,7 +25,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **A worktree** keeps its commits in another folder. `repository_of` finds it, for the caller to add to what may be written.
 
-**The network** is closed until the caller allows it for a command, and then open only for the hosts in `NetworkPolicy`: a domain stands for everything below it, and a refusal beats a permission. The one way out is a proxy in our own process. It looks up the name itself, refuses addresses of this computer, of private networks and of clouds' own services, and connects to exactly the address it checked. Programs find it through `http_proxy` and its relatives; one that ignores them reaches nothing. A host that was refused is in `take_refused_hosts`, to ask the person about, and `set_network_policy` counts at once, for commands that run already too.
+**The network** is closed until the caller allows it for a command, and then open only for the hosts in `NetworkPolicy`: a domain stands for everything below it and for all its ports, `*` for every domain, and a refusal beats a permission. A bare address counts only when it is named itself. The one way out is a proxy in our own process. It asks the policy first, so a refused name is never looked up. Then it looks up the name itself, once, and connects to exactly the address it checked. It refuses addresses of this computer and its neighbours, also public ones, of private networks and of clouds' own services. Programs find it through `http_proxy` and its relatives; one that ignores them reaches nothing. A host that was refused is in `take_refused_hosts`, to ask the person about, and `set_network_policy` counts at once: a yes for commands that run already, and a no for connections that are open. When our process ends, the proxy ends with it, and a command that still runs reaches nothing.
 
 **Grants** open one point: `docker` its socket, which takes most of the sandbox away, and `keychain-git` the SSH agent, so that a command can sign commits with a key it can't read.
 
@@ -44,7 +44,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 - A read-only mount doesn't stop a program from talking to a Unix socket. So `/run` is replaced, and every other socket that a program outside listens on is covered when the command starts.
 - A place that doesn't exist can't be covered. An empty folder stands there while a command runs, which Git doesn't see, or in `.git` a file that says nothing. The last command that needs it takes it away, and the next start what a killed run left behind. The lock on it is held by the sandbox itself, so it lasts as long as anything runs in there.
 
-**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts. The port of our proxy is taken before the first command starts and named in every policy: open for a command that may use the network, closed for any other. Nothing listens on it until one may.
+**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts. The proxies of all sessions listen on ports of one small range, and every policy closes the whole range except the command's own proxy. So one that another session opens later is closed as well.
 
 ## What it doesn't cover
 
@@ -63,7 +63,7 @@ What can be reached or seen:
 - **On Linux, what a command writes into an empty folder that stands for a missing place** goes nowhere, if it changes the folder's rights first. It may believe that it worked.
 - **On Linux, a protected file that is replaced from outside** while a command runs, as `git config` does, loses its protection for that command.
 
-- **What an allowed host does.** The policy sees the name of a host, not what is sent there. A server that several names share, as with large networks for content, can be reached under one and asked for another.
+- **What an allowed host does.** The policy sees the name of a host, not what is sent there. Whoever may reach a host that takes files, such as a code host, can send any file there that the command can read. A server that several names share, as with large networks for content, can be reached under one and asked for another. And a refused server can have another name that isn't refused.
 
 What works differently:
 

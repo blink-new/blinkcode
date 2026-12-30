@@ -5,19 +5,19 @@ use std::{
     collections::BTreeSet,
     io::{self, Error},
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream, lookup_host},
-    sync::Semaphore,
+    sync::{Semaphore, watch},
     task::JoinHandle,
     time::timeout,
 };
 
-use crate::NetworkPolicy;
+use crate::{NetworkPolicy, neighbours};
 
 /// A request line and its headers. Browsers and servers stop earlier.
 const LONGEST_HEAD: usize = 64 * 1024;
@@ -28,22 +28,43 @@ const LONGEST_CONNECT: Duration = Duration::from_secs(30);
 /// More different hosts than anyone would be asked about.
 const MOST_REFUSED: usize = 100;
 
-/// Shared, so that a yes of the person counts at once for commands that already run.
+/// The longest name that can be looked up.
+const LONGEST_NAME: usize = 253;
+
+/// Shared, so that a yes of the person counts at once for commands that already run, and a no
+/// for connections that are open.
 #[derive(Debug, Clone, Default)]
 pub struct Policy(Arc<Inner>);
 
 #[derive(Debug, Default)]
 struct Inner {
-    rules: RwLock<NetworkPolicy>,
+    rules: watch::Sender<NetworkPolicy>,
     refused: Mutex<BTreeSet<String>>,
     /// Hosts of a test, which are on this computer and pass for others.
     #[cfg(test)]
     stand_ins: Mutex<std::collections::BTreeMap<String, SocketAddr>>,
+    /// What a name leads to in a test, one answer after the other.
+    #[cfg(test)]
+    answers: Mutex<Vec<(String, Vec<SocketAddr>)>>,
+    #[cfg(test)]
+    looked_up: Mutex<Vec<String>>,
+    /// Networks that this computer is part of in a test, beside its own.
+    #[cfg(test)]
+    near: Mutex<Vec<neighbours::Network>>,
 }
 
 impl Policy {
     pub fn set(&self, rules: NetworkPolicy) {
-        *self.0.rules.write().unwrap_or_else(PoisonError::into_inner) = rules;
+        self.0.rules.send_replace(rules);
+    }
+
+    /// Comes back when a host isn't allowed any more.
+    async fn ends(&self, host: &str) {
+        let mut rules = self.0.rules.subscribe();
+        // It fails when nobody can change them any more, which is no reason to end anything.
+        if rules.wait_for(|rules| !rules.allows_domain(host)).await.is_err() {
+            std::future::pending().await
+        }
     }
 
     /// Hosts that commands asked for and didn't get since the last call.
@@ -54,7 +75,7 @@ impl Policy {
     }
 
     fn allows(&self, host: &str) -> bool {
-        let allowed = self.0.rules.read().unwrap_or_else(PoisonError::into_inner).allows_domain(host);
+        let allowed = self.0.rules.borrow().allows_domain(host);
         if !allowed {
             let mut refused = self.0.refused.lock().unwrap_or_else(PoisonError::into_inner);
             if refused.len() < MOST_REFUSED {
@@ -69,14 +90,46 @@ impl Policy {
         self.0.stand_ins.lock().unwrap().insert(host.into(), address);
     }
 
-    /// Every address of a host that belongs to the internet.
-    async fn find(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    #[cfg(test)]
+    pub fn answer(&self, host: &str, addresses: &[SocketAddr]) {
+        self.0.answers.lock().unwrap().push((host.into(), addresses.into()));
+    }
+
+    #[cfg(test)]
+    pub fn live_in(&self, own: &str, shared: u32) {
+        self.0.near.lock().unwrap().push((own.parse().unwrap(), shared));
+    }
+
+    #[cfg(test)]
+    pub fn looked_up(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.looked_up.lock().unwrap())
+    }
+
+    /// Every address of a host that belongs to the internet, and to nobody nearby.
+    pub async fn find(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
         #[cfg(test)]
         if let Some(address) = self.0.stand_ins.lock().unwrap().get(host) {
             return Ok(vec![*address]);
         }
-        let all = timeout(LONGEST_CONNECT, lookup_host((host, port))).await??;
-        Ok(all.filter(|address| is_public(address.ip())).collect())
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut near = neighbours::networks()?;
+        #[cfg(test)]
+        near.extend(self.0.near.lock().unwrap().iter());
+        let mut all = self.look_up(host, port).await?;
+        all.retain(|address| is_public(address.ip()) && !neighbours::is_near(address.ip(), &near));
+        Ok(all)
+    }
+
+    async fn look_up(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        #[cfg(test)]
+        {
+            self.0.looked_up.lock().unwrap().push(host.into());
+            let mut answers = self.0.answers.lock().unwrap();
+            if let Some(at) = answers.iter().position(|(name, _)| name == host) {
+                return Ok(answers.remove(at).1);
+            }
+        }
+        Ok(timeout(LONGEST_CONNECT, lookup_host((host, port))).await??.collect())
     }
 }
 
@@ -118,7 +171,7 @@ impl Proxy {
 
 /// Finds the address itself and connects to exactly that one, so a name can't lead somewhere
 /// else the second time it is looked up.
-async fn connect(host: &str, port: u16, policy: &Policy) -> Result<TcpStream, String> {
+pub async fn connect(host: &str, port: u16, policy: &Policy) -> Result<TcpStream, String> {
     if !policy.allows(host) {
         return Err(format!("the sandbox doesn't allow {host}. Ask the person to allow this domain"));
     }
@@ -159,7 +212,10 @@ async fn http(mut client: TcpStream, policy: &Policy) -> io::Result<()> {
         Some(head) => server.write_all(&head).await?,
     }
     server.write_all(&body).await?;
-    copy_bidirectional(&mut client, &mut server).await.map(|_| ())
+    tokio::select! {
+        done = copy_bidirectional(&mut client, &mut server) => done.map(|_| ()),
+        () = policy.ends(&request.host) => Ok(()),
+    }
 }
 
 async fn refuse(client: &mut TcpStream, status: &str, why: &str) -> io::Result<()> {
@@ -183,6 +239,11 @@ impl Request {
     fn parse(head: &[u8]) -> Option<Self> {
         let head = std::str::from_utf8(head).ok()?;
         let (first, headers) = head.split_once("\r\n")?;
+        // Some servers take one of these alone for the end of a line, and would find a header there
+        // that we have not seen.
+        if head.split("\r\n").any(|line| line.contains(['\r', '\n', '\0'])) {
+            return None;
+        }
         let mut words = first.split(' ');
         let (method, target, version) = (words.next()?, words.next()?, words.next()?);
         if words.next().is_some() || !version.starts_with("HTTP/1.") {
@@ -226,7 +287,8 @@ fn authority(text: &str, usual: Option<u16>) -> Option<(String, u16)> {
         None => usual?,
     };
     let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':');
-    (!host.is_empty() && host.chars().all(is_name)).then(|| (host.to_owned(), port))
+    let is_good = !host.is_empty() && host.len() <= LONGEST_NAME && host.chars().all(is_name);
+    is_good.then(|| (host.to_owned(), port))
 }
 
 /// Whether an address belongs to the internet: not to this computer, a private network, a cloud's
@@ -327,8 +389,16 @@ mod tests {
             "GET https://a.test/ HTTP/1.1\r\n\r\n",
             "GET http:// HTTP/1.1\r\n\r\n",
             "GET http://a.test/ x HTTP/1.1\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nA: b\nHost: evil.test\r\n\r\n",
+            "GET http://a.test/ HTTP/1.1\r\nA: b\rHost: evil.test\r\n\r\n",
+            "GET http://a.test/\n HTTP/1.1\r\n\r\n",
         ] {
             assert!(parse(bad).is_none(), "{bad}");
         }
+        let long = format!("CONNECT {}:443 HTTP/1.1\r\n\r\n", "a.".repeat(127));
+        assert!(parse(&long).is_none());
+        let folded = "GET http://a.test/ HTTP/1.1\r\nHost : evil.test\r\n Host: evil.test\r\n\r\n";
+        let forward = String::from_utf8(parse(folded).unwrap().forward.unwrap()).unwrap();
+        assert!(!forward.contains("evil"), "{forward}");
     }
 }
