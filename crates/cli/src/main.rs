@@ -11,6 +11,7 @@ mod logout;
 mod out;
 mod secret_field;
 mod session;
+mod update;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -41,6 +42,9 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Look for a new version, install it, or go back to the one before
+    #[command(alias = "upgrade")]
+    Update(update::Arguments),
 }
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
@@ -52,5 +56,6 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Update(arguments)) => update::run(arguments),
     }
 }
