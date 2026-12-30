@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use blinkcode_api::{ModelClient, ModelError, ModelStream};
@@ -12,12 +13,15 @@ use crate::{Client, client::Refused, estimate_request};
 /// How often in a row a model fails before the next one is asked. The caller waits between two
 /// tries, so a short hiccup is over by then.
 const PATIENCE: u32 = 3;
+/// A provider that asks for more than this has reached a limit, and three tries won't help.
+const LONG_WAIT: Duration = Duration::from_secs(60);
 
 /// A model, and those that answer when it can't.
 ///
-/// The next one of the list answers when a model isn't there, or failed three times in a row.
-/// It keeps answering until the person says something new, because changing back in the middle
-/// of the work would pay for the whole conversation twice. Then the first one is asked again.
+/// The next one of the list answers when a model isn't there, asks for a long wait, or failed
+/// three times in a row. It keeps answering until the person says something new or chooses a
+/// model, because changing back in the middle of the work would pay for the whole conversation
+/// twice. Then the first one is asked again.
 ///
 /// It says nothing itself: the `Start` event names the model that answers.
 pub struct Fallback {
@@ -29,8 +33,10 @@ pub struct Fallback {
 
 type Conversations = Arc<Mutex<HashMap<Option<String>, Place>>>;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 struct Place {
+    /// The one the person wants.
+    model: String,
     /// 0 is the model that was asked for.
     at: usize,
     failures: u32,
@@ -44,9 +50,12 @@ impl Fallback {
     }
 
     fn place(&self, request: &ModelRequest) -> Place {
-        let place = lock(&self.conversations).get(&request.conversation).copied().unwrap_or_default();
+        let place = lock(&self.conversations).get(&request.conversation).cloned().unwrap_or_default();
         let prompt = request.messages.iter().rposition(|message| message.role == Role::User).unwrap_or(0);
-        if prompt == place.prompt { place } else { Place { prompt, ..Place::default() } }
+        if prompt == place.prompt && request.model == place.model {
+            return place;
+        }
+        Place { prompt, model: request.model.clone(), ..Place::default() }
     }
 
     /// The next model of the list that can take this request at all.
@@ -82,19 +91,25 @@ impl ModelClient for Fallback {
                 (place.at, place.failures) = (at, 0);
             }
             let answer = self.ask(place.at, &request).await;
-            if let Err(refused) = &answer {
-                place.failures = if refused.no_such_model { PATIENCE } else { place.failures + 1 };
+            if let Err(Refused { error, no_such_model, .. }) = &answer {
+                if *no_such_model || error.retry_after().is_some_and(|wait| wait > LONG_WAIT) {
+                    place.failures = PATIENCE;
+                } else if error.may_retry() {
+                    place.failures += 1;
+                } else {
+                    // Another model would hear the same, or it is for the person to decide.
+                    place.failures = 0;
+                }
             }
-            lock(&self.conversations).insert(request.conversation.clone(), place);
+            lock(&self.conversations).insert(request.conversation.clone(), place.clone());
             match answer {
                 Ok(stream) => return Ok(self.watch(stream, request.conversation)),
-                Err(Refused { error, no_such_model, .. }) => {
-                    let can_pass = no_such_model || error.may_retry();
-                    if !can_pass || place.failures < PATIENCE || self.next_after(place.at, &request).is_none()
-                    {
-                        return Err(error);
-                    }
+                Err(Refused { error, .. })
+                    if place.failures < PATIENCE || self.next_after(place.at, &request).is_none() =>
+                {
+                    return Err(error);
                 }
+                Err(_) => {}
             }
         }
     }

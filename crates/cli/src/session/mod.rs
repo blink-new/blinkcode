@@ -128,7 +128,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
-    let (others, other_keys) = fallbacks(cli, &config, &notes).await;
+    let main = (provider.name.as_str(), &client);
+    let (others, other_keys) = fallbacks(cli, &config, &notes, main).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -371,9 +372,23 @@ struct Provider {
 
 /// The models that answer when the first one can't. One that can't be used here is left out and
 /// named: it must not keep anybody from working with the first.
-async fn fallbacks(cli: &RunArgs, config: &Config, notes: &Notes) -> (Vec<(Client, String)>, Vec<Secret>) {
+async fn fallbacks(
+    cli: &RunArgs,
+    config: &Config,
+    notes: &Notes,
+    (main, client): (&str, &Client),
+) -> (Vec<(Client, String)>, Vec<Secret>) {
     let (mut clients, mut keys) = (Vec::new(), Vec::new());
     for named in &config.settings().fallback_models {
+        let elsewhere = named.split_once(':').is_some_and(|(name, _)| other_provider(config, name).is_some());
+        if main == "blink" && !elsewhere {
+            // The same account, so the same connections, and nothing is said twice.
+            match config.policy().model(main, named) {
+                Ok(()) => clients.push((client.clone(), named.clone())),
+                Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
+            }
+            continue;
+        }
         let usable = async {
             let provider = connect(cli, config, named, notes).await?;
             config.policy().model(&provider.name, &provider.model).map_err(usage)?;
