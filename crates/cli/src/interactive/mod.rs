@@ -83,6 +83,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Ne
         branch: folder.branch(),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
+        mode_comes: true,
         ..Options::default()
     });
     if let Some(text) = waits {

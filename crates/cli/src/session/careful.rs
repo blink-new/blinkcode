@@ -1,33 +1,25 @@
-//! What a session may do until the permission engine and the sandbox are part of the program.
+//! What a session may do until the permission engine is part of the program.
 
 use std::path::{Component, Path, PathBuf};
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_api::Confinement;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
-/// Runs nothing, whoever asks.
-pub struct NoCommands;
+use super::walls::{Hold, Refused, Walls};
 
-#[async_trait::async_trait]
-impl CommandRunner for NoCommands {
-    async fn start(&self, _: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        Err(CommandError::Sandbox("this version can't run commands yet".into()))
-    }
-
-    fn can_confine(&self) -> bool {
-        false
-    }
-}
-
-/// What holds until the permission engine and the sandbox are part of the program. It knows no
-/// rules, so it lets only reads inside the project through and asks about the rest. **No
-/// command runs, in no mode**: without the sandbox there would be nothing around it.
+/// What holds until the permission engine is part of the program. It knows no rules, so it lets
+/// only reads inside the project and commands in the sandbox through, and asks about the rest.
 pub struct CarefulPermissions {
     pub roots: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
+    pub walls: Walls,
+    /// Commands in the sandbox need no question, unless the person wants one.
+    pub commands_run_unasked: bool,
 }
+
+const NO_RULES: &str = "Your rules can't be applied, so every call is asked about.";
 
 impl Permissions for CarefulPermissions {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
@@ -39,13 +31,10 @@ impl Permissions for CarefulPermissions {
             confinement: Confinement::None,
         };
         match request.access {
-            Access::Execute { .. } => Verdict::Deny {
-                reason:
-                    "This version can't run commands yet, in no permission mode, because its sandbox is not \
-                         ready. Do what you can with the file tools, and say which command is left to run."
-                        .into(),
-            },
-            _ if self.cautious => ask("Your rules can't be applied, so every call is asked about.".into()),
+            Access::Execute { unconfined_reason, .. } => {
+                self.command(request.mode, unconfined_reason.as_deref())
+            }
+            _ if self.cautious => ask(NO_RULES.into()),
             _ if request.mode == PermissionMode::Bypass => allow("mode bypass"),
             Access::None => allow("touches nothing"),
             Access::Read { paths } if paths.iter().all(|path| self.is_inside(path)) => {
@@ -67,6 +56,40 @@ impl Permissions for CarefulPermissions {
 }
 
 impl CarefulPermissions {
+    fn command(&self, mode: PermissionMode, leaves_because: Option<&str>) -> Verdict {
+        if cfg!(windows) {
+            return Verdict::Deny {
+                reason: "This version can't run commands on Windows yet. Do what you can with the file \
+                         tools, and say which command is left to run."
+                    .into(),
+            };
+        }
+        let hold = if leaves_because.is_some() { Hold::Outside } else { Hold::sandbox() };
+        let mut why = leaves_because.map(|reason| format!("It wants to run outside the sandbox: {reason}"));
+        let mut held = self.walls.confinement(mode, &hold, &[]);
+        if let Err(Refused::NeedsYes(reason)) = held {
+            why = Some(reason);
+            held = self.walls.confinement(mode, &Hold::Outside, &[]);
+        }
+        let confinement = match held {
+            Ok(confinement) => confinement,
+            Err(Refused::NeedsYes(reason) | Refused::Never(reason)) => return Verdict::Deny { reason },
+        };
+        let is_confined = confinement != Confinement::None;
+        let reason = if self.cautious {
+            NO_RULES.into()
+        } else if mode == PermissionMode::Bypass {
+            return Verdict::Allow { by: "mode bypass".into(), confinement };
+        } else if is_confined && self.commands_run_unasked {
+            return Verdict::Allow { by: "runs in the sandbox".into(), confinement };
+        } else if is_confined {
+            "Your settings ask about commands in the sandbox too.".into()
+        } else {
+            why.unwrap_or_else(|| "The sandbox is switched off in your settings.".into())
+        };
+        Verdict::Ask { reason, suggested_rule: None, destructive: false, confinement }
+    }
+
     /// Follows links in the part of the path that exists, so a link can't lead outside.
     fn is_inside(&self, path: &Path) -> bool {
         if path.components().any(|part| part == Component::ParentDir) {
@@ -89,15 +112,22 @@ fn is_protected(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        super::walls::tests::{nothing_leaves, switched_off, walls, without_a_sandbox},
+        *,
+    };
     use serde_json::json;
+
+    fn careful(root: &Path, walls: Walls, cautious: bool) -> CarefulPermissions {
+        CarefulPermissions { roots: vec![root.to_path_buf()], cautious, walls, commands_run_unasked: true }
+    }
 
     fn verdict(mode: PermissionMode, access: Access, root: &Path) -> bool {
         decide(mode, access, root, false)
     }
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
-        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()], cautious };
+        let permissions = careful(root, walls(), cautious);
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })
@@ -111,7 +141,6 @@ mod tests {
         std::fs::write(root.join("a"), "").unwrap();
         let read = |path: PathBuf| Access::Read { paths: vec![path] };
         let write = |path: PathBuf| Access::Write { paths: vec![path] };
-        let run = Access::Execute { command: "ls".into(), cwd: root.clone(), unconfined_reason: None };
         use PermissionMode::{AcceptEdits, Bypass, Default};
         assert!(verdict(Default, read(root.join("a")), &root));
         assert!(!verdict(Default, read(folder.path().join("b")), &root));
@@ -121,7 +150,6 @@ mod tests {
         assert!(!verdict(AcceptEdits, write(root.join(".git/hooks/pre-commit")), &root));
         assert!(verdict(Bypass, write(root.join("a")), &root));
         for mode in [Default, AcceptEdits, Bypass] {
-            assert!(!verdict(mode, run.clone(), &root), "no command runs without a sandbox");
             assert!(
                 !decide(mode, read(root.join("a")), &root, true),
                 "with broken rules even a read is asked about"
@@ -132,5 +160,48 @@ mod tests {
             std::os::unix::fs::symlink(folder.path(), root.join("out")).unwrap();
             assert!(!verdict(Default, read(root.join("out/b")), &root), "a link leads outside");
         }
+    }
+
+    /// F-0466, F-0467: what is asked about, and what holds after the yes.
+    #[cfg(unix)]
+    #[test]
+    fn commands_run_in_the_sandbox_or_after_a_yes() {
+        use PermissionMode::{AcceptEdits, Auto, Bypass, Default, DontAsk, Plan};
+        #[derive(Debug, PartialEq)]
+        enum Said {
+            Runs,
+            Asks,
+            Never,
+        }
+        use Said::{Asks, Never, Runs};
+        let say = |walls: &Walls, mode, leaves: bool, cautious| {
+            let input = json!({});
+            let unconfined_reason = leaves.then(|| "it needs the network".to_owned());
+            let access = Access::Execute { command: "ls".into(), cwd: "/".into(), unconfined_reason };
+            let check =
+                PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd: Path::new("/") };
+            match careful(Path::new("/"), walls.clone(), cautious).check(&check) {
+                Verdict::Allow { confinement, .. } => (Runs, confinement != Confinement::None),
+                Verdict::Ask { confinement, .. } => (Asks, confinement != Confinement::None),
+                Verdict::Deny { .. } => (Never, true),
+            }
+        };
+        for mode in [Default, AcceptEdits, Auto, DontAsk, Plan, Bypass] {
+            let asks = || if mode == Bypass { Runs } else { Asks };
+            assert_eq!(say(&walls(), mode, false, false), (Runs, true), "{mode:?}");
+            assert_eq!(say(&walls(), mode, true, false), (asks(), false), "{mode:?}");
+            assert_eq!(say(&without_a_sandbox(walls()), mode, false, false), (asks(), false), "{mode:?}");
+            assert_eq!(say(&switched_off(walls()), mode, false, false), (asks(), false), "{mode:?}");
+            let kept = nothing_leaves(walls());
+            assert_eq!(say(&kept, mode, false, false), (Runs, true), "{mode:?}");
+            assert_eq!(say(&kept, mode, true, false), (Never, true), "{mode:?}");
+            assert_eq!(say(&without_a_sandbox(kept), mode, false, false), (Never, true), "{mode:?}");
+            // With rules nobody can apply, also in the mode that asks nothing.
+            assert_eq!(say(&walls(), mode, false, true), (Asks, true), "{mode:?}");
+            assert_eq!(say(&walls(), mode, true, true), (Asks, false), "{mode:?}");
+        }
+        let mut wants_questions = careful(Path::new("/"), walls(), false);
+        wants_questions.commands_run_unasked = false;
+        assert!(matches!(wants_questions.command(Default, None), Verdict::Ask { .. }));
     }
 }

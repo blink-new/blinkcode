@@ -337,46 +337,73 @@ async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
 async fn a_confined_command_that_stays_has_its_own_log() {
     use std::os::unix::fs::PermissionsExt;
     let mut bench = Bench::with(|options| options.keep_running = true);
-    let blinkcode_api::Confinement::Sandbox { mut writable, unreadable, network } = bench.confined() else {
-        panic!()
-    };
-    writable.push("/tmp".into());
-    bench.confinement = blinkcode_api::Confinement::Sandbox { writable, unreadable, network };
+    bench.confinement = bench.confined();
     let start =
         json!({"command": "echo up; echo oops >&2; sleep 60", "run_in_background": true, "wake_on": "oops"});
     let text = bench.ok("Bash", start).await;
     assert!(text.starts_with("up\noops\n[shell_1 runs"), "{text}");
-    let logs: Vec<_> = std::fs::read_dir("/tmp")
-        .unwrap()
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_string_lossy().starts_with("blinkcode-shell_1-")
-                && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == "up\noops\n")
-        })
-        .collect();
-    assert!(!logs.is_empty());
-    for log in logs {
-        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        std::fs::remove_file(log.path()).unwrap();
-    }
+    let log = bench.outputs().join("shell_1.log");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "up\noops\n");
+    assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
 }
 
-/// Our data folder is hidden from commands. The model still reads what we point it to.
+/// Our data folder is hidden from commands. The outputs of this session are open to the next
+/// command and to Read, and what lies beside them is not.
 #[tokio::test]
-async fn a_hidden_output_folder_is_open_to_read_and_grep() {
-    let mut bench = Bench::new();
+async fn the_next_command_can_read_a_long_output() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join("auth.json"), "SECRET").unwrap();
+    let outputs = data.path().join("outputs/commands");
+    let own = outputs.clone();
+    let mut bench = Bench::with(|options| options.output_folder = own);
     bench.confinement = blinkcode_api::Confinement::Sandbox {
-        writable: vec![bench.root()],
-        unreadable: vec![bench.outputs().to_owned()],
+        writable: vec![bench.root(), outputs.clone()],
+        unreadable: vec![data.path().to_owned()],
         network: false,
     };
     let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;
-    let file = text.split("The whole output is in ").nth(1).unwrap().split(", for Read").next().unwrap();
+    let file = text.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
+    assert!(file.starts_with(outputs.to_str().unwrap()), "{file}");
+    let run = |command: String| ("Bash", json!({"command": command}));
+    let (bash, tail) = run(format!("tail -n 1 '{file}'; grep -c 1999 '{file}'"));
+    assert_eq!(bench.ok(bash, tail).await, "20000\n11\n");
+    let (bash, cat) = run(format!("cat '{}'/auth.json", data.path().display()));
+    let refused = bench.err(bash, cat).await;
+    assert!(refused.contains("[exit code") && !refused.contains("SECRET"), "{refused}");
+    let (bash, swap) = run(format!("mv '{0}' /tmp/gone-$$ || rmdir '{0}'", outputs.display()));
+    assert!(bench.err(bash, swap).await.contains("[exit code"), "the folder itself stays");
     assert!(bench.ok("Read", json!({"file_path": file, "offset": -1})).await.starts_with("20000\t20000\n"));
-    let found = json!({"pattern": "^12345$", "path": bench.outputs(), "output_mode": "content"});
+    let found = json!({"pattern": "^12345$", "path": outputs, "output_mode": "content"});
     assert!(bench.ok("Grep", found).await.ends_with("12345:12345"));
-    assert!(bench.err("Bash", json!({"command": format!("cat '{file}'")})).await.contains("[exit code"));
+}
+
+/// F-0467: a sandbox that can't be built ends the call. Nothing is tried without it.
+#[tokio::test]
+async fn a_sandbox_that_fails_is_never_left_out() {
+    use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+    #[derive(Default)]
+    struct Fails(std::sync::Mutex<Vec<Confinement>>);
+    #[async_trait::async_trait]
+    impl CommandRunner for Fails {
+        async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+            self.0.lock().unwrap().push(request.confinement);
+            Err(CommandError::Sandbox("no user namespaces".into()))
+        }
+        fn can_confine(&self) -> bool {
+            true
+        }
+    }
+    let runner = std::sync::Arc::new(Fails::default());
+    let mut bench = Bench::new();
+    bench.commands = runner.clone();
+    bench.confinement = bench.confined();
+    for background in [false, true] {
+        let run = json!({"command": "touch made", "run_in_background": background});
+        assert!(bench.err("Bash", run).await.contains("the sandbox refused: no user namespaces"));
+    }
+    assert_eq!(*runner.0.lock().unwrap(), [bench.confined(), bench.confined()], "one try for each call");
+    assert!(!bench.root().join("made").exists());
 }
 
 #[tokio::test]

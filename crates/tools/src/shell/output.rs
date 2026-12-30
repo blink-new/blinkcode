@@ -190,17 +190,11 @@ impl WholeFile {
     }
 
     fn open(&mut self) {
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        // Outputs hold secrets. Only the person may read them.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let opened = match self.path.parent() {
-            Some(folder) => std::fs::create_dir_all(folder).and_then(|()| options.open(&self.path)),
-            None => options.open(&self.path),
-        };
-        self.state = match opened {
-            Ok(file) => FileState::Open(BufWriter::new(file)),
+        self.state = match new_file(&self.path) {
+            Ok((path, file)) => {
+                self.path = path;
+                FileState::Open(BufWriter::new(file))
+            }
             Err(error) => FileState::Failed(error.to_string()),
         };
         let early = std::mem::take(&mut self.early);
@@ -222,10 +216,34 @@ impl WholeFile {
                 format!("The first {} are in {}", size(LARGEST_FILE), self.path.display())
             }
             FileState::Open(_) | FileState::Waiting => {
-                format!("The whole output is in {}, for Read and Grep", self.path.display())
+                format!("The whole output is in {}", self.path.display())
             }
             FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
         }
+    }
+}
+
+/// Makes a file that was not there before, under this name or one like it. Commands may write to
+/// the folder too, so a link one of them left there must not lead us to another file.
+pub fn new_file(wanted: &Path) -> std::io::Result<(PathBuf, File)> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    // Outputs hold secrets. Only the person may read them.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Some(folder) = wanted.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let taken = |error: &std::io::Error| error.kind() == std::io::ErrorKind::AlreadyExists;
+    match options.open(wanted) {
+        Err(error) if taken(&error) => {
+            let (name, ending) = (wanted.file_stem(), wanted.extension());
+            let part = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().display().to_string();
+            let other = format!("{}-{:016x}.{}", part(name), super::random(), part(ending));
+            let path = wanted.with_file_name(other);
+            options.open(&path).map(|file| (path, file))
+        }
+        opened => opened.map(|file| (wanted.to_owned(), file)),
     }
 }
 
@@ -359,6 +377,25 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("\n19%\n[100 progress lines folded. The whole output is in "), "{text}");
+    }
+
+    /// A command may write to the folder of the outputs, and can leave a link there.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_way_leads_nowhere() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let precious = folder.path().join("precious");
+        std::fs::write(&precious, "mine").unwrap();
+        std::os::unix::fs::symlink(&precious, folder.path().join("out.txt")).unwrap();
+        let mut output = Output::new(30, folder.path().join("out.txt"));
+        output.line(&"x".repeat(100));
+        output.flush();
+        let file = output.file().unwrap().to_owned();
+        assert!(output.text().contains(file.to_str().unwrap()), "the name it really has is told");
+        assert_eq!(std::fs::read_to_string(&precious).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{}\n", "x".repeat(100)));
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     /// SAFE-167: a full or read-only disk costs the file, never the result.

@@ -59,7 +59,11 @@ impl Bench {
     }
 
     pub fn confined(&self) -> Confinement {
-        Confinement::Sandbox { writable: vec![self.root()], unreadable: vec![], network: false }
+        Confinement::Sandbox {
+            writable: vec![self.root(), self.outputs.path().into()],
+            unreadable: vec![],
+            network: false,
+        }
     }
 
     /// The project folder, by its real name.
