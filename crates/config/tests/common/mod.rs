@@ -1,10 +1,7 @@
 //! A person, a project and a company, all in one temporary folder.
 #![allow(dead_code, clippy::unwrap_used)]
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 use blinkcode_config::{Config, Options, Paths, PolicyError};
 
@@ -69,6 +66,7 @@ impl World {
             data: self.at("data"),
             home: Some(self.at("home")),
             company: vec![self.at("company")],
+            managed: Vec::new(),
         };
         let mut options = Options::new(paths, self.at(cwd));
         options.environment.clear();
@@ -94,7 +92,7 @@ pub fn messages(config: &Config) -> String {
 }
 
 #[cfg(unix)]
-pub fn link(target: impl AsRef<Path>, link: PathBuf) {
+pub fn link(target: impl AsRef<std::path::Path>, link: PathBuf) {
     fs::create_dir_all(link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(target, link).unwrap();
 }
