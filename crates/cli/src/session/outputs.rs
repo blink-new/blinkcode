@@ -107,7 +107,10 @@ mod tests {
         // As long as a command can make it, new, and with some content, which some disks count
         // as if all of it were there.
         let flood = make("q/two.out/commands/flood", 1, 0);
-        fs::File::options().write(true).open(&flood).unwrap().set_len(10 << 40).unwrap();
+        if cfg!(unix) {
+            // Windows takes the room for it at once.
+            fs::File::options().write(true).open(&flood).unwrap().set_len(10 << 40).unwrap();
+        }
         make("q/two.out/commands/shell_4.txt", 9, 0);
         tidy_to(4);
         assert_eq!(there(), [true, true, false, false, true], "only its own session pays for it");
