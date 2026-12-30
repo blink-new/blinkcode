@@ -99,6 +99,8 @@ pub struct Kept {
     whole: Yes,
     /// What stays protected in it while somebody works right there.
     parts: &'static [(&'static str, Filler, Yes)],
+    /// A folder in it with rules of its own.
+    apart: Option<&'static str>,
 }
 
 /// Skills, commands, agents and output styles can bring hooks and a mode of their own, and those
@@ -120,18 +122,19 @@ const CACHE: &[(&str, Filler, Yes)] =
     &[("locks", Filler::Folder, Yes::ChangesNothing), ("sandbox", Filler::Folder, Yes::ChangesNothing)];
 
 impl Kept {
-    /// Ours. Naming it, or something in it, opens nothing.
+    /// Ours. Naming it, or something in it, opens nothing. With `BLINKCODE_HOME` our data lies there
+    /// too. It is hidden, and the program itself opens the folder for long outputs in it.
     pub fn settings(folder: PathBuf) -> Self {
-        Self { folder, whole: Yes::ChangesNothing, parts: SETTINGS }
+        Self { folder, whole: Yes::ChangesNothing, parts: SETTINGS, apart: Some("data") }
     }
 
     /// The person's own for other agents too, which we read as well.
     pub fn shared(folder: PathBuf) -> Self {
-        Self { folder, whole: Yes::Opens, parts: SETTINGS }
+        Self { folder, whole: Yes::Opens, parts: SETTINGS, apart: None }
     }
 
     pub fn cache(folder: PathBuf) -> Self {
-        Self { folder, whole: Yes::ChangesNothing, parts: CACHE }
+        Self { folder, whole: Yes::ChangesNothing, parts: CACHE, apart: None }
     }
 }
 
@@ -366,7 +369,7 @@ impl Guard<'_> {
             // A folder that is itself such a place was opened on purpose.
             self.inside(roots, &place, Filler::Folder, Yes::Opens)?;
         }
-        for Kept { folder, whole, parts } in self.wanted.kept {
+        for Kept { folder, whole, parts, .. } in self.wanted.kept {
             let folder = lookup.real(folder);
             // Then the rest of it has to stay open. So it does for a project below it.
             let is_worked_in = cwd.starts_with(&folder);
@@ -405,7 +408,14 @@ impl Guard<'_> {
     }
 
     fn close(&mut self, place: &Path) {
-        let inside = self.named.iter().filter(|(named, _)| named.starts_with(place));
+        let apart = |kept: &Kept| Some(self.wanted.lookup.real(&kept.folder).join(kept.apart?));
+        let apart: Vec<_> = self.wanted.kept.iter().filter_map(apart).collect();
+        let is_apart = |named: &Path| {
+            apart
+                .iter()
+                .any(|folder| folder != place && folder.starts_with(place) && named.starts_with(folder))
+        };
+        let inside = self.named.iter().filter(|(named, _)| named.starts_with(place) && !is_apart(named));
         self.closed.extend(inside.map(|(named, _)| named.clone()));
     }
 

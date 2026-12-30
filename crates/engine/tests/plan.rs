@@ -143,3 +143,41 @@ async fn tools_of_servers_are_there_from_the_first_request() {
     assert!(!told(&asked[2]), "told once");
     assert_eq!(servers.calls(), ["ready", "end"]);
 }
+
+/// AGENT-243, AGENT-245: words on a plan are no yes to it. They go back with it, and planning
+/// goes on.
+#[tokio::test]
+async fn words_in_place_of_a_yes_go_back_to_the_model() {
+    let stage = stage([propose("p1"), propose("p2"), say("Then not.")]);
+    let session = stage.start();
+    session.send(prompt_of("move it")).await;
+    wait_for(&session, "the plan", is_proposed).await;
+    session.send(prompt_of("looks good but use Postgres")).await;
+    let second = id_of(wait_for(&session, "the next plan", is_proposed).await.body);
+    let answer = PlanAnswer::Revise { feedback: None };
+    session.send(Command::AnswerPlan { request_id: second, answer }).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::PermissionModeChanged { .. })), 0);
+    let told = text_of(&results(&stage.requests()[1])[0]);
+    assert!(told.contains("did not approve") && told.contains("use Postgres"), "{told}");
+}
+
+/// AGENT-244, AGENT-247: neither an empty plan nor one outside of plan mode opens anything.
+#[tokio::test]
+async fn an_empty_plan_or_one_at_the_wrong_time_is_refused() {
+    let empty = call(&[("p", "ExitPlanMode", r#"{"plan":" "}"#)]);
+    for (mode, script, words) in [
+        (PermissionMode::Plan, empty, "The plan is empty"),
+        (PermissionMode::Default, propose("p"), "none was approved"),
+    ] {
+        let mut stage = stage([script, say("ok")]);
+        stage.mode = mode;
+        let events = stage.play("go").await;
+        let result = results(&stage.requests()[1])[0].clone();
+        assert!(result.is_error && text_of(&result).contains(words), "{result:?}");
+        let opened = |body: &EventBody| {
+            matches!(body, EventBody::PlanProposed { .. } | EventBody::PermissionModeChanged { .. })
+        };
+        assert_eq!(count(&events, opened), 0);
+    }
+}

@@ -5,6 +5,7 @@ mod output;
 mod running;
 
 use std::{
+    fs::File,
     hash::{BuildHasher, Hasher, RandomState},
     path::{Path, PathBuf},
     sync::Arc,
@@ -211,21 +212,15 @@ impl Bash {
             return Err(ToolError::Failed(format!("Too many commands run already. {}", list(shells))));
         }
         let id = shells.next_id(&options.output_folder);
+        // The sandbox opens only folders that are there.
+        let _ = std::fs::create_dir_all(&options.output_folder);
         let file = options.output_folder.join(format!("{id}.txt"));
         // A pipe to us breaks when we end. What must outlive us writes to a file.
-        let writes_to = (shells.keep_running && args.run_in_background && !args.tty).then(|| {
-            let folder = match context.confinement {
-                Confinement::None => options.output_folder.clone(),
-                Confinement::Sandbox { .. } => std::env::temp_dir(),
-            };
-            folder.join(format!("{id}-{:08x}.log", random() as u32))
-        });
-        if let Some(folder) = writes_to.as_ref().and_then(|path| path.parent()) {
-            std::fs::create_dir_all(folder).map_err(|error| ToolError::Failed(error.to_string()))?;
-        }
+        let outlives = shells.keep_running && args.run_in_background && !args.tty;
+        let log = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let request = CommandRequest {
-            command: wrapped(&args.command, &mark, args.tty, writes_to.as_deref()),
+            command: wrapped(&args.command, &mark, args.tty, log.as_ref().map(|(path, _)| path.as_path())),
             cwd: folder.to_owned(),
             // In a terminal somebody answers, so programs may ask.
             env: ENVIRONMENT
@@ -245,13 +240,28 @@ impl Bash {
             output: Output::new(options.output_limit, file),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
-            writes_to,
+            log: log.map(|(_, file)| file),
+            is_confined: context.confinement != Confinement::None,
             limit: options.background_limit,
             keep_running: shells.keep_running,
         };
         let running = Running::start(command, start, shells.token());
         shells.keep(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// A new file only the person can read, in the folder of the outputs. When the command may not
+    /// write there it keeps the pipe, and may end with us.
+    fn own_log(&self, id: &str, confinement: &Confinement) -> Result<Option<(PathBuf, File)>, ToolError> {
+        let folder = &self.shared.options.output_folder;
+        let real = crate::paths::real;
+        if let Confinement::Sandbox { writable, .. } = confinement
+            && !writable.iter().any(|open| real(folder).starts_with(real(open)))
+        {
+            return Ok(None);
+        }
+        let failed = |error| ToolError::Failed(format!("{}: {error}", folder.display()));
+        output::new_file(&folder.join(format!("{id}.log"))).map(Some).map_err(failed)
     }
 
     /// A background command. Its first words are worth a moment: most mistakes show there.
@@ -347,10 +357,11 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
     let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
     let mut lines = String::new();
     if !terminal {
-        lines.push_str("exec </dev/null\n");
+        // With one pipe for both, errors stay between the lines they belong to.
+        lines.push_str("exec </dev/null 2>&1\n");
     }
     if let Some(path) = writes_to {
-        lines.push_str(&format!("exec >'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
+        lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
     }
     format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
 }
@@ -527,14 +538,14 @@ impl Tool for BashOutput {
     from_spec!();
 
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
-        // What is typed into a shell is a command like any other.
-        Ok(match input["input"].as_str() {
-            Some(typed) => Access::Execute {
-                command: typed.to_owned(),
-                cwd: self.shared.folder(context),
-                unconfined_reason: None,
-            },
-            None => Access::None,
+        let Some(typed) = input["input"].as_str() else { return Ok(Access::None) };
+        // What is typed into a shell is a command like any other, and runs where the shell does.
+        let shell = input["shell_id"].as_str().and_then(|id| self.shared.shells.get(id));
+        let is_outside = shell.is_some_and(|shell| !shell.is_confined);
+        Ok(Access::Execute {
+            command: typed.to_owned(),
+            cwd: self.shared.folder(context),
+            unconfined_reason: is_outside.then(|| "It is typed into a command that runs there.".to_owned()),
         })
     }
 

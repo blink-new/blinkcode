@@ -521,7 +521,30 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
     let change = format!("mkdir -p {} && echo new > {}", quoted(&own), quoted(&settings));
     let changed = || std::fs::read_to_string(&settings).is_ok_and(|text| text == "new\n");
     ground.only_without(&change, changed, || std::fs::remove_dir_all(&own).unwrap()).await;
-    assert!(!own.exists(), "nothing stays behind of what kept it away");
+    // Nothing of what kept them away, only our cache, which lies there too.
+    let there: Vec<_> = std::fs::read_dir(&own).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(there, ["data"]);
+    assert_eq!(ground.inside("mkdir -p $GOCACHE && echo x > $GOCACHE/x && cat $GOCACHE/x").await.ok(), "x\n");
+    write(&own.join("data/cache/sandbox/0123456789abcdef/go-build/x"), "SECRET");
+    ground.only_seen_without("cat own/data/cache/sandbox/0123456789abcdef/go-build/x").await;
+    for place in ["data/new", "data/cache/new", "data/cache/sandbox/0123456789abcdef/go-build/new"] {
+        let place = own.join(place);
+        let command = format!("echo x > {}", quoted(&place));
+        ground.without(&command).await.ok();
+        std::fs::remove_file(&place).unwrap();
+        // On Linux it can write there, into an empty folder that nobody else sees.
+        ground.inside(&command).await;
+        assert!(!place.exists(), "{}", place.display());
+    }
+
+    // Our data lies there too, with rules of its own: the program opens the folder for long outputs.
+    let outputs = own.join("data/outputs/commands");
+    std::fs::create_dir_all(&outputs).unwrap();
+    ground.writable.push(outputs.clone());
+    let command = format!("echo x > {0}/x && cat {0}/x", quoted(&outputs));
+    assert_eq!(ground.inside(&command).await.ok(), "x\n");
+    assert!(outputs.join("x").exists());
+    assert_ne!(ground.inside(&change).await.code, 0, "it opens nothing else");
 
     write(&settings, "old");
     write(&own.join("skills/x/run.sh"), "echo works");

@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Refusal, Start};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Start};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -43,7 +43,15 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, notes: &Notes) -> Hooks {
+/// With `bare` only those of the company run.
+pub fn hooks(
+    config: &Config,
+    extensions: &Extensions,
+    folder: &Path,
+    net: Net,
+    bare: bool,
+    notes: &Notes,
+) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
     let project = config.project().root.display().to_string();
@@ -54,6 +62,9 @@ pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, 
     let mut list = Vec::new();
     let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
     for found in config.hooks(extensions) {
+        if bare && found.origin.level != Level::Company {
+            continue;
+        }
         if !EVENTS.contains(&found.event.as_str()) {
             notes.add(format!("Hooks for {} never run in this version.", found.event));
             continue;
@@ -246,6 +257,7 @@ pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> 
             background: found.background,
             worktree: found.worktree,
             without_instructions: found.omit_instructions,
+            continues: false,
         });
     }
     let wanted = &config.settings().agents;
@@ -260,6 +272,7 @@ pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> 
                 .parallel
                 .map_or(normal.parallel, |most| usize::try_from(most).unwrap_or(usize::MAX)),
             depth: wanted.depth.map_or(normal.depth, |most| u32::try_from(most).unwrap_or(u32::MAX)),
+            ask_above: wanted.ask_above.map(|most| usize::try_from(most).unwrap_or(usize::MAX)),
             ..normal
         },
         model: wanted.model.clone(),
@@ -330,6 +343,7 @@ fn read_agents(given: &str) -> Result<Vec<AgentDefinition>, String> {
         background: given.background,
         worktree: given.isolation.as_deref() == Some("worktree"),
         without_instructions: false,
+        continues: false,
     });
     Ok(definitions.collect())
 }

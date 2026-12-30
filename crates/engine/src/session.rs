@@ -6,32 +6,37 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
+    Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
-    task::{JoinHandle, spawn_blocking},
+    task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
-    agent::Agent,
+    agent::{Agent, from_program},
+    compaction::ask_beside,
     crew::{Crew, TASK},
+    goal::{After, Pursuit},
     hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    schedule::{Change, Due, INTERRUPTED, Schedules},
     toolbox::Toolbox,
 };
 
@@ -52,6 +57,9 @@ pub struct SessionOptions {
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The mode was chosen before everything was known. When this gives a sentence for the
+    /// person, the session goes back to asking first, unless they have changed the mode by then.
+    pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     /// The same for the whole session, so that providers can cache it.
     pub system_prompt: String,
     /// What is only true now, such as the date and the state of the repository. It goes in
@@ -75,6 +83,8 @@ pub struct SessionOptions {
     pub agents: Agents,
     /// Let an agent that hasn't seen the work check every change once. `None` is no.
     pub review: Option<ReviewOptions>,
+    /// The model for reviews the person asks for. Absent, it is the one of the session.
+    pub reviewer: Option<String>,
 }
 
 /// Agents this session may start.
@@ -97,12 +107,20 @@ pub struct Resume {
     /// The conversation, with a result for every call.
     pub messages: Vec<Message>,
     pub todos: Vec<Todo>,
+    /// The last plan the person said yes to.
+    pub plan: Option<String>,
     /// The number of the last turn.
     pub turn: u64,
     /// Limits go on counting from here.
     pub spent: Spent,
+    /// Who used what.
+    pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// Prompts that were still to come by themselves.
+    pub schedules: Vec<Schedule>,
+    /// A goal that was not reached yet. It goes on when the person says so.
+    pub goal: Option<Goal>,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -121,8 +139,11 @@ impl Session {
         let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
         let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
         // The model learns these here, and the list of tools stays the same.
-        let more = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()];
-        let all: Vec<String> = options.opening.into_iter().chain(more.into_iter().flatten()).collect();
+        let lists: Vec<String> = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
@@ -131,6 +152,7 @@ impl Session {
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
             masker: options.masker,
             retry: options.retry,
             hooks,
@@ -140,14 +162,17 @@ impl Session {
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,
+            lists,
             instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
+            reviewer: options.reviewer,
             refused: Mutex::default(),
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
+            is_alone: AtomicBool::new(false),
             mode: Mutex::new(options.permission_mode),
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
@@ -180,13 +205,38 @@ impl Session {
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
+        let earlier = resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default();
+        let (schedules, changes) = Schedules::resume(earlier);
+        let goal = resume.as_ref().and_then(|resume| resume.goal.clone()).map(Pursuit::new);
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
+            *lock(&host.shared.plan) = resume.plan;
             agent.resume(resume.messages, resume.turn);
         }
+        if let Some(look) = options.second_look {
+            let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
+            tokio::spawn(async move {
+                if let Some(why) = look.await
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.fall_back(first, why);
+                }
+            });
+        }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
-        let desk =
-            Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
+        let desk = Desk {
+            host,
+            received,
+            running: None,
+            resting: Some(agent),
+            idle: Vec::new(),
+            held: false,
+            schedules,
+            goal,
+            goal_rests: true,
+            beside: JoinSet::new(),
+        };
+        desk.tell(Ok(changes));
         Self { orders, shared, task: tokio::spawn(desk.run()) }
     }
 
@@ -268,6 +318,12 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    schedules: Schedules,
+    goal: Option<Pursuit>,
+    /// It waits for the person to say that it goes on.
+    goal_rests: bool,
+    /// Questions beside the work that are being answered.
+    beside: JoinSet<()>,
 }
 
 struct Running {
@@ -283,7 +339,7 @@ impl Drop for Running {
 impl Desk {
     async fn run(mut self) {
         loop {
-            if self.running.is_none() && (self.held || !self.host.has_work()) {
+            if self.running.is_none() && self.beside.is_empty() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
                     waiting.send(()).ok();
@@ -299,6 +355,8 @@ impl Desk {
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
                 done = finished(&mut self.running) => self.rest(done),
+                Some(_) = self.beside.join_next() => {}
+                () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
                 () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
                     self.start_if_needed();
                 }
@@ -311,16 +369,41 @@ impl Desk {
         let shared = &self.host.shared;
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
+            // Words in place of a yes are no yes.
+            Command::Prompt { parts } if shared.object_to_plan(&parts) => {}
             Command::Prompt { parts } => {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
+            Command::Loop { words } => {
+                let read = self.schedules.read_loop(&words);
+                self.tell(read);
+            }
+            Command::Goal { words } => self.hear_goal(words.trim()),
+            Command::Schedule { words } if words.trim().is_empty() => {
+                self.host.emit(EventBody::Schedules { list: self.schedules.list() });
+            }
+            Command::Schedule { words } => {
+                let read = self.schedules.read(&words);
+                self.tell(read);
+            }
             Command::Interrupt if self.running.is_some() => {
+                self.end_loops(INTERRUPTED);
                 let prompts = self.host.interrupt();
                 self.give_back(prompts);
             }
-            Command::Interrupt => {}
+            Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
+            Command::Beside { question } => self.answer_beside(question),
+            Command::Usage => {
+                let report = lock(&shared.usage).clone();
+                self.host.emit(EventBody::Usage { report });
+            }
+            Command::Context => match &self.resting {
+                Some(agent) => agent.show_filling(),
+                // It looks before its next request.
+                None => self.host.deliver(Input::Look),
+            },
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
@@ -342,7 +425,7 @@ impl Desk {
             Command::AgentMessage { agent_id, text } => self.host.message_agent(&agent_id, text),
             Command::AgentStop { agent_id } => {
                 if !shared.crew.stop(&agent_id) {
-                    self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
+                    self.host.emit(EventBody::Notice { text: shared.crew.no_agent(&agent_id) });
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
@@ -439,7 +522,9 @@ impl Desk {
         let only_compact = {
             let inbox = lock(&self.host.inbox);
             inbox.iter().any(|input| matches!(input, Input::Compact(_)))
-                && inbox.iter().all(|input| matches!(input, Input::Compact(_) | Input::Aside(_)))
+                && inbox
+                    .iter()
+                    .all(|input| matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Look))
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -450,8 +535,20 @@ impl Desk {
 
     fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
+        if self.host.has_look() {
+            agent.show_filling();
+        }
+        let changes = self.schedules.turn_ended(outcome, &agent.history.last_answer());
+        self.host.purses.limit_round(None);
+        self.host.shared.is_alone.store(false, Ordering::Relaxed);
+        self.tell(Ok(changes));
+        let next = self.after_goal_round(outcome, &agent.history.last_answer());
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
+        if let Some(words) = next {
+            self.start_round(words);
+            return;
+        }
         match outcome {
             TurnOutcome::Done => self.start_if_needed(),
             // What was unread at the interrupt went back then. Words since are a new start.
@@ -465,6 +562,154 @@ impl Desk {
         }
     }
 
+    /// Asks the model beside a running turn, with what the conversation holds by now.
+    fn answer_beside(&mut self, question: String) {
+        let host = Arc::clone(&self.host);
+        let request = match &self.resting {
+            Some(agent) => Some(agent.request(&agent.info(), agent.context_tokens())),
+            None => lock(&host.last_request).clone(),
+        };
+        self.beside.spawn(async move {
+            let answer = match request {
+                Some(mut request) => {
+                    let note = "The person asks something beside the work. Answer in a few sentences from what you \
+                                know here, and call no tool. The work goes on without this.";
+                    let parts = [from_program(note), question.clone()].map(|text| Part::Text { text });
+                    request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
+                    let info = host.shared.parts.catalog.info(&request.model);
+                    let size = estimate_request(&request);
+                    ask_beside(&host, &info, request, size).await
+                }
+                None => Err("there is no conversation yet".into()),
+            };
+            let (answer, is_error) = match answer {
+                Ok(answer) => (answer, false),
+                Err(why) => (format!("There is no answer: {why}."), true),
+            };
+            host.emit(EventBody::Beside { question, answer, is_error });
+        });
+    }
+
+    /// A prompt whose time has come starts a turn, like one the person types.
+    fn start_due(&mut self) {
+        let (due, changes) = self.schedules.take_due();
+        self.tell(Ok(changes));
+        if let Some(Due { prompt, note, purse }) = due {
+            self.host.purses.limit_round(Some(purse));
+            self.host.shared.is_alone.store(true, Ordering::Relaxed);
+            let parts = [prompt, from_program(&note)].map(|text| Part::Text { text });
+            self.host.deliver(Input::Prompt(parts.into()));
+            self.start();
+        }
+    }
+
+    fn hear_goal(&mut self, words: &str) {
+        let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
+        match (words, &mut self.goal) {
+            ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
+            ("", Some(goal)) => {
+                let goal = goal.goal.clone();
+                self.host.emit(EventBody::Goal { goal });
+            }
+            ("stop", Some(_)) if is_running => {
+                let prompts = self.host.interrupt();
+                self.give_back(prompts);
+            }
+            ("stop", Some(_)) => self.end_goal(GoalEnd::Stopped, "you stopped it".into(), false),
+            ("go on", Some(_)) if !self.goal_rests => self.say("The work on the goal goes on already."),
+            ("go on", Some(goal)) => {
+                goal.go_on();
+                self.goal_rests = false;
+                self.begin_round();
+            }
+            (_, Some(_)) if !self.goal_rests => {
+                self.say("There is a goal already. End it first: /goal stop");
+            }
+            (words, _) => match Pursuit::read(words) {
+                Err(problem) => self.say(&problem),
+                Ok(goal) => {
+                    (self.goal, self.goal_rests) = (Some(goal), false);
+                    self.begin_round();
+                }
+            },
+        }
+    }
+
+    /// Shows the goal with its limits, and starts a round unless another turn runs.
+    fn begin_round(&mut self) {
+        let Some(goal) = &self.goal else { return };
+        self.host.emit(EventBody::Goal { goal: goal.goal.clone() });
+        if self.running.is_none() {
+            let words = goal.round("");
+            self.start_round(words);
+        }
+    }
+
+    fn start_round(&mut self, words: String) {
+        if let Some(goal) = &mut self.goal {
+            goal.is_running = true;
+            self.host.purses.limit_round(Some(Arc::clone(&goal.purse)));
+            self.host.deliver(Input::Note(words));
+            self.start();
+        }
+    }
+
+    /// The words for the next round, when a turn has ended and there is a goal to work on.
+    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
+        let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
+        if !goal.is_running {
+            // The person asked for something in between, and the goal goes on after it.
+            return (outcome == TurnOutcome::Done).then(|| goal.round(""));
+        }
+        let after = goal.after(outcome, answer, &self.host.shared.evidence.standing());
+        match after {
+            After::Round(words) => {
+                let goal = goal.goal.clone();
+                self.host.emit(EventBody::Goal { goal });
+                Some(words)
+            }
+            After::End { end, reason, proved } => {
+                self.end_goal(end, reason, proved);
+                None
+            }
+        }
+    }
+
+    fn end_goal(&mut self, end: GoalEnd, reason: String, proved: bool) {
+        self.goal_rests = true;
+        if let Some(goal) = &self.goal {
+            self.host.emit(EventBody::GoalEnded { goal: goal.goal.clone(), end, reason, proved });
+        }
+        if matches!(end, GoalEnd::Reached | GoalEnd::Impossible) {
+            self.goal = None;
+        }
+    }
+
+    fn say(&self, text: &str) {
+        self.host.emit(EventBody::Notice { text: text.into() });
+    }
+
+    fn end_loops(&mut self, reason: &str) {
+        let changes = self.schedules.end_loops(reason);
+        self.tell(Ok(changes));
+    }
+
+    fn tell(&self, changes: Result<Vec<Change>, String>) {
+        let changes = match changes {
+            Ok(changes) => changes,
+            Err(text) => {
+                self.host.emit(EventBody::Notice { text });
+                return;
+            }
+        };
+        for change in changes {
+            self.host.emit(match change {
+                Change::Set(schedule) => EventBody::Scheduled { schedule },
+                Change::Gone { id, reason, by_person } => EventBody::Unscheduled { id, reason, by_person },
+            });
+        }
+    }
+
     /// Unread words belong to the person again.
     fn give_back(&self, prompts: Vec<Vec<Part>>) {
         if !prompts.is_empty() {
@@ -473,6 +718,7 @@ impl Desk {
     }
 
     async fn end(mut self) {
+        self.end_loops("the session ended");
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
