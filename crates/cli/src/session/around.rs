@@ -13,6 +13,9 @@ use blinkcode_config::{
 };
 use blinkcode_engine::{SkillText, Surroundings};
 
+/// A wrong name is no reason to fill the context.
+const MOST_NAMES: usize = 100;
+
 pub struct Around {
     config: Config,
     found: Extensions,
@@ -29,6 +32,13 @@ impl Around {
 
     fn told(&self) -> MutexGuard<'_, HashMap<Option<String>, Instructions>> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn no_skill(&self, name: &str) -> String {
+        let skills = self.found.skills().iter();
+        let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
+        let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
+        format!("There is no skill named {name}. There are: {}.", names.join(", "))
     }
 
     fn fill(&self, skill: &Skill, arguments: &str) -> Result<SkillText, String> {
@@ -58,7 +68,10 @@ impl Around {
 
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
-        let skill = self.found.skill(name)?;
+        let Some(skill) = self.found.skill(name) else {
+            // What a person types after a slash may be a path, or anything else.
+            return (!by_person).then(|| Err(self.no_skill(name)));
+        };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {
             return Some(Err(format!("{name} is only for the model to use.")));
