@@ -1,5 +1,6 @@
 //! Limits of `docs/performance.md` that belong to the program itself.
 #![allow(clippy::unwrap_used)]
+#![allow(clippy::print_stdout, reason = "the numbers are the point")]
 
 mod support;
 
@@ -195,7 +196,7 @@ mod typing {
         let id = "0198f0a0-0000-7000-8000-000000000001";
         assert_eq!(stage.run(&["--session-id", id, "-p", "where is it?"]).await.code, Some(0));
         let file = find(stage.home.path(), &format!("{id}.jsonl")).unwrap();
-        // The one turn, 5,000 times.
+        // The one turn, 5,000 times, without the facts that only stand in front of the first one.
         let lines: Vec<serde_json::Value> = fs::read_to_string(&file)
             .unwrap()
             .lines()
@@ -209,6 +210,9 @@ mod typing {
                 seq += 1;
                 let mut line = line.clone();
                 line["seq"] = json!(seq);
+                if let Some(parts) = line["message"]["parts"].as_array_mut() {
+                    parts.retain(|part| !part.to_string().contains("<environment>"));
+                }
                 writeln!(out, "{line}").unwrap();
             }
         }
@@ -257,6 +261,8 @@ mod typing {
         terminal.type_text("@needleinthehay").unwrap();
         let took = terminal.wait_for("d42/f0850/needle_in_the_hay.rs").unwrap();
         println!("found among a million files after another {took:?}");
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
         keys(&terminal, "with all of them known", "@m999rs");
     }
 
@@ -286,6 +292,7 @@ mod typing {
         let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
         terminal.wait_for("Ask for anything").unwrap();
         say(&terminal, "change it");
+        terminal.wait_for("esc to stop").unwrap();
         keys(&terminal, "while they are read and changed", WORD);
         terminal.wait_for("word500").unwrap();
         keys(&terminal, "with a line of 10 MB and a file of 1 GB open", WORD);

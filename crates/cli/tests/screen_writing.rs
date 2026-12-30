@@ -253,7 +253,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for("› half a tho").unwrap();
 
     alt(&terminal, 'p');
-    terminal.wait_for("1M context").unwrap();
+    terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("› half a tho").unwrap();
     terminal.type_text("ught").unwrap();
@@ -346,7 +346,7 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Ctrl('k')).unwrap();
     terminal.wait_for("Next: m model").unwrap();
     terminal.type_text("m").unwrap();
-    terminal.wait_for("1M context").unwrap();
+    terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("› a draft").unwrap();
 

@@ -58,6 +58,17 @@ pub struct Transcript {
     size: (usize, usize),
     /// The items before this one are in the terminal's scrollback, where nothing changes.
     printed: usize,
+    undone: Option<Undone>,
+}
+
+/// What the last step back took away, for the step that returns to it.
+#[derive(Debug)]
+struct Undone {
+    /// The number of that step.
+    event: u64,
+    /// The items stood from here on.
+    from: usize,
+    items: Vec<Item>,
 }
 
 /// A row of the conversation: an item, and a row in it, blank rows before it included. It
@@ -263,16 +274,26 @@ impl Transcript {
     }
 
     /// Go back to just before an event. Gives the words of the prompt that was taken back.
-    pub fn rewind(&mut self, to_event: u64) -> Option<String> {
-        let from = self.items.iter().position(|item| item.seq >= to_event)?;
-        let gone = self.items.split_off(from);
-        (self.live_from, self.anchor) = (from, None);
+    pub fn rewind(&mut self, event: u64, to_event: u64) -> Option<String> {
+        let place = |item: &Item| item.seq >= to_event;
+        let (from, back) = match self.undone.take().filter(|undone| undone.event == to_event) {
+            Some(undone) => (undone.from.min(self.items.len()), undone.items),
+            None => (self.items.iter().position(place).unwrap_or(self.items.len()), Vec::new()),
+        };
+        let mut items = self.items.split_off(from);
+        // What a step said about itself is no part of what it returns to.
+        items.retain(|item| !matches!(item.body, Body::Counted { .. }));
+        let is_redo = !back.is_empty();
+        let prompt = items.iter().find_map(|item| match &item.body {
+            Body::Prompt { text, .. } if !is_redo => Some(text.clone()),
+            _ => None,
+        });
+        self.items.extend(back);
+        (self.live_from, self.anchor) = (self.items.len(), None);
         self.printed = self.printed.min(from);
         self.output.1 = self.output.1.min(from);
-        gone.into_iter().find_map(|item| match item.body {
-            Body::Prompt { text, .. } => Some(text),
-            _ => None,
-        })
+        self.undone = Some(Undone { event, from, items });
+        prompt
     }
 
     /// Files came back. Many of them are counted up in front of the person's eyes.

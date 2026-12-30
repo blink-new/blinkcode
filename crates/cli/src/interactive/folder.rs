@@ -156,23 +156,25 @@ impl Host for Folder {
     /// The models of the Blink gateway as this program knows them, without asking anybody.
     fn models(&self) -> Vec<Choice> {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let mut models = Vec::new();
+        let mut catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
         // In the first session of all, the session fetches them while the person looks around.
         for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
-            models = Catalog::new(&Endpoint::blink().id, cache.clone()).list();
-            if !models.is_empty() {
+            if catalog.age().is_some() {
                 break;
             }
             std::thread::sleep(LOOK_AGAIN);
+            catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
         }
+        let mut models = catalog.list();
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
         models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
     }
 }
 
-/// How long the first list of models may take, and how often to look for it.
-const FIRST_MODELS: Duration = Duration::from_secs(20);
+/// How long the first list of models may take, and how often to look for it. Without it there are
+/// those that the program knows by itself.
+const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
