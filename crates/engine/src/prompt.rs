@@ -81,7 +81,7 @@ impl Opening {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::estimate_tokens;
+    use blinkcode_models::estimate_tokens;
 
     #[test]
     fn our_own_prompt_is_short_and_names_nothing_that_changes() {
