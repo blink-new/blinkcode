@@ -18,8 +18,9 @@ async fn stage() -> Stage {
     let mut stage = Stage::new([]).await;
     let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     (stage.home, stage.project) = (place(), place());
-    let made = std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path());
-    assert!(made.env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success());
+    let mut git = std::process::Command::new("git");
+    git.args(["init", "-q"]).current_dir(stage.project.path()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+    assert!(git.status().unwrap().success());
     stage
 }
 
