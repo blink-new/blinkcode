@@ -40,7 +40,8 @@ pub fn add_json(settings: &dyn Settings, scope: Scope, name: &str, entry: &Value
     }
     let file = settings.write_server(scope, name, Some(entry))?;
     // The person has just written it, so they needn't be asked about it.
-    let entry = ServerEntry { name: name.to_owned(), scope, definition: entry.clone(), file: None };
+    let entry =
+        ServerEntry { name: name.to_owned(), scope, definition: entry.clone(), file: None, approved: false };
     settings.change_choices(&mut |choices| {
         choices.refused_servers.remove(name);
         choices.approved_servers.insert(name.to_owned(), entry.fingerprint());
@@ -224,6 +225,7 @@ mod tests {
                 scope,
                 definition: definition.clone(),
                 file: None,
+                approved: false,
             }));
             Ok(PathBuf::from("settings"))
         }
