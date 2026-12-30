@@ -126,7 +126,7 @@ fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// STATE-137, OC-020, CC-962
+/// F-0079, STATE-137, OC-020, CC-962
 #[test]
 fn sessions_settings_and_the_shared_sign_in_stay_unless_asked() {
     for own_home in [false, true] {
@@ -312,7 +312,7 @@ async fn nothing_of_ours_is_left_after_real_work() {
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let folder = stage.home.path().join("blinkcode");
-    assert!(folder.join("data/sessions").exists() && folder.join("provider-keys.json").exists());
+    assert!(folder.join("data/sessions").exists() && folder.join("data/provider-keys.json").exists());
 
     // A copy, because the program removes itself.
     let program = stage.home.path().join(format!("programs/blinkcode{EXE}"));

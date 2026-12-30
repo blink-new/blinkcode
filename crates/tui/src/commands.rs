@@ -45,7 +45,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
-    builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
+    builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("login", &["signin"], "", "Sign in to Blink again, or as somebody else"),
     builtin("logout", &["signout"], "", "Forget the sign-in to Blink on this computer"),
     builtin("model", &["models"], "name", "Go on with another model"),

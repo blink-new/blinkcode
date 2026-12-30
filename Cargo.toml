@@ -19,6 +19,7 @@ blinkcode-mcp = { path = "crates/mcp" }
 blinkcode-models = { path = "crates/models" }
 blinkcode-lsp = { path = "crates/lsp" }
 blinkcode-net = { path = "crates/net" }
+blinkcode-permissions = { path = "crates/permissions" }
 blinkcode-protocol = { path = "crates/protocol" }
 blinkcode-testkit = { path = "crates/testkit" }
 blinkcode-store = { path = "crates/store" }

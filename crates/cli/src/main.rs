@@ -13,11 +13,13 @@ mod logout;
 mod models;
 mod out;
 mod provider_key;
+mod purge;
 mod secret_field;
 mod servers;
 mod session;
 mod uninstall;
 mod update;
+mod usage;
 
 use std::path::PathBuf;
 
@@ -55,6 +57,8 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Show your plan, balance and limits, and what was spent
+    Usage(usage::Arguments),
     /// Check the installation, settings, network and sign-in; it changes nothing
     Doctor(doctor::Arguments),
     /// List the models you can use, each with its window and price
@@ -64,6 +68,8 @@ enum Command {
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
+    /// Delete what is saved about one project: sessions, undo, notes and earlier prompts
+    Purge(purge::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
 }
@@ -87,10 +93,12 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Usage(arguments)) => usage::run(&arguments),
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
+        Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }
