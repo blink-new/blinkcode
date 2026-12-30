@@ -56,6 +56,12 @@ impl Toolbox {
         Self { may_use: Some(Box::new(may_use)), ..own.with_servers(servers) }
     }
 
+    /// These too, after the others.
+    pub fn with(self, more: Vec<Arc<dyn Tool>>) -> Self {
+        lock(&self.shelves).ready.extend(more);
+        self
+    }
+
     pub fn has(&self, name: &str) -> bool {
         let shelves = lock(&self.shelves);
         shelves.ready.iter().chain(&shelves.later).any(|tool| tool.spec().name == name)

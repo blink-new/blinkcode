@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::task::spawn_blocking;
 
 use crate::{
-    PermissionCheck, Verdict,
+    Verdict,
     agent::from_program,
     crew::{TASK, defang},
     host::AgentHost,
@@ -192,7 +192,7 @@ impl AgentHost {
     }
 
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {
-        let (cwd, home) = (self.shared.cwd.clone(), std::env::home_dir());
+        let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
         let wanted = mention.clone();
         let place = spawn_blocking(move || {
             let place = look(&cwd, home.as_deref(), &wanted);
@@ -228,14 +228,7 @@ impl AgentHost {
     fn may_read(&self, path: &Path) -> Result<(), String> {
         let access = blinkcode_protocol::Access::Read { paths: vec![path.to_path_buf()] };
         let input = json!({"file_path": path});
-        let check = PermissionCheck {
-            tool: "Read",
-            input: &input,
-            access: &access,
-            mode: self.mode(),
-            cwd: &self.shared.cwd,
-        };
-        match self.shared.parts.permissions.check(&check) {
+        match self.verdict(&self.check("Read", &input, &access)) {
             Verdict::Deny { reason } => Err(reason),
             Verdict::Allow { .. } | Verdict::Ask { .. } => Ok(()),
         }

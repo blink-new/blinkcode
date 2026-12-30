@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use blinkcode_api::AgentRequest;
-use blinkcode_protocol::{PermissionMode, report::Review};
+use blinkcode_protocol::{PermissionMode, TurnOutcome, report::Review};
 
 use crate::{
-    crew::{AgentDefinition, defang},
+    crew::{AgentDefinition, Order, defang},
     host::AgentHost,
+    lock,
 };
 
 const PROMPT: &str = include_str!("review.md");
@@ -56,16 +56,30 @@ impl AgentHost {
             defang(task),
             defang(change)
         );
-        let request = AgentRequest { description: "review".into(), prompt, ..AgentRequest::default() };
-        let words = self.run_kind(kind, request).await?;
-        let (review, is_good) = read(&words);
+        let (_, work) = self.start_order(Order {
+            kind,
+            prompt,
+            title: "review".into(),
+            model: None,
+            place: None,
+            opening: None,
+            tools: Vec::new(),
+            heard: None,
+            counted: true,
+            stop: lock(&self.turn).clone(),
+        })?;
+        let done = work.await;
+        if done.outcome != TurnOutcome::Done {
+            return Err(done.error.unwrap_or_else(|| "it was stopped before it was done".into()));
+        }
+        let (review, is_good) = read(&done.words);
         let note = (!is_good).then(|| {
             format!(
                 "A reviewer who has not seen how you worked compared the change with the task and says:\n\
                  <agent-report>\n{}\n</agent-report>\nCheck each point yourself. Repair what is right, and check \
                  again that it works. For what is wrong, say why in one sentence. Then give your whole final \
                  answer again.",
-                defang(words.trim())
+                defang(done.words.trim())
             )
         });
         Ok(Reviewed { review, note })

@@ -82,6 +82,8 @@ pub struct Agents {
     pub model: Option<String>,
     /// Like `opening`, without the instruction files, for agents that leave them out.
     pub facts: Option<String>,
+    /// The instruction files alone, for agents whose folder is not that of the session.
+    pub instructions: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -101,7 +103,7 @@ pub struct Resume {
 /// One conversation with its agents. Dropping it stops all of them.
 pub struct Session {
     orders: mpsc::Sender<Order>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     task: JoinHandle<()>,
 }
 
@@ -133,6 +135,7 @@ impl Session {
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,
+            instructions: options.agents.instructions,
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,

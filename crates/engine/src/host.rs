@@ -10,7 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, FileJournal, SessionHost, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
     ToolCall, ToolSpec,
@@ -27,8 +27,9 @@ use crate::{
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
-    meter::Meter,
+    meter::{Meter, Purses},
     outbox::Outbox,
+    place::Place,
     receipt::Evidence,
     toolbox::Toolbox,
 };
@@ -51,6 +52,9 @@ pub(crate) struct Shared {
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
+    /// The instruction files alone.
+    #[expect(dead_code, reason = "the swarm is its first user")]
+    pub instructions: Option<String>,
     pub conversation: Option<String>,
     pub compaction: Compaction,
     /// The model for agents, when the person set one.
@@ -219,8 +223,7 @@ impl Shared {
             .iter()
             .filter_map(|(id, request)| {
                 let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
-                let check = PermissionCheck { tool, input, access, mode: host.mode(), cwd: &self.cwd };
-                match self.parts.permissions.check(&check) {
+                match host.verdict(&host.check(tool, input, access)) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
                 }
@@ -269,7 +272,9 @@ pub(crate) struct AgentHost {
     pub id: Option<String>,
     pub shared: Arc<Shared>,
     pub tools: Toolbox,
-    pub files: Arc<dyn FileJournal>,
+    pub place: Place,
+    /// What its model calls are paid from.
+    pub purses: Purses,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
     pub todos: Mutex<Vec<Todo>>,
@@ -286,6 +291,8 @@ pub(crate) struct AgentHost {
     pub depth: u32,
     pub own_mode: Option<PermissionMode>,
     pub always_background: bool,
+    /// Told when its first answer begins.
+    pub heard: Mutex<Option<Arc<Notify>>>,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
     me: Weak<AgentHost>,
@@ -301,10 +308,17 @@ impl AgentHost {
     /// Makes the main agent's host, or another one with what `set` changes.
     pub fn make(shared: Arc<Shared>, set: impl FnOnce(&mut Self)) -> Arc<Self> {
         Arc::new_cyclic(|me| {
+            let place = Place {
+                cwd: shared.cwd.clone(),
+                files: shared.parts.files.for_agent(None),
+                permissions: Arc::clone(&shared.parts.permissions),
+                purse: None,
+            };
             let mut host = Self {
                 id: None,
                 tools: Toolbox::default(),
-                files: shared.parts.files.for_agent(None),
+                place,
+                purses: Purses::of_session(&shared.meter),
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
@@ -317,13 +331,11 @@ impl AgentHost {
                 depth: 0,
                 own_mode: None,
                 always_background: false,
+                heard: Mutex::default(),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
             };
             set(&mut host);
-            if host.id.is_some() {
-                host.files = host.shared.parts.files.for_agent(host.id.as_deref());
-            }
             host
         })
     }
@@ -332,6 +344,18 @@ impl AgentHost {
     pub fn mode(&self) -> PermissionMode {
         let above = self.parent.as_ref().map_or_else(|| *lock(&self.shared.mode), |parent| parent.mode());
         held_to(self.own_mode, above)
+    }
+
+    /// A call of this agent, as the rules want to see it.
+    pub fn check<'a>(&'a self, tool: &'a str, input: &'a Value, access: &'a Access) -> PermissionCheck<'a> {
+        PermissionCheck { tool, input, access, mode: self.mode(), cwd: &self.place.cwd }
+    }
+
+    /// Tells the one who waits for its first answer. Only once.
+    pub fn was_heard(&self) {
+        if let Some(waiting) = lock(&self.heard).take() {
+            waiting.notify_one();
+        }
     }
 
     pub fn emit(&self, body: EventBody) {

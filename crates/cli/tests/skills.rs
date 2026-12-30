@@ -30,7 +30,7 @@ async fn the_model_sees_names_first_and_reads_a_skill_when_it_needs_it() {
     assert!(first.contains("How we publish a version") && !first.contains("then tag"), "{first}");
     let result = last_text(&asked[1]);
     assert!(result.contains("Bump minor first, then tag."), "{result}");
-    assert!(result.contains(".claude/skills/release/steps.md"), "{result}");
+    assert!(result.replace('\\', "/").contains(".claude/skills/release/steps.md"), "{result}");
 }
 
 /// F-0125, F-0129: `/name` is a skill, or a file in `commands`.
