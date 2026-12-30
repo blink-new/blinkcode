@@ -136,8 +136,8 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// The window is closed while the plan waits. Nobody listens to a yes any more, so the session goes
-/// on without the question.
+/// The program is killed while the plan waits, so its file has no end. Nobody listens to a yes any
+/// more and nothing works any more, and that is how the session comes back.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plan_nobody_answered_is_not_asked_about_again() {
     let stage = Stage::new([propose("p1", "1. Change it."), Reply::text("Where were we?")]).await;
@@ -146,6 +146,11 @@ async fn a_plan_nobody_answered_is_not_asked_about_again() {
     terminal.wait_for("Plans only").unwrap();
     say(&terminal, "change it");
     terminal.wait_for("Yes, and ask before each change").unwrap();
+    #[cfg(unix)]
+    {
+        let id = terminal.process_id().unwrap().to_string();
+        assert!(std::process::Command::new("kill").args(["-9", &id]).status().unwrap().success());
+    }
     drop(terminal);
 
     let terminal = open(&stage, &["--permission-mode", "plan", "--resume", id], &[]);

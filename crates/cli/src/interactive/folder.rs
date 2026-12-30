@@ -13,6 +13,7 @@ use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
+use crate::models;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -177,17 +178,8 @@ fn ago(ms: u64) -> String {
 /// `1M context   $0.25 in, $1.00 out`
 fn choice(model: &ModelInfo) -> Choice {
     let mut detail = Vec::new();
-    if let Some(window) = model.context_window {
-        let window = if window >= 1_000_000 {
-            format!("{}M", window / 1_000_000)
-        } else {
-            format!("{}k", window / 1_000)
-        };
-        detail.push(format!("{window} context"));
-    }
-    if let Some(prices) = &model.prices {
-        detail.push(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output));
-    }
+    detail.extend(models::window(model).map(|window| format!("{window} context")));
+    detail.extend(models::price(model));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }

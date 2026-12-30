@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Instant, SystemTime},
 };
 
@@ -236,6 +236,7 @@ impl Agent {
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
+        self.host.is_ending.store(true, Ordering::Relaxed);
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
@@ -597,6 +598,7 @@ impl Agent {
 
     /// Gets one whole answer, sending the call again when that can help.
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
+        self.host.is_ending.store(false, Ordering::Relaxed);
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
@@ -725,6 +727,8 @@ impl Agent {
 
     fn add_answer(&mut self, answer: &Answer, counted: Option<Usage>) {
         if answer.has_text() || answer.has_calls() {
+            // Before anybody sees it: they may want to go back at once.
+            self.host.is_ending.store(!answer.has_calls(), Ordering::Relaxed);
             self.add(answer.message.clone());
             if let Some(usage) = counted {
                 self.history.counted(&usage, self.fixed_tokens);

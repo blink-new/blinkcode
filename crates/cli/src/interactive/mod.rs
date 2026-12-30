@@ -121,7 +121,9 @@ fn one_session(
         app.input(Input::Paste(text));
     }
     let mut setup = Setup::from_environment();
-    if let Ok(paths) = Paths::from_env() {
+    if let Ok(paths) = Paths::from_env()
+        && !args.no_session_persistence
+    {
         setup.history = Some(paths.data.join("history.jsonl"));
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }

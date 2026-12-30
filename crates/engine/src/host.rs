@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::SystemTime,
 };
@@ -293,6 +293,8 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// The last answer is there, and only the end of the turn is left.
+    pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
     me: Weak<AgentHost>,
@@ -332,6 +334,7 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
             };
