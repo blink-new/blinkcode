@@ -70,8 +70,7 @@ impl Walls {
 
 pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), String> {
     let bwrap = installed(BWRAP).ok_or(
-        "bubblewrap is not installed. Install the package `bubblewrap`, for example with \
-         `sudo apt install bubblewrap`",
+        "the package `bubblewrap` is not installed (`sudo apt install bubblewrap` or the like does it)",
     )?;
     let system = |error: io::Error| error.to_string();
     let net = confined.session.net(bwrap, confined.network).await?;
@@ -133,8 +132,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let mut command = vec![];
     if confined.terminal.is_some() {
         let setsid = installed(SETSID).ok_or(
-            "`setsid` of util-linux is not installed, and a command in a terminal needs it. Install \
-             the package `util-linux`",
+            "`setsid` of the package `util-linux` is not installed, and a command in a terminal needs it",
         )?;
         command.extend([OsString::from(setsid), "-c".into()]);
     }
@@ -209,13 +207,23 @@ fn file(name: &str, content: &[u8]) -> io::Result<OwnedFd> {
 
 /// Bubblewrap's own words, and what to do about the usual reasons.
 pub fn explain(said: &str) -> String {
+    explain_on(said, |file| std::fs::read_to_string(file).unwrap_or_default())
+}
+
+/// One sentence without its end. `read` gives what a file of the system says.
+fn explain_on(said: &str, read: impl Fn(&str) -> String) -> String {
     let said = said.trim().trim_start_matches("bwrap: ");
-    let on = |file: &str, value: &str| std::fs::read_to_string(file).is_ok_and(|text| text.trim() == value);
+    let on = |file: &str, value: &str| read(file).trim() == value;
     // It says one of these when it gets no user namespace, or one without any power.
     let is_refused =
         ["uid map", "new namespace", "user namespace", "RTM_NEWADDR"].iter().any(|w| said.contains(w));
+    // Containers and sandboxes, ours too, filter the calls of what runs in them.
+    let is_filtered = || read("/proc/self/status").lines().any(|line| line == "Seccomp:\t2");
+    if said.contains("new namespace") && is_filtered() {
+        return "the container or sandbox around this program allows no other one in it".into();
+    }
     if is_refused && on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
-        return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
+        return "AppArmor keeps bubblewrap from making a sandbox until you run `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
                 /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`"
             .into();
@@ -229,7 +237,7 @@ pub fn explain(said: &str) -> String {
     match said {
         "" => "bubblewrap ended without a word".into(),
         old if old.contains("Unknown option") => {
-            "its version of bubblewrap is too old. 0.5 or a newer one is needed".into()
+            "its version of bubblewrap is too old, and 0.5 or a newer one is needed".into()
         }
         // Its first sentence. What follows are addresses to read more.
         other => {
@@ -245,7 +253,7 @@ fn check(result: libc::c_long) -> io::Result<libc::c_long> {
 
 #[cfg(test)]
 mod tests {
-    use super::explain;
+    use super::{explain, explain_on};
 
     /// SAFE-150, SAFE-151: a reason that isn't the real one sends the person the wrong way.
     #[test]
@@ -260,5 +268,35 @@ mod tests {
             "bubblewrap says: No permissions"
         );
         assert_eq!(explain(""), "bubblewrap ended without a word");
+    }
+
+    /// What bubblewrap says, what files of the system say, and what has to be in the reason.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
+    /// Whatever the computer this runs on is like.
+    #[test]
+    fn each_reason_is_one_sentence_and_the_real_one() {
+        let refused = "bwrap: No permissions to create new namespace, likely because of this. See x.";
+        let half_refused = "bwrap: setting up uid map: Permission denied";
+        let apparmor = ("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1\n");
+        let filtered = ("/proc/self/status", "Name:\tx\nSeccomp:\t2\nSeccomp_filters:\t1\n");
+        let off = ("/proc/sys/user/max_user_namespaces", "0\n");
+        let cases: [Case<'_>; 7] = [
+            (refused, &[apparmor, filtered], "container or sandbox around"),
+            (refused, &[filtered], "container or sandbox around"),
+            (refused, &[apparmor], "AppArmor"),
+            (half_refused, &[apparmor, filtered], "AppArmor"),
+            (refused, &[off], "switched off"),
+            (refused, &[], "bubblewrap says: No permissions"),
+            ("bwrap: Can't mount proc: Not permitted", &[apparmor, filtered, off], "bubblewrap says: Can't"),
+        ];
+        for (said, files, expected) in cases {
+            let read = |file: &str| {
+                files.iter().find(|(name, _)| *name == file).map_or("", |(_, text)| text).to_owned()
+            };
+            let why = explain_on(said, read);
+            assert!(why.contains(expected), "{why}");
+            assert!(!why.contains(". ") && !why.ends_with('.'), "{why}");
+        }
     }
 }

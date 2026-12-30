@@ -279,7 +279,9 @@ def analyse(design: Design, rows: Iterable[Mapping[str, Any]], ours: str) -> Ana
     places = _final(rows)
     check(design, places)
     arms = {arm: _arm(design, places, arm) for arm in design.arms}
-    comparisons = [_compare(design, places, ours, rival) for rival in design.arms if rival != ours]
+    # The rivals can be measured before our own arm is ready; then there is nothing to compare.
+    rivals = [arm for arm in design.arms if arm != ours] if ours in design.arms else []
+    comparisons = [_compare(design, places, ours, rival) for rival in rivals]
     corrected = holm({found.rival: found.p for found in comparisons if found.primary})
     for found in comparisons:
         found.p_corrected = corrected.get(found.rival)

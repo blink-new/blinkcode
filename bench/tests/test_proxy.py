@@ -34,7 +34,14 @@ def a_model(url: str, **more) -> Model:
     provider = Provider(
         "scripted", "SCRIPTED_KEY", ("low", "high"), {**addresses, **more.pop("addresses", {})}
     )
-    settings = {"input": 1.0, "cached_input": 0.1, "output": 10.0, "max_output_tokens": 1000, **more}
+    settings = {
+        "input": 1.0,
+        "cached_input": 0.1,
+        "output": 10.0,
+        "max_output_tokens": 1000,
+        "context": 9000,
+        **more,
+    }
     return Model(name="open-model", upstream_model="open-model-v1", provider=provider, **settings)
 
 
@@ -165,7 +172,7 @@ def test_the_real_key_goes_to_the_provider_and_nowhere_else(through):
 
 
 def test_an_error_that_repeats_the_key_is_masked(through):
-    """MODEL-052, one step earlier: the harness never gets to see the key at all."""
+    """The harness never gets to see the key, not even in what a provider says about it."""
 
     async def angry(request, _):
         return web.json_response({"error": {"message": f"Incorrect API key provided: {KEY}"}}, status=401)
