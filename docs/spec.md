@@ -81,7 +81,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
 | `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
-| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
+| `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 

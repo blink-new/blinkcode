@@ -466,6 +466,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-swarm"
+version = "0.1.0"
+dependencies = [
+ "blinkcode-config",
+ "blinkcode-protocol",
+ "regex",
+ "tempfile",
+]
+
+[[package]]
 name = "blinkcode-testkit"
 version = "0.1.0"
 dependencies = [
