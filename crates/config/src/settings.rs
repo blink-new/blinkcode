@@ -445,6 +445,8 @@ settings! {
         check "check": Option<bool> = Replace, Person;
         /// Which versions to follow: stable or latest.
         channel "channel": Option<Channel> = Replace, Person;
+        /// Stay on exactly this version, such as `0.4.2`.
+        version "version": Option<String> = Replace, Person;
     }
 
     /// Records for a company's own collector, over OpenTelemetry.
