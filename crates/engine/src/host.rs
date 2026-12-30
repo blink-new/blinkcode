@@ -285,6 +285,8 @@ impl SessionHost for AgentHost {
         if ended && lock(&self.background).remove(id) {
             self.emit(EventBody::BackgroundFinished { id: id.into(), note: note.clone() });
         }
-        self.deliver(Input::Note(format!("Background command {id}: {note}")));
+        if !note.is_empty() {
+            self.deliver(Input::Note(format!("Background command {id}: {note}")));
+        }
     }
 }

@@ -50,6 +50,11 @@ impl History {
         self.entries.is_empty()
     }
 
+    /// Whether a provider has read this history before, and so may have it cached.
+    pub fn was_counted(&self) -> bool {
+        self.counted.is_some()
+    }
+
     /// The provider's own count of the request and the answer that was just added.
     pub fn counted(&mut self, usage: &Usage) {
         if usage.context() > 0 {
