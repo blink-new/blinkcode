@@ -358,7 +358,7 @@ def test_an_arm_brings_its_own_models(tmp_path):
     """Arms that differ only in their models: each may call its own, and the book says which."""
     model = prices.model("deepseek-v4.1-flash-1214")
     other = dataclasses.replace(model, name="strong", upstream_model="strong-upstream")
-    more = [Served(other, "high", "key")]
+    more = [Served(other, "max", "key")]
     seen = {}
 
     async def start(job, home, token):
@@ -374,5 +374,16 @@ def test_an_arm_brings_its_own_models(tmp_path):
         "a": ("deepseek/strong", ["strong", model.name]),
         "b": (f"deepseek/{model.name}", [model.name]),
     }
-    written = {line["arm"]: line["model"] for ended in bench.ledger.ended.values() for line in ended}
-    assert written == {"a": f"strong + {model.name}", "b": model.name}
+    ended = [line for lines in bench.ledger.ended.values() for line in lines]
+    written = {line["arm"]: (line["model"], line["effort"]) for line in ended}
+    assert written == {"a": (f"strong + {model.name}", "max + high"), "b": (model.name, "high")}
+
+
+def test_a_rival_is_not_sent_into_a_folder_task_without_its_kit(tmp_path):
+    task = Task("ours", "one", "sha256:0", "swarm/tasks/one")
+    rival = dataclasses.replace(harbor_job.arms()["claude-code"])
+    [planned] = trials.plan([rival], [task], 1)
+    with pytest.raises(harbor_job.Refused, match="can't be installed"):
+        asyncio.run(trials._fit(planned, tmp_path))
+    [own] = trials.plan([harbor_job.arms()["blinkcode"]], [task], 1)
+    assert asyncio.run(trials._fit(own, tmp_path)).key == "blinkcode"

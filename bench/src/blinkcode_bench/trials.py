@@ -154,6 +154,9 @@ async def _fit(trial: Planned, home: Path) -> Arm:
     """The arm as it can be installed in this task's container: where there is no internet, from a kit."""
     from . import kits
 
+    if trial.task.path and kits.needs_kit(trial.arm):
+        # It would try to install itself in a container that may have no internet.
+        raise harbor_job.Refused(f"{trial.arm.label} can't be installed for a task from a folder yet")
     if trial.task.path or not kits.needs_kit(trial.arm) or not kits.is_offline(home, trial.task.package):
         return trial.arm
     return await kits.fitted(trial.arm)
@@ -288,7 +291,7 @@ class Bench:
             ref=trial.task.ref,
             repeat=trial.repeat,
             model=" + ".join(self._models(trial)),
-            effort=self.effort,
+            effort=" + ".join(self.proxy.served[name].effort for name in self._models(trial)),
             outcome=outcome,
             why=why,
             score=(1 if outcome == "solved" else 0) if outcome in COUNTED else None,
