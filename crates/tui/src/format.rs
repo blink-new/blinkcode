@@ -1,0 +1,80 @@
+//! Numbers and times the way a person reads them, never wider than they need to be.
+
+/// `950`, `38k`, `1.2M`.
+pub fn count(number: u64) -> String {
+    match number {
+        0..1_000 => number.to_string(),
+        1_000..10_000 => decimal(number, 1_000, "k"),
+        10_000..999_500 => format!("{}k", (number + 500) / 1_000),
+        999_500..10_000_000 => decimal(number, 1_000_000, "M"),
+        _ => format!("{}M", (number + 500_000) / 1_000_000),
+    }
+}
+
+fn decimal(number: u64, unit: u64, name: &str) -> String {
+    let tenths = (number * 10 + unit / 2) / unit;
+    match tenths % 10 {
+        0 => format!("{}{name}", tenths / 10),
+        rest => format!("{}.{rest}{name}", tenths / 10),
+    }
+}
+
+/// Dollars. Small amounts keep the digits that still say something.
+pub fn dollars(amount: f64) -> String {
+    match amount {
+        _ if amount < 0.0005 => "$0.00".to_owned(),
+        _ if amount < 0.1 => format!("${amount:.3}"),
+        _ if amount < 100.0 => format!("${amount:.2}"),
+        _ => format!("${amount:.0}"),
+    }
+}
+
+/// Dollars that are only an estimate, so without digits that would claim more.
+pub fn about(amount: f64) -> String {
+    if amount < 0.01 { "less than a cent".to_owned() } else { format!("about ${amount:.2}") }
+}
+
+/// How long something has been going on: `8s`, `1m 05s`, `2h 10m`.
+pub fn elapsed(ms: u64) -> String {
+    let seconds = ms / 1_000;
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3_600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3_600, seconds / 60 % 60),
+    }
+}
+
+/// How long something took. Below ten seconds a tenth matters.
+pub fn took(ms: u64) -> String {
+    match ms {
+        0..100 => format!("{ms}ms"),
+        100..9_950 => format!("{:.1}s", ms as f64 / 1_000.0),
+        _ => elapsed(ms),
+    }
+}
+
+/// `1 line`, `214 lines`.
+pub fn plural(number: usize, one: &str, many: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_short() {
+        let counts =
+            [0, 999, 1_000, 1_234, 9_999, 38_400, 999_499, 999_500, 1_000_000, 1_048_576, 12_400_000];
+        assert_eq!(
+            counts.map(count),
+            ["0", "999", "1k", "1.2k", "10k", "38k", "999k", "1M", "1M", "1M", "12M"]
+        );
+        assert_eq!(
+            [0.0, 0.0042, 0.041, 1.5, 230.4].map(dollars),
+            ["$0.00", "$0.004", "$0.041", "$1.50", "$230"]
+        );
+        assert_eq!([9_000, 65_000, 7_800_000].map(elapsed), ["9s", "1m 05s", "2h 10m"]);
+        assert_eq!([12, 3_140, 12_000].map(took), ["12ms", "3.1s", "12s"]);
+    }
+}

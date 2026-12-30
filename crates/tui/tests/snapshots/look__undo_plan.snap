@@ -1,0 +1,35 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen(\"undo\", 80, 32)"
+---
+    Run      git clean -fdx && rm -rf legacy scripts/old                0.9s
+
+    Done. The generated files and legacy/ are gone, and README.md no longer
+    mentions them.
+
+    ────────────────────────────────────────────────────────────────────────
+    Unproved Nothing was run to check this
+
+    2 changed, 1 new, 38 deleted  +6  −2.9k   u undo                  $0.004
+
+
+  ━─────────────────────────────────────────────────────────────────────────
+    40 files go back, 1 stays yours, 1 can't
+    Back to before “Clean up the project, there is too much old stuff in i…”
+
+    Restore  .env                                    not in Git, was deleted
+    Restore  config/keys.local.json                  not in Git, was deleted
+    Restore  legacy/                                    3 files were deleted
+    Restore  scripts/old/                              33 files were deleted
+    Revert   package.json                                              +4 −1
+    Remove   scripts/clean.sh                                         is new
+
+    Keep     README.md                                  you changed it since
+    Lost     node_modules/             ignored folder, npm ci makes it again
+
+  › 1  Undo files and conversation                                     enter
+    2  Undo only the files
+    3  Undo all, also the one you changed (a copy is kept)
+    4  Leave everything as it is                                         esc
+
+    Asks first   deepseek-v4.1-flash high        16k of 1M   $0.002 of $2.00
