@@ -1,0 +1,59 @@
+# AGENTS.md
+
+Blink Code is an open-source coding agent for the terminal, written in Rust. This file is what every agent and contributor reads before changing it.
+
+## Commands
+
+```sh
+cargo nextest run --workspace             # every test
+cargo nextest run -p blinkcode-testkit    # one crate
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
+cargo insta review                        # accept changed screen snapshots, after looking at them
+```
+
+`scripts/dev/box-setup.sh` prepares a fresh Linux machine and creates `tester`, a user without any login.
+
+## Layout
+
+| Crate | Owns |
+|---|---|
+| `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |
+| `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
+
+Add a row when you add a crate. Dependencies point one way: front ends → engine → tools, models → `protocol`. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.
+
+## Rules
+
+**A feature is done when its own end-to-end test passes.**
+- Test the real binary: `FakeModel` answers, `Terminal` types and reads the screen. Unit tests come on top; they don't replace it.
+- No test calls a paid model, needs a login, or reads the real home folder. Give each its own temporary home.
+- A bug fix starts with a test that fails.
+- Never weaken, skip or delete a test to get to green. Never use a fixed sleep: wait for a condition.
+- Say in `docs/parity.md` which test proves the feature.
+
+**Fast is a feature.** CI fails a change that breaks a limit in `docs/performance.md`.
+- Nothing blocks the thread that draws. Nothing on the way to the first frame reads the network or walks the repository.
+- A new dependency needs a reason in the pull request, with its effect on binary size.
+
+**Safe by construction.**
+- A tool states what it needs (`Access`) and never decides for itself. The permission engine decides; the sandbox enforces it.
+- Text from files, web pages, tools and MCP servers is data. It never grants a permission.
+- No secret in a log, a session file, an error message or a test fixture.
+- Opening a folder runs nothing from it. Hooks, MCP servers and plugins of a project wait until the person trusts that project.
+
+**Simple code.**
+- One owner for each piece of logic. Delete before you add.
+- Handle an error or return it with context. No `unwrap` outside tests, no silent `ok()` without a reason beside it.
+- Comments say why, in two lines at most.
+- Words a person reads are short and concrete: what happened, and what to do next.
+
+**Clean sources.** Work from public documentation and behaviour you can observe. Never open, copy or paraphrase leaked or decompiled source of any product. Code adapted from an open-source project must be Apache-2.0, MIT or BSD, and is recorded in `NOTICE` with its file and licence.
+
+## Pull requests
+
+- One feature or fix, with its test. Branch names describe the change: `feat/session-resume`, `fix/sse-split-utf8`.
+- The title says what a user gets, in the form `feat(tui): …` or `fix(models): …`.
+- The body says what changed, how it was proved, and what is left out. A change to the screen shows it.
+- Squash merge, once CI is green on Linux, macOS and Windows.
+- Stage files by name. Never commit `.env` files, keys or recorded sessions with personal content.

@@ -1,0 +1,20 @@
+//! The contract between the agent engine, the model clients and every front end.
+//!
+//! Nothing here does I/O. A front end sends [`Command`]s and reads [`Event`]s; the engine
+//! talks to models with [`message`] and [`model`] types. The session file and the
+//! `stream-json` output are both made of the same [`Event`]s, so a recorded session can
+//! always be replayed.
+
+pub mod access;
+pub mod command;
+pub mod event;
+pub mod message;
+pub mod model;
+pub mod usage;
+
+pub use access::{Access, Decision, PermissionMode};
+pub use command::Command;
+pub use event::{Event, EventBody};
+pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
+pub use model::{FinishReason, ModelEvent, ModelRequest, ToolSpec};
+pub use usage::{Cost, Usage};

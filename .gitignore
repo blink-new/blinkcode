@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+.DS_Store
+.env
+.env.*
+/rig.json
+/.harness
+/bench/results/raw

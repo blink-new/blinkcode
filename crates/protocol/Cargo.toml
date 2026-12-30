@@ -1,0 +1,16 @@
+[package]
+name = "blinkcode-protocol"
+description = "Types shared by every part of Blink Code: messages, model stream events, session events and commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

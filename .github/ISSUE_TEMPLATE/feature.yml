@@ -1,0 +1,11 @@
+name: Feature
+description: Something you wish it did
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: The problem, description: What are you trying to do, and what is in the way? }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: Your idea, description: How it could work. Another tool that does it well is a good start. }

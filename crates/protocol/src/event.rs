@@ -1,0 +1,180 @@
+//! Everything that happens in a session, in order. The session file is these, one per line.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Access, Cost, Message, PermissionMode, ToolCall, ToolResult, Usage, model::Effort};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Counts up by one inside a session.
+    pub seq: u64,
+    /// Milliseconds since 1970.
+    pub at: u64,
+    /// Absent for the main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(flatten)]
+    pub body: EventBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventBody {
+    SessionStarted {
+        session_id: String,
+        cwd: String,
+        model: String,
+        permission_mode: PermissionMode,
+        version: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forked_from: Option<String>,
+    },
+    TurnStarted { turn: u64 },
+    /// A whole message that is now part of the conversation. Replaying these rebuilds it.
+    MessageAdded { message: Message },
+    /// Live text. Never written to the session file: `MessageAdded` holds the result.
+    TextDelta { text: String },
+    ReasoningDelta { text: String },
+    ToolCallDelta { call_id: String, name: String, arguments: String },
+    ToolStarted { call: ToolCall, access: Access, title: String },
+    ToolOutputDelta { call_id: String, text: String },
+    ToolFinished {
+        call_id: String,
+        result: ToolResult,
+        duration_ms: u64,
+        /// For the screen only, such as a diff. The model never sees it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<Value>,
+    },
+    PermissionRequested {
+        request_id: String,
+        call: ToolCall,
+        access: Access,
+        reason: String,
+        /// The rule "always allow" would add.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggested_rule: Option<String>,
+    },
+    PermissionResolved { request_id: String, allowed: bool, by: String },
+    QuestionAsked { request_id: String, questions: Vec<Question> },
+    QuestionAnswered { request_id: String, answers: Vec<String> },
+    TodosChanged { todos: Vec<Todo> },
+    UsageUpdated {
+        model: String,
+        usage: Usage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<Cost>,
+        context_window: u64,
+    },
+    Retrying { attempt: u32, delay_ms: u64, reason: String },
+    Compacted { before_tokens: u64, after_tokens: u64, summary: String },
+    ModelChanged { model: String },
+    EffortChanged { effort: Effort },
+    PermissionModeChanged { mode: PermissionMode },
+    Rewound { to_event: u64, files: Vec<String> },
+    AgentStarted { id: String, name: String, model: String, task: String },
+    AgentFinished { id: String, ok: bool, summary: String },
+    Notice { text: String },
+    Error { message: String, retryable: bool },
+    TurnFinished { turn: u64, outcome: TurnOutcome, duration_ms: u64 },
+}
+
+impl EventBody {
+    /// False for the live pieces a later event repeats in full.
+    pub fn is_recorded(&self) -> bool {
+        !matches!(
+            self,
+            Self::TextDelta { .. }
+                | Self::ReasoningDelta { .. }
+                | Self::ToolCallDelta { .. }
+                | Self::ToolOutputDelta { .. }
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Done,
+    Interrupted,
+    Failed,
+    TurnLimit,
+    BudgetLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub text: String,
+    pub status: TodoStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Part, Role};
+
+    fn round_trip(body: EventBody) -> serde_json::Value {
+        let event = Event { seq: 7, at: 1, agent_id: None, body };
+        let line = serde_json::to_string(&event).unwrap();
+        assert!(!line.contains('\n'), "an event is one line");
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn a_message_survives_the_session_file() {
+        let message = Message {
+            role: Role::Assistant,
+            parts: vec![
+                Part::Reasoning { text: "hm".into(), opaque: Some(serde_json::json!({"sig": "x"})) },
+                Part::Text { text: "two\nlines".into() },
+                Part::ToolCall(ToolCall { id: "c1".into(), name: "read".into(), arguments: "{broken".into() }),
+            ],
+        };
+        let json = round_trip(EventBody::MessageAdded { message });
+        assert_eq!(json["type"], "message_added");
+        assert_eq!(json["seq"], 7);
+        assert_eq!(json["message"]["parts"][2]["arguments"], "{broken");
+        assert!(json.get("agent_id").is_none());
+    }
+
+    #[test]
+    fn a_tool_result_survives_the_session_file() {
+        round_trip(EventBody::ToolFinished {
+            call_id: "c1".into(),
+            result: ToolResult::error("c1", "no such file"),
+            duration_ms: 3,
+            display: None,
+        });
+    }
+
+    #[test]
+    fn live_pieces_are_not_recorded() {
+        assert!(!EventBody::TextDelta { text: "a".into() }.is_recorded());
+        assert!(EventBody::Notice { text: "a".into() }.is_recorded());
+    }
+}
