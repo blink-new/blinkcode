@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_config::Cleared;
+use blinkcode_config::HeldBack;
 use blinkcode_net::Net;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
@@ -32,6 +32,7 @@ use crate::{
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
     remote::{Site, Trouble},
+    start::Gatekeeper,
     text::one_line,
     tokens::TokenPlace,
     variables::Variables,
@@ -83,9 +84,6 @@ impl Context {
     }
 }
 
-/// Asks `config` for one start. Each start needs its own.
-pub(crate) type Clear<'a> = &'a (dyn Fn() -> Result<Cleared, Refusal> + Sync);
-
 /// Why a server isn't there. `reason` is for the person and holds no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure {
@@ -97,17 +95,21 @@ pub(crate) struct Failure {
     pub(crate) passing: bool,
     /// It wants a sign-in, and this is what it said about it.
     pub(crate) challenge: Option<String>,
+    /// It was not started, because the person has to look at this first.
+    pub(crate) held: Option<Box<HeldBack>>,
 }
 
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
-        Self { reason, output: Vec::new(), again: false, passing: false, challenge: None }
+        Self { reason, output: Vec::new(), again: false, passing: false, challenge: None, held: None }
     }
 }
 
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
-        Self::from(refusal.to_string())
+        let failure = Self::from(refusal.to_string());
+        let Refusal::Held(question) = refusal else { return failure };
+        Self { held: Some(question), ..failure }
     }
 }
 
@@ -150,18 +152,18 @@ impl Connection {
     pub(crate) async fn open(
         name: &str,
         config: &ServerConfig,
-        clear: Clear<'_>,
+        gate: &Gatekeeper,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
-                return Self::open_program(name, launch, clear, context, era, clues).await;
+                return Self::open_program(name, launch, gate, context, era, clues).await;
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, clear, &context.variables, &context.net, &context.tokens).await?;
+        let site = Site::new(name, remote, gate, &context.variables, &context.net, &context.tokens).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
@@ -189,7 +191,7 @@ impl Connection {
     async fn open_program(
         name: &str,
         launch: &Launch,
-        clear: Clear<'_>,
+        gate: &Gatekeeper,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
@@ -201,7 +203,8 @@ impl Connection {
         };
         let mut failure = None;
         for mode in modes {
-            let (process, stdout, stdin) = Process::start(clear()?, launch, &context.variables).await?;
+            let (process, stdout, stdin) =
+                Process::start(gate.clear().await?, launch, &context.variables).await?;
             let stray = Stray::default();
             clues.set(&stray, process.output());
             let transport = Lines::new(stdout, stdin, stray.clone());

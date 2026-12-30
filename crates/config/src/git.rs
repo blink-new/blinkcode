@@ -14,7 +14,7 @@ use crate::check::clean;
 const LONGEST: Duration = Duration::from_secs(120);
 
 /// The output of `git <args>`, or why it failed in words for a person.
-pub(crate) fn run(
+pub fn run(
     folder: &Path,
     args: &[&str],
     env: &[(&str, &OsStr)],
