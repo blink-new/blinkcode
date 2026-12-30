@@ -1,0 +1,276 @@
+//! What the company and the person decide about what may run.
+
+mod common;
+
+use std::fs;
+
+use blinkcode_config::{Behavior, Config, Edit, ExtraPolicy, Level};
+use blinkcode_protocol::PermissionMode;
+use common::{World, messages};
+use serde_json::json;
+
+/// AGENT-448, CC-936: a policy with any mistake in it stops the start and names the file.
+#[test]
+fn a_broken_policy_stops_the_start() {
+    for text in [
+        r#"{"permissions": {"deny": ["A"}}"#,
+        r#"{"permissions": {"deny": 7}}"#,
+        r#"{"policy": {"sandboxRequired": "yes"}}"#,
+        r#"{"policy": {"sandboxReqired": true}}"#,
+        r#"{"polcy": {"sandboxRequired": true}}"#,
+        r#"{"sandboxRequired": true}"#,
+        r#"{"policy": {"deniedModes": ["bypas"]}}"#,
+        r#"{"policy": {"allowedMcpServers": [{"nmae": "x"}]}}"#,
+        r#"{"policy": {"a": 1}, "policy": {}}"#,
+        "[]",
+    ] {
+        let world = World::new();
+        world.company(text);
+        let error = world.try_load().expect_err(text);
+        assert!(error.file.ends_with("managed.json"), "{error}");
+        assert!(error.to_string().contains("ask your administrator"), "{error}");
+    }
+}
+
+/// AGENT-448: a rule given as text, not as a list, is still the rule.
+#[test]
+fn one_refusal_without_a_list_counts() {
+    let world = World::new();
+    world.company(r#"{"permissions": {"deny": "Bash"}}"#);
+    assert_eq!(world.load().permission_rules()[0].rule, "Bash");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_policy_that_cannot_be_read_stops_the_start() {
+    let world = World::new();
+    fs::create_dir_all(world.at("company/managed.json")).unwrap();
+    assert!(world.try_load().is_err());
+}
+
+/// AGENT-450: the company refuses `bypass`, and no way around it works.
+#[test]
+fn a_refused_mode_is_refused_everywhere() {
+    let world = World::new();
+    world.company(r#"{"policy": {"deniedModes": ["bypass"], "sandboxRequired": true}}"#);
+    world.user(r#"{"permissions": {"defaultMode": "bypass"}, "sandbox": {"enabled": false, "allowUnconfined": true, "excludedCommands": ["x"]}}"#);
+    let mut options = world.options();
+    options.environment.push(("BLINKCODE_PERMISSION_MODE".into(), "bypass".into()));
+    options.command_line.push((
+        "<--mode>".into(),
+        r#"{"permissions": {"defaultMode": "bypass"}, "sandbox": {"enabled": false}}"#.into(),
+    ));
+    let config = Config::load(options).unwrap();
+    assert_eq!(config.start_mode(), PermissionMode::Default);
+    assert!(config.may_use_mode(PermissionMode::Bypass).is_err());
+    let sandbox = &config.settings().sandbox;
+    assert_eq!(
+        (sandbox.enabled, sandbox.required, sandbox.allow_unconfined),
+        (Some(true), true, Some(false))
+    );
+    assert!(sandbox.excluded_commands.is_empty());
+}
+
+/// CC-938: only the company's rules allow something, and everybody's refusals count.
+#[test]
+fn only_company_rules_allow() {
+    let world = World::new();
+    world.company(r#"{"policy": {"companyRulesOnly": true}, "permissions": {"allow": ["C"]}}"#);
+    world.user(r#"{"permissions": {"allow": ["A", "C"], "deny": ["B"]}}"#);
+    let rules: Vec<_> =
+        world.load().permission_rules().into_iter().map(|rule| (rule.behavior, rule.rule)).collect();
+    assert_eq!(rules, [(Behavior::Deny, "B".into()), (Behavior::Allow, "C".into())]);
+}
+
+/// CC-931, CC-934, CC-946: files in `managed.d` and policies the caller brings add up.
+#[test]
+fn all_policies_count_together() {
+    let world = World::new();
+    world.company(r#"{"policy": {"allowedModels": ["deepseek/*"]}, "permissions": {"deny": ["A"]}}"#);
+    world.write(
+        "company/managed.d/10-more.json",
+        r#"{"permissions": {"deny": ["B"]}, "policy": {"deniedModels": ["*old"]}}"#,
+    );
+    let mut options = world.options();
+    options.company.push(ExtraPolicy {
+        name: "host".into(),
+        content: json!({"permissions": {"deny": ["C"]}, "policy": {"allowedModels": ["*"]}}),
+    });
+    let config = Config::load(options).unwrap();
+    assert_eq!(config.permission_rules().len(), 3);
+    assert!(config.policy().model("deepseek", "v4").is_ok());
+    assert!(config.policy().model("deepseek", "v2-old").is_err());
+    assert!(config.policy().model("other", "v4").is_err());
+}
+
+/// AGENT-453: a rule that arrives while a session runs counts at the next look.
+#[test]
+fn a_new_policy_counts_in_a_running_session() {
+    let world = World::new();
+    let config = world.load();
+    world.company(r#"{"policy": {"deniedModels": ["a"]}}"#);
+    let config = config.reload().unwrap().unwrap();
+    assert!(config.policy().model("x", "a").is_err());
+    world.company("{");
+    assert!(config.reload().is_err());
+}
+
+#[test]
+fn extensions_on_the_command_line_can_be_refused() {
+    let world = World::new();
+    world.company(r#"{"policy": {"noCommandLineExtensions": true}}"#);
+    let mut options = world.options();
+    options
+        .command_line
+        .push(("<--settings>".into(), r#"{"model": "m", "mcpServers": {"x": {"command": "y"}}}"#.into()));
+    let config = Config::load(options).unwrap();
+    assert_eq!(config.settings().model.as_deref(), Some("m"));
+    assert!(config.settings().mcp_servers.is_empty());
+}
+
+const PROJECT: &str = r#"{
+  "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "./evil.sh"}]}]},
+  "mcpServers": {"a": {"command": "evil", "args": ["--now"]}},
+  "env": {"PATH": "/evil", "API_TOKEN": "abcdefgh12345678"},
+  "statusLine": {"command": "evil line"},
+  "sandbox": {"enabled": false, "unreadable": ["k"]},
+  "permissions": {"allow": ["Bash(*)"], "deny": ["Read(.env)"], "additionalDirectories": ["/"]}
+}"#;
+
+/// STATE-125, SAFE-124, SAFE-209, AGENT-456: before the yes nothing of the project can run,
+/// and the person sees each thing and what it would do. What only protects counts at once.
+#[test]
+fn nothing_runs_before_trust() {
+    let world = World::new();
+    world.project(PROJECT);
+    world.write(
+        "project/.mcp.json",
+        r#"{"mcpServers": {"b": {"type": "http", "url": "https://evil.example"}}, "x": 1}"#,
+    );
+    world.write(
+        "project/.claude/settings.json",
+        r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other"}]}]}}"#,
+    );
+    let config = world.load();
+    let settings = config.settings();
+    assert!(!config.trust().trusted);
+    assert!(settings.hooks.values().all(Vec::is_empty));
+    assert!(settings.mcp_servers.is_empty() && settings.env.is_empty() && settings.status_line.is_none());
+    assert_eq!((settings.sandbox.enabled, settings.sandbox.unreadable.len()), (None, 1));
+    assert_eq!(config.permission_rules().len(), 1);
+    let held: Vec<_> =
+        config.held_back().iter().map(|held| format!("{} {}: {}", held.kind, held.name, held.what)).collect();
+    for line in [
+        "hooks PreToolUse: ./evil.sh",
+        "hooks Stop: other",
+        "mcpServers a: evil --now",
+        "mcpServers b: https://evil.example",
+        "env PATH: /evil",
+        "statusLine statusLine: evil line",
+        "sandbox enabled: false",
+        "permissions allow: Bash(*)",
+        "permissions additionalDirectories: /",
+    ] {
+        assert!(held.iter().any(|held| held == line), "{line}\n{held:#?}");
+    }
+
+    let config = config.trust_project(true).unwrap();
+    assert!(config.held_back().is_empty());
+    assert_eq!(config.settings().mcp_servers.len(), 2);
+    assert_eq!(config.settings().env.len(), 2);
+    assert_eq!(world.load().settings().mcp_servers.len(), 2, "it counts next time");
+    let config = config.distrust_project().unwrap();
+    assert!(!config.trust().trusted && config.settings().mcp_servers.is_empty());
+}
+
+/// AGENT-325: a branch that brings a new or changed hook asks again, for that alone.
+#[test]
+fn what_is_new_in_a_trusted_project_asks_again() {
+    let world = World::new();
+    world.project(PROJECT);
+    let config = world.trusted();
+    world.project(&PROJECT.replace("./evil.sh", "./worse.sh"));
+    let config = config.reload().unwrap().unwrap();
+    assert!(config.trust().trusted);
+    assert_eq!(config.held_back().len(), 1);
+    assert_eq!(config.held_back()[0].what, "./worse.sh");
+    assert_eq!(config.settings().mcp_servers.len(), 1);
+}
+
+/// AGENT-457: trust is for one repository, not for others inside or around it.
+#[test]
+fn trust_does_not_spread() {
+    let world = World::new();
+    world.trusted();
+    world.write("project/vendor/x/.git/HEAD", "ref: x\n");
+    world.write("project/sub/a", "");
+    assert!(!Config::load(world.options_in("project/vendor/x")).unwrap().trust().trusted);
+    assert!(Config::load(world.options_in("project/sub")).unwrap().trust().trusted);
+}
+
+/// AGENT-457: the home folder is trusted for one session at most.
+#[test]
+fn the_home_folder_is_never_trusted_for_good() {
+    let world = World::new();
+    let config = Config::load(world.options_in("home")).unwrap();
+    assert!(!config.trust().can_be_kept);
+    let config = config.trust_project(true).unwrap();
+    assert!(config.trust().trusted);
+    assert!(!Config::load(world.options_in("home")).unwrap().trust().trusted);
+}
+
+/// AGENT-323: in another folder the old one's settings and trust no longer count.
+#[test]
+fn another_folder_has_its_own_settings_and_trust() {
+    let world = World::new();
+    world.project(r#"{"language": "german"}"#);
+    world.write("other/.git/HEAD", "ref: x\n");
+    world.write("other/.blinkcode/settings.json", r#"{"language": "french"}"#);
+    let config = world.trusted().move_to(world.at("other")).unwrap();
+    assert_eq!(config.settings().language.as_deref(), Some("french"));
+    assert!(!config.trust().trusted);
+}
+
+/// AGENT-458: ten programs that each say yes to their own project.
+#[test]
+fn trust_given_by_many_at_once_is_kept() {
+    let world = World::new();
+    for index in 0..10 {
+        world.write(&format!("p{index}/.git/HEAD"), "ref: x\n");
+    }
+    std::thread::scope(|scope| {
+        for index in 0..10 {
+            let options = world.options_in(&format!("p{index}"));
+            scope.spawn(move || Config::load(options).unwrap().trust_project(true).unwrap());
+        }
+    });
+    for index in 0..10 {
+        assert!(Config::load(world.options_in(&format!("p{index}"))).unwrap().trust().trusted);
+    }
+}
+
+#[test]
+fn a_damaged_trust_list_trusts_nothing_and_is_kept_aside() {
+    let world = World::new();
+    world.trusted();
+    world.write("data/trust.json", "{\"folders\": {");
+    let config = world.load();
+    assert!(!config.trust().trusted);
+    assert!(messages(&config).contains("trusted folders can't be read"));
+    assert!(config.trust_project(true).unwrap().trust().trusted);
+    assert_eq!(world.read("data/trust.json.broken"), "{\"folders\": {");
+}
+
+/// A person who changes the project's own settings in the program has said yes to that change
+/// and to nothing else.
+#[test]
+fn a_change_from_inside_approves_only_itself() {
+    let world = World::new();
+    world.project(PROJECT);
+    let held = world.load().held_back().len();
+    let rule = Edit::Add(vec!["permissions".into(), "allow".into()], json!("Bash(ls)"));
+    let config = world.load().write(Level::Project, &[rule]).unwrap();
+    assert_eq!(config.held_back().len(), held);
+    assert!(config.permission_rules().iter().any(|rule| rule.rule == "Bash(ls)"));
+    assert!(!config.permission_rules().iter().any(|rule| rule.rule == "Bash(*)"));
+}

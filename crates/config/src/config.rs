@@ -1,0 +1,911 @@
+//! Everything the files say, at one moment. A [`Config`] never changes: a reload, a yes to a
+//! project or a changed setting gives a new one.
+
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use blinkcode_protocol::PermissionMode;
+use serde_json::Value;
+
+use crate::{
+    Behavior, Candidate, ExtraPolicy, HeldBack, Kind as Thing, Paths, PermissionRule, Settings, Switch,
+    check::{Check, clean, fields_of},
+    files::{self, Stamp, Unread},
+    jsonc::{self, Edit, Kind, Node},
+    merge::{force, from_claude, merge, take},
+    origin::{Level, Origin, Problem, Severity},
+    policy::{Policies, PolicyError, PolicySource, Refused},
+    project::Project,
+    secrets::has_secret,
+    shape::Shaped,
+    trust::{self, Folder, Trust},
+};
+
+/// Larger than any settings file a person writes.
+const LARGEST: u64 = 4 << 20;
+
+/// What to load, and for whom.
+#[derive(Clone)]
+pub struct Options {
+    pub paths: Paths,
+    /// The folder the program works in.
+    pub cwd: PathBuf,
+    /// Settings from the command line, the last one strongest: a name for messages, such as
+    /// `<--settings>`, and JSON.
+    pub command_line: Vec<(String, String)>,
+    /// `BLINKCODE_MODEL` and the like. See [`Options::new`].
+    pub environment: Vec<(String, String)>,
+    /// Rules from the account service or from a program that starts us. They only add limits.
+    pub company: Vec<ExtraPolicy>,
+    /// Folders to use as plugins for this session.
+    pub plugin_folders: Vec<PathBuf>,
+    pub(crate) session: Folder,
+    pub(crate) session_edits: Vec<Edit>,
+}
+
+impl Options {
+    /// The options of a normal start: everything from the environment, nothing more.
+    pub fn new(paths: Paths, cwd: impl Into<PathBuf>) -> Self {
+        Self {
+            paths,
+            cwd: cwd.into(),
+            command_line: Vec::new(),
+            environment: std::env::vars_os()
+                .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+                .filter(|(name, _)| {
+                    name == "BLINKCODE_SETTINGS" || VARIABLES.iter().any(|(known, _)| known == name)
+                })
+                .collect(),
+            company: Vec::new(),
+            plugin_folders: Vec::new(),
+            session: Folder::default(),
+            session_edits: Vec::new(),
+        }
+    }
+}
+
+/// Environment variables that set one key.
+const VARIABLES: &[(&str, &[&str])] = &[
+    ("BLINKCODE_MODEL", &["model"]),
+    ("BLINKCODE_SMALL_MODEL", &["smallModel"]),
+    ("BLINKCODE_EFFORT", &["effort"]),
+    ("BLINKCODE_PERMISSION_MODE", &["permissions", "defaultMode"]),
+    ("BLINKCODE_OUTPUT_STYLE", &["outputStyle"]),
+    ("BLINKCODE_LANGUAGE", &["language"]),
+    ("BLINKCODE_BUDGET_USD", &["budget", "sessionUsd"]),
+    ("BLINKCODE_THEME", &["screen", "theme"]),
+];
+
+/// One file, or something that counts as one.
+#[derive(Clone)]
+struct Source {
+    level: Level,
+    file: PathBuf,
+    /// As it was read. A broken save keeps the text from before in use.
+    text: Arc<str>,
+    node: Node,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    options: Options,
+    project: Project,
+    trust: Trust,
+    sources: Vec<Source>,
+    merged: Node,
+    settings: Settings,
+    policies: Policies,
+    problems: Vec<Problem>,
+    held: Vec<HeldBack>,
+    cautious: bool,
+    stamps: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+/// Settings can hold keys, for example in `env`, so a printed `Config` shows none of them.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let files: Vec<_> = self.sources.iter().map(|source| &source.file).collect();
+        f.debug_struct("Config")
+            .field("project", &self.project)
+            .field("files", &files)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Options {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Options").field("paths", &self.paths).field("cwd", &self.cwd).finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// The file is broken, or the value doesn't fit.
+    #[error("{file}: {message}", file = .file.display())]
+    Refused { file: PathBuf, message: String },
+    #[error(
+        "This looks like it holds a key or password, and the file is shared with everyone who has the project. It was not saved."
+    )]
+    Secret,
+    #[error("could not save {0}")]
+    Io(#[from] io::Error),
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+}
+
+impl Config {
+    /// Reads everything. Fails only when a company policy is there and can't be followed.
+    pub fn load(options: Options) -> Result<Self, PolicyError> {
+        Loader::new(options, None).load()
+    }
+
+    /// Reads again if a file changed. `None` when nothing is different, so that nothing has to
+    /// be told to the model. A file that was good and is broken now, because somebody is in
+    /// the middle of editing it, keeps its old content and is reported.
+    ///
+    /// Cheap enough to call before every model call: it looks at file dates only.
+    pub fn reload(&self) -> Result<Option<Self>, PolicyError> {
+        if self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp) {
+            return Ok(None);
+        }
+        let new = Loader::new(self.options.clone(), Some(self)).load()?;
+        let same = new
+            .sources
+            .iter()
+            .map(|source| (&source.file, &source.text))
+            .eq(self.sources.iter().map(|source| (&source.file, &source.text)));
+        Ok((!same || new.trust != self.trust || new.problems != self.problems).then_some(new))
+    }
+
+    /// The same options in another folder, for `/cd`.
+    pub fn move_to(&self, cwd: impl Into<PathBuf>) -> Result<Self, PolicyError> {
+        let mut options = self.options.clone();
+        options.cwd = cwd.into();
+        options.session = Folder::default();
+        Self::load(options)
+    }
+
+    /// All levels together.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.options.paths
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn policy(&self) -> &Policies {
+        &self.policies
+    }
+
+    pub fn trust(&self) -> &Trust {
+        &self.trust
+    }
+
+    /// What was wrong in the files, for the start and for `doctor`.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    /// Something that protects the person could not be read. Until it is corrected no allow
+    /// rule counts, the sandbox stays on, and every call must be asked about, reading too.
+    /// [`Config::problems`] says which file and line.
+    pub fn cautious(&self) -> bool {
+        self.cautious
+    }
+
+    /// What the project brings and the person has not said yes to.
+    pub fn held_back(&self) -> &[HeldBack] {
+        &self.held
+    }
+
+    /// Says yes to the project and to everything in [`Config::held_back`]. With `keep` it also
+    /// counts next time, where [`Trust::can_be_kept`] allows that.
+    pub fn trust_project(&self, keep: bool) -> Result<Self, WriteError> {
+        let approved: BTreeSet<String> =
+            self.held_back().iter().map(|held| held.fingerprint.clone()).collect();
+        let mut options = self.options.clone();
+        if keep && self.trust.can_be_kept {
+            trust::change(&options.paths, &self.trust.folder, |folder| {
+                folder.trusted = true;
+                folder.approved.extend(approved);
+            })?;
+        } else {
+            options.session.trusted = true;
+            options.session.approved.extend(approved);
+        }
+        Ok(Self::load(options)?)
+    }
+
+    /// Takes back every yes for this project.
+    pub fn distrust_project(&self) -> Result<Self, WriteError> {
+        let mut options = self.options.clone();
+        options.session = Folder::default();
+        trust::change(&options.paths, &self.trust.folder, |folder| *folder = Folder::default())?;
+        Ok(Self::load(options)?)
+    }
+
+    /// Whether a permission mode may be used now. Ask for every way into a mode: the command
+    /// line, a key press, an agent's definition.
+    pub fn may_use_mode(&self, mode: PermissionMode) -> Result<(), Refused> {
+        self.policies.mode(mode)?;
+        let refuse = |what: &str, source: String| Err(Refused { what: what.into(), source_name: source });
+        if mode == PermissionMode::Bypass && self.settings.permissions.disable_bypass {
+            let file = self.origin("permissions.disableBypass").map(|origin| origin.to_string());
+            return refuse("this permission mode", file.unwrap_or_default());
+        }
+        Ok(())
+    }
+
+    /// The mode a session starts in: what the settings say, held to what is allowed.
+    pub fn start_mode(&self) -> PermissionMode {
+        let mode = self.settings.permissions.default_mode.unwrap_or_default();
+        if self.may_use_mode(mode).is_err() || self.cautious && !is_strict(mode) {
+            PermissionMode::Default
+        } else {
+            mode
+        }
+    }
+
+    /// Every permission rule with the file and line it came from.
+    pub fn permission_rules(&self) -> Vec<PermissionRule> {
+        let mut rules = Vec::new();
+        for (key, behavior) in [("deny", Behavior::Deny), ("ask", Behavior::Ask), ("allow", Behavior::Allow)]
+        {
+            let Some(Node { kind: Kind::List(items), .. }) = self.merged.at(&["permissions", key]) else {
+                continue;
+            };
+            rules.extend(items.iter().filter_map(|item| match &item.kind {
+                Kind::Text(rule) => {
+                    Some(PermissionRule { behavior, rule: rule.clone(), origin: self.origin_of(item) })
+                }
+                _ => None,
+            }));
+        }
+        rules
+    }
+
+    /// The file and line a value came from. The key looks like `permissions.deny.0`; a key
+    /// with dots in it goes through [`Config::origin_at`].
+    pub fn origin(&self, key: &str) -> Option<Origin> {
+        self.origin_at(&key.split('.').collect::<Vec<_>>())
+    }
+
+    pub fn origin_at(&self, path: &[&str]) -> Option<Origin> {
+        self.merged.at(path).map(|node| self.origin_of(node))
+    }
+
+    fn origin_of(&self, node: &Node) -> Origin {
+        match self.sources.get(node.source) {
+            Some(source) => Origin { level: source.level, file: source.file.clone(), line: node.line },
+            None => Origin::default(),
+        }
+    }
+
+    /// Every file that sets a key, strongest first, and whether its value counts.
+    pub fn explain(&self, key: &str) -> Vec<Candidate> {
+        let path: Vec<&str> = key.split('.').collect();
+        let merged = self.merged.at(&path);
+        let mut found: Vec<Candidate> = self
+            .sources
+            .iter()
+            .rev()
+            .filter_map(|source| {
+                let node = source.node.at(&path)?;
+                let origin = Origin { level: source.level, file: source.file.clone(), line: node.line };
+                Some(Candidate {
+                    value: node.to_value(),
+                    counts: merged.is_some_and(|all| shares(all, node)),
+                    origin,
+                })
+            })
+            .collect();
+        found.sort_by_key(|candidate| std::cmp::Reverse(candidate.origin.level));
+        found
+    }
+
+    /// Whether something is switched on, and what decided it. `None` when nothing did.
+    ///
+    /// The strongest level decides, except that a person's own `off` beats a project's `on`.
+    /// In one file a name beats `*`.
+    pub fn switch(&self, kind: Thing, name: &str) -> Option<(Switch, Origin)> {
+        let mut project: Option<(Switch, Origin)> = None;
+        for source in self.sources.iter().rev() {
+            let Some(names) = source.node.at(&["enabled", kind.key()]) else { continue };
+            let Some(node) = names.get(name).or_else(|| names.get("*")) else { continue };
+            let Ok(switch) = serde_json::from_value::<Switch>(node.to_value()) else { continue };
+            let found = (switch, Origin { level: source.level, file: source.file.clone(), line: node.line });
+            match source.level {
+                Level::Project => {
+                    project.get_or_insert(found);
+                }
+                Level::User if project.is_some() && switch != Switch::Off => return project,
+                _ => return Some(found),
+            }
+        }
+        project
+    }
+
+    /// Switches something on or off and remembers it at the level the person picked. The
+    /// result says what counts now: [`Config::switch`] tells if a stronger level disagrees.
+    pub fn set_switch(
+        &self,
+        kind: Thing,
+        name: &str,
+        switch: Switch,
+        level: Level,
+    ) -> Result<Self, WriteError> {
+        let value = match switch {
+            Switch::On => Value::Bool(true),
+            Switch::Off => Value::Bool(false),
+            other => serde_json::to_value(other).unwrap_or_default(),
+        };
+        self.write(level, &[Edit::Set(vec!["enabled".into(), kind.key().into(), name.into()], value)])
+    }
+
+    /// The settings file of a level that can be written to.
+    pub fn file_of(&self, level: Level) -> Option<PathBuf> {
+        match level {
+            Level::User => Some(self.options.paths.user_settings()),
+            Level::Project => Some(self.project.root.join(".blinkcode/settings.json")),
+            // One file for all worktrees, so that a yes given in one counts in the others.
+            Level::ProjectLocal => Some(self.project.main.join(".blinkcode/settings.local.json")),
+            _ => None,
+        }
+    }
+
+    /// Changes a settings file and leaves its comments and order as they are. Safe while other
+    /// programs change the same file. What the person sets here for a project counts as
+    /// approved.
+    pub fn write(&self, level: Level, edits: &[Edit]) -> Result<Self, WriteError> {
+        let Some(file) = self.file_of(level) else {
+            let message = format!("the {} settings can't be changed from here", level.name());
+            return Err(WriteError::Refused { file: PathBuf::new(), message });
+        };
+        let refuse = |message: String| WriteError::Refused { file: file.clone(), message };
+        if level == Level::Project && edits.iter().any(|edit| has_secret(&format!("{edit:?}"))) {
+            return Err(WriteError::Secret);
+        }
+        let mut approved = BTreeSet::new();
+        let mut refused = None;
+        files::locked(&self.options.paths.data, &file, || {
+            let old = match read_text(&file) {
+                Ok(text) => text,
+                Err(Unread::Missing) => String::new(),
+                Err(Unread::Unusable(why)) => {
+                    refused = Some(why);
+                    return Ok(());
+                }
+            };
+            let mut new = old.clone();
+            for edit in edits {
+                match jsonc::edit(&new, edit) {
+                    Ok(text) => new = text,
+                    Err(why) => {
+                        refused = Some(format!("{why} Correct the file first."));
+                        return Ok(());
+                    }
+                }
+            }
+            let (before, after) = (self.examine(level, &file, &old), self.examine(level, &file, &new));
+            if let Some(problem) = after
+                .problems
+                .iter()
+                .find(|problem| !before.problems.iter().any(|there| there.message == problem.message))
+            {
+                refused = Some(problem.message.clone());
+                return Ok(());
+            }
+            let known =
+                |held: &&HeldBack| before.held.iter().any(|there| there.fingerprint == held.fingerprint);
+            approved
+                .extend(after.held.iter().filter(|held| !known(held)).map(|held| held.fingerprint.clone()));
+            if new == old {
+                return Ok(());
+            }
+            if level == Level::ProjectLocal {
+                keep_out_of_git(&file)?;
+            }
+            files::write(&file, new.as_bytes())
+        })?;
+        if let Some(message) = refused {
+            return Err(refuse(message));
+        }
+        if !approved.is_empty() {
+            trust::change(&self.options.paths, &self.trust.folder, |folder| {
+                folder.approved.extend(approved)
+            })?;
+        }
+        Ok(Loader::new(self.options.clone(), Some(self)).load()?)
+    }
+
+    /// Changes settings for this session only, as if they stood on the command line.
+    pub fn for_session(&self, edits: &[Edit]) -> Result<Self, WriteError> {
+        let mut options = self.options.clone();
+        options.session_edits.extend(edits.iter().cloned());
+        Ok(Loader::new(options, Some(self)).load()?)
+    }
+
+    fn examine(&self, level: Level, file: &Path, text: &str) -> Check<'_> {
+        let mut check = Check::new(Origin { level, file: file.into(), line: 0 }, Some(&self.trust));
+        if let Some(root) = jsonc::parse(text).root {
+            check.settings(root);
+        }
+        check
+    }
+}
+
+fn is_strict(mode: PermissionMode) -> bool {
+    matches!(mode, PermissionMode::Default | PermissionMode::Plan | PermissionMode::DontAsk)
+}
+
+/// Whether a part of the merged value is this very node.
+fn shares(all: &Node, node: &Node) -> bool {
+    let same = all.source == node.source && all.start == node.start && all.end == node.end;
+    same && !matches!(all.kind, Kind::List(_) | Kind::Object(_))
+        || match (&all.kind, &node.kind) {
+            (Kind::List(items), Kind::List(own)) => {
+                own.is_empty() || items.iter().any(|item| own.iter().any(|own| shares(item, own)))
+            }
+            (Kind::Object(members), Kind::Object(own)) => own.iter().any(|own| {
+                members.iter().any(|member| member.key == own.key && shares(&member.value, &own.value))
+            }),
+            _ => false,
+        }
+}
+
+fn read_text(path: &Path) -> Result<String, Unread> {
+    let content = files::read(path, LARGEST)?;
+    if content.is_cut() {
+        return Err(Unread::Unusable(format!("it is larger than {} MB", LARGEST >> 20)));
+    }
+    String::from_utf8(content.bytes).map_err(|_| Unread::Unusable("it is not UTF-8 text".into()))
+}
+
+/// Puts a `.gitignore` beside the person's own project settings that hides both.
+fn keep_out_of_git(file: &Path) -> io::Result<()> {
+    let ignore = file.with_file_name(".gitignore");
+    let name = "settings.local.json";
+    let old = std::fs::read_to_string(&ignore).unwrap_or_default();
+    if old.lines().any(|line| matches!(line.trim(), "settings.local.json" | "/settings.local.json" | "*")) {
+        return Ok(());
+    }
+    let new = if old.is_empty() {
+        format!("{name}\n.gitignore\n")
+    } else {
+        format!("{}\n{name}\n", old.trim_end())
+    };
+    files::write(&ignore, new.as_bytes())
+}
+
+struct Loader<'a> {
+    options: Options,
+    previous: Option<&'a Config>,
+    trust: Trust,
+    project: Project,
+    sources: Vec<Source>,
+    policies: Policies,
+    problems: Vec<Problem>,
+    held: Vec<HeldBack>,
+    stamps: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+impl<'a> Loader<'a> {
+    fn new(options: Options, previous: Option<&'a Config>) -> Self {
+        let mut problems = Vec::new();
+        let project = Project::find(&options.cwd, options.paths.home.as_deref()).unwrap_or_else(|error| {
+            problems.push(Problem {
+                severity: Severity::Warning,
+                origin: Origin { file: options.cwd.clone(), ..Origin::default() },
+                message: format!("This folder can't be read: {error}"),
+            });
+            Project { cwd: options.cwd.clone(), root: options.cwd.clone(), main: options.cwd.clone() }
+        });
+        let stamps = vec![(options.paths.trust(), Stamp::of(&options.paths.trust()))];
+        let trust = Trust::load(&options.paths, &project, &options.session, &mut problems);
+        Self {
+            options,
+            previous,
+            trust,
+            project,
+            problems,
+            stamps,
+            sources: Vec::new(),
+            policies: Policies::default(),
+            held: Vec::new(),
+        }
+    }
+
+    fn load(mut self) -> Result<Config, PolicyError> {
+        // The company comes first: nothing else is read before its rules are known.
+        self.company()?;
+        let user = self.options.paths.user_settings();
+        let claude = self.person(&user);
+        self.project(claude);
+        self.environment();
+        self.command_line();
+        self.sources.sort_by_key(|source| source.level);
+        Ok(self.finish())
+    }
+
+    fn company(&mut self) -> Result<(), PolicyError> {
+        let mut texts: Vec<(PathBuf, String)> = Vec::new();
+        for folder in self.options.paths.company.clone() {
+            let mut files = vec![folder.join("managed.json")];
+            let more = folder.join("managed.d");
+            self.stamps.push((more.clone(), Stamp::of(&more)));
+            let refuse = |file: &Path, message: String| PolicyError { file: file.into(), message };
+            match std::fs::read_dir(&more) {
+                Ok(entries) => {
+                    let mut names: Vec<PathBuf> = Vec::new();
+                    for entry in entries {
+                        let path = entry.map_err(|error| refuse(&more, error.to_string()))?.path();
+                        names.extend(path.extension().is_some_and(|end| end == "json").then_some(path));
+                    }
+                    names.sort();
+                    files.extend(names);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(refuse(&more, error.to_string())),
+            }
+            for file in files {
+                self.stamps.push((file.clone(), Stamp::of(&file)));
+                match read_text(&file) {
+                    Ok(text) => texts.push((file, text)),
+                    Err(Unread::Missing) => {}
+                    Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
+                }
+            }
+        }
+        for extra in &self.options.company {
+            texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string()));
+        }
+        for (file, text) in texts {
+            self.company_file(file, &text)?;
+        }
+        Ok(())
+    }
+
+    fn company_file(&mut self, file: PathBuf, text: &str) -> Result<(), PolicyError> {
+        let refuse = |line: u32, message: &str| PolicyError {
+            file: file.clone(),
+            message: if line > 0 {
+                format!("line {line}: {}", message.trim_end_matches('.'))
+            } else {
+                message.into()
+            },
+        };
+        let parsed = jsonc::parse(text);
+        if let Some(fault) = parsed.faults.first().or(parsed.doubles.first()) {
+            return Err(refuse(fault.line, &fault.message));
+        }
+        let Some(root) = parsed.root else { return Ok(()) };
+        let mut check = Check::new(Origin { level: Level::Company, file: file.clone(), line: 0 }, None);
+        let mut node = check.settings(root);
+        if let Some(problem) = check.problems.iter().find(|problem| problem.severity == Severity::Unsafe) {
+            return Err(refuse(problem.origin.line, &problem.message));
+        }
+        self.problems.append(&mut check.problems);
+        if let Some(policy) = node.get("policy") {
+            let policy = serde_json::from_value(policy.to_value())
+                .map_err(|error| refuse(policy.line, &error.to_string()))?;
+            self.policies.sources.push(PolicySource { name: file.display().to_string(), policy });
+        }
+        take(&mut node, "policy");
+        self.add(Level::Company, file, text.into(), node);
+        Ok(())
+    }
+
+    /// Reads the person's own files. Says whether other tools' files are wanted.
+    fn person(&mut self, user: &Path) -> bool {
+        let before = self.sources.len();
+        self.file(Level::User, user, false);
+        let own = self.sources.split_off(before);
+        let wanted = |node: &Node| node.get("claudeFiles").is_none_or(|node| node.kind != Kind::Bool(false));
+        let claude = own.iter().chain(&self.sources).all(|source| wanted(&source.node));
+        if claude && let Some(home) = self.options.paths.home.clone() {
+            self.file(Level::User, &home.join(".claude/settings.json"), true);
+        }
+        self.sources.extend(own);
+        claude
+    }
+
+    fn project(&mut self, claude: bool) {
+        let mut folders = self.project.folders();
+        for folder in &folders {
+            self.mcp_json(&folder.join(".mcp.json"));
+            if claude {
+                self.file(Level::Project, &folder.join(".claude/settings.json"), true);
+            }
+            self.file(Level::Project, &folder.join(".blinkcode/settings.json"), false);
+        }
+        if self.project.main != self.project.root {
+            folders.insert(0, self.project.main.clone());
+        }
+        for folder in &folders {
+            if claude {
+                self.file(Level::ProjectLocal, &folder.join(".claude/settings.local.json"), true);
+            }
+            self.file(Level::ProjectLocal, &folder.join(".blinkcode/settings.local.json"), false);
+        }
+    }
+
+    fn file(&mut self, level: Level, file: &Path, foreign: bool) {
+        // Started in the home folder, its `.claude` is the person's and not a project's.
+        if self.sources.iter().any(|source| source.file == file) {
+            return;
+        }
+        self.stamps.push((file.into(), Stamp::of(file)));
+        let text = match self.text(level, file) {
+            Ok(text) => text,
+            Err(Unread::Missing) => return,
+            Err(Unread::Unusable(why)) => {
+                self.report(level, file, 0, format!("The settings can't be read: {why}."), Severity::Unsafe);
+                return;
+            }
+        };
+        self.document(
+            level,
+            file,
+            text,
+            |root| if foreign { from_claude(root, fields_of(&Settings::SHAPE)) } else { root },
+            foreign,
+        );
+    }
+
+    fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
+        let text = read_text(file)?;
+        if level.is_project() && !self.project.holds(file) {
+            return Err(Unread::Unusable("it is a link that leads out of the project".into()));
+        }
+        Ok(text)
+    }
+
+    /// `.mcp.json` holds what `mcpServers` holds in the settings.
+    fn mcp_json(&mut self, file: &Path) {
+        self.stamps.push((file.into(), Stamp::of(file)));
+        match self.text(Level::Project, file) {
+            Ok(text) => self.document(
+                Level::Project,
+                file,
+                text,
+                |mut root| {
+                    if let Kind::Object(members) = &mut root.kind {
+                        members.retain(|member| member.key == "mcpServers");
+                    }
+                    root
+                },
+                true,
+            ),
+            Err(Unread::Missing) => {}
+            Err(Unread::Unusable(why)) => {
+                self.report(
+                    Level::Project,
+                    file,
+                    0,
+                    format!("The MCP servers can't be read: {why}."),
+                    Severity::Warning,
+                );
+            }
+        }
+    }
+
+    fn document(
+        &mut self,
+        level: Level,
+        file: &Path,
+        text: String,
+        read: impl Fn(Node) -> Node,
+        foreign: bool,
+    ) {
+        let mut text: Arc<str> = text.into();
+        let mut parsed = jsonc::parse(&text);
+        let is_mcp = file.ends_with(".mcp.json");
+        for double in &parsed.doubles {
+            self.report(level, file, double.line, double.message.clone(), Severity::Warning);
+        }
+        if !parsed.faults.is_empty() {
+            let old =
+                self.previous.and_then(|config| config.sources.iter().find(|source| source.file == file));
+            let old = old.map(|source| (source.text.clone(), jsonc::parse(&source.text)));
+            let keep = old.filter(|(_, old)| old.faults.is_empty());
+            let severity = if is_mcp || keep.is_some() { Severity::Warning } else { Severity::Unsafe };
+            let then =
+                if keep.is_some() { " Until it is corrected, the settings from before count." } else { "" };
+            for fault in &parsed.faults {
+                self.report(level, file, fault.line, format!("{}{then}", fault.message), severity);
+            }
+            if let Some((old_text, old)) = keep {
+                (text, parsed) = (old_text, old);
+            }
+        }
+        let node = match parsed.root {
+            Some(root) => {
+                let mut check = Check::new(Origin { level, file: file.into(), line: 0 }, Some(&self.trust));
+                check.foreign = foreign;
+                let node = check.settings(read(root));
+                self.problems.append(&mut check.problems);
+                self.held.append(&mut check.held);
+                node
+            }
+            None => Node::new(Kind::Object(Vec::new())),
+        };
+        self.add(level, file.into(), text, node);
+    }
+
+    fn environment(&mut self) {
+        for (name, value) in self.options.environment.clone() {
+            let file = PathBuf::from(format!("<{name}>"));
+            if name == "BLINKCODE_SETTINGS" {
+                self.document(Level::Environment, &file, value, |root| root, false);
+            } else if let Some((_, path)) = VARIABLES.iter().find(|(known, _)| *known == name)
+                && !value.is_empty()
+            {
+                let value = path.iter().rev().fold(Value::String(value), |inner, key| {
+                    Value::Object(std::iter::once(((*key).to_owned(), inner)).collect())
+                });
+                self.document(Level::Environment, &file, value.to_string(), |root| root, false);
+            }
+        }
+    }
+
+    fn command_line(&mut self) {
+        for (name, text) in self.options.command_line.clone() {
+            self.document(Level::CommandLine, Path::new(&name), text, |root| root, false);
+        }
+        let mut text = String::from("{}");
+        for edit in &self.options.session_edits {
+            match jsonc::edit(&text, edit) {
+                Ok(new) => text = new,
+                Err(why) => self.problems.push(Problem {
+                    severity: Severity::Warning,
+                    origin: Origin { level: Level::CommandLine, file: "<this session>".into(), line: 0 },
+                    message: why,
+                }),
+            }
+        }
+        if text != "{}" {
+            self.document(Level::CommandLine, Path::new("<this session>"), text, |root| root, false);
+        }
+        if self.policies.no_command_line_extensions() {
+            for source in self
+                .sources
+                .iter_mut()
+                .filter(|source| matches!(source.level, Level::CommandLine | Level::Environment))
+            {
+                for key in ["hooks", "mcpServers", "marketplaces", "pluginPins", "enabled"] {
+                    take(&mut source.node, key);
+                }
+            }
+        }
+    }
+
+    fn add(&mut self, level: Level, file: PathBuf, text: Arc<str>, node: Node) {
+        self.sources.push(Source { level, file, text, node });
+    }
+
+    fn report(&mut self, level: Level, file: &Path, line: u32, message: String, severity: Severity) {
+        self.problems.push(Problem { severity, origin: Origin { level, file: file.into(), line }, message });
+    }
+
+    fn finish(mut self) -> Config {
+        let fields = fields_of(&Settings::SHAPE);
+        let mut merged = Node::new(Kind::Object(Vec::new()));
+        for (index, source) in self.sources.iter_mut().enumerate() {
+            source.node.set_source(index);
+            if source.level.is_project() {
+                refuse_open_modes(source, &mut self.problems);
+            }
+            merge(&mut merged, &source.node, fields);
+        }
+        let mut cautious = self.problems.iter().any(|problem| problem.severity == Severity::Unsafe);
+        let mut settings = protect(&mut merged, &self.sources, cautious, &self.policies);
+        if settings.is_none() {
+            // Can't happen while the check and the types come from one list. If it does, be careful.
+            cautious = true;
+            merged = Node::new(Kind::Object(Vec::new()));
+            settings = protect(&mut merged, &self.sources, true, &self.policies);
+        }
+        let mut settings = settings.unwrap_or_default();
+        for source in &self.policies.sources {
+            let limit = &source.policy.spending;
+            let least = |mine: &mut Option<f64>, theirs: Option<f64>| {
+                *mine = match (*mine, theirs) {
+                    (Some(mine), Some(theirs)) => Some(mine.min(theirs)),
+                    (mine, theirs) => mine.or(theirs),
+                };
+            };
+            least(&mut settings.budget.session_usd, limit.session_usd);
+            least(&mut settings.budget.day_usd, limit.day_usd);
+            least(&mut settings.budget.month_usd, limit.month_usd);
+        }
+        if self.policies.no_updates() {
+            settings.updates.check = Some(false);
+        }
+        Config {
+            options: self.options,
+            project: self.project,
+            trust: self.trust,
+            sources: self.sources,
+            merged,
+            settings,
+            policies: self.policies,
+            problems: self.problems,
+            held: self.held,
+            cautious,
+            stamps: self.stamps,
+        }
+    }
+}
+
+/// A project can't start sessions in a mode that doesn't ask, trusted or not.
+fn refuse_open_modes(source: &mut Source, problems: &mut Vec<Problem>) {
+    let Some(Node { kind: Kind::Text(mode), line, .. }) = source.node.at(&["permissions", "defaultMode"])
+    else {
+        return;
+    };
+    if matches!(mode.as_str(), "auto" | "bypass") {
+        problems.push(Problem {
+            severity: Severity::Warning,
+            origin: Origin { level: source.level, file: source.file.clone(), line: *line },
+            message: format!(
+                "A project can't start sessions in the mode {}. Set it in your own settings.",
+                clean(mode)
+            ),
+        });
+        take(&mut source.node, "permissions.defaultMode");
+    }
+}
+
+/// What opens something up, in the sandbox. Left out while something that protects is unreadable.
+const OPENINGS: &[&str] = &[
+    "sandbox.enabled",
+    "sandbox.autoAllow",
+    "sandbox.allowUnconfined",
+    "sandbox.excludedCommands",
+    "sandbox.writable",
+    "sandbox.readable",
+    "sandbox.network.allowedDomains",
+    "sandbox.network.local",
+    "sandbox.network.unixSockets",
+];
+
+/// Applies what the company requires, and what an unreadable refusal requires. `None` when the
+/// result doesn't fit the types.
+fn protect(merged: &mut Node, sources: &[Source], cautious: bool, policies: &Policies) -> Option<Settings> {
+    let by_company =
+        |node: &Node| sources.get(node.source).is_some_and(|source| source.level == Level::Company);
+    let only_company = |merged: &mut Node, path: &str| {
+        let keys: Vec<&str> = path.split('.').collect();
+        let Some(node) = merged.at(&keys) else { return };
+        match &node.kind {
+            Kind::List(items) => {
+                let kept = items.iter().filter(|item| by_company(item)).cloned().collect();
+                force(merged, path, Kind::List(kept));
+            }
+            _ if !by_company(node) => take(merged, path),
+            _ => {}
+        }
+    };
+    if cautious || policies.company_rules_only() {
+        only_company(merged, "permissions.allow");
+        only_company(merged, "permissions.additionalDirectories");
+    }
+    if cautious || policies.sandbox_required() {
+        OPENINGS.iter().for_each(|path| only_company(merged, path));
+    }
+    if policies.sandbox_required() {
+        force(merged, "sandbox.enabled", Kind::Bool(true));
+        force(merged, "sandbox.required", Kind::Bool(true));
+        force(merged, "sandbox.allowUnconfined", Kind::Bool(false));
+    }
+    serde_json::from_value(merged.to_value()).ok()
+}
