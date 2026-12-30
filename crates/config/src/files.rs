@@ -158,19 +158,41 @@ fn follow(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other(format!("{}: the links lead in a circle", path.display())))
 }
 
+/// How long one program may hold a lock before the others give up on it.
+const PATIENCE: Duration = Duration::from_secs(20);
+
 /// Does something while no other program of ours does the same to `target`.
 pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    locked_with(PATIENCE, data, target, work)
+}
+
+fn locked_with<T>(
+    patience: Duration,
+    data: &Path,
+    target: &Path,
+    work: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     let folder = data.join("locks");
     fs::create_dir_all(&folder)?;
     let name = settled(&follow(target)?);
     let path = folder.join(format!("{}.lock", &hash(name.to_string_lossy().as_bytes())[..16]));
     let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
-    let start = Instant::now();
+    // Whoever gets the lock marks the file with the time. As long as that changes the others get
+    // on, however many there are, and it is worth to wait.
+    let mark = || fs::metadata(&path).and_then(|file| file.modified()).ok();
+    let (mut seen, mut waited) = (mark(), Duration::ZERO);
     loop {
         match lock.try_lock() {
             Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(20) => {
+            Err(fs::TryLockError::WouldBlock) if waited < patience => {
+                let start = Instant::now();
                 std::thread::sleep(Duration::from_millis(2));
+                // A computer that sleeps or stands still is nobody's fault, so a pause counts little.
+                waited += start.elapsed().min(Duration::from_millis(50));
+                let now = mark();
+                if now != seen {
+                    (seen, waited) = (now, Duration::ZERO);
+                }
             }
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(io::Error::other(format!("{}: another program is changing it", name.display())));
@@ -178,6 +200,8 @@ pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::R
             Err(fs::TryLockError::Error(error)) => return Err(error),
         }
     }
+    // Without the mark the others are only less patient.
+    let _ = lock.set_modified(SystemTime::now());
     let result = work();
     drop(lock);
     result
@@ -218,6 +242,44 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many programs that each take a moment add up to more than one waits. As long as they get on,
+    /// nobody gives up; a program that sits on the lock is named.
+    #[test]
+    fn a_lock_is_waited_for_as_long_as_others_get_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let (data, target) = (folder.path().join("data"), folder.path().join("file"));
+        let patience = Duration::from_millis(400);
+        let take = |work: Duration| {
+            locked_with(patience, &data, &target, || {
+                std::thread::sleep(work);
+                Ok(())
+            })
+        };
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (0..12).map(|_| scope.spawn(|| take(Duration::from_millis(100)))).collect();
+            for one in all {
+                one.join().unwrap().unwrap();
+            }
+        });
+        let (holds, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let (data, target) = (&data, &target);
+            scope.spawn(move || {
+                locked_with(patience, data, target, || {
+                    holds.send(()).unwrap();
+                    released.recv().ok();
+                    Ok(())
+                })
+            });
+            held.recv().unwrap();
+            let refused = take(Duration::ZERO).unwrap_err();
+            assert!(refused.to_string().contains("another program is changing it"), "{refused}");
+            drop(release);
+        });
+        take(Duration::ZERO).unwrap();
+    }
 
     /// AGENT-287, AGENT-288: folders, pipes, devices and broken links never hold us up.
     #[cfg(unix)]

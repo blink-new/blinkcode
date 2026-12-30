@@ -14,6 +14,7 @@ mod login;
 mod logout;
 mod models;
 mod out;
+mod plugin;
 mod provider_key;
 mod secret_field;
 mod servers;
@@ -66,6 +67,9 @@ enum Command {
     Mcp(servers::command::Arguments),
     /// Drive sessions from another program, with JSON messages over stdin and stdout
     AppServer,
+    /// Install, switch, update and remove plugins, and add places to get them from
+    #[command(alias = "plugins")]
+    Plugin(plugin::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -96,6 +100,7 @@ fn main() -> Exit {
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::AppServer) => app_server::run(),
+        Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
