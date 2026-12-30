@@ -129,6 +129,11 @@ impl Inbox {
         self.system(Message::Look(look));
     }
 
+    /// Something the person should know, shown for a moment.
+    pub fn say(&self, text: String) {
+        self.system(Message::Said(text));
+    }
+
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String) {

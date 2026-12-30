@@ -6,19 +6,20 @@
 mod earlier;
 mod folder;
 mod look;
+mod own_line;
 mod preview;
 mod status;
 mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_config::Paths;
+use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use trust::Waiting;
 
 use crate::{
@@ -113,6 +114,9 @@ struct Started {
     before: Vec<Event>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    /// What the person's own status line is told, and the settings that name its command.
+    facts: own_line::Facts,
+    config: Config,
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
@@ -132,7 +136,12 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    Ok(Started { session, id, before, held: waiting.hold(config, held, start) })
+    let mut facts = own_line::Facts::new(&start, &config);
+    for event in &before {
+        facts.event(event);
+    }
+    let held = waiting.hold(config.clone(), held, start);
+    Ok(Started { session, id, before, held, facts, config })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -204,7 +213,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held } = match start.await {
+    let Started { session, id, before, held, mut facts, config } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -217,11 +226,16 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    let (tell, told) = watch::channel(facts.clone());
+    tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
     loop {
         tokio::select! {
             event = session.next_event() => match event {
                 Some(event) => {
+                    if facts.event(&event) {
+                        tell.send_replace(facts.clone());
+                    }
                     if let Some((request_id, path, change)) = preview::of(&event.body).await {
                         inbox.preview(request_id, path, change);
                     }

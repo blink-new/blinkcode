@@ -392,3 +392,37 @@ async fn one_yes_covers_the_edits_of_the_session() {
     assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
     terminal.wait_for("Edits freely").unwrap();
 }
+
+/// F-0652: what the command is told fits the published schema, and what it prints is shown
+/// under the prompt, with its color and its link. After an answer it is told more.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_status_line_of_ones_own() {
+    let stage = Stage::new([Reply::text("Done.")]).await;
+    stage.write(".git/HEAD", "ref: refs/heads/fix/retry\n");
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let script = "cat > \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
+                  \"$(grep -o '\"turns\":[0-9]*' \"$HOME/told.json\")\"; [ -z \"$BLINK_API_KEY\" ] || printf ' key!'";
+    let settings = json!({"statusLine": {"type": "command", "command": script}});
+    std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+    let terminal = ready(&stage, &[]);
+    terminal.wait_for("mine \"turns\":0 #7").unwrap();
+    terminal.wait_for("second row").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.find("Asks first") < screen.find("mine") && !screen.contains("key!"), "{screen}");
+    let raw = raw(&terminal);
+    assert!(raw.contains("38;5;2") && raw.contains("https://example.com/7"), "its color and its link");
+    say(&terminal, "go");
+    terminal.wait_for("mine \"turns\":1 #7").unwrap();
+
+    let told: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(stage.home.path().join("told.json")).unwrap()).unwrap();
+    let schema = include_str!("../../../docs/status-line.schema.json");
+    let schema = jsonschema::validator_for(&serde_json::from_str(schema).unwrap()).unwrap();
+    let problems: Vec<_> = schema.iter_errors(&told).map(|error| error.to_string()).collect();
+    assert!(problems.is_empty(), "{problems:?} in {told}");
+    assert_eq!(told["workspace"]["branch"], "fix/retry");
+    assert_eq!(told["context_window"]["used_tokens"], 110);
+    assert!(told["cost"]["total_cost_usd"].as_f64().unwrap() > 0.0, "{told}");
+}
