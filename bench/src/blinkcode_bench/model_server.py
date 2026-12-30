@@ -95,7 +95,8 @@ class ModelServer:
             turn = play(self.scenes, asked)
         except ScriptError as error:
             self._finish(record, status=500, error=str(error))
-            return web.json_response({"error": {"type": "script_error", "message": str(error)}}, status=500)
+            # As a mistake of the request: after a 500 a harness would ask the same thing again, for minutes.
+            return web.json_response({"error": {"type": "script_error", "message": str(error)}}, status=400)
         record["format"] = form
         if turn.scene:
             record["scene"] = turn.scene.when
