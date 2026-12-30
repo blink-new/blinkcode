@@ -63,6 +63,16 @@ impl ShellParser {
                 paths: Vec::new(),
             };
         }
+        // NUL and other control bytes are not shell source. Rejecting them before entering
+        // the C grammar also keeps malformed tool arguments from becoming parser input.
+        if source.as_bytes().contains(&0)
+            || source.len() > 1_048_576
+            || source
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
+        {
+            return opaque_analysis(source);
+        }
         let mut parser = Parser::new();
         if parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_err() {
             return opaque_analysis(source);
