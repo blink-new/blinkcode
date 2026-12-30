@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_api::{CommandRunner, Confinement};
+use blinkcode_api::Confinement;
 use blinkcode_config::Config;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_sandbox::SandboxRunner;

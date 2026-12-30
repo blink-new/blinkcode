@@ -1,0 +1,501 @@
+//! Commands as a person gets them: the real program, a scripted model that runs them, and what
+//! they did to a real home folder. Each refusal has a twin that shows that the same action
+//! works outside the sandbox, so that nothing passes for another reason.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use std::{path::Path, time::Duration};
+
+use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
+use serde_json::{Value, json};
+use support::{calls::*, *};
+
+/// A home and a project that aren't below `/tmp`, where every command may write.
+async fn stage() -> Stage {
+    let mut stage = Stage::new([]).await;
+    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    (stage.home, stage.project) = (place(), place());
+    let made = std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path());
+    assert!(made.env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success());
+    stage
+}
+
+fn at_home(stage: &Stage, name: &str, content: &str) -> String {
+    let path = stage.home.path().join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, content).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+fn run(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command}))
+}
+
+fn outside(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command, "unconfined_reason": "the test wants it"}))
+}
+
+/// Nobody is there, and nothing was said about permissions.
+const PLAIN: &[&str] = &["-p", "go"];
+
+/// F-0459
+#[tokio::test]
+async fn a_command_is_confined_from_the_first_start() {
+    let stage = stage().await;
+    let got = call_with(&stage, PLAIN, &[run("touch ~/x"), run("echo done > inside")]).await;
+    assert!(got[0].contains("[exit code 1]") && got[0].contains("This may be the sandbox"), "{}", got[0]);
+    assert!(!stage.home.path().join("x").exists());
+    assert_eq!(stage.read("inside"), "done\n");
+
+    call(&stage, &[outside("touch ~/x")]).await;
+    assert!(stage.home.path().join("x").exists());
+}
+
+/// The mode without questions takes the questions away, not the walls.
+#[tokio::test]
+async fn without_questions_the_walls_stay() {
+    let stage = stage().await;
+    let precious = at_home(&stage, "photos/one.jpg", "me");
+    let got = call(&stage, &[run("rm -rf ~/photos")]).await;
+    assert!(got[0].contains("[exit code 1]"), "{}", got[0]);
+    assert_eq!(std::fs::read_to_string(&precious).unwrap(), "me");
+
+    call(&stage, &[outside("rm -rf ~/photos")]).await;
+    assert!(!Path::new(&precious).exists());
+}
+
+/// F-0462
+#[tokio::test]
+async fn a_command_writes_where_it_works_and_nowhere_else() {
+    let stage = stage().await;
+    let (added, other) = (stage.home.path().join("added"), stage.home.path().join("other"));
+    std::fs::create_dir_all(&added).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let args = [PLAIN, &["--add-dir", added.to_str().unwrap()]].concat();
+    let write = |folder: &Path| run(&format!("echo hi > '{}/new' && cat '{0}/new'", folder.display()));
+    let common = format!("/tmp/blinkcode-test-{}", std::process::id());
+    let calls = [
+        write(stage.project.path()),
+        write(&added),
+        run("echo hi > $TMPDIR/new && cat $TMPDIR/new && dirname $TMPDIR"),
+        run(&format!("echo hi > {common} && cat {common} && rm {common}")),
+        write(&other),
+    ];
+    let got = call_with(&stage, &args, &calls).await;
+    assert_eq!((&*got[0], &*got[1], &*got[3]), ("hi\n", "hi\n", "hi\n"));
+    let shared = got[2].strip_prefix("hi\n").unwrap().trim();
+    assert!(got[4].contains("[exit code 1]") && !other.join("new").exists(), "{}", got[4]);
+
+    // The temporary folder of another session, and what it keeps there.
+    let session = tempfile::tempdir_in(shared).unwrap();
+    std::fs::write(session.path().join("note"), "OTHERS").unwrap();
+    let look = format!("cat '{0}/note'; echo hi > '{0}/new'", session.path().display());
+    let got = call(&stage, &[run(&look), outside(&look)]).await;
+    assert!(got[0].contains("[exit code") && !got[0].contains("OTHERS"), "{}", got[0]);
+    assert_eq!(got[1], "OTHERS");
+    assert!(session.path().join("new").exists());
+}
+
+/// F-0463
+#[tokio::test]
+async fn a_command_cannot_read_keys_and_logins() {
+    let stage = stage().await;
+    let secrets = [
+        at_home(&stage, ".ssh/id_ed25519", "SECRET 1"),
+        at_home(&stage, ".aws/credentials", "SECRET 2"),
+        at_home(&stage, ".config/blink/config.toml", "SECRET 3"),
+        at_home(&stage, "blinkcode/profile", "SECRET 4"),
+    ];
+    let note = at_home(&stage, "notes.txt", "milk");
+    let all: Vec<_> = secrets.iter().map(|path| run(&format!("cat '{path}'"))).collect();
+    // The profile that is chosen there is none, and the key of the environment counts.
+    for got in call(&stage, &all).await {
+        assert!(got.contains("[exit code 1]") && !got.contains("SECRET"), "{got}");
+    }
+    assert_eq!(call(&stage, &[run(&format!("cat '{note}'"))]).await, ["milk"]);
+
+    let all: Vec<_> = secrets.iter().map(|path| outside(&format!("cat '{path}'"))).collect();
+    assert_eq!(call(&stage, &all).await, ["SECRET 1", "SECRET 2", "SECRET 3", "SECRET 4"]);
+}
+
+/// F-0466: what is confined runs unasked. What leaves the sandbox needs a yes, and with rules
+/// this version can't apply everything does, in every mode.
+#[tokio::test]
+async fn only_what_leaves_the_sandbox_needs_a_person() {
+    let stage = stage().await;
+    let got = call_with(&stage, PLAIN, &[run("echo ran > a"), outside("echo ran > b")]).await;
+    assert_eq!(got[0], "(no output)");
+    assert_eq!(stage.read("a"), "ran\n");
+    assert!(
+        got[1].contains("nobody is here to give it") && got[1].contains("the test wants it"),
+        "{}",
+        got[1]
+    );
+    assert!(!stage.project.path().join("b").exists());
+
+    let with_rule = [GO, &["--disallowedTools", "Bash(git push *)"]].concat();
+    let got = call_with(&stage, &with_rule, &[run("echo ran > c")]).await;
+    assert!(got[0].contains("nobody is here to give it"), "{}", got[0]);
+    assert!(!stage.project.path().join("c").exists());
+}
+
+/// A plan changes nothing in the project, and its commands still have a temporary folder.
+#[tokio::test]
+async fn a_plan_only_looks() {
+    let stage = stage().await;
+    let args = ["-p", "go", "--permission-mode", "plan"];
+    let calls = [run("touch made"), run("echo hi > $TMPDIR/x; cat $TMPDIR/x")];
+    let got = call_with(&stage, &args, &calls).await;
+    assert!(got[0].contains("[exit code 1]"), "{}", got[0]);
+    assert!(!stage.project.path().join("made").exists());
+    assert_eq!(got[1], "hi\n");
+    call_with(&stage, PLAIN, &[run("touch made")]).await;
+    assert!(stage.project.path().join("made").exists());
+}
+
+/// F-0467
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_runs_outside_once_after_a_yes() {
+    let stage = stage().await;
+    let calls = [run("touch ~/first"), outside("touch ~/second"), run("touch ~/third")];
+    plan(&stage, &calls);
+    let terminal = open(&stage, &[]);
+    say(&terminal, "make them");
+    terminal.wait_for("Run this outside the sandbox?").unwrap();
+    assert!(terminal.screen().contains("the test wants it"), "{}", terminal.screen());
+    assert!(!stage.home.path().join("second").exists(), "nothing runs before the answer");
+    terminal.wait_for("1  Yes").unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    let made = |name: &str| stage.home.path().join(name).exists();
+    assert_eq!((made("first"), made("second"), made("third")), (false, true, false));
+    drop(terminal);
+
+    // The settings can forbid it, also in the mode without questions.
+    let args = [GO, &["--settings", r#"{"sandbox": {"allowUnconfined": false}}"#]].concat();
+    let got = call_with(&stage, &args, &[outside("touch ~/fourth"), run("touch fifth")]).await;
+    assert!(got[0].contains("sandbox.allowUnconfined"), "{}", got[0]);
+    assert!(!made("fourth"));
+    assert!(stage.project.path().join("fifth").exists());
+}
+
+/// F-0467: when the walls can't be built the command does not run, and nothing is tried without
+/// them. On Linux a link in the place of a protected folder can't be covered.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sandbox_that_cannot_be_built_runs_nothing() {
+    let stage = stage().await;
+    std::fs::create_dir(stage.home.path().join("shared")).unwrap();
+    let link = stage.project.path().join(".agents");
+    std::os::unix::fs::symlink(stage.home.path().join("shared"), &link).unwrap();
+    let got = call(&stage, &[run("touch made")]).await;
+    assert!(got[0].contains(".agents is a symbolic link"), "{}", got[0]);
+    assert!(!stage.project.path().join("made").exists());
+    std::fs::remove_file(link).unwrap();
+    call(&stage, &[run("touch made")]).await;
+    assert!(stage.project.path().join("made").exists());
+}
+
+/// Where nothing can be confined, a command needs a yes, and in the mode without questions it
+/// runs. With `required` it never does.
+#[tokio::test]
+async fn without_a_sandbox_a_person_decides() {
+    let stage = stage().await;
+    let required = [GO, &["--settings", r#"{"sandbox": {"required": true}}"#]].concat();
+    for (args, runs) in [(PLAIN, false), (GO, true), (&required, false)] {
+        plan(&stage, &[run("echo ran > made")]);
+        let ended = stage.end(where_nothing_is_confined(&stage, args), None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let said = results(&stage).remove(0);
+        assert_eq!(stage.project.path().join("made").exists(), runs, "{args:?}: {said}");
+        assert!(runs || said.contains("can't be confined on this computer"), "{said}");
+        let _ = std::fs::remove_file(stage.project.path().join("made"));
+    }
+}
+
+/// The program inside another sandbox that takes away what it needs for its own.
+fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Command {
+    let program = stage.command(args);
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
+        command.args(["-p", "(version 1)(allow default)"]);
+        command
+    } else {
+        let mut command = tokio::process::Command::new("bwrap");
+        command.args(["--dev-bind", "/", "/"]);
+        for place in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
+            let real = Path::new(place).canonicalize();
+            if let Ok(real) = real {
+                command.args(["--ro-bind", "/dev/null", real.to_str().unwrap()]);
+            }
+        }
+        command
+    };
+    command.arg(env!("CARGO_BIN_EXE_blinkcode")).args(args).current_dir(stage.project.path()).env_clear();
+    for (name, value) in program.as_std().get_envs() {
+        command.env(name, value.unwrap());
+    }
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    command
+}
+
+/// Edits go through from the start where the person trusts the folder, commands are confined and
+/// changes can be taken back. Without one of the three each edit is asked about.
+#[tokio::test]
+async fn the_mode_a_session_starts_in() {
+    let stage = stage().await;
+    let json = ["-p", "go", "--output-format", "stream-json"];
+    let settings = |text: &'static str| [&json[..], &["--trust", "--settings", text]].concat();
+    let trusted = [&json[..], &["--trust"]].concat();
+    let cases = [
+        (stage.command(&trusted), "accept-edits"),
+        (stage.command(&json), "default"),
+        (where_nothing_is_confined(&stage, &trusted), "default"),
+        (stage.command(&settings(r#"{"sessions": {"undo": false}}"#)), "default"),
+        // Whoever says which one gets it.
+        (stage.command(&settings(r#"{"permissions": {"defaultMode": "default"}}"#)), "default"),
+        (stage.command(&[&trusted[..], &["--permission-mode", "plan"]].concat()), "plan"),
+        (stage.command(&settings(r#"{"sandbox": {"enabled": false}}"#)), "default"),
+    ];
+    for (at, (command, mode)) in cases.into_iter().enumerate() {
+        let new = format!("new-{at}");
+        plan(&stage, &[("Write", json!({"file_path": new, "content": "x"}))]);
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.lines()[0]["permission_mode"], mode, "case {at}: {}", ended.stderr);
+        assert_eq!(stage.project.path().join(new).exists(), mode == "accept-edits", "case {at}");
+    }
+}
+
+/// The screen never shows a mode that turns out to be another.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_shows_the_mode_it_starts_in() {
+    let stage = stage().await;
+    for (args, mode) in [(&["--trust"][..], "Edits freely"), (&[], "Asks first"), (GO_ON, "No questions")] {
+        let terminal = open(&stage, args);
+        terminal.wait_for(mode).unwrap();
+        let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+        assert!(mode == "Asks first" || !drawn.contains("Asks first"), "{args:?}");
+    }
+}
+
+const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
+
+/// F-0522
+#[tokio::test]
+async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
+    let stage = stage().await;
+    let slow = json!({"command": "echo early; sleep 3; echo late", "timeout": 1000});
+    let got = call(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]).await;
+    assert_eq!(got[0], "out\nerr\n[exit code 3]");
+    assert!(got[1].contains("early\n[It still runs after 1 s"), "{}", got[1]);
+    // The run waits for it, and the end comes by itself.
+    let last = last_text(stage.asked().last().unwrap());
+    assert!(last.contains("shell_2") && last.contains("exit code 0") && last.contains("late"), "{last}");
+}
+
+/// F-0523
+#[tokio::test]
+async fn the_next_command_starts_where_the_last_one_ended() {
+    let stage = stage().await;
+    std::fs::create_dir(stage.project.path().join("sub")).unwrap();
+    let got = call(&stage, &[run("cd sub"), run("pwd"), run("cd /"), run("pwd")]).await;
+    let sub = stage.project.path().canonicalize().unwrap().join("sub");
+    assert_eq!(Path::new(got[1].trim()).canonicalize().unwrap(), sub);
+    assert_eq!((&*got[2], &*got[3]), ("[you are now in /]\n", "/\n"));
+}
+
+/// F-0524: the next command can read the whole output, and nothing else that is ours.
+#[tokio::test]
+async fn a_long_output_is_kept_whole() {
+    let stage = stage().await;
+    let make = "for i in $(seq 1 5000); do echo \"row $i\"; done";
+    plan(&stage, &[run(make)]);
+    assert_eq!(stage.run(PLAIN).await.code, Some(0));
+    let short = results(&stage).remove(0);
+    assert!(short.len() < 31_000 && short.starts_with("row 1\n") && short.contains("row 5000\n"));
+    let file = short.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
+    let whole: String = (1..=5000).map(|n| format!("row {n}\n")).collect();
+    assert!(whole.len() > 40_000);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), whole);
+
+    // In the same session, as a model would.
+    let more =
+        |text: &str| stage.model.push(Reply::tool_calls(&[("again", "Bash", json!({"command": text}))]));
+    more(&format!("tail -n 1 '{file}'"));
+    more(&format!("cat {}/blinkcode/sessions/*/*", stage.home.path().display()));
+    stage.model.push(Reply::text("Done."));
+    assert_eq!(stage.run(&["-p", "go on", "--continue"]).await.code, Some(0));
+    let got = results(&stage);
+    assert_eq!(got[1], "row 5000\n");
+    assert!(got[2].contains("[exit code"), "{}", got[2]);
+}
+
+/// F-0525
+#[tokio::test]
+async fn a_background_command_reports_its_end() {
+    let stage = stage().await;
+    let start = |command: &str| ("Bash", json!({"command": command, "run_in_background": true}));
+    stage.write("index.html", "it answers");
+    let (_, server) = start("exec sleep 30");
+    let (_, build) = start("sleep 3; echo built; exit 4");
+    stage.model.push(Reply::tool_calls(&[("a", "Bash", server), ("b", "Bash", build)]));
+    stage.model.push(Reply::text("Both run."));
+    stage.model.push(Reply::tool_calls(&[("c", "KillShell", json!({"shell_id": "shell_1"}))]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(GO).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 4, "nobody asks in between");
+    let at_once = results(&stage);
+    assert!(at_once[0].contains("shell_1 runs in the background"), "{}", at_once[0]);
+    let told = last_text(&asked[2]);
+    assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
+}
+
+/// F-0526
+#[tokio::test]
+async fn a_background_command_is_looked_at_and_ended_with_its_children() {
+    let stage = stage().await;
+    let beat = "(while true; do date +%s%N > beat; sleep 0.1; done) & echo up; sleep 60";
+    let calls = [
+        ("Bash", json!({"command": beat, "run_in_background": true})),
+        ("BashOutput", json!({"shell_id": "shell_1", "timeout": 1})),
+        ("KillShell", json!({"shell_id": "shell_1"})),
+        run("cat beat; sleep 1; cat beat"),
+    ];
+    let got = call(&stage, &calls).await;
+    assert!(got[0].starts_with("up\n"), "{}", got[0]);
+    assert!(got[1].contains("it runs since"), "{}", got[1]);
+    assert!(got[2].contains("shell_1") && got[2].contains("up"), "the last lines: {}", got[2]);
+    let beats: Vec<&str> = got[3].lines().collect();
+    assert!(beats.len() == 2 && beats[0] == beats[1], "its child still runs: {beats:?}");
+}
+
+/// F-0527
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_asks_gets_its_answer_after_a_yes() {
+    let stage = stage().await;
+    let ask = "read -p 'Go on? ' a; echo \"got <$a>\"";
+    let start = json!({"command": ask, "tty": true, "unconfined_reason": "it installs"});
+    let calls = [("Bash", start), ("BashOutput", json!({"shell_id": "shell_1", "input": "y\n"}))];
+    plan(&stage, &calls);
+    let terminal = open(&stage, &[]);
+    say(&terminal, "install it");
+    for _ in 0..2 {
+        // The question itself, and not what is left of the one before.
+        terminal.wait_for("Run this outside the sandbox?").unwrap();
+        terminal.wait_for("1  Yes").unwrap();
+        terminal.type_text("y").unwrap();
+        terminal.wait_until("the question to go", |screen| !screen.contains("Run this outside")).unwrap();
+    }
+    terminal.wait_for("Done.").unwrap();
+    let got = results(&stage);
+    assert!(got[0].contains("Go on?") && got[0].contains("waits, perhaps for input"), "{}", got[0]);
+    assert!(got[1].contains("got <y>"), "{}", got[1]);
+}
+
+/// F-0528
+#[tokio::test]
+async fn nothing_found_is_no_failure() {
+    let stage = stage().await;
+    stage.write("f", "text\n");
+    plan(&stage, &[run("grep nomatch f"), run("false")]);
+    let ended = stage.run(&[GO, &["--output-format", "stream-json"]].concat()).await;
+    let failed: Vec<bool> = ended
+        .lines()
+        .iter()
+        .filter(|line| line["type"] == "tool_finished")
+        .map(|line| line["result"]["is_error"] == true)
+        .collect();
+    assert_eq!(failed, [false, true]);
+}
+
+/// F-0529
+#[tokio::test]
+async fn a_line_or_a_message_wakes_the_model() {
+    use tokio::io::AsyncWriteExt;
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = server.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut line, _) = server.accept().await.unwrap();
+        for message in ["ready one\n", "ready two\n"] {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            line.write_all(message.as_bytes()).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    });
+    let prints = "sleep 1.5; echo ready one; sleep 1.5; echo ready two; echo not this; sleep 1.5";
+    let listens = format!("exec 3<>/dev/tcp/127.0.0.1/{port}; cat <&3");
+    for (command, reason) in [(prints, None), (&*listens, Some("a local server"))] {
+        let stage = stage().await;
+        let input = json!({"command": command, "run_in_background": true, "wake_on": "^ready",
+            "timeout": 500, "unconfined_reason": reason});
+        // It says something at once, so that the first look is short.
+        stage.model.push(Reply::tool_calls(&[("a", "Bash", input)]));
+        for text in ["Waiting.", "One.", "Two.", "Done."] {
+            stage.model.push(Reply::text(text));
+        }
+        let ended = stage.run(GO).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let told: Vec<String> = stage.asked().iter().skip(1).map(last_text).collect();
+        let count = |word: &str| told.iter().filter(|text| text.contains(word)).count();
+        assert!(count("ready one") >= 1 && count("ready two") >= 1, "{told:#?}");
+        assert!(!told.iter().any(|t| t.contains("printed:") && t.contains("not this")), "{told:#?}");
+        assert!(told.len() <= 4, "nobody asks in between: {told:#?}");
+    }
+}
+
+/// F-0542: the server runs code of the project, so it is started only where the person trusts it.
+#[tokio::test]
+async fn an_edit_brings_back_the_errors_it_makes() {
+    let stage = stage().await;
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/tests/support/language_server.py");
+    let server = at_home(&stage, "bin/gopls", &format!("#!/bin/sh\nexec python3 '{script}' quick\n"));
+    std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    stage.write("go.mod", "module test\n");
+    stage.write("a.go", "BAD before\none\ntwo\n");
+    let path = format!("{}/bin:{}", stage.home.path().display(), std::env::var("PATH").unwrap());
+    let edit =
+        |old: &str, new: &str| ("Edit", json!({"file_path": "a.go", "old_string": old, "new_string": new}));
+    let trusted = [GO, &["--trust"]].concat();
+    for (args, is_told) in [(&trusted[..], true), (GO, false)] {
+        stage.write("a.go", "BAD before\none\ntwo\n");
+        plan(&stage, &[edit("one", "BAD one"), edit("two", "2")]);
+        let mut command = stage.command(args);
+        command.env("PATH", &path);
+        assert_eq!(stage.end(command, None).await.code, Some(0));
+        let got = results(&stage);
+        assert_eq!(got[0].contains("a.go:2: this is bad"), is_told, "{}", got[0]);
+        assert!(!got[0].contains("a.go:1:") && !got[1].contains("New errors"), "{got:?}");
+    }
+}
+
+/// The program in a terminal, with the home and the project of the stage.
+fn open(stage: &Stage, args: &[&str]) -> Terminal {
+    let given = stage.command(&[]);
+    let env = given
+        .as_std()
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
+        .collect();
+    let options = TerminalOptions {
+        program: env!("CARGO_BIN_EXE_blinkcode").into(),
+        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
+        cwd: stage.project.path().into(),
+        env,
+        rows: 40,
+        cols: 100,
+    };
+    Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
+}
+
+fn say(terminal: &Terminal, text: &str) {
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text(text).unwrap();
+    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
