@@ -404,11 +404,9 @@ fn normalize_for_rule(value: &str, root: &Path) -> String {
         }
     }
     let resolved = fs::canonicalize(&clean).unwrap_or(clean);
-    let mut result = resolved.to_string_lossy().nfc().collect::<String>();
+    let result = resolved.to_string_lossy().nfc().collect::<String>();
     #[cfg(target_os = "windows")]
-    {
-        result = result.to_ascii_lowercase();
-    }
+    let result = result.to_ascii_lowercase();
     result
 }
 

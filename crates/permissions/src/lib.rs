@@ -277,9 +277,7 @@ impl PermissionEngine {
                 first
             }
             Access::Execute { .. } => {
-                let Some(analysis) = analysis else {
-                    return None;
-                };
+                let analysis = analysis?;
                 if analysis.unknown || analysis.commands.is_empty() {
                     return None;
                 }
