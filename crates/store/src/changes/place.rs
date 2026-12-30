@@ -504,7 +504,7 @@ mod system {
                 if path.exists() {
                     self.set_mode(name, 0o644)?;
                 }
-                fs::rename(&temporary, &path)?;
+                patiently(|| fs::rename(&temporary, &path))?;
                 self.set_mode(name, mode)
             };
             put().map_err(|e| {
@@ -573,6 +573,21 @@ mod system {
 
         pub fn sync(&self) {}
     }
+}
+
+/// Try again for a moment. Windows keeps a deleted name taken for as long as some other
+/// program, often a virus scanner, looks at it.
+pub(crate) fn patiently<T>(run: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let waits = if cfg!(windows) { 100 } else { 0 };
+    for _ in 0..waits {
+        match run() {
+            Err(e) if matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+    run()
 }
 
 /// Force everything that was written to the disk of `path`, at once instead of file by file.

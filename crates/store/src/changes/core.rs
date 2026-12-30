@@ -268,6 +268,13 @@ impl Core {
         let mut dropped = Vec::new();
         for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
             let path = self.path(name);
+            // On a disk that ignores case, `README` is found under the name `Readme`. The list
+            // of its folder is what counts.
+            let folder = path.parent().map(|parent| self.name(parent)).unwrap_or_default();
+            if seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name) {
+                gone.push(name.clone());
+                continue;
+            }
             match fs::symlink_metadata(&path) {
                 Ok(meta) => {
                     let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
@@ -1056,6 +1063,11 @@ impl Core {
             }
             Err(e) => return Err(StoreError::io(path)(e)),
         };
+        // Nothing should be here, and something is. Unless it only differs in upper and lower
+        // case, on a disk that takes both for the same name.
+        if expected.state == FileState::Absent && !is_listed(path) {
+            return Ok(Kept::ABSENT);
+        }
         let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
         if let Some(kept) = place::state_without_content(path, kind, &stat).map_err(StoreError::io(path))? {
             return Ok(if kept.state == expected.state { expected.clone() } else { kept });
@@ -1235,10 +1247,15 @@ impl Core {
             gone.map_err(|e| failed(path, e))?;
         }
         for (path, to) in &folders {
-            if let (FileState::Folder { mode }, Err(_)) = (&to.state, path.symlink_metadata()) {
-                let (parent, name) = open_parent(path).map_err(|e| failed(path, e))?;
-                parent.make_folder(&name, *mode).map_err(|e| failed(path, e))?;
-            }
+            let FileState::Folder { mode } = &to.state else { continue };
+            let make = || {
+                let (parent, name) = open_parent(path)?;
+                match parent.make_folder(&name, *mode) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                    other => other,
+                }
+            };
+            place::patiently(make).map_err(|e| failed(path, e))?;
         }
         let mut files: Vec<&(PathBuf, Kept)> =
             targets.iter().filter(|(_, to)| !is_folder(to) && to.state != FileState::Absent).collect();
@@ -1470,6 +1487,13 @@ fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
         return Ok(false);
     }
     Ok(x == y || contents.hash(x)? == contents.hash(y)?)
+}
+
+/// Whether the folder of a path has exactly this name in it.
+fn is_listed(path: &Path) -> bool {
+    let entries = path.parent().and_then(|parent| fs::read_dir(parent).ok());
+    entries
+        .is_some_and(|entries| entries.flatten().any(|e| Some(e.file_name().as_os_str()) == path.file_name()))
 }
 
 fn modified(path: &Path) -> i64 {
