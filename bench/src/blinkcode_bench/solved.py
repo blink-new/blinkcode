@@ -124,6 +124,10 @@ def section(folder: Path) -> list[str]:
         f"{design.repeats} tries of each by every harness.",
         "",
         *_table(head, [_arm_row(labels[arm], found.arms[arm], benchmarks) for arm in design.arms]),
+        "The task's container is the only sandbox. Without a person to ask, the harnesses ran like this: "
+        + "; ".join(f"{labels[key]}: {arm['unattended']}" for key, arm in described["arms"].items())
+        + ".",
+        "",
     ]
     if found.comparisons:
         lines += _comparisons(found, labels)

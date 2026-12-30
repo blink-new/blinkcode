@@ -13,12 +13,13 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import re
 import secrets
 import sys
 from pathlib import Path
 from typing import Any
 
-from . import harbor_job, prices, sets, trials
+from . import harbor_job, prices, sets, source, trials
 from .model_server import ModelServer
 from .prices import Model
 from .proxy import Proxy
@@ -43,13 +44,34 @@ def scripted(model: Model, port: int) -> Model:
     return dataclasses.replace(model, provider=dataclasses.replace(model.provider, addresses=addresses))
 
 
-def scene(task: Path, solve: bool) -> Scene:
+_FILE = re.compile(
+    r"^cat\s*(?:>\s*(?P<before>\S+)\s*<<|<<)\s*(['\"]?)(?P<end>\w+)\2(?:\s*>\s*(?P<after>\S+))?\n"
+    r"(?P<text>.*?)^(?P=end)$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def files_of(solution: str) -> tuple[tuple[str, str], ...]:
+    """The files a reference solution writes, if that is all it does."""
+    rest = "\n".join(
+        line for line in _FILE.sub("", solution).splitlines() if not line.startswith("#")
+    ).strip()
+    if rest:
+        raise ValueError(f"this solution does more than write files: {rest[:200]!r}")
+    found = [(match["before"] or match["after"], match["text"]) for match in _FILE.finditer(solution)]
+    # The folder tasks of Terminal-Bench start in.
+    return tuple((path if path.startswith("/") else f"/app/{path}", text) for path, text in found)
+
+
+def scene(task: Path, solve: bool, by_writing: bool) -> Scene:
     """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
     look = "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
     if not solve:
         return Scene(when=words, commands=(look,), say="Done.")
     solution = (task / "solution" / "solve.sh").read_text()
+    if by_writing:
+        return Scene(when=words, files=files_of(solution), say="Done.")
     write = f"cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
     return Scene(when=words, commands=(look, write), say="Done.")
 
@@ -59,7 +81,7 @@ def holding(folder: Path, secret: str) -> list[Path]:
     return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
 
 
-def invalid_trajectories(folder: Path) -> list[str]:
+def invalid_trajectories(folder: Path, shown: bool) -> list[str]:
     """What Harbor's own validator says about the trajectories the adapters wrote."""
     from harbor.utils.trajectory_validator import TrajectoryValidator
 
@@ -68,7 +90,7 @@ def invalid_trajectories(folder: Path) -> list[str]:
         validator = TrajectoryValidator()
         if not validator.validate(file):
             problems.append(f"{file}: {validator.get_errors()}")
-        if "HOME=" not in file.read_text():
+        if shown and "HOME=" not in file.read_text():
             problems.append(
                 f"{file} doesn't show what the harness was given, so nothing is known about leaks"
             )
@@ -76,14 +98,19 @@ def invalid_trajectories(folder: Path) -> list[str]:
 
 
 async def prove(
-    arms: list[harbor_job.Arm], names: list[str], out: Path, solve: bool, key: str
+    arms: list[harbor_job.Arm],
+    names: list[str],
+    out: Path,
+    solve: bool,
+    key: str,
+    by_writing: bool,
 ) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
     chosen = [listed[name] for name in names]
     # The script needs to read them. They stay out of this repository.
     for task in chosen:
         await harbor_job.fetch(task.package, out / "home", out / "tasks")
-    scenes = [scene(out / "tasks" / task.name, solve) for task in chosen]
+    scenes = [scene(out / "tasks" / task.name, solve, by_writing) for task in chosen]
     server = ModelServer(scenes, out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
@@ -117,13 +144,17 @@ def main() -> None:
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
+    parser.add_argument("--by-writing", action="store_true", help="solve with the tool that writes files")
+    parser.add_argument(
+        "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
+    )
     options = parser.parse_args()
     harbor_job.harbor()
     wanted = "failed" if options.do_nothing else "solved"
-    chosen = [known[key] for key in options.arms]
+    chosen = source.with_program([known[key] for key in options.arms], options.blinkcode)
     out = options.out.resolve()
     key = f"sk-{secrets.token_hex(24)}"
-    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key))
+    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key, options.by_writing))
     for line in found:
         shown = (
             "arm",
@@ -139,7 +170,7 @@ def main() -> None:
         print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
     if leaks := holding(out, key):
         sys.exit(f"The key of the provider can be read in {leaks[0]}")
-    if problems := invalid_trajectories(out):
+    if problems := invalid_trajectories(out, shown=not options.by_writing):
         sys.exit("\n".join(problems))
     good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
     # A machine that failed is tried again, and only the last word on a trial counts.

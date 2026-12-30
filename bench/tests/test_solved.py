@@ -17,7 +17,9 @@ def a_run(folder, name, design, rows, which="held_out"):
         "model": design.models[0],
         "effort": "high",
         "repeats": design.repeats,
-        "arms": {arm: {"label": LABELS[arm], "version": "1.0"} for arm in ARMS},
+        "arms": {
+            arm: {"label": LABELS[arm], "version": "1.0", "unattended": f"`--{arm}-yolo`"} for arm in ARMS
+        },
         "tasks": [
             {"benchmark": benchmark, "name": task, "ref": "sha256:0"} for benchmark, task in design.tasks
         ],
@@ -47,6 +49,7 @@ def test_a_run_shows_every_count_and_only_allowed_words(tmp_path):
     assert int(claude[header.index("provider failed")]) > 50
     assert int(opencode[header.index("harness failed")]) > 50
     assert opencode[header.index("provider failed")] == "0"
+    assert "The task's container is the only sandbox." in text and "OpenCode 1.0: `--opencode-yolo`" in text
     assert "Blink Code 1.0 solves more tasks than Claude Code 1.0 (" in text
     assert "with m1 on 144 tasks we did not tune on (2026-12-30)" in text
 

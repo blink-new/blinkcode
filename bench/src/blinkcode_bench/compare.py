@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import estimate, harbor_job, prices, sets, trials
+from . import estimate, harbor_job, prices, sets, source, trials
 from .harbor_job import Arm
 from .prices import Model
 from .proxy import Proxy, read_log
@@ -105,6 +105,9 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="a name in prices.toml")
     parser.add_argument("--effort", required=True)
     parser.add_argument("--arms", nargs="+", choices=sorted(known), default=sorted(known))
+    parser.add_argument(
+        "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
+    )
     parser.add_argument("--repeats", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder of this run")
     parser.add_argument(
@@ -153,7 +156,9 @@ def main(arguments: Sequence[str] | None = None) -> None:
         print("Nothing was run. Add --spend with --limit and --hours to run it.")
         return
     harbor_job.harbor()
-    settle(options.out, describe(options, arms, tasks))
+    ready = {arm.key: arm for arm in source.with_program(arms, options.blinkcode)}
+    settle(options.out, describe(options, list(ready.values()), tasks))
+    waiting = [dataclasses.replace(trial, arm=ready[trial.arm.key]) for trial in waiting]
     halted = asyncio.run(run(options, model, waiting))
     ledger = trials.Ledger(options.out / "trials.jsonl")
     outcomes = Counter(

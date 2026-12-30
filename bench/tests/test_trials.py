@@ -71,7 +71,9 @@ def test_harbor_knows_no_other_name_for_a_failed_harness():
     assert names(base.NonZeroAgentExitCodeError) == trials.HARNESS_ERRORS
 
 
-ARMS = [Arm(key=key, label=key, agent=key, version="1", format="chat") for key in ("a", "b", "c")]
+ARMS = [
+    Arm(key=key, label=key, agent=key, version="1", unattended="-", format="chat") for key in ("a", "b", "c")
+]
 TASKS = [Task("terminal-bench-2.1", f"t{number}", "sha256:0") for number in range(4)]
 
 

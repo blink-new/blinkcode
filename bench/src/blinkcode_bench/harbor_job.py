@@ -38,6 +38,8 @@ class Arm:
     #: The name of Harbor's adapter, or `module:Class` for our own.
     agent: str
     version: str
+    #: How it runs without a person, in words for the result.
+    unattended: str
     format: Format
     #: Goes behind the proxy's address, because clients add different ends to it.
     path: str = ""
