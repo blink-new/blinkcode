@@ -226,7 +226,7 @@ async fn the_reviewer_changes_nothing() {
     ]);
     let review = "Check the change against the task.";
     stage.model.answer_to(review, looks);
-    stage.model.answer_to("it can", Reply::text("All is as it was asked.\n\nVERDICT: fine"));
+    stage.model.answer_to("it can", Reply::text("All is as it was asked.\n\nVERDICT: ok"));
     let own_file = stage.project.path().join("by-the-session");
     for (mode, own) in
         [("bypass", outside("touch by-the-session")), ("acceptEdits", run("touch by-the-session"))]
