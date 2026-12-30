@@ -16,5 +16,5 @@ pub use access::{Access, Decision, PermissionMode};
 pub use command::Command;
 pub use event::{Event, EventBody};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
-pub use model::{FinishReason, ModelEvent, ModelRequest, ToolSpec};
+pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use usage::{Cost, Usage};
