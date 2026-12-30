@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role,
+    Command, Decision, Event, EventBody, Message, OwnCommand, OwnEnd, Part, PermissionMode, PlanAnswer, Role,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -46,6 +46,8 @@ pub struct Plain {
     dollars: f64,
     last_answer: String,
     is_done: bool,
+    /// How many commands the person ran.
+    own_count: u64,
     forbidden_modes: Vec<PermissionMode>,
 }
 
@@ -74,6 +76,21 @@ impl Plain {
                 } else if *duration_ms > 5_000 {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
                 }
+            }
+            EventBody::OwnStarted { id, command } => {
+                self.say(format!("You run: {}. /stop stops it.", one_line(command)));
+                self.titles.push((id.clone(), one_line(command)));
+            }
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+                self.titles.retain(|(other, _)| other != id);
+                self.say(text::prose(output.trim_end()));
+                let took = format::took(*duration_ms);
+                self.say(match (how, exit_code) {
+                    (OwnEnd::InBackground, _) => "It goes on in the background.".to_owned(),
+                    (OwnEnd::Stopped, _) => format!("Stopped after {took}."),
+                    (OwnEnd::Ended, Some(code)) => format!("Exit {code} after {took}."),
+                    (OwnEnd::Ended, None) => "It could not start.".to_owned(),
+                });
             }
             EventBody::PermissionRequested {
                 request_id,
@@ -281,7 +298,19 @@ impl Plain {
             return;
         }
         if line == "/stop" {
-            return self.commands.push(Command::Interrupt);
+            return match self.titles.iter().rev().find(|(id, _)| id.starts_with("own")) {
+                Some((id, _)) => self.commands.push(Command::Stop { id: id.clone() }),
+                None => self.commands.push(Command::Interrupt),
+            };
+        }
+        if let Some(command) = line.strip_prefix('!').map(str::trim) {
+            if command.is_empty() {
+                return self
+                    .say("Type a command after it, such as ! git status. It runs outside the sandbox.");
+            }
+            self.own_count += 1;
+            let own = OwnCommand::typed_by_the_person(format!("own{}", self.own_count), command);
+            return self.commands.push(Command::RunOwn(own));
         }
         if line.starts_with('/') {
             match commands::read(line) {
@@ -293,6 +322,7 @@ impl Plain {
                 }
                 Asked::Help => {
                     self.say("Type what you want done and press enter. /stop stops the work.");
+                    self.say("! and a command runs it yourself, outside the sandbox.");
                     for builtin in BUILTINS {
                         self.say(format!("/{} {}: {}", builtin.name, builtin.argument, builtin.description));
                     }

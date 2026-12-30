@@ -60,6 +60,9 @@ struct State {
     text: String,
     /// In bytes, always between two characters.
     cursor: usize,
+    /// It began with `!`: a command the person runs, and not a prompt. Part of the state, so
+    /// that nothing that is put aside, undone or brought back ever turns into the other.
+    is_own: bool,
 }
 
 /// What the last change was, so that letters typed in a row are undone together.
@@ -95,6 +98,18 @@ pub struct Row {
 impl Composer {
     pub fn is_empty(&self) -> bool {
         self.now.text.is_empty()
+    }
+
+    /// A command the person runs themselves.
+    pub fn is_own(&self) -> bool {
+        self.now.is_own
+    }
+
+    pub fn set_own(&mut self, is_own: bool) {
+        if self.now.is_own != is_own {
+            self.change(Last::Other);
+            self.now.is_own = is_own;
+        }
     }
 
     pub fn is_blank(&self) -> bool {
@@ -139,7 +154,7 @@ impl Composer {
             }
         }
         self.change(Last::Other);
-        self.now = State { cursor: out.len(), text: out };
+        self.now = State { cursor: out.len(), text: out, is_own: self.now.is_own };
     }
 
     pub fn has_pictures(&self) -> bool {
@@ -177,7 +192,7 @@ impl Composer {
     /// Replace everything, as one step that can be undone.
     pub fn set(&mut self, text: &str) {
         self.change(Last::Other);
-        self.now = State { text: typed(text), cursor: 0 };
+        self.now = State { text: typed(text), cursor: 0, is_own: self.now.is_own };
         self.now.cursor = self.now.text.len();
     }
 

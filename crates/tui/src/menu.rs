@@ -18,6 +18,8 @@ pub enum Kind {
     History,
     /// Prompts of this session, to go back to.
     Turn,
+    /// What completes a command of the person's own.
+    Own,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +141,7 @@ impl Menu {
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
                 (false, Kind::Turn) => "No prompt of this session fits",
+                (false, Kind::Own) => "Nothing begins like this",
             };
             rows.push(Line::new(what, SOFT));
         }
