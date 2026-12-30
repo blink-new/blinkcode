@@ -93,7 +93,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 ## One turn
 
-1. Collect the prompt, attachments, and notes about what changed since the last turn.
+1. Collect the prompt, attachments, and notes about what changed since the last turn. Characters nobody can see are taken out of a prompt, and the person is told; what emoji, flags and scripts need stays.
 2. Send the request. The system prompt stays byte for byte the same during a session, tools are only added at the end, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
 4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once. A call to a tool that was only named brings it in and runs.
@@ -203,6 +203,22 @@ What a command does is covered for everything in the project, ignored files such
 | What the person excludes | `exclude` |
 
 They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, and the screen says when a change is too old.
+
+## Runs without the screen
+
+`blinkcode -p "…"` prints the answer and nothing else. `--output-format json` prints one object at the end, `stream-json` every event as a line. The first line says what the session has: model, tools, MCP servers, skills, agents, plugins, and what could not be loaded. How it ended is in the exit code: `blinkcode --help` lists them, and they never change their meaning.
+
+**Another program can drive a run** with `--input-format stream-json`: one command a line on stdin.
+
+- `{"type":"user"}` is a prompt with a turn and a `result` line of its own. What comes behind it waits behind it.
+- `{"type":"prompt"}` is read by the model as soon as it can, also in the middle of a turn. `interrupt` and answers take effect at once.
+- With `--attended`, questions come as events and wait for an answer on stdin. When stdin closes under a question, the run ends with an error. Without it, what needs a person is refused, and the model is told.
+
+**A run can do without** search, agents or notes (`--without`), and with `--bare` without everything the person or the project added. Settings, sign-in and the company's rules and hooks still count.
+
+**A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it.
+
+**`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider.
 
 ## The screen
 
