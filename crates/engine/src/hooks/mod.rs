@@ -19,7 +19,7 @@ use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
 pub(crate) use answer::{Permission, Said};
@@ -147,6 +147,8 @@ pub(crate) struct HookSet {
     setup: Hooks,
     session_id: String,
     done_once: Mutex<HashSet<String>>,
+    /// Hooks nobody waits for, except the end of the session, for a moment.
+    pub aside: TaskTracker,
     /// Variables hooks wrote for later commands.
     pub exported: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -171,7 +173,14 @@ impl<'a> Moment<'a> {
 impl HookSet {
     pub fn new(mut setup: Hooks, session_id: String) -> Self {
         let hooks = Mutex::new(Arc::new(std::mem::take(&mut setup.list)));
-        Self { hooks, setup, session_id, done_once: Mutex::default(), exported: Arc::default() }
+        Self {
+            hooks,
+            setup,
+            session_id,
+            done_once: Mutex::default(),
+            aside: TaskTracker::new(),
+            exported: Arc::default(),
+        }
     }
 
     /// Settings changed. Hooks that run now go on to their end.
@@ -291,7 +300,7 @@ impl AgentHost {
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
-            tokio::spawn(async move {
+            self.shared.hooks.aside.spawn(async move {
                 host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
             });
         }
@@ -303,6 +312,10 @@ impl AgentHost {
             let moment = Moment::new("SessionEnd", reason, json!({"reason": reason}));
             tokio::time::timeout(END_TIME, self.hooks(moment, &CancellationToken::new())).await.ok();
         }
+        // One that tells of a failure must not be cut off by the end that follows.
+        let aside = &self.shared.hooks.aside;
+        aside.close();
+        tokio::time::timeout(END_TIME, aside.wait()).await.ok();
     }
 
     async fn run_in_background(self: Arc<Self>, hook: Hook, input: &str) {
@@ -329,7 +342,7 @@ impl AgentHost {
         let time = set.time_for(hook);
         let done = match &hook.action {
             HookAction::Command(command) => {
-                run::command(&**command, &self.shared.cwd, self.hook_env(hook), input, time, &set.exported)
+                run::command(&**command, &self.place.cwd, self.hook_env(hook), input, time, &set.exported)
                     .await
             }
             HookAction::Http { url, headers } => match &set.setup.net {
@@ -375,7 +388,7 @@ impl AgentHost {
         let mut input = Map::new();
         input.insert("session_id".into(), json!(set.session_id));
         input.insert("transcript_path".into(), json!(set.setup.transcript));
-        input.insert("cwd".into(), json!(self.shared.cwd));
+        input.insert("cwd".into(), json!(self.place.cwd));
         input.insert("hook_event_name".into(), json!(moment.event));
         input.insert("permission_mode".into(), json!(mode_name(self.mode())));
         input.insert("model".into(), json!(using.model));

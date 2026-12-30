@@ -4,8 +4,8 @@ use std::fs;
 
 use serde_json::Value;
 
-/// So many answers that don't fit end the run.
-pub const ATTEMPTS: u32 = 5;
+/// How often the model may correct its answer.
+pub const CORRECTIONS: u32 = 4;
 
 pub struct Schema {
     text: String,

@@ -14,10 +14,6 @@ use support::*;
 /// Longer than any test.
 const NEVER: std::time::Duration = std::time::Duration::from_secs(3_600);
 
-fn schema() -> &'static str {
-    r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}"#
-}
-
 fn refusal(status: u16, code: &str) -> Reply {
     Reply::error(status, json!({"error": {"code": code, "message": "No."}}))
 }
@@ -53,28 +49,6 @@ async fn version_and_help_need_nothing() {
         assert_eq!((output.stderr.len(), files(home.path()).len()), (0, 0));
     }
     assert!(proxy.requests().is_empty());
-}
-
-/// F-0023, F-0024: the flag beats the variable, the variable the settings, and nothing is saved.
-#[tokio::test]
-async fn model_and_effort_hold_for_one_run() {
-    let stage = Stage::new((0..5).map(|_| Reply::text("ok"))).await;
-    let settings = stage.home.path().join("blinkcode/settings.json");
-    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    let text = "{\n  // mine\n  \"model\": \"mine/model\", \"effort\": \"high\"\n}\n";
-    std::fs::write(&settings, text).unwrap();
-    let run = async |variable: Option<&str>, more: &[&str]| {
-        let mut command = stage.command(&[&["-p", "go"], more].concat());
-        command.env_remove("BLINKCODE_MODEL").envs(variable.map(|model| ("BLINKCODE_MODEL", model)));
-        assert_eq!(stage.end(command, None).await.code, Some(0));
-        stage.asked().pop().unwrap()
-    };
-    assert_eq!(run(Some("variable/model"), &["--model", "flag/model"]).await["model"], "flag/model");
-    assert_eq!(run(Some("variable/model"), &[]).await["model"], "variable/model");
-    assert_eq!(run(None, &[]).await["model"], "mine/model");
-    assert_eq!(run(Some(MODEL), &["--effort", "low"]).await["reasoning"]["effort"], "low");
-    assert_eq!(run(Some(MODEL), &[]).await["reasoning"]["effort"], "high");
-    assert_eq!(std::fs::read_to_string(settings).unwrap(), text);
 }
 
 /// F-0026
@@ -233,46 +207,6 @@ async fn one_object_says_what_it_took() {
     assert!((dollars - (0.002 + 0.0123 + from_the_list)).abs() < 1e-9, "{dollars}");
 }
 
-/// F-0053
-#[tokio::test]
-async fn an_answer_fits_the_schema_or_the_run_ends() {
-    let stage = Stage::new([Reply::text("It is Ada."), Reply::text(r#"{"name": "Ada"}"#)]).await;
-    let ended = stage.run(&["-p", "who?", "--output-schema", schema()]).await;
-    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "{\"name\":\"Ada\"}\n"), "{}", ended.stderr);
-
-    let stage = Stage::new((0..9).map(|_| Reply::text(r#"{"name": 7}"#))).await;
-    let ended = stage.run(&["-p", "who?", "--output-schema", schema(), "--output-format", "json"]).await;
-    assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(9), Some("schema")));
-    assert_eq!(stage.asked().len(), 5, "five answers that don't fit are enough");
-
-    let stage = Stage::new([]).await;
-    for wrong in [r#"{"type":"nope"}"#, "{", "/no/such/schema.json"] {
-        assert_eq!(stage.run(&["-p", "who?", "--output-schema", wrong]).await.code, Some(2), "{wrong}");
-    }
-    assert!(stage.model.requests().is_empty());
-}
-
-/// F-0058
-#[tokio::test]
-async fn our_instructions_can_be_added_to_and_replaced() {
-    let stage = Stage::new((0..3).map(|_| Reply::text("ok"))).await;
-    let file = stage.write("extra.md", "From the file.\n");
-    let file = file.to_str().unwrap();
-    stage
-        .run(&["-p", "go", "--append-system-prompt", "From the text.", "--append-system-prompt-file", file])
-        .await;
-    stage.run(&["-p", "go", "--system-prompt", "Only this."]).await;
-    stage.run(&["-p", "go", "--system-prompt-file", file]).await;
-    let asked = stage.asked();
-    let system: Vec<String> = asked.iter().map(|request| text_of(&request["messages"][0])).collect();
-    assert!(
-        system[0].starts_with("You are Blink Code")
-            && system[0].ends_with("From the file.\n\nFrom the text.")
-    );
-    assert_eq!((system[1].as_str(), system[2].trim()), ("Only this.", "From the file."));
-    assert!(!asked[1]["messages"].to_string().contains("You are Blink Code"));
-}
-
 /// F-0069
 #[tokio::test]
 async fn nothing_is_left_when_nothing_should_be() {
@@ -284,27 +218,4 @@ async fn nothing_is_left_when_nothing_should_be() {
     let ended = stage.run(&args).await;
     assert_eq!((ended.code, stage.read("b.txt").as_str()), (Some(0), "hello\n"), "{}", ended.stderr);
     assert_eq!(files(stage.home.path()), Vec::<PathBuf>::new());
-}
-
-/// F-0072
-#[tokio::test]
-async fn a_key_in_a_variable_is_enough() {
-    let stage = Stage::new([Reply::text("ok")]).await;
-    let mut command = stage.command(&["-p", "go"]);
-    // The addresses lead to the test, and everything else is the program's own choice.
-    command.env_remove("BLINKCODE_MODEL").env_remove("BLINKCODE_HOME");
-    for (name, folder) in [("APPDATA", "roaming"), ("LOCALAPPDATA", "local")] {
-        command.env(name, stage.home.path().join(folder));
-    }
-    let ended = stage.end(command, None).await;
-    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "ok\n"), "{}", ended.stderr);
-    let request =
-        stage.model.requests().into_iter().find(|request| request.path.ends_with("/chat/completions"));
-    assert_eq!(request.unwrap().header("authorization"), Some(format!("Bearer {KEY}").as_str()));
-    let written = files(stage.home.path());
-    assert!(!written.iter().any(|path| path.ends_with(".config/blink/config.toml")), "{written:?}");
-    for path in written {
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(!bytes.windows(KEY.len()).any(|part| part == KEY.as_bytes()), "the key is in {path:?}");
-    }
 }

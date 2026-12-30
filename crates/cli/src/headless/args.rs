@@ -16,10 +16,6 @@ pub struct RunArgs {
     /// What to do. Put it before options that take several values, or behind `--`
     pub prompt: Option<String>,
 
-    /// Work in this folder, as if started there
-    #[arg(short = 'C', long, value_name = "FOLDER")]
-    pub cd: Option<PathBuf>,
-
     /// Do the task without the screen, print the answer and exit
     #[arg(short = 'p', long)]
     pub print: bool,
