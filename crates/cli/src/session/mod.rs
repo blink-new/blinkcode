@@ -219,7 +219,12 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client: client.clone(), settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client: client.clone(),
+            settings: settings.models.clone(),
+            config: Arc::new(config.clone()),
+            provider: provider.name,
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),

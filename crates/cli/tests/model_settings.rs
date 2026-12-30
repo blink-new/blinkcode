@@ -303,6 +303,21 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Until a session can change its provider, somebody who tries is told how to, and the first one is
+/// not asked for a model of the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_of_another_provider_needs_another_session() {
+    let stage = Stage::new([Reply::text("Hi there.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "/model openai:gpt-6-luna");
+    terminal.wait_for("start another one with --model openai:gpt-6-luna").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Hi there.").unwrap();
+    assert_eq!(asked(&stage)[0].body["model"], MODEL);
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A name of one's own is no way around the company's rules: they are about what is really asked.
 #[tokio::test]
 async fn the_company_decides_about_the_model_behind_a_name() {
