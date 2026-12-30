@@ -112,6 +112,10 @@ fn look(cwd: &Path, home: Option<&Path>, mention: &Mention) -> Option<(Place, Op
             (Some(rest), Some(home)) => home.join(rest),
             _ => cwd.join(name),
         };
+        // Windows finds `a.rs` under the name `a.rs.` too, and the dot belongs to the sentence.
+        if cfg!(windows) && path.file_name().is_some_and(|name| name.to_string_lossy().ends_with('.')) {
+            return None;
+        }
         let meta = std::fs::metadata(&path).ok()?;
         Some(if meta.is_file() {
             Place::File(path)
