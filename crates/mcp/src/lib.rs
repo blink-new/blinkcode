@@ -22,6 +22,7 @@ mod connection;
 mod content;
 mod error;
 mod host;
+mod import;
 mod manager;
 mod memory;
 mod names;
@@ -49,8 +50,9 @@ pub use error::Error;
 pub use host::{
     Address, Answer, Choice, Field, FieldKind, Form, Host, LogLevel, NoHost, Sample, SampleRequest,
 };
+pub use import::{Found, Imported, Places, find_foreign, import};
 pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
-pub use serve::{Toolbox, serve_stdio};
+pub use serve::{Toolbox, serve, serve_stdio};
 pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;
 pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};

@@ -43,8 +43,6 @@ pub struct Opening {
     /// Such as `Linux x86_64`.
     pub system: String,
     pub shell: String,
-    /// The branch and what `git status` says, cut short. Empty outside a repository.
-    pub git: String,
     /// Whether a person can answer questions.
     pub attended: bool,
     /// What else the model should know: instruction files, notes, the skills it can load.
@@ -64,7 +62,6 @@ impl Opening {
         line("Also open", &self.added_folders.join(", "));
         line("System", &self.system);
         line("Shell", &self.shell);
-        line("Git", &self.git);
         if !self.attended {
             text.push_str(
                 "Nobody can answer questions in this run. Decide by yourself, and finish the whole task in one go.\n",
