@@ -147,7 +147,9 @@ pub async fn assemble(Request { args: cli, attended, priced }: Request<'_>) -> R
     let budget = settings.budget.session_usd;
     let has_price = |name: &str| client.model(name).prices.is_some();
     let needs_price = budget.is_some() || !priced.is_empty();
-    if needs_price && !(has_price(&model) && priced.iter().all(|name| has_price(name))) {
+    let own = format!("{}:", provider.name);
+    let mut others = priced.iter().map(|name| name.strip_prefix(&own).unwrap_or(name));
+    if needs_price && !(has_price(&model) && others.all(has_price)) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
@@ -241,7 +243,12 @@ pub async fn assemble(Request { args: cli, attended, priced }: Request<'_>) -> R
     let permissions = CarefulPermissions { roots, cautious, walls, commands_run_unasked };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client,
+            settings: settings.models.clone(),
+            config: Arc::new(config.clone()),
+            provider: provider.name.clone(),
+        }),
         tools,
         later_tools,
         commands: Arc::new(trial.runner()),

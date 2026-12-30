@@ -147,6 +147,39 @@ async fn three_broken_packages_are_repaired_side_by_side() {
     }
 }
 
+/// The workers' model may be named with its provider, as the lead's may. One the company forbids
+/// is refused before anything is paid, and so is one of another provider.
+#[tokio::test]
+async fn the_model_of_the_workers_is_looked_at_before_anything_is_paid() {
+    let stage = three_broken().await;
+    let company = tempfile::tempdir().unwrap();
+    std::fs::write(company.path().join("managed.json"), r#"{"policy": {"deniedModels": ["*/bad"]}}"#)
+        .unwrap();
+    let provider = json!({"providers": {"own": {
+        "baseUrl": format!("{}/api/v1/ai", stage.model.url()), "protocol": "chat", "apiKeyEnv": "OWN_KEY",
+    }}});
+    let home = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("settings.json"), provider.to_string()).unwrap();
+    let run = async |worker: &str| {
+        let mut command =
+            stage.command(&["swarm", "Repair all", "--model", "own:test/model", "--worker-model", worker]);
+        command.env("OWN_KEY", "k").env("BLINKCODE_POLICY", company.path());
+        ended_within(command.spawn().unwrap(), Duration::from_secs(60)).await
+    };
+    for (worker, why) in
+        [("own:test/bad", "refused by your company"), ("anthropic:claude", "This session is with own")]
+    {
+        let refused = run(worker).await;
+        assert_eq!(refused.code, Some(1), "{}", refused.stderr);
+        assert!(refused.stderr.contains(why), "{}", refused.stderr);
+        assert!(stage.asked().is_empty(), "nothing was asked of a model");
+    }
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    let planned = run("own:test/small").await;
+    assert!(planned.stdout.contains("workers test/small"), "{}\n{}", planned.stdout, planned.stderr);
+}
+
 /// F-0240: without a yes there is a plan with files, checks and a price, and nothing else.
 #[tokio::test]
 async fn nothing_starts_before_a_yes() {
