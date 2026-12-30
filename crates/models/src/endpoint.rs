@@ -117,6 +117,8 @@ pub struct Endpoint {
     pub headers: BTreeMap<String, String>,
     /// Which account pays, when that is known. Encrypted reasoning is bound to it.
     pub account: Option<String>,
+    /// The address that tells what one call cost, with `{id}` for the call.
+    pub generation_url: Option<String>,
     /// How long to wait for the first sign of life. The time to send the request is added.
     pub first_byte_seconds: u64,
     /// How long a stream may be silent. A comment counts as life.
@@ -137,6 +139,7 @@ impl Default for Endpoint {
             key_header: None,
             headers: BTreeMap::new(),
             account: None,
+            generation_url: None,
             first_byte_seconds: 300,
             idle_seconds: 90,
             dialect: Dialect::default(),
@@ -199,6 +202,11 @@ impl Endpoint {
             .filter(|address| !address.is_empty())
     }
 
+    /// Whether it runs on this machine, as far as its address says.
+    pub fn is_local(&self) -> bool {
+        self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
+    }
+
     /// The first form of `preferred` that this endpoint speaks, else its own first.
     pub fn format_for(&self, preferred: &[Format]) -> Format {
         let speaks = |format: &&Format| self.formats.contains(format) || self.urls.contains_key(format);
@@ -238,9 +246,14 @@ impl Endpoint {
         model: &str,
         variables: impl Fn(&str) -> Option<String>,
     ) -> Result<String, String> {
-        let url = expand(url, variables)?.replace("{model}", model);
+        let url = self.expand(url, variables)?.replace("{model}", model);
         // `OLLAMA_HOST` is usually written without a scheme.
         Ok(if url.contains("://") { url } else { format!("http://{url}") })
+    }
+
+    /// Fills in `${NAME}` and `${NAME:-default}`, as in an address or a header.
+    pub fn expand(&self, text: &str, variables: impl Fn(&str) -> Option<String>) -> Result<String, String> {
+        expand(text, variables)
     }
 
     /// Where the model list is, or `None` when there is none.
@@ -319,6 +332,7 @@ mod tests {
             "zai",
             "google",
             "bedrock",
+            "foundry",
             "vertex",
             "ollama",
             "lmstudio",
