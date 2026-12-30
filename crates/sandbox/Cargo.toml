@@ -10,14 +10,14 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
-base64 = "0.23"
 blinkcode-api.workspace = true
 blinkcode-config.workspace = true
-blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 tokio.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+base64 = "0.23"
+blinkcode-net.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
