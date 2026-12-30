@@ -269,6 +269,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "blinkcode-api",
+ "blinkcode-models",
  "blinkcode-protocol",
  "futures-core",
  "serde",
