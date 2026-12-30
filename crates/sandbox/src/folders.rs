@@ -40,6 +40,13 @@ impl Temporary {
         let one = format!("{one:08x}");
         let own = shared.join(&one);
         std::fs::DirBuilder::new().mode(0o700).create(&own)?;
+        #[cfg(target_os = "macos")]
+        {
+            // Where the tools of Xcode are. Without it the first `cc` or `git` of a session looks
+            // for seconds and says so. It may be missing, and is then made in our folder.
+            let name = "xcrun_db";
+            let _ = std::fs::copy(std::env::temp_dir().join(name), own.join(name));
+        }
         Ok(Self { shared, own, short: base.join(all).join(one), keep: false.into() })
     }
 }

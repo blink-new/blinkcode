@@ -69,8 +69,8 @@ pub fn add(
     for socket in &sockets {
         // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those
         // that are made there later.
-        let folder =
-            socket.parent().filter(|folder| plan.rule(folder).is_none() && has_only(folder, &sockets));
+        let is_named = |folder: &Path| plan.rules.iter().any(|(path, _)| path == folder);
+        let folder = socket.parent().filter(|folder| !is_named(folder) && has_only(folder, &sockets));
         match folder {
             Some(folder) if !covered.insert(folder) => {}
             Some(folder) => cover(options, folder, "0555"),

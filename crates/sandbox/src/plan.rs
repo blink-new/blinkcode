@@ -1,6 +1,10 @@
 //! What a command may do with which place, worked out once for every system.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+};
 
 /// In order of strength: of two rules for the same place the later one counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,7 +88,8 @@ pub struct Wanted<'a> {
 impl Plan {
     pub fn new(wanted: &Wanted<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
-        let absolute = |path: &PathBuf| real(&wanted.cwd.join(path));
+        let known = RefCell::default();
+        let absolute = |path: &PathBuf| real_among(&known, &wanted.cwd.join(path));
         let cwd = real(wanted.cwd);
         // What isn't there can't be written to. The command says so itself when it tries.
         let roots: Vec<_> = wanted.writable.iter().map(absolute).filter(|root| root.exists()).collect();
@@ -193,11 +198,12 @@ impl Guard<'_> {
     /// Each place that lies in a writable folder. A folder that is itself such a place was
     /// opened on purpose.
     fn homes(&mut self, roots: &[PathBuf]) -> Result<(), String> {
+        let known = RefCell::default();
         for home in self.wanted.homes {
             for place in PROTECTED_AT_HOME {
                 let named = home.join(place);
                 // By its name, and where that leads.
-                for path in [real(home).join(place), real(&named)] {
+                for path in [real_among(&known, home).join(place), real_among(&known, &named)] {
                     let inside = roots.iter().filter_map(|root| Some((root, path.strip_prefix(root).ok()?)));
                     let Some((root, rest)) = inside.max_by_key(|(root, _)| root.components().count()) else {
                         continue;
@@ -273,6 +279,25 @@ fn is_git_folder(folder: &Path) -> bool {
 
 fn is_temporary(folder: &Path) -> bool {
     [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].iter().any(|known| real(known) == folder)
+}
+
+/// Folders that were looked up before, by their names.
+type Known = RefCell<HashMap<PathBuf, PathBuf>>;
+
+/// The same as [`real`], for many paths in the same few folders. Most of the places to hide
+/// don't exist, and looking up all of their folders each time took longer than anything else.
+fn real_among(known: &Known, path: &Path) -> PathBuf {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return real(path) };
+    match path.symlink_metadata() {
+        Ok(about) if about.is_symlink() => return real(path),
+        _ => {}
+    }
+    if let Some(found) = known.borrow().get(folder) {
+        return found.join(name);
+    }
+    let found = real(folder);
+    known.borrow_mut().insert(folder.to_owned(), found.clone());
+    found.join(name)
 }
 
 /// The path without links and dots. Of a path that isn't there, as far as it is.
@@ -395,6 +420,11 @@ mod tests {
         let (_keep, root) = folder(&["a"]);
         std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
         assert_eq!(real(&root.join("link/x/y")), root.join("a/x/y"));
+        let known = RefCell::default();
+        for path in ["link/x/y", "link/x/z", "link", "a", "a/../link/x", "none/x", "."] {
+            let path = root.join(path);
+            assert_eq!(real_among(&known, &path), real(&path), "{}", path.display());
+        }
         assert_eq!(real(Path::new("/")), Path::new("/"));
     }
 }
