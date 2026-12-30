@@ -488,16 +488,18 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
     Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
 }
 
+type Tools = Vec<Arc<dyn Tool>>;
+
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
 /// and those are all sent.
 fn choose_tools(
     cli: &RunArgs,
     config: &Config,
-    mut tools: Vec<Arc<dyn Tool>>,
+    mut tools: Tools,
     attended: bool,
     notes: &Notes,
-) -> (Vec<Arc<dyn Tool>>, Vec<Arc<dyn Tool>>) {
+) -> (Tools, Tools) {
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();

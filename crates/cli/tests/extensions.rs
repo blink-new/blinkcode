@@ -18,10 +18,9 @@ async fn a_hook_sees_the_call_and_can_refuse_it() {
     let path = stage.write("plan.txt", "secret plan");
     stage.model.push(Reply::tool_calls(&[("c1", "Read", read(&path))]));
     stage.model.push(Reply::text("I may not."));
-    let guard = stage.write(
-        "guard.sh",
-        "cat > seen.json; env > env.txt; pwd > pwd.txt; echo \"plans are private\" >&2; exit 2",
-    );
+    // In the person's own folder. A script of the project would wait for trust.
+    let guard = stage.home.path().join("guard.sh");
+    std::fs::write(&guard, "cat > seen.json; env > env.txt; echo \"plans are private\" >&2; exit 2").unwrap();
     let command = format!("sh {}", guard.display());
     let hooks = json!({"hooks": {"PreToolUse": [
         {"matcher": "Read|Edit", "hooks": [{"type": "command", "command": command}]},
@@ -32,7 +31,8 @@ async fn a_hook_sees_the_call_and_can_refuse_it() {
         .await;
     assert_eq!(ended.code, Some(0), "{}\n{}", ended.stdout, ended.stderr);
     let answer = last_text(&stage.asked()[1]);
-    assert!(answer.contains("plans are private") && !answer.contains("secret plan"), "{answer}");
+    let refused = answer.contains("plans are private") && !answer.contains("secret plan");
+    assert!(refused, "{answer}\n{}\n{}", ended.stdout, ended.stderr);
     let seen: Value = serde_json::from_str(&stage.read("seen.json")).unwrap();
     assert_eq!((&seen["hook_event_name"], &seen["tool_name"]), (&json!("PreToolUse"), &json!("Read")));
     assert_eq!(seen["tool_input"]["file_path"], json!(path));
