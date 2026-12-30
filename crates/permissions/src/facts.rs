@@ -51,6 +51,19 @@ pub(crate) struct Unknown {
     pub inherited: bool,
     /// The commands that print it.
     pub from: Option<Source>,
+    /// It is one of these files.
+    pub listed: Option<Listing>,
+}
+
+/// Files of the project that a command lists for another one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Listing {
+    /// The folders they are in, resolved.
+    pub folders: Vec<PathBuf>,
+    /// Files with keys can be among them.
+    pub secrets: bool,
+    /// Their names fit one of these patterns. Empty: any name.
+    pub names: Vec<String>,
 }
 
 /// The first commands of a pipe.

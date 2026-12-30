@@ -343,9 +343,9 @@ fine | npm ls --depth=0
 fine | npm list react
 fine | npm run
 fine | npm config get registry
-fine | pnpm ls
-fine | pnpm why react
-fine | yarn --version
+auto | pnpm ls
+auto | pnpm why react
+auto | yarn --version
 fine | bun --version
 fine | python3 --version
 fine | pip list

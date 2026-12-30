@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::{
     Places, RuleSet, ShellParser,
     facts::Word,
+    glob::Pattern,
     judge::{Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word},
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
@@ -550,8 +551,18 @@ impl<'e> View<'e> {
                 format!("it writes to the disk {} itself, which destroys what is on it", spot.real.display()),
             ));
         }
-        self.any_spot(file, |spot| self.file_rule(Behavior::Deny, spot, file.writes, false)).map(|rule| {
-            Finding { why: format!("your rule `{}` refuses {}", rule.text, file.shown), ..refused(rule) }
+        let listed = match &file.place {
+            Where::Listed(files) => files
+                .folders
+                .iter()
+                .find_map(|folder| self.file_rule(Behavior::Deny, &Spot::new(folder), file.writes, false)),
+            _ => None,
+        };
+        let refusal = listed
+            .or_else(|| self.any_spot(file, |spot| self.file_rule(Behavior::Deny, spot, file.writes, false)));
+        refusal.map(|rule| Finding {
+            why: format!("your rule `{}` refuses {}", rule.text, file.shown),
+            ..refused(rule)
         })
     }
 
@@ -615,9 +626,8 @@ impl<'e> View<'e> {
         let places = &self.engine.places;
         let fine = |inside: fn(&Places, &Path) -> bool| match &file.place {
             Where::At(spots) => spots.iter().all(|spot| inside(places, &spot.real)),
-            Where::Below(spots) | Where::Listed(spots) => {
-                !file.writes && spots.iter().all(|spot| inside(places, &spot.real))
-            }
+            Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(places, &spot.real)),
+            Where::Listed(files) => !file.writes && files.folders.iter().all(|folder| inside(places, folder)),
             Where::Unknown => false,
         };
         if !file.writes {
@@ -671,20 +681,30 @@ impl<'e> View<'e> {
         if file.names || self.engine.sandbox.works || file.via == Via::Perhaps {
             return None;
         }
-        let (Where::At(spots) | Where::Below(spots) | Where::Listed(spots)) = &file.place else {
-            return None;
+        let (searched, names) = match &file.place {
+            Where::At(spots) | Where::Below(spots) => {
+                (spots.iter().map(|spot| spot.real.clone()).collect::<Vec<_>>(), &[][..])
+            }
+            Where::Listed(files) => (files.folders.clone(), files.names.as_slice()),
+            Where::Unknown => return None,
+        };
+        // A search for `*.rs` doesn't find a refused `.env`.
+        let found = |place: &PathBuf| {
+            let name = place.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            names.is_empty()
+                || place.is_dir()
+                || names.iter().any(|wanted| Pattern::read(wanted).matches(&name, true))
         };
         let mut folders = None;
         for ready in self.rules(Behavior::Deny) {
             let (Covers::File { changes: false, .. }, Some(path)) = (&ready.rule.covers, &ready.path) else {
                 continue;
             };
-            let folders: &Vec<PathBuf> = folders.get_or_insert_with(|| {
-                spots.iter().map(|spot| spot.real.clone()).filter(|path| path.is_dir()).collect()
-            });
+            let folders: &Vec<PathBuf> = folders
+                .get_or_insert_with(|| searched.iter().filter(|path| path.is_dir()).cloned().collect());
             let inside = refused_places(path, folders)
                 .into_iter()
-                .find(|place| folders.iter().any(|folder| place.starts_with(folder)));
+                .find(|place| folders.iter().any(|folder| place.starts_with(folder)) && found(place));
             if let Some(inside) = inside {
                 return Some(Finding::new(
                     Answer::Ask,
@@ -706,7 +726,7 @@ impl<'e> View<'e> {
         }
         let spots = match &file.place {
             Where::At(spots) | Where::Below(spots) => spots,
-            Where::Listed(spots) if spots.is_empty() => return None,
+            Where::Listed(files) if !files.secrets => return None,
             Where::Listed(_) => {
                 let why = "it shows every file it is given, and files with keys can be among them";
                 return Some(Finding::new(Answer::Ask, why));
@@ -1089,10 +1109,14 @@ impl<'e> View<'e> {
                 format!("it only works outside the sandbox, {WHILE_PLANNING}"),
             );
         }
-        let files = part
-            .files
-            .iter()
-            .filter(|file| file.via != Via::Perhaps && (rule.is_none() || file.via == Via::Redirect));
+        let files = part.files.iter().filter(|file| {
+            file.via != Via::Perhaps
+                && match file.via {
+                    _ if rule.is_none() => true,
+                    Via::Option => !self.is_close(file),
+                    via => via == Via::Redirect,
+                }
+        });
         let file =
             files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
         match (file, rule) {
@@ -1253,17 +1277,19 @@ impl<'e> View<'e> {
             // A star in a word stands for itself. Bare it would open the rule to everything.
             let one = |word: &&Word| shown_word(word).replace('*', "\\*");
             let text = |words: &[&Word]| words.iter().map(one).collect::<Vec<_>>().join(" ");
+            let where_to = if self.leaves(part) { ", outside the sandbox" } else { "" };
             // `npm run build` says what happens; `rm` alone doesn't.
             let known = part.path.first().is_some_and(|name| table().command(name).is_some());
             if (2..=3).contains(&count) && words.len() >= count && known {
                 let start = text(&words[..count]);
                 offers.push(Offer {
                     rule: format!("Bash({start}:*)"),
-                    covers: format!("commands that start with {start}"),
+                    covers: format!("commands that start with {start}{where_to}"),
                 });
             }
             let whole = text(&words);
-            offers.push(Offer { rule: format!("Bash({whole})"), covers: format!("exactly {whole}") });
+            offers
+                .push(Offer { rule: format!("Bash({whole})"), covers: format!("exactly {whole}{where_to}") });
         }
         offers.into_iter().find(|offer| {
             offer.rule.len() <= 200

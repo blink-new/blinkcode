@@ -12,7 +12,7 @@ use std::{
 
 use crate::{
     Places,
-    facts::{CommandFacts, Cwds, Part, Source, Unknown, Word, facts, is_name},
+    facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
     paths::{self, Device, Spot},
     scripts,
@@ -52,9 +52,8 @@ pub(crate) enum Where {
     At(Vec<Spot>),
     /// Any file in these folders.
     Below(Vec<Spot>),
-    /// What other commands list, all in the project. In these folders files with keys can be
-    /// among it.
-    Listed(Vec<Spot>),
+    /// One of the files that another command lists, all in the project.
+    Listed(Listing),
     Unknown,
 }
 
@@ -105,10 +104,8 @@ pub(crate) struct Judged {
     pub outer: Option<(usize, usize)>,
     /// How many words name what it does, as in `npm run build`. `None`: no rule is offered.
     pub named_by: Option<usize>,
-    /// It prints names of files, all in the project.
-    lists: bool,
-    /// Files with keys can be among them; these are the folders they are in.
-    lists_secrets: Option<Vec<Spot>>,
+    /// It prints names of files, all in the project, and nothing else.
+    lists: Option<Listing>,
 }
 
 /// How far a command starts others: its own place in the list, and how deep it is.
@@ -395,8 +392,7 @@ impl Judge<'_> {
             refused: None,
             outer: None,
             named_by: None,
-            lists: false,
-            lists_secrets: None,
+            lists: None,
         }
     }
 
@@ -509,6 +505,8 @@ impl Judge<'_> {
                 match table().command(&format!("{key} -")) {
                     Some(found) => {
                         entry = found;
+                        judged.outside |= entry.outside;
+                        judged.network |= entry.net;
                         break;
                     }
                     None if given.options.is_empty() => unsure(judged, NOT_KNOWN, false),
@@ -790,40 +788,47 @@ impl Judge<'_> {
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
                     judged.effect = Effect::Writes;
                 }
-                // Names that other commands may print the files of.
-                let hidden =
-                    ["-H", "-u", "-I", "-.", "--hidden", "--no-ignore", "--unrestricted", "-uu", "-uuu"];
-                judged.lists_secrets = match path.first().map(String::as_str) {
-                    Some("fd" | "fdfind" | "rg") if has_word(&judged.words, &hidden) => {
-                        Some(self.top_spots(judged))
-                    }
-                    Some("ls" | "grep" | "egrep" | "fgrep") => Some(self.top_spots(judged))
-                        .filter(|spots| spots.iter().any(|spot| paths::secret_in(&spot.real).is_some())),
-                    _ => judged.lists_secrets.take(),
-                };
-                judged.lists = match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                    ["find" | "gfind" | "fd" | "fdfind" | "ls"] | ["git", "ls-files"] => true,
-                    ["git", "diff"] => has_word(&judged.words, &["--name-only"]),
-                    ["rg" | "grep" | "egrep" | "fgrep"] => has_word(
-                        &judged.words,
-                        &[
-                            "-l",
-                            "-rl",
-                            "-lr",
-                            "-ril",
-                            "-rli",
-                            "-rlE",
-                            "-rlF",
-                            "--files",
-                            "--files-with-matches",
-                        ],
-                    ),
-                    _ => false,
-                } && !has_word(&judged.words, &["-printf", "--format", "--path-separator"]);
+                judged.lists = self.listing(judged, path);
             }
         }
         if judged.effect == Effect::Unsure {
             self.look_for_secrets(judged);
+        }
+    }
+
+    /// What a command that prints names of files prints.
+    fn listing(&self, judged: &Judged, path: &[String]) -> Option<Listing> {
+        // Written in another way, they could be other files.
+        if has_word(&judged.words, &["-printf", "--format", "--path-separator"]) {
+            return None;
+        }
+        let folders = || self.top_spots(judged).into_iter().map(|spot| spot.real).collect::<Vec<PathBuf>>();
+        let any = |secrets: bool| Some(Listing { folders: folders(), secrets, names: Vec::new() });
+        let hidden = ["-H", "-u", "-I", "-.", "--hidden", "--no-ignore", "--unrestricted", "-uu", "-uuu"];
+        let with_keys = || folders().iter().any(|folder| paths::secret_in(folder).is_some());
+        match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["find" | "gfind"] => {
+                let names = finds_only(&judged.words);
+                let secrets = names.is_empty()
+                    || names.iter().any(|name| paths::may_name_a_secret(&Pattern::read(name)));
+                Some(Listing { folders: folders(), secrets, names })
+            }
+            ["fd" | "fdfind"] => any(has_word(&judged.words, &hidden)),
+            ["ls"] => any(with_keys()),
+            ["git", "ls-files"] => any(false),
+            ["git", "diff"] if has_word(&judged.words, &["--name-only"]) => any(false),
+            ["rg"] if has_word(&judged.words, &["-l", "--files", "--files-with-matches"]) => {
+                any(has_word(&judged.words, &hidden))
+            }
+            ["grep" | "egrep" | "fgrep"]
+                if has_word(
+                    &judged.words,
+                    &["-l", "-rl", "-lr", "-ril", "-rli", "-rlE", "-rlF", "--files-with-matches"],
+                ) =>
+            {
+                any(with_keys())
+            }
+            _ => None,
         }
     }
 
@@ -1369,7 +1374,7 @@ impl Judge<'_> {
         let filled = Part::Unknown(Unknown {
             shown: "(what `xargs` reads)".into(),
             splits: !inside,
-            from: command.input.filter(|_| inside),
+            listed: command.input.filter(|_| inside).and_then(|source| self.printed_files(source)),
             ..Unknown::default()
         });
         let mark = match given.value(&["-I", "-J"]) {
@@ -1420,14 +1425,6 @@ impl Judge<'_> {
             judged.files.extend(self.file(root, &judged.cwds, false, Via::Argument));
         }
         let in_project = judged.files.iter().all(|file| self.is_in_project(file));
-        if finds_secrets(&words[at..]) {
-            let spots = judged.files.iter().filter_map(|file| match &file.place {
-                Where::At(spots) => Some(spots.clone()),
-                _ => None,
-            });
-            judged.lists_secrets = Some(spots.flatten().collect());
-        }
-        let secrets = judged.lists_secrets.is_some();
         let mut started = Vec::new();
         // With one of these it finds some files only.
         let mut narrow = false;
@@ -1489,7 +1486,7 @@ impl Judge<'_> {
         let found = Part::Unknown(Unknown {
             shown: "{}".into(),
             splits: !in_project,
-            from: in_project.then_some(if secrets { WITH_SECRETS } else { IN_PROJECT }),
+            listed: all[rest.place].lists.clone().filter(|_| in_project),
             ..Unknown::default()
         });
         for range in started {
@@ -1623,7 +1620,10 @@ impl Judge<'_> {
                 _ => false,
             };
             let from = unknown.from.filter(|_| in_folder);
-            return from.and_then(|source| self.printed_files(source)).map_or(Where::Unknown, Where::Listed);
+            let listed = unknown.listed.clone().filter(|_| in_folder);
+            return listed
+                .or_else(|| from.and_then(|source| self.printed_files(source)))
+                .map_or(Where::Unknown, Where::Listed);
         }
         let text = word.shown();
         let absolute = Path::new(&text).is_absolute() || text.starts_with('/');
@@ -1720,44 +1720,39 @@ impl Judge<'_> {
         self.printed_files(source).is_some()
     }
 
-    /// The same, with the folders where files with keys can be among them.
-    fn printed_files(&self, source: Source) -> Option<Vec<Spot>> {
-        if source == IN_PROJECT || source == WITH_SECRETS {
-            let roots = self.places.roots.iter().filter(|_| source == WITH_SECRETS);
-            return Some(roots.map(|root| Spot::new(root)).collect());
-        }
-        let mut secrets = Vec::new();
+    fn printed_files(&self, source: Source) -> Option<Listing> {
+        let mut listing = None;
         let mut stages = 0;
         for command in self.facts.iter().filter(|fact| fact.pipe == source.pipe && fact.stage < source.before)
         {
-            if command.stage != stages
-                || command.redirects.iter().any(|(kind, _)| *kind != RedirectKind::Write)
-            {
-                return None;
-            }
+            let is_next = command.stage == stages;
             stages += 1;
+            let reads_more = command.redirects.iter().any(|(kind, _)| *kind != RedirectKind::Write);
             // Only its own words count here, so this can't go round in circles.
-            if command.words.iter().any(|word| word.unknown().is_some_and(|unknown| unknown.from.is_some())) {
+            let depends =
+                command.words.iter().any(|word| word.unknown().is_some_and(|unknown| unknown.from.is_some()));
+            if !is_next || reads_more || depends {
                 return None;
             }
             let mut all = Vec::new();
             self.whole(command, &mut all);
             let [judged] = all.as_slice() else { return None };
-            secrets.extend(judged.lists_secrets.clone().unwrap_or_default());
-            let harmless =
-                judged.effect == Effect::Harmless && judged.files.iter().all(|file| self.is_in_project(file));
-            let fine = if stages == 1 {
-                judged.lists
-            } else {
-                let filter = judged.words.first().and_then(Word::literal);
-                matches!(filter, Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "sort" | "uniq"))
-                    && judged.files.is_empty()
-            };
-            if !harmless || !fine {
+            if judged.effect != Effect::Harmless || !judged.files.iter().all(|file| self.is_in_project(file))
+            {
+                return None;
+            }
+            if stages == 1 {
+                listing = Some(judged.lists.clone()?);
+                continue;
+            }
+            let filter = judged.words.first().and_then(Word::literal);
+            if !matches!(filter, Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "sort" | "uniq"))
+                || !judged.files.is_empty()
+            {
                 return None;
             }
         }
-        (stages == source.before && stages > 0).then_some(secrets)
+        listing.filter(|_| stages == source.before)
     }
 
     // ---- Destruction
@@ -1879,7 +1874,7 @@ impl Judge<'_> {
                 }
                 _ => false,
             };
-            let listed = unknown.from.is_some();
+            let listed = unknown.from.is_some() || unknown.listed.is_some();
             return (!named && !listed).then(|| {
                 format!(
                     "what it deletes isn't known before it runs: `{}` can stand for anything",
@@ -1980,23 +1975,25 @@ struct Rest<'w> {
     place: usize,
 }
 
-/// Stands for files that `find` found in the project.
-const IN_PROJECT: Source = Source { pipe: usize::MAX, before: 0 };
-/// The same, and files with keys can be among them.
-const WITH_SECRETS: Source = Source { pipe: usize::MAX, before: 1 };
-
-/// Whether the conditions of `find` let files with keys through.
-fn finds_secrets(words: &[Word]) -> bool {
+/// The patterns for names that `find` holds every file to. Empty: some can have any name.
+fn finds_only(words: &[Word]) -> Vec<String> {
     let texts: Vec<String> = words.iter().map(Word::shown).collect();
-    texts.split(|word| word == "-o" || word == "-or" || word == ",").any(|branch| {
-        let narrow = branch.iter().enumerate().any(|(index, word)| {
+    let mut names = Vec::new();
+    for branch in texts.split(|word| word == "-o" || word == "-or" || word == ",") {
+        if branch.iter().any(|word| word == "-prune") {
+            continue;
+        }
+        let wanted = branch.iter().enumerate().find_map(|(index, word)| {
             let refused = index > 0 && matches!(branch[index - 1].as_str(), "!" | "-not");
-            matches!(word.as_str(), "-name" | "-iname")
-                && !refused
-                && branch.get(index + 1).is_some_and(|name| !paths::may_name_a_secret(&Pattern::read(name)))
+            (matches!(word.as_str(), "-name" | "-iname") && !refused)
+                .then(|| branch.get(index + 1).cloned())?
         });
-        !narrow && !branch.iter().any(|word| word == "-prune")
-    })
+        match wanted {
+            Some(name) => names.push(name),
+            None => return Vec::new(),
+        }
+    }
+    names
 }
 
 fn unsure(judged: &mut Judged, why: impl Into<String>, uncovered: bool) {

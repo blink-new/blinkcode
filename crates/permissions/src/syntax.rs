@@ -1430,6 +1430,9 @@ fn braces(mut pieces: Pieces) -> Read<Vec<Pieces>> {
             let mut word = pieces[..open].to_vec();
             word.extend(choice);
             word.extend_from_slice(&pieces[close + 1..]);
+            if word.is_empty() {
+                return refuse("shells read braces with an empty choice in different ways");
+            }
             words.extend(braces(word)?);
             if words.len() > MOST_WORDS_FROM_BRACES {
                 return refuse("its braces stand for too many words");

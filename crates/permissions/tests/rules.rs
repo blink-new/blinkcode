@@ -301,6 +301,15 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     );
     assert_eq!(world.run(&open, Default, "grep -r needle src").action, Allow);
     assert_eq!(world.run(&open, Default, "ls -R .").action, Allow, "names aren't what is in it");
+    // Handing the files over one by one is no way round.
+    for line in ["find docs | xargs cat", "find docs -name '*.md' -exec cat {} +", "cat docs/**/*.md"] {
+        assert_eq!(world.run(&open, Default, line).action, Deny, "{line}");
+    }
+    assert_eq!(world.run(&open, Default, "find . -name '*.md' | xargs grep needle").action, Ask);
+    assert_eq!(world.run(&open, Default, "find src -name '*.rs' | xargs grep needle").action, Allow);
+    let one = world.engine(RuleSet::new().with(Behavior::Deny, "Read(.env)"), false);
+    assert_eq!(world.run(&one, Default, "find . -name '*.rs' | xargs grep needle").action, Allow);
+    assert_eq!(world.run(&one, Default, "find . -name '.e*' | xargs grep needle").action, Ask);
     let held = world.run(&world.engine(set(), true), Default, "grep -r needle .");
     assert_eq!(held.action, Allow);
     assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
@@ -413,6 +422,8 @@ fn what_dont_ask_again_offers() {
         ("cargo test 2>&1 | tail -5", Some("Bash(cargo test:*)")),
         ("./scripts/x.sh a 'b c'", Some("Bash(./scripts/x.sh a 'b c')")),
         ("make test", Some("Bash(make test)")),
+        ("yarn build --fast", Some("Bash(yarn build:*)")),
+        ("pnpm test", Some("Bash(pnpm test:*)")),
         ("rm README.md", Some("Bash(rm README.md)")),
         ("cat OUT/secret.txt", Some("Read(/OUT/secret.txt)")),
         ("echo x > notes.txt", Some("Edit(/ROOT/notes.txt)")),
@@ -531,6 +542,11 @@ fn the_sandbox_and_the_way_out_of_it() {
     assert_eq!(got(&engine, Bypass, "docker images"), (Allow, Some(Hold::Outside)));
     let offer = world.run(&engine, Default, "docker images").offer.unwrap();
     assert_eq!(offer.rule, "Bash(docker images:*)");
+
+    assert_eq!(offer.covers, "commands that start with docker images, outside the sandbox");
+    let engine = with(&["Bash(curl:*)"], on());
+    assert_eq!(got(&engine, Default, "curl https://example.com").0, Allow);
+    assert_eq!(got(&engine, Default, "curl -o OUT/x https://example.com").0, Ask, "that is another place");
 
     // The settings can keep everything inside, in every mode.
     let shut = with(&["Bash(docker ps:*)"], Sandbox { may_leave: false, ..on() });

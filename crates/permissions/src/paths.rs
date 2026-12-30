@@ -332,7 +332,7 @@ fn careless_names(path: &Path) -> Vec<String> {
 }
 
 /// Folders and files that decide what runs or what is allowed.
-const PROTECTED: [&str; 53] = [
+const PROTECTED: [&str; 60] = [
     ".git",
     ".blinkcode",
     ".claude",
@@ -377,6 +377,13 @@ const PROTECTED: [&str; 53] = [
     ".pnpmfile.cjs",
     ".mvn",
     ".ripgreprc",
+    ".tool-versions",
+    ".mise.toml",
+    "mise.toml",
+    ".python-version",
+    ".ruby-version",
+    ".node-version",
+    "global.json",
     ".ssh",
     ".gnupg",
     ".aws",

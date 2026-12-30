@@ -320,13 +320,10 @@ npm test, npm t, npm start, npm stop, npm restart, npm version | other | text* |
 npm install, npm i, npm ci, npm add, npm update, npm up, npm uninstall, npm remove, npm rm, npm audit, npm outdated, npm view, npm info, npm show, npm search, npm ping, npm whoami, npm pack, npm link, npm dedupe, npm rebuild, npm login, npm logout, npm init, npm create, npm diff, npm doctor, npm fund | network | text* | %npm --registry=!
 npm exec, npm x | other net | text* | -c=! --call=! --package= -y --yes
 npx, bunx, pnpx, uvx, pipx | other net | text*
-yarn | sub | | -vs --version --cwd=cwd --silent
-yarn list, yarn why, yarn config list, yarn config get, yarn bin, yarn workspaces list, yarn workspaces info, yarn run - | reads | text* | -AR --pattern= --depth=num --json --prod --all --recursive
-yarn config, yarn workspaces, yarn run | sub
-yarn install, yarn add, yarn remove, yarn upgrade, yarn up, yarn -, yarn audit, yarn outdated, yarn create, yarn dlx, yarn info | network | text*
-pnpm | sub | | -vrws --version -C=cwd --dir=cwd --recursive --workspace-root --filter= -F= --silent --reporter= --script-shell=! --node-options=!
-pnpm ls, pnpm list, pnpm why, pnpm root, pnpm bin, pnpm config get, pnpm config list, pnpm store path, pnpm run -, pnpm licenses list | reads | text* | %npm -rPD --recursive --filter=
-pnpm config, pnpm store, pnpm licenses, pnpm run | sub | | -r --recursive --filter= --if-present
+# A line in `package.json` says which program `yarn` and `pnpm` are, so even their version isn't harmless.
+yarn | sub | | -s --silent --cwd=cwd
+yarn -, yarn install, yarn add, yarn remove, yarn upgrade, yarn up, yarn audit, yarn outdated, yarn create, yarn dlx, yarn info | network | text*
+pnpm | sub | | -rws -C=cwd --dir=cwd --recursive --workspace-root --silent --filter= -F= --script-shell=! --node-options=!
 pnpm install, pnpm i, pnpm add, pnpm remove, pnpm rm, pnpm update, pnpm up, pnpm audit, pnpm outdated, pnpm dlx, pnpm create, pnpm fetch, pnpm import | network | text*
 bun | sub | | -v --version --revision --cwd=cwd --preload=! -r=! --require=! --config=! -e=! --eval=! -p=! --print=!
 bun pm | sub
@@ -348,7 +345,7 @@ uv run | other net | text* | --with= --python= -p= --with-requirements=read
 poetry | sub | | --version -V -C=cwd --directory=cwd
 poetry show, poetry env info, poetry env list, poetry check | reads | text* | -tTa --tree --top-level --all --path
 poetry env | sub
-ruby, perl, php, lua, luajit, R, julia, gradle, mvn, java, javac, kotlin, kotlinc, scala, flutter, dart, dotnet, make, gmake, cmake, ninja, just, meson | reads | none+-v+-V+--version+_version+--list-sdks+--info | -vV --version _version --list-sdks --info -f=! --file=! --makefile=! --eval=! -E=! -I=! --include-dir=! -C=cwd --directory=cwd
+ruby, perl, php, lua, luajit, R, julia, java, javac, kotlin, kotlinc, scala, flutter, dart, make, gmake, cmake, ninja, just, meson | reads | none+-v+-V+--version+_version | -vV --version _version -f=! --file=! --makefile=! --eval=! -E=! -I=! --include-dir=! -C=cwd --directory=cwd
 gem | sub | | -v --version
 gem list, gem env, gem which, gem contents, gem dependency | reads | text* | -dl --local --versions --details
 bundle | sub | | -v --version
