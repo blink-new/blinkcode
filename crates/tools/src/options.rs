@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use blinkcode_api::{Confinement, ToolError};
 use blinkcode_lsp::Servers;
@@ -14,6 +18,8 @@ pub struct ToolOptions {
     /// Where the whole output of a tool goes when only a part of it fits. Give each session
     /// its own.
     pub output_folder: PathBuf,
+    /// Asked before an output is saved and while it grows. A sentence keeps it from growing.
+    pub room: RoomFor,
     /// Bytes of one command's output the model reads: a third from its start, two thirds
     /// from its end.
     pub output_limit: usize,
@@ -46,6 +52,7 @@ impl ToolOptions {
         Self {
             edit_form: EditForm::default(),
             output_folder: output_folder.into(),
+            room: Arc::new(disk_has_room),
             output_limit: 30_000,
             command_time: Duration::from_secs(300),
             background_limit: None,
@@ -59,6 +66,24 @@ impl ToolOptions {
             search: Vec::new(),
         }
     }
+}
+
+/// Whether there is room for more of this file.
+pub type RoomFor = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// Keeps a tenth of the disk free, and never more than 5 GB. A full disk stops more than us.
+pub fn disk_has_room(file: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    if let Some(about) = file.ancestors().find_map(|place| rustix::fs::statvfs(place).ok()) {
+        let (all, free) = (about.f_blocks * about.f_frsize, about.f_bavail * about.f_frsize);
+        let least = (all / 10).min(5 * 1024 * 1024 * 1024);
+        if free < least {
+            return Err(format!("the disk is almost full, {} are free", crate::tool::size(free)));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
 }
 
 /// Asked right before a helper is used, with the mode that holds then. `None` leaves it out.

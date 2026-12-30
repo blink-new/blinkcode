@@ -237,7 +237,7 @@ impl Bash {
             id,
             command: args.command.clone(),
             terminal: args.tty,
-            output: Output::new(options.output_limit, file),
+            output: Output::new(options.output_limit, file, Arc::clone(&options.room)),
             live: Some(context.live.clone()),
             folder_mark: mark.into_bytes(),
             log: log.map(|(_, file)| file),
@@ -588,7 +588,8 @@ impl Tool for BashOutput {
         let (fresh, cut) = running.take_fresh();
         let options = &self.shared.options;
         let part = format!("{}-{:08x}.txt", running.id, random() as u32);
-        let mut shown = Output::new(options.output_limit, options.output_folder.join(part));
+        let mut shown =
+            Output::new(options.output_limit, options.output_folder.join(part), Arc::clone(&options.room));
         for line in fresh.lines().filter(|line| filter.as_ref().is_none_or(|filter| filter.is_match(line))) {
             shown.line(line);
         }

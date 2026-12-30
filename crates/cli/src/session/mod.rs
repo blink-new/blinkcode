@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 pub mod offered;
+mod outputs;
 mod parts;
 mod stand_ins;
 mod trial;
@@ -177,6 +178,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         search,
         language_servers: walls.language_servers(),
         helpers: walls.helpers(),
+        room: outputs::room(&config.paths().data),
         formatters: walls.formatters(&config),
         ..ToolOptions::new(walls.outputs())
     });

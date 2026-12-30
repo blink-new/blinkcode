@@ -7,10 +7,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::tool::{floor, size};
+use crate::{
+    RoomFor,
+    tool::{floor, size},
+};
 
 /// The file with the whole output stops growing here.
 const LARGEST_FILE: u64 = 2 * 1024 * 1024 * 1024;
+/// How much is written before the disk is asked again.
+const BETWEEN_LOOKS: u64 = 16 * 1024 * 1024;
 const PIECE: usize = 1024;
 
 /// Keeps the first third and the last two thirds of `limit` bytes. Errors are at the end,
@@ -29,7 +34,7 @@ pub struct Output {
 
 impl Output {
     /// `path` is written only when something has to be left out, or after [`save`](Self::save).
-    pub fn new(limit: usize, path: PathBuf) -> Self {
+    pub fn new(limit: usize, path: PathBuf, room: RoomFor) -> Self {
         Self {
             limit,
             head: String::new(),
@@ -39,7 +44,14 @@ impl Output {
             left_out_bytes: 0,
             left_out_lines: 0,
             folder: Folder::default(),
-            file: WholeFile { path, early: String::new(), state: FileState::Waiting, bytes: 0 },
+            file: WholeFile {
+                path,
+                room,
+                early: String::new(),
+                state: FileState::Waiting,
+                bytes: 0,
+                stopped: None,
+            },
         }
     }
 
@@ -157,10 +169,13 @@ impl Output {
 
 struct WholeFile {
     path: PathBuf,
+    room: RoomFor,
     /// What came before we knew that a file is needed.
     early: String,
     state: FileState,
     bytes: u64,
+    /// Why nothing more is written.
+    stopped: Option<String>,
 }
 
 enum FileState {
@@ -181,7 +196,7 @@ impl WholeFile {
             }
             return;
         }
-        if self.bytes < LARGEST_FILE {
+        if self.stopped.is_none() {
             self.append(text);
             if line_end {
                 self.append("\n");
@@ -190,7 +205,8 @@ impl WholeFile {
     }
 
     fn open(&mut self) {
-        self.state = match new_file(&self.path) {
+        let made = (self.room)(&self.path).map_err(std::io::Error::other);
+        self.state = match made.and_then(|()| new_file(&self.path)) {
             Ok((path, file)) => {
                 self.path = path;
                 FileState::Open(BufWriter::new(file))
@@ -204,7 +220,15 @@ impl WholeFile {
     fn append(&mut self, text: &str) {
         if let FileState::Open(file) = &mut self.state {
             match file.write_all(text.as_bytes()) {
-                Ok(()) => self.bytes += text.len() as u64,
+                Ok(()) => {
+                    let looks = self.bytes / BETWEEN_LOOKS;
+                    self.bytes += text.len() as u64;
+                    if self.bytes >= LARGEST_FILE {
+                        self.stopped = Some("a file grows no larger".into());
+                    } else if self.bytes / BETWEEN_LOOKS > looks {
+                        self.stopped = (self.room)(&self.path).err();
+                    }
+                }
                 Err(error) => self.state = FileState::Failed(error.to_string()),
             }
         }
@@ -212,12 +236,16 @@ impl WholeFile {
 
     fn note(&self) -> String {
         match &self.state {
-            FileState::Open(_) if self.bytes >= LARGEST_FILE => {
-                format!("The first {} are in {}", size(LARGEST_FILE), self.path.display())
-            }
-            FileState::Open(_) | FileState::Waiting => {
-                format!("The whole output is in {}", self.path.display())
-            }
+            FileState::Open(_) | FileState::Waiting => match &self.stopped {
+                None => format!("The whole output is in {}", self.path.display()),
+                Some(why) => {
+                    format!(
+                        "Only the first {} are saved ({why}), in {}",
+                        size(self.bytes),
+                        self.path.display()
+                    )
+                }
+            },
             FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
         }
     }
@@ -309,7 +337,7 @@ mod tests {
     fn output(limit: usize) -> (tempfile::TempDir, Output) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("deep/out.txt");
-        (folder, Output::new(limit, path))
+        (folder, Output::new(limit, path, std::sync::Arc::new(|_| Ok(()))))
     }
 
     #[test]
@@ -388,7 +416,7 @@ mod tests {
         let precious = folder.path().join("precious");
         std::fs::write(&precious, "mine").unwrap();
         std::os::unix::fs::symlink(&precious, folder.path().join("out.txt")).unwrap();
-        let mut output = Output::new(30, folder.path().join("out.txt"));
+        let mut output = Output::new(30, folder.path().join("out.txt"), std::sync::Arc::new(|_| Ok(())));
         output.line(&"x".repeat(100));
         output.flush();
         let file = output.file().unwrap().to_owned();
@@ -404,7 +432,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let in_the_way = folder.path().join("file");
         std::fs::write(&in_the_way, "").unwrap();
-        let mut output = Output::new(300, in_the_way.join("out.txt"));
+        let mut output = Output::new(300, in_the_way.join("out.txt"), std::sync::Arc::new(|_| Ok(())));
         for n in 0..1000 {
             output.line(&format!("line {n}"));
         }

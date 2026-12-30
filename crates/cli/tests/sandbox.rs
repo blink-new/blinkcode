@@ -535,6 +535,47 @@ async fn a_long_output_is_kept_whole() {
     assert!(got[2].contains("[exit code") && !got[2].contains("SECRET"), "{}", got[2]);
 }
 
+/// All saved outputs together have a limit, and the oldest go first.
+#[tokio::test]
+async fn old_outputs_make_room_for_new_ones() {
+    let stage = stage().await;
+    let old = |name: &str, days: u64| {
+        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/old.out/commands/{name}"), "");
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        // They have the size and take no space.
+        file.set_len(3 << 30).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
+        std::path::PathBuf::from(path)
+    };
+    let (older, newer) = (old("a.txt", 9), old("b.txt", 2));
+    call(&stage, &[run("echo short")]).await;
+    assert!(older.exists() && newer.exists(), "a short output is not saved and moves nothing");
+    let got = call(&stage, &[run("for i in $(seq 1 5000); do echo \"row $i\"; done")]).await;
+    assert!(got[0].contains("The whole output is in "), "{}", got[0]);
+    assert!(!older.exists() && newer.exists());
+}
+
+/// A disk that is almost full: the saved part stops growing, and the result says so. The command
+/// and its end are there all the same.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_output_never_fills_the_disk() {
+    let stage = stage().await;
+    let data = stage.home.path().join("blinkcode");
+    std::fs::create_dir(&data).unwrap();
+    // 60 MB of output for a disk of 50, of which a tenth has to stay free.
+    let print = "echo first; yes $'one line of text\\nthe other line' | head -c 60000000; echo; echo last";
+    plan(&stage, &[run(print)]);
+    let small = |bwrap: &mut tokio::process::Command| {
+        bwrap.args(["--size", "50000000", "--tmpfs", data.to_str().unwrap()]);
+    };
+    let ended = stage.end(behind(&stage, GO, small), None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage).remove(0);
+    assert!(got.contains("Only the first ") && got.contains("(the disk is almost full, "), "{got:.12000}");
+    assert!(got.starts_with("first\n") && got.trim_end().ends_with("last"));
+}
+
 /// F-0525
 #[tokio::test]
 async fn a_background_command_reports_its_end() {
