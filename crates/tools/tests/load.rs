@@ -43,10 +43,39 @@ async fn a_million_files_are_searched_in_seconds() {
             took
         }
     };
+    // The files were written a moment ago; the first search waits for the disk.
+    time("Grep", json!({"pattern": "needle"}), "needle.rs").await;
     let grep = time("Grep", json!({"pattern": "needle"}), "needle.rs").await;
     let glob = time("Glob", json!({"pattern": "needle*"}), "needle.rs").await;
     let deep = time("Glob", json!({"pattern": "d42/**/*.rs"}), "of 10001 files").await;
-    assert!(grep < Duration::from_secs(15), "Grep took {grep:?}");
-    assert!(glob < Duration::from_secs(5), "Glob took {glob:?}");
-    assert!(deep < Duration::from_millis(500), "Glob in one folder took {deep:?}");
+    assert!(grep < Duration::from_secs(6), "Grep took {grep:?}");
+    assert!(glob < Duration::from_secs(2), "Glob took {glob:?}");
+    assert!(deep < Duration::from_millis(200), "Glob in one folder took {deep:?}");
+}
+
+/// 1 GB from a command: read as fast as it comes, and never held in memory.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a limit: run with --release"]
+async fn a_gigabyte_of_output_costs_no_memory() {
+    let bench = Bench::new();
+    let start = Instant::now();
+    let text = bench
+        .ok("Bash", json!({"command": "yes 'a line of forty bytes, more or less....' | head -c 1000000000"}))
+        .await;
+    let took = start.elapsed();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak: u64 = status
+        .lines()
+        .find(|line| line.starts_with("VmHWM"))
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    println!("1 GB of output: {took:?}, {} MB at most", peak / 1024);
+    assert!(text.len() < 31_000);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    assert!(peak < 200 * 1024, "{peak} KB");
 }

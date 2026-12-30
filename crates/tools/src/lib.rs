@@ -32,7 +32,10 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
     let shared = Arc::new(Shared::new(options));
     let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(files::Read::new(Arc::clone(&shared))),
-        Arc::new(files::Edit::new(Arc::clone(&shared))),
+        match shared.options.edit_form {
+            EditForm::Patch => Arc::new(files::ApplyPatch::new(Arc::clone(&shared))),
+            EditForm::Replace | EditForm::Anchors => Arc::new(files::Edit::new(Arc::clone(&shared))),
+        },
         Arc::new(files::Write::new(Arc::clone(&shared))),
         Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
         Arc::new(search::Grep::new(Arc::clone(&shared))),

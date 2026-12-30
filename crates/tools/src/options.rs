@@ -60,6 +60,9 @@ pub enum EditForm {
     Replace,
     /// By line, as `12:k3f`: the number and a check of its content, which `Read` shows.
     Anchors,
+    /// One patch for several files, in the form GPT models were trained on. The tool is then
+    /// `apply_patch` instead of `Edit`.
+    Patch,
 }
 
 /// Something that searches the web.

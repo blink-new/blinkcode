@@ -14,24 +14,27 @@ pub struct Changed {
     pub after: String,
 }
 
+/// A large patch is looked at in part: each file costs a wait.
+const MOST_FILES: usize = 5;
+
 /// Add the errors that were not there before, when that is switched on.
 pub async fn after(
     shared: &Shared,
     context: &ToolContext,
-    (mut output, changed): (ToolOutput, Option<Changed>),
+    (mut output, changed): (ToolOutput, impl IntoIterator<Item = Changed>),
 ) -> ToolOutput {
-    let (Some(servers), Some(changed)) = (&shared.options.language_servers, changed) else { return output };
-    let found = tokio::select! {
-        found = servers.errors_after(
-            &context.commands,
-            &context.cwd,
-            &changed.path,
-            changed.before.as_deref(),
-            &changed.after,
-        ) => found,
-        // The edit is made. Only the look at its errors is cut short.
-        () = context.cancel.cancelled() => Vec::new(),
-    };
+    let Some(servers) = &shared.options.language_servers else { return output };
+    let mut found = Vec::new();
+    for file in changed.into_iter().take(MOST_FILES) {
+        let before = file.before.as_deref();
+        tokio::select! {
+            more = servers.errors_after(&context.commands, &context.cwd, &file.path, before, &file.after) => {
+                found.extend(more);
+            }
+            // The edit is made. Only the look at its errors is cut short.
+            () = context.cancel.cancelled() => break,
+        }
+    }
     if let Some(first) = found.first() {
         let mut text = format!("New errors, says {}:", first.from);
         for problem in &found {

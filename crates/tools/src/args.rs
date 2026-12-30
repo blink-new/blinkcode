@@ -38,6 +38,7 @@ const OTHER_NAMES: &[(&str, &[&str])] = &[
     ("url", &["uri", "link", "href"]),
     ("query", &["q", "search_query", "search_term", "keywords"]),
     ("todos", &["items", "tasks", "plan", "todo_list"]),
+    ("patch", &["input", "patch_text", "diff", "patch_string"]),
     ("prompt", &["task", "instructions", "message"]),
     ("subagent_type", &["agent", "agent_type", "agent_name"]),
     ("skill", &["name", "skill_name"]),

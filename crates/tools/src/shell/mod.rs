@@ -440,7 +440,18 @@ fn looks_confined(said: &str) -> bool {
 
 /// `grep` and its like answer "no" with exit code 1. That is no failure.
 fn says_no_with_one(command: &str) -> bool {
-    let last = command.trim().rsplit(['|', ';', '&', '\n']).next().unwrap_or_default();
+    // Only what stands outside of quotes parts commands: `grep "a|b"` is one.
+    let (mut last, mut quote) = (0, None);
+    let command = command.trim();
+    for (at, c) in command.char_indices() {
+        match (quote, c) {
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|' | ';' | '&' | '\n') => last = at + 1,
+            (Some(open), c) if c == open => quote = None,
+            _ => {}
+        }
+    }
+    let last = &command[last..];
     let mut words = last.split_whitespace();
     let program = words.next().unwrap_or_default();
     let program = program.rsplit('/').next().unwrap_or_default();

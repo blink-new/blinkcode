@@ -26,6 +26,9 @@ async fn output_and_exit_codes_reach_the_model() {
             .contains("[exit code 127: a program was not found]")
     );
     assert_eq!(bench.ok("Bash", json!({"command": "echo a | grep b"})).await, "[exit code 1]");
+    let quoted = json!({"command": "echo a | grep -E 'b|c;d'"});
+    assert_eq!(bench.ok("Bash", quoted).await, "[exit code 1]");
+    assert!(bench.err("Bash", json!({"command": "grep x f; false"})).await.contains("[exit code 1]"));
     assert!(bench.err("Bash", json!({"command": "kill -SEGV $$"})).await.contains("139: it crashed"));
 }
 
@@ -233,6 +236,19 @@ async fn a_server_started_with_an_ampersand_survives_the_call() {
     bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!beats(), "it outlived KillShell");
+}
+
+/// One that never stops talking doesn't hold up the result either.
+#[tokio::test]
+async fn a_talkative_leftover_does_not_hold_the_call() {
+    let bench = Bench::new();
+    let started = Instant::now();
+    let text = bench
+        .ok("Bash", json!({"command": "(while true; do echo talk; sleep 0.01; done) & echo done"}))
+        .await;
+    assert!(text.contains("done") && text.contains("goes on as shell_1"), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
 }
 
 /// SAFE-001, SAFE-002, SAFE-003

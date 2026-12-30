@@ -317,7 +317,11 @@ impl Driver {
                 Next::Stop => {
                     self.end_now().await;
                     break match &mut self.command {
-                        Some(command) => command.wait().await.unwrap_or(-1),
+                        Some(command) => match tokio::time::timeout(GRACE, command.wait()).await {
+                            Ok(code) => code.unwrap_or(-1),
+                            // Stuck in the system. It can't be ended, but we can go on.
+                            Err(_) => -1,
+                        },
                         None => -1,
                     };
                 }
@@ -327,7 +331,12 @@ impl Driver {
                 Next::Tick => self.tick(),
             }
         };
-        while open && let Ok(chunk) = tokio::time::timeout(LAST_WORDS, output.recv()).await {
+        // Something that is left behind and keeps talking must not hold up the result.
+        let until = Instant::now() + 3 * LAST_WORDS;
+        while open
+            && Instant::now() < until
+            && let Ok(chunk) = tokio::time::timeout(LAST_WORDS, output.recv()).await
+        {
             match chunk {
                 Some(chunk) => self.hear(&chunk.bytes),
                 None => open = false,

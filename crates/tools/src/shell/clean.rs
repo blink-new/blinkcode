@@ -36,8 +36,20 @@ enum State {
 
 impl Cleaner {
     pub fn push(&mut self, bytes: &[u8], found: &mut Vec<Found>) {
-        for &byte in bytes {
-            self.byte(byte, found);
+        let mut rest = bytes;
+        while let Some(&byte) = rest.first() {
+            // Nearly all output is plain text, which goes over in one piece.
+            let plain = rest.iter().take(LONGEST_PIECE / 2).take_while(|byte| is_plain(**byte)).count();
+            if self.state == State::Text && !self.returned && plain > 1 {
+                self.line.extend_from_slice(&rest[..plain]);
+                if self.line.len() >= LONGEST_PIECE {
+                    self.piece(found);
+                }
+                rest = &rest[plain..];
+            } else {
+                self.byte(byte, found);
+                rest = &rest[1..];
+            }
         }
     }
 
@@ -129,6 +141,10 @@ impl Cleaner {
         let rest = self.line.split_off(end);
         found.push(Found::Piece(decode(&std::mem::replace(&mut self.line, rest))));
     }
+}
+
+fn is_plain(byte: u8) -> bool {
+    byte >= 0x20 && byte != 0x7f
 }
 
 /// Text, without the control codes some programs write as two-byte characters.
