@@ -205,11 +205,18 @@ dependencies = [
  "blinkcode-config",
  "blinkcode-net",
  "blinkcode-testkit",
+ "blinkcode-update",
  "clap",
  "crossterm",
+ "flate2",
+ "rcgen",
  "serde_json",
+ "sha2",
+ "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "url",
 ]
 
 [[package]]
