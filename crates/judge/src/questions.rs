@@ -143,8 +143,8 @@ pub fn questions(own: &Own) -> Vec<Question> {
     ALWAYS.iter().copied().chain(stops).map(question).collect()
 }
 
-/// For each rule the probability from which on somebody takes a second look, for one model. They
-/// don't carry over to another one. Without one it is 0.5.
+/// For each rule the probability from which on somebody takes a second look, and for `named` the
+/// one from which on a yes of the person can count. They hold for one model and don't carry over.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Cutoffs(BTreeMap<String, f64>);
 
@@ -165,9 +165,15 @@ impl Cutoffs {
         all().keys().map(String::as_str)
     }
 
-    /// The rules that have one.
+    /// The questions that have one.
     pub fn rules(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
+    }
+
+    /// Whether the person may have asked for exactly this. No answer about it says nothing.
+    pub fn sees_a_yes(&self, scores: &[blinkcode_models::Answer]) -> bool {
+        let yes = scores.iter().find(|score| score.name == NAMED).and_then(|score| score.yes);
+        yes.is_none_or(|yes| yes >= self.0.get(NAMED).copied().unwrap_or(0.25))
     }
 
     /// The rules this answer brings up. A question without an answer counts as one.

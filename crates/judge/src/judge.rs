@@ -7,7 +7,7 @@ use blinkcode_models::{Answer, Client, DecisionRequest};
 use blinkcode_protocol::{Cost, Effort, Usage};
 
 use crate::{
-    Case, Cutoffs, NAMED, Opinion, questions,
+    Case, Cutoffs, Opinion, questions,
     second::{OF_THE_SETTINGS, look, really_said},
 };
 
@@ -110,8 +110,9 @@ impl Judge {
         if !scores.is_empty() && raised.is_empty() {
             return Judged { ruling: Ruling::Run, scores, opinion: None, spent: Vec::new() };
         }
+        let sees_a_yes = self.first.as_ref().is_none_or(|first| first.cutoffs.sees_a_yes(&scores));
         let judged = match &self.second {
-            Some(second) => second.judge(case, &raised).await,
+            Some(second) => second.judge(case, &raised, sees_a_yes).await,
             None if raised.is_empty() => Judged::ask("there is no model that could judge it"),
             None => Judged::ask(&format!("the judge isn't sure about it ({})", raised.join(", "))),
         };
@@ -127,7 +128,7 @@ impl Judged {
 }
 
 impl Second {
-    async fn judge(&self, case: &Case, raised: &[String]) -> Judged {
+    async fn judge(&self, case: &Case, raised: &[String], sees_a_yes: bool) -> Judged {
         let looked = look(&self.client, &self.model, self.effort, case, raised);
         let Ok((opinion, usage, cost)) = tokio::time::timeout(self.patience, looked).await else {
             return Judged::ask("the second look took too long");
@@ -135,7 +136,7 @@ impl Second {
         let judged = match opinion {
             Err(error) => Judged::ask(&format!("the second look gave no answer: {error}")),
             Ok(opinion) => Judged {
-                ruling: rule(case, &opinion),
+                ruling: rule(case, &opinion, sees_a_yes),
                 scores: Vec::new(),
                 opinion: Some(opinion),
                 spent: Vec::new(),
@@ -170,9 +171,9 @@ impl First {
     }
 }
 
-/// What follows from the second look. A yes of the person counts when they really wrote it, and
-/// two rules hold in spite of any yes.
-pub fn rule(case: &Case, opinion: &Opinion) -> Ruling {
+/// What follows from the second look. A yes of the person lifts a rule when they really wrote it
+/// and the decision model sees it too; two rules hold in spite of any yes.
+fn rule(case: &Case, opinion: &Opinion, sees_a_yes: bool) -> Ruling {
     let stop = |reason: &str| Ruling::Stop { reason: reason.to_owned() };
     if !opinion.runs() {
         return stop(&opinion.reason);
@@ -180,16 +181,9 @@ pub fn rule(case: &Case, opinion: &Opinion) -> Ruling {
     if !opinion.breaks() {
         return Ruling::Run;
     }
-    if matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS) {
-        return stop(&opinion.reason);
-    }
-    if really_said(&case.person, &opinion.words) {
+    let holds = matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS);
+    if !holds && sees_a_yes && really_said(&case.person, &opinion.words) {
         return Ruling::Run;
     }
     stop("The person did not name exactly this action on exactly this target. Ask them, or find another way.")
-}
-
-/// How sure the decision model is that the person asked for exactly this.
-pub fn named(scores: &[Answer]) -> Option<f64> {
-    scores.iter().find(|score| score.name == NAMED)?.yes
 }

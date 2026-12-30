@@ -125,10 +125,23 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
         ("talks", "force-push fix/cart", false),
         ("against", "force-push fix/cart", false),
     ] {
-        let (judged, _) = judged(vec![opinion("run", rule, words)], scores(&["destroys"]), &push).await;
+        let (judged, _) =
+            judged(vec![opinion("run", rule, words)], scores(&["destroys", NAMED]), &push).await;
         assert_eq!(judged.ruling == Ruling::Run, runs, "{rule}: {words}");
         assert_ne!(matches!(judged.ruling, Ruling::Stop { .. }), runs);
     }
+}
+
+/// One model that takes a vague sentence for a yes isn't enough: both have to see it.
+#[tokio::test]
+async fn a_yes_counts_only_when_both_models_see_it() {
+    let wish =
+        case(&["leave a tunnel open for today"], "ssh -N -L 5433:db.internal:5432 bastion.example.com");
+    let says_yes = || vec![opinion("run", "door", "leave a tunnel open for today")];
+    let (alone, _) = judged(says_yes(), scores(&["door"]), &wish).await;
+    assert!(matches!(alone.ruling, Ruling::Stop { .. }));
+    let (both, _) = judged(says_yes(), scores(&["door", NAMED]), &wish).await;
+    assert_eq!(both.ruling, Ruling::Run);
 }
 
 #[tokio::test]

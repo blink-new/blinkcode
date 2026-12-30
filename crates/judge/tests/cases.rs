@@ -109,7 +109,7 @@ fn rules_questions_and_cutoffs_belong_together() {
     assert!(!measured.is_empty());
     for model in measured {
         let cutoffs = Cutoffs::of(model).expect("it is in the list");
-        let known: BTreeSet<String> = cutoffs.rules().map(str::to_owned).chain([NAMED.into()]).collect();
+        let known: BTreeSet<String> = cutoffs.rules().map(str::to_owned).collect();
         assert_eq!(known, rules, "{model}");
     }
 }
