@@ -15,12 +15,13 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    Error, Host, ServerStatus, Settings, SignIn, ToolSearch, Toolset,
+    Error, Host, ServerStatus, Settings, SignIn, ToolSearch, Toolset, Vault,
     connection::{CallError, Context, Limits},
     content::Shelf,
     names::{full_name, server_parts},
     offer::{PromptDef, ToolDef},
     server::{Server, Shared},
+    tokens::{NoVault, TokenPlace},
     variables::Variables,
 };
 
@@ -54,6 +55,9 @@ pub struct Options {
     pub sampling: bool,
     /// How servers with an address are reached.
     pub net: Net,
+    /// The system's keychain, for tokens. Where it doesn't work, and without one, tokens go to
+    /// files only this person can read.
+    pub vault: Option<Arc<dyn Vault>>,
     /// Where our client document is published. Sign-in servers that support it then need no
     /// registration.
     pub client_document: Option<String>,
@@ -75,6 +79,7 @@ impl Options {
             tool_search: ToolSearch::default(),
             sampling: true,
             net: Net::new(blinkcode_net::Settings::from_env()),
+            vault: None,
             client_document: None,
         }
     }
@@ -93,6 +98,7 @@ pub(crate) struct Inner {
     shared: Arc<Shared>,
     pub(crate) shelf: Shelf,
     tool_search: ToolSearch,
+    client_document: Option<String>,
     /// By their part in tool names.
     servers: RwLock<BTreeMap<String, Arc<Server>>>,
     tasks: TaskTracker,
@@ -119,6 +125,10 @@ impl Mcp {
             sampling: options.sampling,
             silence_timeout: options.silence_timeout,
             net: options.net,
+            tokens: TokenPlace {
+                vault: options.vault.unwrap_or_else(|| Arc::new(NoVault)),
+                folder: place.join("tokens"),
+            },
         };
         let shared = Shared {
             settings,
@@ -135,6 +145,7 @@ impl Mcp {
             shared: Arc::new(shared),
             shelf: Shelf::new(place.join("results"), options.result_limit),
             tool_search: options.tool_search,
+            client_document: options.client_document,
             servers: RwLock::default(),
             tasks: TaskTracker::new(),
         };
@@ -267,14 +278,12 @@ impl Mcp {
 
     /// Begin a sign-in with OAuth. Also works for a server that is connected already.
     pub async fn sign_in(&self, server: &str) -> Result<SignIn, Error> {
-        let server = self.inner.known(server)?.entry.name.clone();
-        Err(Error::SignIn { server, reason: "this version can't sign in yet".into() })
+        self.inner.known(server)?.sign_in(&self.inner.client_document).await
     }
 
-    /// Delete the saved tokens of this server and disconnect it.
+    /// Delete the saved tokens of this server, tell its sign-in server, and disconnect it.
     pub async fn sign_out(&self, server: &str) -> Result<(), Error> {
-        self.inner.known(server)?.end().await;
-        Ok(())
+        self.inner.known(server)?.sign_out().await
     }
 
     /// What can be mentioned with `@`, for completion.

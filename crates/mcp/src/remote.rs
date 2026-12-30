@@ -11,12 +11,13 @@ use blinkcode_net::{
     },
 };
 use rmcp::{
-    RoleClient,
-    service::{RxJsonRpcMessage, TxJsonRpcMessage},
+    ClientLifecycleMode, ClientServiceExt, RoleClient,
+    service::{ClientInitializeError, RunningService, RxJsonRpcMessage, TxJsonRpcMessage},
     transport::{
-        StreamableHttpClientTransport, Transport,
+        AuthClient, AuthError, StreamableHttpClientTransport, Transport,
         streamable_http_client::{
-            AuthRequiredError, HttpStatusError, StreamableHttpClientTransportConfig, StreamableHttpError,
+            AuthRequiredError, HttpStatusError, InsufficientScopeError, StreamableHttpClientTransportConfig,
+            StreamableHttpError,
         },
     },
 };
@@ -27,8 +28,11 @@ use url::Url;
 
 use crate::{
     Remote,
+    client::Client as McpClient,
     connection::Failure,
+    sign_in,
     text::one_line,
+    tokens::TokenPlace,
     variables::{ReadyRemote, Variables},
     wire::{self, Decoded, MAX_MESSAGE},
 };
@@ -43,6 +47,8 @@ pub(crate) struct Site {
     pub(crate) client: Client,
     headers: HeaderMap,
     net: Net,
+    /// Signed in, when there are tokens.
+    auth: Option<AuthClient<Client>>,
 }
 
 impl Site {
@@ -51,6 +57,7 @@ impl Site {
         remote: &Remote,
         variables: &Variables,
         net: &Net,
+        place: &TokenPlace,
     ) -> Result<Self, Failure> {
         let ReadyRemote { url, headers } = variables.remote(remote)?;
         let client = net.client(&url).await.map_err(|error| error.message)?.clone();
@@ -65,11 +72,36 @@ impl Site {
                 add_header(&mut all, &header, &value)?;
             }
         }
-        Ok(Self { url, client, headers: all, net: net.clone() })
+        let mut auth = None;
+        // A key in the settings is the person's choice; a sign-in doesn't replace it.
+        if !all.contains_key(AUTHORIZATION) {
+            let secret =
+                remote.oauth.client_secret.as_deref().map(|secret| variables.fill(secret)).transpose()?;
+            let tokens = place.tokens(name, &url);
+            let manager = sign_in::saved(&url, &remote.oauth, secret, &tokens, net).await?;
+            auth = manager.map(|manager| AuthClient::new(client.clone(), manager));
+        }
+        Ok(Self { url, client, headers: all, net: net.clone(), auth })
     }
 
-    /// The transport of today: each message is a request, and its answer comes back on it.
-    pub(crate) fn streamable(&self) -> StreamableHttpClientTransport<Client> {
+    /// The token for one request, renewed when it is about to end.
+    async fn token(&self) -> Result<Option<String>, AuthError> {
+        let Some(auth) = &self.auth else { return Ok(None) };
+        match auth.get_access_token().await {
+            Ok(token) => Ok(Some(token)),
+            // Without one the server says what it wants.
+            Err(AuthError::AuthorizationRequired) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Connect with the transport of today: each message is a request, and its answer comes back
+    /// on it.
+    pub(crate) async fn streamable(
+        &self,
+        client: Arc<McpClient>,
+        mode: ClientLifecycleMode,
+    ) -> Result<RunningService<RoleClient, Arc<McpClient>>, Box<ClientInitializeError>> {
         let headers: HashMap<_, _> =
             self.headers.iter().map(|(name, value)| (name.clone(), value.clone())).collect();
         let config = StreamableHttpClientTransportConfig::with_uri(self.url.as_str())
@@ -79,12 +111,24 @@ impl Site {
             // A server that forgot the session forgot what the model did in it. That is for the
             // model to know, not to paper over.
             .reinit_on_expired_session(false);
-        StreamableHttpClientTransport::with_client(self.client.clone(), config)
+        match self.auth.clone() {
+            Some(auth) => {
+                let transport = StreamableHttpClientTransport::with_client(auth, config);
+                client.serve_with_lifecycle(transport, mode).await.map_err(Box::new)
+            }
+            None => {
+                let transport = StreamableHttpClientTransport::with_client(self.client.clone(), config);
+                client.serve_with_lifecycle(transport, mode).await.map_err(Box::new)
+            }
+        }
     }
 
     /// Open the transport of 2024. The first thing the server says is where to post.
     pub(crate) async fn sse(&self) -> Result<Sse, Failure> {
-        let request = self.client.get(self.url.clone()).headers(self.headers.clone());
+        let mut request = self.client.get(self.url.clone()).headers(self.headers.clone());
+        if let Some(token) = self.token().await.map_err(|error| sign_in::explain(&error))? {
+            request = request.bearer_auth(token);
+        }
         let response = request.header(ACCEPT, "text/event-stream").send().await;
         let mut response = response.map_err(|error| self.explain(&error))?;
         if let Some(redirect) = self.net.redirected(&response) {
@@ -157,6 +201,12 @@ impl Site {
         while let Some(cause) = next {
             if let Some(required) = cause.downcast_ref::<AuthRequiredError>() {
                 return Some(Trouble::Said(Failure::sign_in(required.www_authenticate_header.clone())));
+            }
+            if let Some(more) = cause.downcast_ref::<InsufficientScopeError>() {
+                return Some(Trouble::Said(Failure::sign_in(more.www_authenticate_header.clone())));
+            }
+            if let Some(error) = cause.downcast_ref::<AuthError>() {
+                return Some(Trouble::Said(sign_in::explain(error).into()));
             }
             if let Some(status) = cause.downcast_ref::<HttpStatusError>() {
                 return StatusCode::from_u16(status.status).ok().map(|status| self.http(status));
@@ -303,6 +353,8 @@ pub(crate) enum PostError {
     SignIn(#[source] AuthRequiredError),
     #[error("the request failed")]
     Request(#[from] reqwest::Error),
+    #[error("the token could not be renewed")]
+    Token(#[from] AuthError),
 }
 
 impl Transport<RoleClient> for Sse {
@@ -314,7 +366,10 @@ impl Transport<RoleClient> for Sse {
     ) -> impl Future<Output = Result<(), PostError>> + Send + 'static {
         let post = Arc::clone(&self.post);
         async move {
-            let request = post.site.client.post(post.url.clone()).headers(post.site.headers.clone());
+            let mut request = post.site.client.post(post.url.clone()).headers(post.site.headers.clone());
+            if let Some(token) = post.site.token().await? {
+                request = request.bearer_auth(token);
+            }
             let response = request.json(&message).send().await?;
             if let Some(challenge) = challenge(&response) {
                 return Err(PostError::SignIn(AuthRequiredError::new(challenge)));
