@@ -32,6 +32,28 @@ impl Meter {
         self.dollars += cost.map_or(0.0, |cost| cost.usd);
     }
 
+    /// `/usage`: where the tokens and the money went.
+    pub fn page(&self) -> String {
+        let Usage { input, cache_read, cache_write, output, reasoning } = self.total;
+        let fresh = input.saturating_sub(cache_read);
+        let row = |name: &str, tokens: u64| format!("| {name} | {} |\n", format::count(tokens));
+        let mut page = format!(
+            "**{}** in this session{}\n\n| Tokens | |\n|---|--:|\n",
+            format::dollars(self.dollars),
+            if self.reported || self.dollars == 0.0 { "" } else { ", partly our own estimate" }
+        );
+        page.push_str(&row("Read from the cache", cache_read));
+        page.push_str(&row("Read at the full price", fresh));
+        if cache_write > 0 {
+            page.push_str(&row("Written to the cache", cache_write));
+        }
+        page.push_str(&row("Written by the model", output));
+        if reasoning > 0 {
+            page.push_str(&row("of that, thinking", reasoning));
+        }
+        page
+    }
+
     fn share_of_context(&self) -> f64 {
         if self.window == 0 { 0.0 } else { (self.context as f64 / self.window as f64).min(1.0) }
     }

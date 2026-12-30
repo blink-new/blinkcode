@@ -19,6 +19,15 @@ fn decimal(number: u64, unit: u64, name: &str) -> String {
     }
 }
 
+/// `820 kB`, `4.2 MB`.
+pub fn bytes(number: u64) -> String {
+    match number {
+        0..1_000 => format!("{number} bytes"),
+        1_000..1_000_000 => format!("{} kB", number / 1_000),
+        _ => format!("{:.1} MB", number as f64 / 1_000_000.0),
+    }
+}
+
 /// Dollars. Small amounts keep the digits that still say something.
 pub fn dollars(amount: f64) -> String {
     match amount {

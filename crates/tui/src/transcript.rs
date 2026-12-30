@@ -34,6 +34,18 @@ pub struct Transcript {
     items: Vec<Item>,
     /// The first item of the model call that is running, which `MessageAdded` settles.
     live_from: usize,
+    /// Where the view begins, or `None` to follow the newest text.
+    anchor: Option<Anchor>,
+    /// Width and height of the last view.
+    size: (usize, usize),
+}
+
+/// A row of the conversation: an item, and a row in it, blank rows before it included. It
+/// stays right when items above change their height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Anchor {
+    item: usize,
+    row: usize,
 }
 
 #[derive(Debug)]
@@ -301,24 +313,36 @@ impl Transcript {
         }
     }
 
-    /// The last `height` rows, oldest first.
-    pub fn tail(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
-        let mut need = height;
-        let mut from = self.items.len();
-        while from > 0 && need > 0 {
-            from -= 1;
-            need = need.saturating_sub(self.items[from].layout(width));
+    /// The rows to show, oldest first: the newest ones, or those at the place somebody
+    /// scrolled to. Only what is in view is laid out.
+    pub fn view(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
+        self.size = (width, height);
+        let from = match self.anchor {
+            Some(anchor) if anchor.item < self.items.len() => anchor,
+            _ => self.back_from_end(height),
+        };
+        let (mut rows, mut item, mut skip) = (Vec::new(), from.item, from.row);
+        let mut height_so_far = 0;
+        while item < self.items.len() && height_so_far < height {
+            height_so_far += self.height(item).saturating_sub(skip);
+            (item, skip) = (item + 1, 0);
         }
+        // The end is in view: from here on the newest text is followed again.
+        if item == self.items.len() && height_so_far <= height {
+            self.anchor = None;
+        }
+        let first = if self.anchor.is_none() { self.back_from_end(height) } else { from };
         static BLANK: Line =
             Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
-        let mut rows = Vec::new();
-        for index in from..self.items.len() {
-            let item = &self.items[index];
-            for _ in 0..self.gap_before(index) {
+        for index in first.item..item {
+            let skip = if index == first.item { first.row } else { 0 };
+            let gap = self.gap_before(index);
+            for _ in skip..gap {
                 rows.push(Row { line: &BLANK, since: None, is_prompt: false });
             }
+            let item = &self.items[index];
             let since = item.running_since();
-            for (at, line) in item.rows().enumerate() {
+            for (at, line) in item.rows().enumerate().skip(skip.saturating_sub(gap)) {
                 rows.push(Row {
                     line,
                     since: since.filter(|_| at == 0),
@@ -326,7 +350,86 @@ impl Transcript {
                 });
             }
         }
-        rows.split_off(rows.len().saturating_sub(height))
+        rows.truncate(height);
+        rows
+    }
+
+    /// Rows of an item, with the blank ones before it.
+    fn height(&mut self, index: usize) -> usize {
+        let width = self.size.0;
+        if index > 0 {
+            // Whether there is a gap depends on how the item before was laid out.
+            self.items[index - 1].layout(width);
+        }
+        self.items[index].layout(width) + self.gap_before(index)
+    }
+
+    /// The place `rows` above the end.
+    fn back_from_end(&mut self, rows: usize) -> Anchor {
+        self.back(Anchor { item: self.items.len(), row: 0 }, rows)
+    }
+
+    fn back(&mut self, mut from: Anchor, mut rows: usize) -> Anchor {
+        while rows > from.row {
+            rows -= from.row;
+            let Some(before) = from.item.checked_sub(1) else { return Anchor::default() };
+            from = Anchor { item: before, row: self.height(before) };
+        }
+        Anchor { row: from.row - rows, ..from }
+    }
+
+    /// Move the view. At the end it follows the newest text again.
+    pub fn scroll(&mut self, by: isize) {
+        let height = self.size.1;
+        let from = match self.anchor {
+            Some(anchor) => anchor,
+            None => self.back_from_end(height),
+        };
+        if by < 0 {
+            let to = self.back(from, by.unsigned_abs());
+            // A conversation that fits has nowhere to go.
+            self.anchor = (to != from).then_some(to).or(self.anchor);
+            return;
+        }
+        if self.anchor.is_none() {
+            return;
+        }
+        let mut to = from;
+        to.row += by.unsigned_abs();
+        while to.item < self.items.len() && to.row >= self.height(to.item) {
+            to = Anchor { item: to.item + 1, row: to.row - self.height(to.item) };
+        }
+        let last = self.back_from_end(height);
+        self.anchor = ((to.item, to.row) < (last.item, last.row)).then_some(to);
+    }
+
+    pub fn is_scrolled(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    pub fn go_to_start(&mut self) {
+        self.anchor = Some(Anchor::default());
+    }
+
+    pub fn go_to_end(&mut self) {
+        self.anchor = None;
+    }
+
+    /// The last answer with text, and whether it is complete.
+    pub fn last_answer(&self) -> Option<(String, bool)> {
+        self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
+            Body::Answer(document) if !document.source().trim().is_empty() => {
+                Some((document.source().to_owned(), index < self.live_from))
+            }
+            _ => None,
+        })
+    }
+
+    /// A page of our own, such as the help.
+    pub fn page(&mut self, markdown: &str) {
+        self.push(Body::Answer(Document::new(markdown)));
+        self.live_from = self.items.len();
+        self.go_to_end();
     }
 
     /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
@@ -586,7 +689,7 @@ mod tests {
     use super::*;
 
     fn text(transcript: &mut Transcript) -> String {
-        transcript.tail(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+        transcript.view(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
     }
 
     /// TUI-069

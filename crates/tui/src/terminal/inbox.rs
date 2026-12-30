@@ -11,10 +11,13 @@ use std::{
 
 use blinkcode_protocol::{Event, EventBody};
 
+use super::clipboard::Copied;
+use crate::attach::Dropped;
+
 /// Of what a running command prints, only the end is shown; its result has the whole.
 const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Resized,
     Suspend,
@@ -24,6 +27,23 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// Files for the list that asked. Later answers to the same question aren't the first.
+    Found {
+        asked: u64,
+        files: Vec<String>,
+        is_first: bool,
+    },
+    /// Earlier prompts have been read.
+    History(Vec<String>),
+    Copied {
+        what: String,
+        how: Copied,
+    },
+    /// What dropped files turned out to be, or `None` when they don't exist.
+    Dropped {
+        text: String,
+        files: Option<Vec<Dropped>>,
+    },
 }
 
 #[derive(Debug, Default)]

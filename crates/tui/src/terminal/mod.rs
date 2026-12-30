@@ -1,5 +1,7 @@
 //! The real terminal: its modes, its keys, and the loop between it and the screen.
 
+mod clipboard;
+mod finder;
 mod inbox;
 mod modes;
 mod parser;
@@ -18,6 +20,9 @@ use std::{
 
 use blinkcode_protocol::Command;
 
+pub use clipboard::{Copied, base64};
+use finder::Finder;
+pub use finder::Host;
 use inbox::{Batch, Message};
 pub use inbox::{Inbox, keep_end};
 use modes::Kind;
@@ -27,7 +32,7 @@ use unix as system;
 #[cfg(windows)]
 use windows as system;
 
-use crate::{Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, input::Input};
+use crate::{Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input};
 
 /// At most 60 frames a second.
 const FRAME: Duration = Duration::from_millis(16);
@@ -37,7 +42,7 @@ const PATIENCE: Duration = Duration::from_millis(30);
 const SLICE: Duration = Duration::from_millis(6);
 
 /// Where the screen runs.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone)]
 pub struct Setup {
     /// `TERM`.
     pub term: String,
@@ -46,7 +51,15 @@ pub struct Setup {
     pub links: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
+    /// The file of earlier prompts.
+    pub history: Option<PathBuf>,
+    pub host: Arc<dyn Host>,
 }
+
+/// Nothing to ask.
+struct Nobody;
+
+impl Host for Nobody {}
 
 impl Setup {
     /// Read the environment.
@@ -75,7 +88,7 @@ impl Setup {
         // Old versions of the terminal in GNOME print the codes of a link.
         let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
         let links = !is_old && !old_vte && program != "Apple_Terminal";
-        Self { term, depth, links, log: None }
+        Self { term, depth, links, log: None, history: None, host: Arc::new(Nobody) }
     }
 }
 
@@ -121,7 +134,10 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
+        finder: Finder::new(Arc::clone(&setup.host), inbox),
+        history: setup.history.clone(),
     };
+    window.read_history(&app);
     let result = window.run(&mut app, &mut send);
     window.writer.stop();
     system.close(inbox);
@@ -163,6 +179,8 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
+    finder: Finder,
+    history: Option<PathBuf>,
 }
 
 impl Window<'_> {
@@ -185,6 +203,10 @@ impl Window<'_> {
                     Effect::Quit => return Ok(Ended::Left),
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
+                    Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
+                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
+                    Effect::Remember(text) => self.remember(app, text),
+                    Effect::Copy { text, what } => self.copy(text, what),
                 }
             }
             if self.is_dirty && self.may_draw(started) {
@@ -238,6 +260,19 @@ impl Window<'_> {
                 Message::Suspend => self.suspend(app)?,
                 Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
                 Message::Gone => return Ok(Some(Ended::Gone)),
+                Message::Found { asked, files, is_first } => {
+                    app.found(asked, files, is_first);
+                    self.is_dirty = true;
+                }
+                Message::History(prompts) => app.set_history(prompts),
+                Message::Dropped { text, files } => {
+                    app.dropped(&text, files);
+                    self.is_dirty = true;
+                }
+                Message::Copied { what, how } => {
+                    app.copied(&what, &how);
+                    self.is_dirty = true;
+                }
             }
         }
         let begun = Instant::now();
@@ -296,6 +331,36 @@ impl Window<'_> {
             system::write_all(modes::COLOR_QUESTIONS)?;
         }
         Ok(())
+    }
+
+    /// The first frame doesn't wait for a file.
+    fn read_history(&self, app: &App) {
+        let Some(path) = self.history.clone() else { return };
+        let (folder, inbox) = (app.folder().to_owned(), self.inbox.clone());
+        thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
+    }
+
+    fn remember(&self, app: &App, text: String) {
+        let Some(path) = self.history.clone() else { return };
+        let folder = app.folder().to_owned();
+        // A full disk costs the history, not the work.
+        thread::spawn(move || history::add(&path, &folder, &text));
+    }
+
+    fn read_dropped(&self, text: String, paths: Vec<String>) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let files = attach::read(&paths);
+            inbox.system(Message::Dropped { text, files });
+        });
+    }
+
+    fn copy(&self, text: String, what: String) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let how = clipboard::copy(&text, system::write_all);
+            inbox.system(Message::Copied { what, how });
+        });
     }
 
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
@@ -365,8 +430,6 @@ impl Writer {
             let (slot, changed) = &*mine;
             loop {
                 let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.is_busy = false;
-                changed.notify_all();
                 let frame = loop {
                     if guard.stop {
                         return;
@@ -380,7 +443,9 @@ impl Writer {
                 if system::is_active() && system::write_all(&frame).is_err() {
                     return inbox.system(Message::Gone);
                 }
+                // Said once, right after the frame: a new one may be here a moment later.
                 slot.lock().unwrap_or_else(PoisonError::into_inner).is_busy = false;
+                changed.notify_all();
                 inbox.system(Message::Written);
             }
         })?;

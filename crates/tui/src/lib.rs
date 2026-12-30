@@ -6,12 +6,18 @@
 //! put events into an [`Inbox`], and get the person's commands back.
 
 mod app;
+mod attach;
 mod choices;
 mod code;
+mod commands;
+mod composer;
 mod diff;
 mod format;
+mod fuzzy;
+mod history;
 mod input;
 mod markdown;
+mod menu;
 mod meter;
 pub mod picture;
 mod question;
@@ -26,7 +32,8 @@ mod transcript;
 mod undo;
 
 pub use app::{App, Options};
+pub use commands::CustomCommand;
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use screen::{Abilities, Screen};
-pub use terminal::{Ended, Inbox, Setup, end_by, run};
+pub use terminal::{Ended, Host, Inbox, Setup, end_by, run};
 pub use theme::{Depth, Ground, Rgb, Theme};

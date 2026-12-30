@@ -1,0 +1,120 @@
+//! The list over the prompt that completes what is being typed: files after `@`, commands
+//! after `/`, earlier prompts after Ctrl+R.
+
+use crate::{
+    style::{ACCENT, SOFT, TEXT},
+    text::{self, Line},
+};
+
+/// The list keeps this height, so that nothing jumps while it changes.
+pub const HEIGHT: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Command,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// What is shown, and for a file or a command also what is put into the prompt.
+    pub label: String,
+    pub detail: String,
+    /// More has to follow it, so choosing it doesn't send anything yet.
+    pub wants_more: bool,
+}
+
+#[derive(Debug)]
+pub struct Menu {
+    pub kind: Kind,
+    /// Where the word being completed begins, in bytes of the prompt.
+    pub from: usize,
+    pub query: String,
+    pub items: Vec<Item>,
+    pub selected: usize,
+    /// The person moved the mark, so it stays on its item.
+    has_moved: bool,
+    /// The newest question that was asked for this list.
+    pub asked: u64,
+    pub is_searching: bool,
+}
+
+impl Menu {
+    pub fn new(kind: Kind, from: usize) -> Self {
+        Self {
+            kind,
+            from,
+            query: String::new(),
+            items: Vec::new(),
+            selected: 0,
+            has_moved: false,
+            asked: 0,
+            is_searching: false,
+        }
+    }
+
+    pub fn marked(&self) -> Option<&Item> {
+        self.items.get(self.selected)
+    }
+
+    pub fn go(&mut self, down: bool) {
+        self.has_moved = true;
+        let last = self.items.len().saturating_sub(1);
+        self.selected = match (down, self.selected) {
+            (true, at) if at >= last => 0,
+            (true, at) => at + 1,
+            (false, 0) => last,
+            (false, at) => at - 1,
+        };
+    }
+
+    /// New results. A mark that was moved stays on its item, wherever that is now.
+    pub fn show(&mut self, items: Vec<Item>, is_new_query: bool) {
+        let marked = self.marked().filter(|_| self.has_moved && !is_new_query).map(|item| item.label.clone());
+        self.items = items;
+        self.selected =
+            marked.and_then(|label| self.items.iter().position(|item| item.label == label)).unwrap_or(0);
+        self.has_moved &= !is_new_query;
+        self.is_searching = false;
+    }
+
+    /// Always [`HEIGHT`] rows, and which one is marked.
+    pub fn rows(&self, width: usize) -> (Vec<Line>, Option<usize>) {
+        let first = (self.selected + 1).saturating_sub(HEIGHT);
+        let mut rows: Vec<Line> = Vec::new();
+        let shown = self.items.iter().enumerate().skip(first).take(HEIGHT);
+        let widest =
+            shown.clone().map(|(_, item)| text::width(&item.label)).max().unwrap_or(0).min(width / 2);
+        for (index, item) in shown {
+            let style = if index == self.selected { TEXT.bold() } else { TEXT };
+            let room = if item.detail.is_empty() { width } else { widest };
+            let label = text::exact(&item.label).replace('\n', " ");
+            let label = match self.kind {
+                Kind::File => text::shorten_middle(&label, room),
+                _ => text::shorten(&label, room),
+            };
+            let mut line = Line::new(&label, style);
+            if !item.detail.is_empty() {
+                line.push(&" ".repeat((widest + 3).saturating_sub(line.width())), TEXT);
+                let room = width.saturating_sub(line.width());
+                line.push(&text::shorten(&text::exact(&item.detail).replace('\n', " "), room), SOFT);
+            }
+            rows.push(line);
+        }
+        if rows.is_empty() {
+            let what = match (self.is_searching, self.kind) {
+                (true, _) => "Looking …",
+                (false, Kind::File) => "No file fits",
+                (false, Kind::Command) => "No command fits. It would be sent as a message",
+                (false, Kind::History) => "Nothing like this in the history",
+            };
+            rows.push(Line::new(what, SOFT));
+        }
+        rows.resize(HEIGHT, Line::default());
+        let mark = (!self.items.is_empty()).then(|| self.selected - first);
+        (rows, mark)
+    }
+}
+
+pub const MARK: (&str, crate::style::Style) = ("›", ACCENT);

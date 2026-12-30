@@ -123,6 +123,95 @@ fn keys_typed_too_early_are_kept() {
     assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix the bug");
 }
 
+/// TUI-189, TUI-190, TUI-239, TUI-240, TUI-271
+#[test]
+fn commands_are_typed_and_never_pasted() {
+    let played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/und").unwrap();
+    terminal.wait_for("› /undo").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(1)[0]["type"], "plan_rewind");
+
+    terminal.paste("/exit").unwrap();
+    terminal.wait_for("› /exit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(2)[1]["parts"][0]["text"], "/exit");
+
+    terminal.type_text("/etc/hosts is wrong").unwrap();
+    terminal.wait_for("/etc/hosts is wrong").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(3)[2]["parts"][0]["text"], "/etc/hosts is wrong");
+
+    terminal.type_text("/nonsense now").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("There is no command /nonsense").unwrap();
+    assert_eq!(played.commands(3).len(), 3, "not a paid message by accident");
+}
+
+#[test]
+fn files_are_found_by_a_few_letters() {
+    let played = play("first-start", &[], light());
+    let folder = played.home.path().join("src/deep");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("retry_policy.rs"), "x").unwrap();
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("fix @retpol").unwrap();
+    terminal.wait_for("› src/deep/retry_policy.rs").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› fix @src/deep/retry_policy.rs").unwrap();
+    terminal.type_text("now").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "fix @src/deep/retry_policy.rs now");
+}
+
+/// TUI-186, TUI-194, TUI-199, TUI-230
+#[test]
+fn a_draft_with_an_image_and_a_paste_survives_the_history() {
+    let history = tempfile::tempdir().unwrap();
+    let file = history.path().join("history.jsonl").display().to_string();
+    let first = play("first-start", &["--history", &file], light());
+    first.terminal.wait_for("Ask for anything").unwrap();
+    first.terminal.type_text("an earlier prompt").unwrap();
+    first.terminal.press(Key::Enter).unwrap();
+    first.commands(1);
+    first.terminal.wait_until("the file", |_| fs::metadata(&file).is_ok_and(|data| data.len() > 0)).unwrap();
+    drop(first);
+
+    let played = play("first-start", &["--history", &file], light());
+    let terminal = &played.terminal;
+    let image = played.home.path().join("a picture.png");
+    fs::write(&image, b"\x89PNG\r\n\x1a\n....IEND\xaeB`\x82").unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.paste(&format!("'{}'", image.display())).unwrap();
+    terminal.wait_for("[image a picture.png]").unwrap();
+    let pasted = "def f():\n\treturn 1\n".repeat(20);
+    terminal.paste(&pasted).unwrap();
+    terminal.wait_for("[pasted 40 lines]").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› an earlier prompt").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("[pasted 40 lines]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let parts = played.commands(1)[0]["parts"].clone();
+    assert_eq!(parts[0]["media_type"], "image/png");
+    assert_eq!(parts[1]["text"], format!(" {pasted}"));
+}
+
+/// TUI-112, TUI-113
+#[test]
+fn scrolling_up_stays_where_it_is() {
+    let played = play("receipt", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Unproved").unwrap();
+    terminal.press(Key::PageUp).unwrap();
+    terminal.wait_for("The client ignores Retry-After").unwrap();
+    terminal.press(Key::PageDown).unwrap();
+    terminal.wait_for("Unproved").unwrap();
+}
+
 /// TUI-259, TUI-276, TUI-260
 #[test]
 fn a_question_is_answered_only_after_a_quiet_moment() {

@@ -1,0 +1,801 @@
+//! The prompt editor.
+//!
+//! A long paste, an image or a file is one character in the text, taken from a range that
+//! nobody can type. So it moves, is deleted, undone and cut like a letter, and what it stands
+//! for can't be broken by editing beside it.
+
+use blinkcode_protocol::Part;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{
+    format,
+    input::{Code, Key},
+    style::{ACCENT, TEXT},
+    text::{self, Line},
+};
+
+/// Chips are the characters from here on, numbered as they come.
+const FIRST_CHIP: u32 = 0xf_0000;
+const LAST_CHIP: u32 = 0xf_fffd;
+/// Pastes with more lines or bytes than this become a chip.
+const PASTE_LINES: usize = 8;
+const PASTE_BYTES: usize = 1_200;
+const MAX_UNDO: usize = 400;
+
+/// Something in the text that is shown by a short name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chip {
+    /// Made once: counting the lines of a long paste for every frame would be felt.
+    label: String,
+    content: Content,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Content {
+    Paste(String),
+    Image { path: String, media_type: String, data: String },
+}
+
+impl Chip {
+    fn paste(text: &str) -> Self {
+        let lines = text.lines().count();
+        let size = if lines > 1 {
+            format::plural(lines, "line", "lines")
+        } else {
+            format!("{} characters", format::count(text.chars().count() as u64))
+        };
+        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()) }
+    }
+
+    /// `data` is Base64.
+    pub fn image(name: &str, path: &str, media_type: &str, data: String) -> Self {
+        let name = text::shorten_middle(&text::exact(name), 40).replace('\n', " ");
+        let content = Content::Image { path: path.to_owned(), media_type: media_type.to_owned(), data };
+        Self { label: format!("[image {name}]"), content }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct State {
+    text: String,
+    /// In bytes, always between two characters.
+    cursor: usize,
+}
+
+/// What the last change was, so that letters typed in a row are undone together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Last {
+    #[default]
+    Other,
+    Typing,
+}
+
+#[derive(Debug, Default)]
+pub struct Composer {
+    now: State,
+    chips: Vec<Chip>,
+    undo: Vec<State>,
+    redo: Vec<State>,
+    last: Last,
+    /// The last thing that was cut, for Ctrl+Y.
+    cut: String,
+    /// The column that Up and Down try to keep.
+    column: Option<usize>,
+    width: usize,
+}
+
+/// One row of the editor on screen.
+pub struct Row {
+    pub line: Line,
+    /// Where the row's text begins and ends, in bytes.
+    from: usize,
+    to: usize,
+}
+
+impl Composer {
+    pub fn is_empty(&self) -> bool {
+        self.now.text.is_empty()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.now.text.trim().is_empty()
+    }
+
+    /// The text as it is in the editor, chips as single characters.
+    pub fn text(&self) -> &str {
+        &self.now.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.now.cursor
+    }
+
+    /// The text with what the chips stand for.
+    pub fn full_text(&self) -> String {
+        let mut out = String::new();
+        for part in self.parts() {
+            if let Part::Text { text } = part {
+                out.push_str(&text);
+            }
+        }
+        out
+    }
+
+    /// What is sent: text and images in the order they stand in.
+    pub fn parts(&self) -> Vec<Part> {
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        for letter in self.now.text.chars() {
+            match self.chip(letter).map(|chip| &chip.content) {
+                None => text.push(letter),
+                Some(Content::Paste(pasted)) => text.push_str(pasted),
+                Some(Content::Image { media_type, data, .. }) => {
+                    if !text.is_empty() {
+                        parts.push(Part::Text { text: std::mem::take(&mut text) });
+                    }
+                    parts.push(Part::Image { media_type: media_type.clone(), data: data.clone() });
+                }
+            }
+        }
+        if !text.is_empty() {
+            parts.push(Part::Text { text });
+        }
+        parts
+    }
+
+    fn chip(&self, letter: char) -> Option<&Chip> {
+        let number = (letter as u32).checked_sub(FIRST_CHIP).filter(|_| letter as u32 <= LAST_CHIP)?;
+        self.chips.get(number as usize)
+    }
+
+    /// Replace everything, as one step that can be undone.
+    pub fn set(&mut self, text: &str) {
+        self.change(Last::Other);
+        self.now = State { text: typed(text), cursor: 0 };
+        self.now.cursor = self.now.text.len();
+    }
+
+    /// Empty the editor. Undo and Ctrl+Y bring the text back.
+    pub fn clear(&mut self) {
+        if !self.is_empty() {
+            self.change(Last::Other);
+            self.cut = std::mem::take(&mut self.now.text);
+            self.now.cursor = 0;
+        }
+    }
+
+    /// Take the text for sending. The next prompt starts with a clean slate.
+    pub fn take(&mut self) -> Vec<Part> {
+        let parts = self.parts();
+        *self = Self { width: self.width, ..Self::default() };
+        parts
+    }
+
+    /// Remember the state before a change.
+    fn change(&mut self, kind: Last) {
+        self.column = None;
+        if kind == Last::Typing && self.last == Last::Typing {
+            return;
+        }
+        self.last = kind;
+        self.redo.clear();
+        if self.undo.last() != Some(&self.now) {
+            self.undo.push(self.now.clone());
+        }
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(state) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.now, state));
+            (self.last, self.column) = (Last::Other, None);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(state) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.now, state));
+            (self.last, self.column) = (Last::Other, None);
+        }
+    }
+
+    pub fn type_text(&mut self, text: &str) {
+        self.change(Last::Typing);
+        self.insert(&typed(text));
+    }
+
+    /// Put text in the place of the bytes `from..cursor`, as completion does.
+    pub fn complete(&mut self, from: usize, text: &str) {
+        self.change(Last::Other);
+        let cursor = self.now.cursor;
+        self.now.text.replace_range(from..cursor, "");
+        self.now.cursor = from;
+        self.insert(&typed(text));
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        self.change(Last::Other);
+        if text.lines().count() > PASTE_LINES || text.len() > PASTE_BYTES {
+            self.insert_chip(Chip::paste(text));
+        } else {
+            self.insert(&typed(text));
+        }
+        self.last = Last::Other;
+    }
+
+    pub fn attach(&mut self, chip: Chip) {
+        self.change(Last::Other);
+        self.insert_chip(chip);
+    }
+
+    fn insert_chip(&mut self, chip: Chip) {
+        let number = FIRST_CHIP + self.chips.len() as u32;
+        if let Some(letter) = char::from_u32(number).filter(|_| number <= LAST_CHIP) {
+            self.chips.push(chip);
+            self.insert(&letter.to_string());
+        }
+    }
+
+    /// Turn the chip beside the cursor into text: a paste into all of it, an image into its path.
+    pub fn open_chip(&mut self) -> bool {
+        let text = &self.now.text;
+        let before = text[..self.now.cursor].char_indices().next_back();
+        let after =
+            text[self.now.cursor..].char_indices().next().map(|(_, letter)| (self.now.cursor, letter));
+        for (at, letter) in [before, after].into_iter().flatten() {
+            let text = match self.chip(letter).map(|chip| &chip.content) {
+                Some(Content::Paste(pasted)) => typed(pasted),
+                Some(Content::Image { path, .. }) => typed(path),
+                None => continue,
+            };
+            self.change(Last::Other);
+            self.now.text.replace_range(at..at + letter.len_utf8(), &text);
+            self.now.cursor = at + text.len();
+            return true;
+        }
+        false
+    }
+
+    fn insert(&mut self, text: &str) {
+        self.now.text.insert_str(self.now.cursor, text);
+        self.now.cursor += text.len();
+        // A joiner or an accent may have become part of the character before it.
+        self.now.cursor = self.boundary_at_or_after(self.now.cursor);
+    }
+
+    /// A change can join what stands before the cursor with what comes after it.
+    fn boundary_at_or_after(&self, at: usize) -> usize {
+        // Nothing plain ever becomes part of the character before it.
+        if self.now.text[at..].chars().next().is_none_or(|next| next.is_ascii()) {
+            return at;
+        }
+        let line = self.line_start(at);
+        let boundaries = self.now.text[line..].grapheme_indices(true).map(|(offset, _)| line + offset);
+        boundaries.chain([self.now.text.len()]).find(|boundary| *boundary >= at).unwrap_or(at)
+    }
+
+    /// Returns false when the key means nothing to an editor.
+    pub fn key(&mut self, key: Key) -> bool {
+        let Key { code, ctrl, alt, shift, .. } = key;
+        match (code, ctrl, alt) {
+            (Code::Char(letter), false, false) => self.type_text(letter.encode_utf8(&mut [0; 4])),
+            // A keyboard that makes letters with Option or AltGr.
+            (Code::Char(letter), _, true)
+                if !letter.is_ascii() || (ctrl && !letter.is_ascii_alphabetic()) =>
+            {
+                self.type_text(letter.encode_utf8(&mut [0; 4]));
+            }
+            (Code::Enter, _, _) if shift || alt || ctrl => self.type_text("\n"),
+            (Code::Char('j'), true, false) => self.type_text("\n"),
+            (Code::Backspace, false, false) | (Code::Char('h'), true, false) => self.delete(self.left()),
+            (Code::Delete, false, false) | (Code::Char('d'), true, false) => self.delete(self.right()),
+            (Code::Backspace, _, _) => self.kill(self.word_left()),
+            (Code::Char('w'), true, false) => self.kill(self.blank_left()),
+            (Code::Delete, _, _) | (Code::Char('d'), false, true) => self.kill(self.word_right()),
+            (Code::Char('u'), true, false) => self.kill(self.line_start(self.now.cursor)),
+            (Code::Char('k'), true, false) => {
+                let end = self.line_end(self.now.cursor);
+                // At the end of a line it joins the next one.
+                self.kill(if end == self.now.cursor { self.right() } else { end });
+            }
+            (Code::Char('y'), true, false) => {
+                self.change(Last::Other);
+                self.insert(&self.cut.clone());
+            }
+            (Code::Char('_' | '-'), true, false) if !shift => self.undo(),
+            (Code::Char('z'), true, true) | (Code::Char('_' | '-'), true, _) => self.redo(),
+            (Code::Left, false, false) | (Code::Char('b'), true, false) => self.go(self.left()),
+            (Code::Right, false, false) | (Code::Char('f'), true, false) => self.go(self.right()),
+            (Code::Left, _, _) | (Code::Char('b'), false, true) => self.go(self.word_left()),
+            (Code::Right, _, _) | (Code::Char('f'), false, true) => self.go(self.word_right()),
+            (Code::Home, false, _) | (Code::Char('a'), true, false) => {
+                self.go(self.line_start(self.now.cursor))
+            }
+            (Code::End, false, _) | (Code::Char('e'), true, false) => self.go(self.line_end(self.now.cursor)),
+            (Code::Home, true, _) => self.go(0),
+            (Code::End, true, _) => self.go(self.now.text.len()),
+            _ => return false,
+        }
+        true
+    }
+
+    fn go(&mut self, to: usize) {
+        (self.now.cursor, self.column, self.last) = (to, None, Last::Other);
+    }
+
+    fn delete(&mut self, to: usize) {
+        let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
+        if from != to {
+            self.change(Last::Other);
+            self.now.text.replace_range(from..to, "");
+            self.now.cursor = self.boundary_at_or_after(from);
+        }
+    }
+
+    /// Delete, and keep it for Ctrl+Y.
+    fn kill(&mut self, to: usize) {
+        let (from, to) = (self.now.cursor.min(to), self.now.cursor.max(to));
+        if from != to {
+            self.cut = self.now.text[from..to].to_owned();
+            self.delete(if self.now.cursor == from { to } else { from });
+        }
+    }
+
+    fn left(&self) -> usize {
+        let line = self.line_start(self.now.cursor);
+        if line == self.now.cursor {
+            return line.saturating_sub(1);
+        }
+        let last = self.now.text[line..self.now.cursor].graphemes(true).next_back();
+        self.now.cursor - last.map_or(0, str::len)
+    }
+
+    fn right(&self) -> usize {
+        let next = self.now.text[self.now.cursor..].graphemes(true).next();
+        self.now.cursor + next.map_or(0, str::len)
+    }
+
+    fn line_start(&self, at: usize) -> usize {
+        self.now.text[..at].rfind('\n').map_or(0, |found| found + 1)
+    }
+
+    fn line_end(&self, at: usize) -> usize {
+        self.now.text[at..].find('\n').map_or(self.now.text.len(), |found| at + found)
+    }
+
+    fn word_left(&self) -> usize {
+        let before = &self.now.text[..self.now.cursor];
+        let is_word =
+            |word: &&(usize, &str)| word.1.chars().any(|c| c.is_alphanumeric() || self.chip(c).is_some());
+        before
+            .split_word_bound_indices()
+            .collect::<Vec<_>>()
+            .iter()
+            .rev()
+            .find(is_word)
+            .map_or(0, |(at, _)| *at)
+    }
+
+    fn word_right(&self) -> usize {
+        let after = &self.now.text[self.now.cursor..];
+        let is_word =
+            |word: &(usize, &str)| word.1.chars().any(|c| c.is_alphanumeric() || self.chip(c).is_some());
+        after
+            .split_word_bound_indices()
+            .find(is_word)
+            .map_or(self.now.text.len(), |(at, word)| self.now.cursor + at + word.len())
+    }
+
+    /// Back to the space before the word, whatever the word is made of.
+    fn blank_left(&self) -> usize {
+        let before = self.now.text[..self.now.cursor].trim_end();
+        before
+            .rfind(char::is_whitespace)
+            .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8))
+    }
+
+    /// Up and Down by rows of the screen. False at the first or last row: then the key means
+    /// the history.
+    pub fn go_row(&mut self, down: bool) -> bool {
+        let rows = self.rows(self.width.max(1));
+        let (col, row) = self.place(&rows);
+        let Some(target) =
+            (if down { row.checked_add(1) } else { row.checked_sub(1) }).and_then(|at| rows.get(at))
+        else {
+            return false;
+        };
+        let column = self.column.unwrap_or(col);
+        let cursor = self.at_column(target, column);
+        (self.now.cursor, self.column, self.last) = (cursor, Some(column), Last::Other);
+        true
+    }
+
+    fn at_column(&self, row: &Row, column: usize) -> usize {
+        let (mut at, mut col) = (row.from, 0);
+        for cluster in self.now.text[row.from..row.to].graphemes(true) {
+            let width = self.width_of(cluster, col);
+            if col + width > column {
+                break;
+            }
+            col += width;
+            at += cluster.len();
+        }
+        at
+    }
+
+    /// Put the cursor where somebody clicked.
+    pub fn click(&mut self, col: usize, row: usize) {
+        let rows = self.rows(self.width.max(1));
+        if let Some(row) = rows.get(row.min(rows.len() - 1)) {
+            let at = self.at_column(row, col);
+            self.go(at);
+        }
+    }
+
+    fn width_of(&self, cluster: &str, col: usize) -> usize {
+        match cluster.chars().next().and_then(|letter| self.chip(letter)) {
+            Some(chip) => text::width(&chip.label),
+            None => {
+                text::cells(cluster).next().map_or(0, |(cluster, width)| text::advance(cluster, width, col))
+            }
+        }
+    }
+
+    /// The column and row of the cursor.
+    pub fn place(&self, rows: &[Row]) -> (usize, usize) {
+        let at = rows.iter().rposition(|row| row.from <= self.now.cursor).unwrap_or(0);
+        let from = rows[at].from;
+        let col = self.now.text[from..self.now.cursor.max(from)]
+            .graphemes(true)
+            .fold(0, |col, cluster| col + self.width_of(cluster, col));
+        (col, at)
+    }
+
+    /// Lay the text out. Always at least one row, and a last one for a cursor after the edge.
+    pub fn rows(&mut self, width: usize) -> Vec<Row> {
+        self.width = width;
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for line in self.now.text.split('\n') {
+            self.wrap_line(line, start, width, &mut rows);
+            start += line.len() + 1;
+        }
+        rows
+    }
+
+    fn wrap_line(&self, line: &str, start: usize, width: usize, rows: &mut Vec<Row>) {
+        let mut row = Row { line: Line::default(), from: start, to: start };
+        let mut col = 0;
+        // The last place in this row where a word ended, and the pieces after it.
+        let mut at = start;
+        let mut word_start: Option<usize> = None;
+        for cluster in line.graphemes(true) {
+            let step = self.width_of(cluster, col);
+            if col + step > width && col > 0 {
+                let is_space = cluster == " ";
+                let back = word_start.filter(|word| *word > row.from && !is_space).unwrap_or(at);
+                let rest = self.now.text[back..at].to_owned();
+                self.draw(&self.now.text[row.from..back], &mut row);
+                row.to = back;
+                rows.push(std::mem::replace(&mut row, Row { line: Line::default(), from: back, to: back }));
+                col = rest.graphemes(true).fold(0, |col, cluster| col + self.width_of(cluster, col));
+                word_start = None;
+            }
+            at += cluster.len();
+            col += self.width_of(cluster, col);
+            if cluster == " " {
+                word_start = Some(at);
+            }
+        }
+        self.draw(&self.now.text[row.from..at], &mut row);
+        row.to = at;
+        let is_full = col >= width;
+        rows.push(row);
+        if is_full {
+            // The cursor needs a cell after the last character.
+            rows.push(Row { line: Line::default(), from: at, to: at });
+        }
+    }
+
+    fn draw(&self, text: &str, row: &mut Row) {
+        let mut plain = 0;
+        for (at, letter) in text.char_indices() {
+            if let Some(chip) = self.chip(letter) {
+                row.line.push(&text::prose(&text[plain..at]), TEXT);
+                row.line.push(&chip.label, ACCENT);
+                plain = at + letter.len_utf8();
+            }
+        }
+        row.line.push(&text::prose(&text[plain..]), TEXT);
+    }
+}
+
+/// Text as it may stand in the editor: without the characters that mean chips, which nobody
+/// types, and without control characters.
+fn typed(text: &str) -> String {
+    text.chars()
+        .filter(|letter| !(FIRST_CHIP..=0x10_ffff).contains(&(*letter as u32)))
+        .filter(|letter| !letter.is_control() || matches!(letter, '\n' | '\t'))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(composer: &mut Composer, code: Code) {
+        composer.key(Key::new(code));
+    }
+
+    fn ctrl(composer: &mut Composer, letter: char) {
+        composer.key(Key { ctrl: true, ..Key::new(Code::Char(letter)) });
+    }
+
+    fn with(text: &str) -> Composer {
+        let mut composer = Composer::default();
+        composer.type_text(text);
+        composer
+    }
+
+    /// TUI-004, TUI-233, TUI-256
+    #[test]
+    fn a_character_is_one_step_however_it_is_made() {
+        let mut composer = with("👍🏽x");
+        press(&mut composer, Code::Left);
+        press(&mut composer, Code::Left);
+        composer.type_text("a");
+        assert_eq!(composer.text(), "a👍🏽x");
+        for letter in ["👨‍👩‍👧", "🇺🇸", "e\u{301}", "\u{1100}\u{1161}\u{11a8}", "\u{200d}"] {
+            let mut composer = with(letter);
+            press(&mut composer, Code::Backspace);
+            assert_eq!(composer.text(), "", "{letter:?}");
+        }
+        // Typed in pieces, as an input method sends them.
+        let mut composer = with("e");
+        composer.type_text("\u{301}");
+        composer.type_text("x");
+        press(&mut composer, Code::Left);
+        press(&mut composer, Code::Backspace);
+        assert_eq!(composer.text(), "x");
+    }
+
+    /// TUI-186, TUI-187, TUI-188, TUI-193, TUI-029
+    #[test]
+    fn a_long_paste_is_one_unit_that_keeps_its_content() {
+        let pasted: String = (0..500).map(|n| format!("\tline {n}\n")).collect();
+        let mut composer = with("[pasted 500 lines] is typed. ");
+        composer.paste(&pasted);
+        assert!(composer.rows(80)[0].line.text.ends_with("[pasted 500 lines]"));
+        assert_eq!(composer.full_text(), format!("[pasted 500 lines] is typed. {pasted}"));
+
+        press(&mut composer, Code::Backspace);
+        assert_eq!(composer.full_text(), "[pasted 500 lines] is typed. ");
+        composer.undo();
+        ctrl(&mut composer, 'w');
+        ctrl(&mut composer, 'y');
+        assert!(composer.full_text().ends_with(&pasted));
+        assert!(composer.open_chip());
+        assert_eq!(composer.rows(80).len(), 501);
+        assert!(composer.full_text().ends_with("\tline 499\n"));
+        assert_eq!(with("\u{f0000}x").text(), "x", "nobody can type a chip");
+    }
+
+    /// TUI-205
+    #[test]
+    fn exactly_the_images_in_the_text_are_sent() {
+        let image = |name: &str| Chip::image(name, &format!("/pictures/{name}"), "image/png", name.into());
+        let mut composer = with("look ");
+        composer.attach(image("one.png"));
+        composer.attach(image("two.png"));
+        press(&mut composer, Code::Left);
+        press(&mut composer, Code::Backspace);
+        press(&mut composer, Code::End);
+        composer.type_text(" here");
+        let parts = composer.take();
+        assert!(
+            matches!(&parts[..], [Part::Text { .. }, Part::Image { data, .. }, Part::Text { .. }] if data == "two.png")
+        );
+        assert!(composer.is_empty() && composer.parts().is_empty());
+        composer.attach(image("one.png"));
+        assert!(composer.open_chip());
+        assert_eq!(composer.full_text(), "/pictures/one.png", "TUI-201: one key makes it text again");
+    }
+
+    /// TUI-235, TUI-236
+    #[test]
+    fn undo_takes_back_one_action_at_a_time() {
+        let mut composer = Composer::default();
+        let mut states = vec![composer.text().to_owned()];
+        for letter in "one two ".chars() {
+            press(&mut composer, Code::Char(letter));
+        }
+        states.push(composer.text().to_owned());
+        composer.paste(&"line\n".repeat(100));
+        states.push(composer.text().to_owned());
+        for letter in " thr".chars() {
+            press(&mut composer, Code::Char(letter));
+        }
+        states.push(composer.text().to_owned());
+        composer.complete(composer.cursor() - 3, "three");
+        states.push(composer.text().to_owned());
+        ctrl(&mut composer, 'u');
+        assert_eq!(composer.text(), "");
+        for state in states.iter().rev() {
+            composer.undo();
+            assert_eq!(composer.text(), state);
+        }
+        for state in &states[1..] {
+            composer.redo();
+            assert_eq!(composer.text(), state);
+        }
+        composer.redo();
+        assert_eq!(composer.text(), "");
+    }
+
+    /// TUI-231
+    #[test]
+    fn line_keys_act_on_the_line_of_the_cursor() {
+        let mut composer = with("first\nsecond line\nthird");
+        composer.go(12);
+        ctrl(&mut composer, 'a');
+        assert_eq!(composer.cursor(), 6);
+        ctrl(&mut composer, 'e');
+        assert_eq!(composer.cursor(), 17);
+        ctrl(&mut composer, 'u');
+        assert_eq!(composer.text(), "first\n\nthird");
+        ctrl(&mut composer, 'k');
+        assert_eq!(composer.text(), "first\nthird");
+        ctrl(&mut composer, 'k');
+        assert_eq!(composer.text(), "first\n");
+    }
+
+    /// TUI-232
+    #[test]
+    fn up_and_down_keep_the_column() {
+        let mut composer = with("abcdefghij\n漢字\n\nabcdefghij");
+        composer.rows(40);
+        composer.go(9);
+        let mut places = Vec::new();
+        for _ in 0..3 {
+            assert!(composer.go_row(true));
+            let rows = composer.rows(40);
+            places.push(composer.place(&rows));
+        }
+        assert_eq!(places, [(4, 1), (0, 2), (9, 3)]);
+        assert!(!composer.go_row(true), "below the last row is the history");
+    }
+
+    /// TUI-234
+    #[test]
+    fn words_end_where_they_end_in_any_script() {
+        let mut composer = with("今日はgit commitをします");
+        let mut stops = Vec::new();
+        while composer.cursor() > 0 {
+            composer.key(Key { alt: true, ..Key::new(Code::Left) });
+            stops.push(composer.text()[composer.cursor()..].to_owned());
+        }
+        assert!(
+            stops.contains(&"commitをします".to_owned()) && stops.contains(&"git commitをします".to_owned())
+        );
+        let mut composer = with("path/to-file.rs");
+        ctrl(&mut composer, 'w');
+        assert_eq!(composer.text(), "");
+    }
+
+    /// TUI-237: at every place, the cursor is on the character that Delete removes.
+    #[test]
+    fn the_cursor_is_where_the_character_is() {
+        let mut composer = with("a\tb　　漢✌️ long words that wrap ");
+        composer.paste(&"x\n".repeat(20));
+        composer.type_text("e\u{301}nd");
+        composer.go(0);
+        loop {
+            let rows = composer.rows(12);
+            let (col, row) = composer.place(&rows);
+            assert!(rows.iter().all(|row| row.line.width() <= 12 || row.line.text.contains("pasted")));
+            let next = composer.right();
+            if next == composer.cursor() {
+                break;
+            }
+            let wanted = &composer.text()[composer.cursor()..next];
+            if !wanted.starts_with(['\t', '\u{f0000}']) {
+                let mut at = 0;
+                let shown = text::cells(&rows[row].line.text).find(|(cluster, width)| {
+                    let here = at == col;
+                    at += text::advance(cluster, *width, at);
+                    here
+                });
+                assert_eq!(shown.map(|(cluster, _)| cluster), Some(wanted), "column {col} of row {row}");
+            }
+            composer.go(next);
+        }
+    }
+
+    /// TUI-078, TUI-224
+    #[test]
+    fn five_megabytes_are_pasted_and_edited_at_once() {
+        let mut composer = Composer::default();
+        composer.paste(&"0123456789012345678901234567890123456789012345678\n".repeat(100_000));
+        let begun = std::time::Instant::now();
+        press(&mut composer, Code::End);
+        for letter in ('a'..='z').cycle().take(2_000) {
+            press(&mut composer, Code::Char(letter));
+        }
+        for _ in 0..50 {
+            composer.go_row(false);
+        }
+        composer.rows(80);
+        assert!(begun.elapsed().as_millis() < 1_000, "{:?}", begun.elapsed());
+        assert_eq!(composer.full_text().len(), 5_000_000 + 2_000);
+    }
+
+    /// TUI-220
+    #[test]
+    fn letters_made_with_option_or_altgr_are_typed() {
+        let mut composer = Composer::default();
+        for letter in "øą€".chars() {
+            composer.key(Key { alt: true, ..Key::new(Code::Char(letter)) });
+        }
+        for letter in "@{}[]|~\\".chars() {
+            composer.key(Key { alt: true, ctrl: true, ..Key::new(Code::Char(letter)) });
+        }
+        assert_eq!(composer.text(), "øą€@{}[]|~\\");
+    }
+
+    /// TUI-023, TUI-349: random keys never leave the cursor inside a character.
+    #[test]
+    fn random_keys_never_break_it() {
+        let letters = ['a', ' ', '\n', '漢', '👨', '\u{200d}', '👩', '\u{301}', '🇺', '🇸', '\t', '.'];
+        let codes = [
+            Code::Backspace,
+            Code::Delete,
+            Code::Left,
+            Code::Right,
+            Code::Home,
+            Code::End,
+            Code::Char('k'),
+            Code::Char('w'),
+            Code::Char('y'),
+            Code::Char('_'),
+        ];
+        let mut seed = 88_172_645_463_325_252u64;
+        let mut composer = Composer::default();
+        for step in 0..30_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let pick = (seed >> 20) as usize;
+            match seed % 5 {
+                0 | 1 => composer.type_text(&letters[pick % letters.len()].to_string()),
+                2 => {
+                    composer.key(Key {
+                        ctrl: seed & 64 != 0,
+                        alt: seed & 128 != 0,
+                        ..Key::new(codes[pick % codes.len()])
+                    });
+                }
+                3 => {
+                    composer.go_row(seed & 64 != 0);
+                }
+                _ if step % 50 == 0 => composer.paste(&"p\n".repeat(pick % 20)),
+                _ => composer.undo(),
+            }
+            let boundaries: Vec<usize> = composer
+                .text()
+                .grapheme_indices(true)
+                .map(|(at, _)| at)
+                .chain([composer.text().len()])
+                .collect();
+            assert!(boundaries.contains(&composer.cursor()), "step {step}: {:?}", composer.text());
+            if step % 100 == 0 {
+                let rows = composer.rows(1 + pick % 30);
+                composer.place(&rows);
+                if composer.text().len() > 400 {
+                    composer.clear();
+                }
+            }
+        }
+    }
+}

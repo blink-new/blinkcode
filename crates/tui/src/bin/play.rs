@@ -9,13 +9,17 @@
 use std::{
     fs::{self, File},
     io::Write,
+    path::Path,
     process::ExitCode,
+    sync::Arc,
     thread,
     time::Duration,
 };
 
 use blinkcode_protocol::Event;
-use blinkcode_tui::{App, Depth, Ended, Ground, Inbox, Options, Screen, Setup, Theme, end_by, picture, run};
+use blinkcode_tui::{
+    App, Depth, Ended, Ground, Host, Inbox, Options, Screen, Setup, Theme, end_by, picture, run,
+};
 
 struct Arguments {
     session: String,
@@ -28,6 +32,8 @@ struct Arguments {
     speed: f64,
     /// Where to write what the person asked the engine for, one command a line.
     commands: Option<String>,
+    /// The file of earlier prompts.
+    history: Option<String>,
     /// Break on purpose after the last event, on the drawing thread or another one.
     panic: Option<String>,
 }
@@ -58,6 +64,7 @@ fn arguments() -> Result<Arguments, String> {
         ground: Ground::DARK,
         speed: 1.0,
         commands: None,
+        history: None,
         panic: None,
     };
     let mut rest = std::env::args().skip(1);
@@ -69,6 +76,7 @@ fn arguments() -> Result<Arguments, String> {
             "--text" => out.text = true,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
+            "--history" => out.history = Some(value()?),
             "--panic" => out.panic = Some(value()?),
             "--speed" => {
                 let value = value()?;
@@ -140,7 +148,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
         None => None,
     };
     let panic = arguments.panic.clone();
-    let ended = run(app, &Setup::from_environment(), &inbox, |command| {
+    let mut setup = Setup::from_environment();
+    setup.history = arguments.history.as_deref().map(Into::into);
+    setup.host = Arc::new(ThisFolder);
+    let ended = run(app, &setup, &inbox, |command| {
         assert!(panic.as_deref() != Some("drawing"), "broken on purpose, on the drawing thread");
         if let Some(log) = &mut log {
             let line = serde_json::to_string(&command).unwrap_or_default();
@@ -152,6 +163,31 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
+    }
+}
+
+/// Files of the folder it was started in, without looking at ignore files.
+struct ThisFolder;
+
+impl Host for ThisFolder {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        let mut folders = vec![Path::new(".").to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let mut piece = Vec::new();
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = path.strip_prefix(".").unwrap_or(&path).display().to_string().replace('\\', "/");
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    piece.push(format!("{name}/"));
+                    folders.push(path);
+                } else {
+                    piece.push(name);
+                }
+            }
+            if !found(piece) {
+                return;
+            }
+        }
     }
 }
 
