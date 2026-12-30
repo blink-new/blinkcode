@@ -170,6 +170,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
 - Tokens are in the system's keychain, or in private files where there is none, each for one server at one address. No request follows a redirect to another host.
+- `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
 - `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
 
 ## Files on disk
