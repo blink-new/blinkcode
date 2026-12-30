@@ -120,6 +120,29 @@ async fn a_secret_of_a_variable_reaches_one_command_and_nothing_else() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// A command can write it into a file, and another one reads it from there. It is no secret of the
+/// disk then, but no request, session file or saved output has it as it is or as Base64.
+#[tokio::test]
+async fn what_a_later_command_finds_in_a_file_is_hidden_too() {
+    let stage = stage().await;
+    let long = "for i in $(seq 1 4000); do echo \"$i $(cat kept) and more words to fill the line\"; done";
+    let calls = [
+        with_secret(r#"echo "$STRIPE_KEY" > kept; printf %s "$STRIPE_KEY" | base64 > coded"#),
+        run("cat kept coded"),
+        run(long),
+        ("Read", json!({"file_path": "kept"})),
+    ];
+    let (_, got) = play(&stage, &[], &calls).await;
+    assert_eq!(stage.read("kept").trim_end(), VALUE);
+    assert_eq!(got[1], "[hidden]\n[hidden]\n");
+    assert!(got[2].contains("[hidden] and more") && got[3].contains("[hidden]"), "{got:#?}");
+    let mut found = traces_below(stage.home.path());
+    for (at, request) in stage.asked().iter().enumerate() {
+        found.extend(traces(&format!("request {at}"), request.to_string().as_bytes()));
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 /// F-0692. The variable is gone from our own environment too, so nothing that inherits it has it.
 #[tokio::test]
 async fn no_hook_and_no_other_command_inherits_it() {
@@ -214,5 +237,5 @@ async fn a_short_secret_is_hidden_in_its_own_command() {
     command.env("PIN", "4711");
     let ended = stage.end(command, None).await;
     assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
-    assert_eq!(results(&stage), ["[hidden]", "4711"]);
+    assert_eq!(results(&stage), ["[hidden]\n", "4711\n"]);
 }

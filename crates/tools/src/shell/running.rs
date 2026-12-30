@@ -118,7 +118,7 @@ pub struct Start {
     pub keep_running: bool,
     pub secrets: Vec<String>,
     /// Takes them out of all it prints, before anything is shown or saved.
-    pub hidden: Option<Masker>,
+    pub hidden: Vec<Masker>,
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -146,7 +146,7 @@ impl Running {
             running: Arc::clone(&running),
             command: Some(command),
             cleaner: Cleaner::default(),
-            hidden: start.hidden.map(|masker| masker.stream()),
+            hidden: start.hidden.iter().map(Masker::stream).collect(),
             live: start.live,
             live_text: String::new(),
             folder_mark: start.folder_mark,
@@ -303,7 +303,7 @@ struct Driver {
     command: Option<Box<dyn RunningCommand>>,
     cleaner: Cleaner,
     /// Goes over each line before anybody has it. Lines are apart from each other.
-    hidden: Option<MaskStream>,
+    hidden: Vec<MaskStream>,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
     folder_mark: Vec<u8>,
@@ -467,7 +467,7 @@ impl Driver {
     fn hear(&mut self, bytes: &[u8]) {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
-        if let Some(hidden) = &mut self.hidden {
+        for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
             found.iter_mut().for_each(|item| hide(hidden, item));
         }
         let mut output = lock(&self.running.output);
@@ -493,7 +493,7 @@ impl Driver {
                         let path = String::from_utf8_lossy(path);
                         // A folder can have a secret for its name, and then nobody follows there.
                         let is_plain = |hidden: &MaskStream| hidden.masker().mask(&path) == path;
-                        if self.hidden.as_ref().is_none_or(is_plain) {
+                        if self.hidden.iter().all(is_plain) {
                             facts.folder = Some(PathBuf::from(path.into_owned()));
                         }
                     }
@@ -501,7 +501,7 @@ impl Driver {
             }
         }
         facts.open_line = self.cleaner.open_line();
-        if let Some(hidden) = &self.hidden {
+        for hidden in self.hidden.iter().filter(|hidden| hidden.masker().knows_of_commands()) {
             // What may be the beginning of a secret is left out until more of it is there.
             facts.open_line = hidden.clone().push(&facts.open_line);
         }
@@ -517,7 +517,7 @@ impl Driver {
     fn settle(&mut self) {
         self.follow_file();
         if let Some(mut line) = self.cleaner.finish() {
-            if let Some(hidden) = &mut self.hidden {
+            for hidden in self.hidden.iter_mut().filter(|hidden| hidden.masker().knows_of_commands()) {
                 line = hide_line(hidden, &line);
             }
             let mut facts = lock(&self.running.facts);

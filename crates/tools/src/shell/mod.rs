@@ -243,8 +243,9 @@ impl Bash {
         {
             return Err(ToolError::Failed(format!("The secret {name} isn't there, so nothing was run.")));
         }
-        let hidden =
-            (!secrets.is_empty()).then(|| Masker::of_command(secrets.iter().map(|(_, value)| value)));
+        // What it gets is hidden whatever its length, and what the session knows as everywhere.
+        let own = (!secrets.is_empty()).then(|| Masker::of_command(secrets.iter().map(|(_, value)| value)));
+        let hidden = own.into_iter().chain([context.session.masker()]).collect();
         // A pipe to us breaks when we end. What must outlive us writes to a file, by itself: with a
         // secret it could write that, so such a command ends with us.
         let keep_running = shells.keep_running && secrets.is_empty();
