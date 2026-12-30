@@ -18,6 +18,7 @@ use crate::{
     files::{self, Unread},
     jsonc::{Kind, Node},
     project::Project,
+    pull_request::View,
     runs::{self, Line, Runs, line_of_variable, lines_of_hook, lines_of_server},
     text::show_hidden,
     trust::{Folder, Trust, fingerprint},
@@ -89,7 +90,12 @@ impl Config {
     }
 
     pub(crate) fn checker(&self) -> Checker<'_> {
-        Checker { project: self.project(), trust: self.trust(), data: &self.paths().data }
+        Checker {
+            project: self.project(),
+            trust: self.trust(),
+            data: &self.paths().data,
+            view: self.view().map(|view| &**view),
+        }
     }
 }
 
@@ -159,6 +165,8 @@ pub(crate) struct Checker<'a> {
     pub project: &'a Project,
     pub trust: &'a Trust,
     pub data: &'a Path,
+    /// In the build of a pull request, only files as the base branch has them can be approved.
+    pub view: Option<&'a View>,
 }
 
 impl Checker<'_> {
@@ -195,9 +203,7 @@ impl Checker<'_> {
                         path.display()
                     ));
                 }
-                (Ok((hash, _)), None) if self.trust.has_file(&self.key(&path), &hash) => {
-                    cleared.files.push((path, hash))
-                }
+                (Ok((hash, _)), None) if self.is_approved(&path, &hash) => cleared.files.push((path, hash)),
                 (Ok((hash, bytes)), None) => {
                     fine = false;
                     held.files.push(self.describe(path, hash, bytes));
@@ -208,7 +214,11 @@ impl Checker<'_> {
                 }
             }
         }
-        if fine { Ok(cleared) } else { Err(Box::new(held)) }
+        if fine {
+            return Ok(cleared);
+        }
+        self.say_foreign(&mut held);
+        Err(Box::new(held))
     }
 
     /// Adds the files to something that is held back for its line already.
@@ -217,12 +227,28 @@ impl Checker<'_> {
         held.unclear.extend(runs.unclear);
         for path in &runs.files {
             match hash_of(path) {
-                Ok((hash, _)) if self.trust.has_file(&self.key(path), &hash) => {}
+                Ok((hash, _)) if self.is_approved(path, &hash) => {}
                 Ok((hash, bytes)) => held.files.push(self.describe(path.clone(), hash, bytes)),
                 Err(why) => held.unclear.push(format!("{} can't be read: {why}.", path.display())),
             }
         }
         runs.files.into_iter().collect()
+    }
+
+    /// A yes in the build of a pull request can't cover what the pull request changed.
+    fn say_foreign(&self, held: &mut HeldBack) {
+        let Some(view) = self.view else { return };
+        for file in held.files.iter().filter(|file| !view.is_base(&file.key, &file.sha256)) {
+            held.unclear.push(format!(
+                "{} is not as the base branch has it, so it doesn't run in this build.",
+                file.key
+            ));
+        }
+    }
+
+    fn is_approved(&self, path: &Path, hash: &str) -> bool {
+        let key = self.key(path);
+        self.trust.has_file(&key, hash) && self.view.is_none_or(|view| view.is_base(&key, hash))
     }
 
     pub fn files_of(&self, item: &Item, folders: &[PathBuf]) -> Vec<PathBuf> {
