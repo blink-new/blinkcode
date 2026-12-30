@@ -10,6 +10,7 @@ pub mod command;
 pub mod event;
 pub mod message;
 pub mod model;
+pub mod secret;
 pub mod usage;
 
 pub use access::{Access, Decision, PermissionMode};
@@ -17,4 +18,5 @@ pub use command::Command;
 pub use event::{Event, EventBody};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{FinishReason, ModelEvent, ModelRequest, ToolSpec};
+pub use secret::{MaskStream, Masker, Secret};
 pub use usage::{Cost, Usage};
