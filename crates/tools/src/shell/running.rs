@@ -233,6 +233,10 @@ impl Running {
         self.input.send(input).await.is_ok()
     }
 
+    pub fn was_stopped(&self) -> bool {
+        lock(&self.facts).stopped_because.is_some()
+    }
+
     pub fn stop(&self, because: &str) {
         lock(&self.facts).stopped_because.get_or_insert_with(|| because.to_owned());
         self.stop.cancel();
