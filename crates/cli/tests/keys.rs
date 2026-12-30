@@ -88,22 +88,37 @@ async fn with_a_keychain_no_file_holds_the_key() {
     }
     let (stage, other) = (Stage::new([]).await, FakeModel::start([Reply::text("ok")]).await.unwrap());
     let secret = format!("sk-{}-{}", std::process::id(), "kept-by-the-system");
-    let saved = stage.run_with_stdin(&["login", "openai", "--with-key"], &secret).await;
+    let saved = stage.end(at_home(&stage, &["login", "openai", "--with-key"]), Some(&secret)).await;
     assert!(saved.stdout.contains("in the system keychain"), "{}", saved.stderr);
-    let used = ask_openai(&stage, &other).await;
-    let forgotten = stage.run(&["logout", "openai"]).await;
-    let after = ask_openai(&stage, &other).await;
+    let ask = async || stage.end(at_home(&stage, &openai(&other)), None).await;
+    let used = ask().await;
+    let forgotten = stage.end(at_home(&stage, &["logout", "openai"]), None).await;
+    let after = ask().await;
     assert_eq!((used.code, forgotten.code, after.code), (Some(0), Some(0), Some(3)), "{}", used.stderr);
     assert_eq!(other.requests()[0].header("authorization"), Some(format!("Bearer {secret}").as_str()));
     assert_eq!(holding(stage.home.path(), &secret), Vec::<PathBuf>::new());
 }
 
-async fn ask_openai(stage: &Stage, server: &FakeModel) -> Ended {
+/// A keychain belongs to the real home. Everything else stays in the stage.
+#[cfg(any(target_os = "macos", windows))]
+fn at_home(stage: &Stage, args: &[impl AsRef<str>]) -> tokio::process::Command {
+    let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+    let mut command = stage.command(&args);
+    for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+/// A run with a model of OpenAI, whose address is this server.
+fn openai(server: &FakeModel) -> Vec<String> {
     // Asked for in the background, so it must not take the answer.
     server.route("/v1/models", Reply::json(json!({"data": [{"id": "gpt-x"}]})));
     let provider =
         json!({"providers": {"openai": {"baseUrl": format!("{}/v1", server.url()), "protocol": "chat"}}});
-    stage.run(&["-p", "go", "--model", "openai:test", "--settings", &provider.to_string()]).await
+    ["-p", "go", "--model", "openai:test", "--settings", &provider.to_string()].map(str::to_owned).into()
 }
 
 /// F-0011: two keys side by side, and each goes to its own address and to no other.
@@ -113,7 +128,8 @@ async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
-    let ended = ask_openai(&stage, &other).await;
+    let args = openai(&other);
+    let ended = stage.run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "from the other\n"), "{}", ended.stderr);
     assert_eq!(stage.run(&["-p", "go"]).await.stdout, "from Blink\n");
 
