@@ -172,7 +172,7 @@ pub struct SignIn {
     results: mpsc::Receiver<Result<SignedIn, SignInError>>,
     deadline: Instant,
     /// Aborted when dropped, which closes the port.
-    _listeners: JoinSet<()>,
+    listeners: JoinSet<()>,
 }
 
 /// Takes what the person pastes: the address of the last page, or a key.
@@ -199,7 +199,7 @@ impl Account {
             tasks.spawn(callback::serve(listener, port, Arc::clone(&flow)));
         }
         let address = flow.address(port);
-        Ok(SignIn { flow, address, results, deadline: Instant::now() + patience, _listeners: tasks })
+        Ok(SignIn { flow, address, results, deadline: Instant::now() + patience, listeners: tasks })
     }
 }
 
@@ -231,10 +231,13 @@ impl SignIn {
 
     /// Waits for the browser or a paste, whichever comes first.
     pub async fn finish(mut self) -> Result<SignedIn, SignInError> {
-        match tokio::time::timeout_at(self.deadline, self.results.recv()).await {
+        let result = match tokio::time::timeout_at(self.deadline, self.results.recv()).await {
             Ok(Some(result)) => result,
             _ => Err(SignInError::TimedOut),
-        }
+        };
+        // The port is closed before anybody hears that the sign-in is over.
+        self.listeners.shutdown().await;
+        result
     }
 }
 

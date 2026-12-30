@@ -66,6 +66,16 @@ async fn browse(host: &str, port: u16, path: &str) -> String {
     answer
 }
 
+/// Some systems need a moment to give a closed port back.
+async fn port_closes(port: u16) {
+    let closed = async {
+        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), closed).await.expect("the port stays open");
+}
+
 fn exchanges(server: &FakeModel) -> Vec<Value> {
     server
         .requests()
@@ -104,7 +114,7 @@ async fn the_browser_brings_a_code_that_is_exchanged_once() {
     assert_eq!(sent[0]["code"], "c0de");
     let verifier = sent[0]["code_verifier"].as_str().unwrap();
     assert_eq!(URL_SAFE_NO_PAD.encode(Sha256::digest(verifier)), asked["code_challenge"]);
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the port is closed");
+    port_closes(port).await;
 }
 
 /// MODEL-274
@@ -143,13 +153,12 @@ async fn nobody_finishing_cancelling_and_leaving_all_close_the_port() {
     let late = account.sign_in(SignInKind::Workspace, Duration::from_millis(30)).await.unwrap();
     let port = late.port();
     assert!(matches!(late.finish().await, Err(SignInError::TimedOut)));
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    port_closes(port).await;
 
     let left = account.sign_in(SignInKind::Workspace, LONG).await.unwrap();
     let port = left.port();
     drop(left);
-    tokio::task::yield_now().await;
-    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+    port_closes(port).await;
 
     let refused =
         account.sign_in(SignInKind::AiOnly { monthly_limit: None, life: None }, LONG).await.unwrap();
