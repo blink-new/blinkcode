@@ -29,7 +29,7 @@ SHELL_TOOLS = (
 
 
 class ScriptError(RuntimeError):
-    """The script can't go on with this request. The client gets a 500 that says why."""
+    """The script can't go on with this request. The client gets a 400 that says why."""
 
 
 @dataclass(frozen=True)
