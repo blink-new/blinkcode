@@ -92,7 +92,9 @@ impl App {
 
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        // Better nothing than a mode that turns out to be another.
+        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
+        let mut left = Line::new(mode, mode_style(self.mode));
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let most = place.width.saturating_sub(self.meter.line(0).width() + 3);
         let model = text::exact(self.model.rsplit('/').next().unwrap_or(&self.model));
@@ -491,7 +493,7 @@ pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "Plans only",
         PermissionMode::Auto => "Auto",
         PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
+        PermissionMode::Bypass => "No questions",
     }
 }
 

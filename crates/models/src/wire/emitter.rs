@@ -301,5 +301,5 @@ fn is_json(text: &str) -> bool {
 }
 
 fn unavailable(message: &str) -> Trouble {
-    Trouble::Sorted(ModelError::Unavailable { message: message.to_owned(), retry_after: None })
+    Trouble::Sorted(ModelError::Unavailable { message: message.to_owned(), retry_after: None, status: None })
 }

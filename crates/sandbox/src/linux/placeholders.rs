@@ -1,0 +1,253 @@
+//! Keeps protected places that don't exist from being made.
+//!
+//! A mount needs something to lie on. So for the time a command runs, an empty folder stands in
+//! the project where `.claude` or `.git` could be made, or a file that says nothing where Git
+//! would look for one, and a mount covers it. It goes with the last command that needs it, also
+//! when that one belongs to another run of the program. What a killed run left behind goes when
+//! the program next starts.
+//!
+//! How that is known: `locks/made/<number>` holds the path of each one that is ours, and who
+//! uses it holds a shared lock on the byte with that number in `locks/used`. The sandbox itself
+//! holds on to that lock, so it lasts as long as anything runs in there.
+
+use std::{
+    fs::File,
+    io::{self, ErrorKind, Write},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    },
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use crate::{folders::number, plan::Filler};
+
+/// Nobody has the turn for longer than it takes to make and remove a few folders.
+const LONGEST_TURN: Duration = Duration::from_secs(10);
+
+/// The right to look at and change what exists. One command at a time has it.
+pub struct Turn {
+    folder: PathBuf,
+    _turn: File,
+}
+
+#[derive(Debug, Default)]
+pub struct Placeholders {
+    folder: PathBuf,
+    pub places: Vec<(PathBuf, Filler)>,
+    used: Option<File>,
+}
+
+impl Placeholders {
+    pub fn turn(folder: &Path) -> io::Result<Turn> {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder.join("made"))?;
+        let turn = open(&folder.join("turn"))?;
+        let start = Instant::now();
+        while !lock(&turn, libc::F_WRLCK, 0)? {
+            if start.elapsed() > LONGEST_TURN {
+                return Err(io::Error::new(ErrorKind::TimedOut, "another program holds the lock"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Turn { folder: folder.to_owned(), _turn: turn })
+    }
+
+    /// For the sandbox to hold, if there is anything to hold. These are locks of its own: a copy
+    /// of ours would let a command that takes over the sandbox unlock ours.
+    pub fn lock(&self) -> io::Result<Option<OwnedFd>> {
+        if self.used.is_none() {
+            return Ok(None);
+        }
+        let used = open(&self.folder.join("used"))?;
+        for (place, _) in &self.places {
+            lock(&used, libc::F_RDLCK, byte(place))?;
+        }
+        Ok(Some(used.into()))
+    }
+}
+
+impl Drop for Placeholders {
+    fn drop(&mut self) {
+        if self.used.take().is_some()
+            && let Ok(turn) = Self::turn(&self.folder)
+        {
+            turn.sweep();
+        }
+    }
+}
+
+impl Turn {
+    pub fn is_placeholder(&self, place: &Path) -> bool {
+        self.mark(place).exists()
+    }
+
+    fn mark(&self, place: &Path) -> PathBuf {
+        self.folder.join("made").join(format!("{:016x}", number(place)))
+    }
+
+    /// Puts something in each place, and keeps it there until this and the sandbox are gone.
+    pub fn hold(self, missing: &[(PathBuf, Filler)]) -> Result<Placeholders, String> {
+        let mut held = Placeholders { folder: self.folder.clone(), places: Vec::new(), used: None };
+        if missing.is_empty() {
+            return Ok(held);
+        }
+        let used = open(&self.folder.join("used")).map_err(|error| error.to_string())?;
+        for (place, filler) in missing {
+            // Whoever sweeps takes the same turn, so the lock is free or shared.
+            lock(&used, libc::F_RDLCK, byte(place)).map_err(|error| error.to_string())?;
+            let mark = self.mark(place);
+            let made =
+                std::fs::write(&mark, place.as_os_str().as_bytes()).and_then(|()| make(place, *filler));
+            match made {
+                Ok(()) => held.places.push((place.clone(), *filler)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    held.places.push((place.clone(), *filler));
+                }
+                Err(error) => {
+                    // Only marked by us, so nobody misses the mark.
+                    let _ = std::fs::remove_file(&mark);
+                    // Where we can't make anything, the command can't either.
+                    let refused = [
+                        ErrorKind::PermissionDenied,
+                        ErrorKind::ReadOnlyFilesystem,
+                        ErrorKind::NotFound,
+                        ErrorKind::NotADirectory,
+                    ];
+                    if !refused.contains(&error.kind()) {
+                        return Err(format!("{} can't be protected: {error}", place.display()));
+                    }
+                }
+            }
+        }
+        held.used = Some(used);
+        Ok(held)
+    }
+
+    /// Removes everything of ours that nobody uses.
+    pub fn sweep(&self) {
+        let Ok(used) = open(&self.folder.join("used")) else { return };
+        for mark in std::fs::read_dir(self.folder.join("made")).into_iter().flatten().flatten() {
+            let Ok(place) = std::fs::read(mark.path()) else { continue };
+            let place = Path::new(std::ffi::OsStr::from_bytes(&place));
+            if lock(&used, libc::F_WRLCK, byte(place)).unwrap_or(false) {
+                // It stays when the person has put something in it, and is theirs from then on.
+                let is_file = place.symlink_metadata().is_ok_and(|about| about.is_file());
+                if !is_file {
+                    let _ = std::fs::remove_dir(place);
+                } else if std::fs::read(place).is_ok_and(|text| text.is_empty() || text == b".\n") {
+                    let _ = std::fs::remove_file(place);
+                }
+                let _ = std::fs::remove_file(mark.path());
+            }
+        }
+    }
+}
+
+fn make(place: &Path, filler: Filler) -> io::Result<()> {
+    match filler {
+        Filler::Folder => std::fs::DirBuilder::new().mode(0o755).create(place),
+        Filler::File(text) => {
+            File::options().write(true).create_new(true).open(place)?.write_all(text.as_bytes())
+        }
+    }
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    File::options().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// Its place in the file of locks. The first byte is for nobody.
+fn byte(place: &Path) -> i64 {
+    (number(place) >> 2) as i64 + 1
+}
+
+/// Locks one byte for this open file, whichever processes hold it. `false` when somebody else
+/// has it.
+fn lock(file: &File, kind: libc::c_int, byte: i64) -> io::Result<bool> {
+    // SAFETY: the struct is plain numbers, and the call only reads it.
+    let result = unsafe {
+        let mut wanted: libc::flock = std::mem::zeroed();
+        wanted.l_type = kind as libc::c_short;
+        wanted.l_whence = libc::SEEK_SET as libc::c_short;
+        wanted.l_start = byte;
+        wanted.l_len = 1;
+        libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &raw const wanted)
+    };
+    if result == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EAGAIN | libc::EACCES) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_stays_until_its_last_user_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".claude"));
+        let hold = || Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::Folder)]).unwrap();
+        let first = hold();
+        assert!(place.is_dir() && Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+        let second = hold();
+        let sandbox = second.lock().unwrap();
+        drop(first);
+        assert!(place.is_dir(), "the second still needs it");
+        drop(second);
+        assert!(place.is_dir(), "what runs in the sandbox still needs it");
+        drop(sandbox);
+        drop(hold());
+        assert!(!place.exists() && !Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    /// Whoever takes over the first process of a sandbox has its files, and could unlock this one.
+    #[test]
+    fn the_sandbox_can_not_let_go_for_us() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".claude"));
+        let held = Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::Folder)]).unwrap();
+        let theirs = File::from(held.lock().unwrap().unwrap());
+        assert!(super::lock(&theirs, libc::F_UNLCK, byte(&place)).unwrap());
+        Placeholders::turn(&locks).unwrap().sweep();
+        assert!(place.is_dir());
+    }
+
+    #[test]
+    fn what_the_person_puts_there_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".vscode"));
+        let held = Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::Folder)]).unwrap();
+        std::fs::write(place.join("settings.json"), "{}").unwrap();
+        drop(held);
+        assert!(place.join("settings.json").exists());
+        assert!(!Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    #[test]
+    fn a_file_goes_unless_somebody_wrote_to_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = ["a", "b", "c"].map(|name| folder.path().join(name));
+        let fillers = [Filler::File(".\n"), Filler::File(""), Filler::File("")];
+        let missing: Vec<_> = places.iter().cloned().zip(fillers).collect();
+        let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&missing).unwrap();
+        assert_eq!(std::fs::read(&places[0]).unwrap(), b".\n");
+        std::fs::write(&places[2], "theirs").unwrap();
+        drop(held);
+        assert!(!places[0].exists() && !places[1].exists() && places[2].exists());
+    }
+
+    #[test]
+    fn where_nothing_can_be_made_nothing_is_needed() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("file"), "").unwrap();
+        let places = ["gone/.git", "file/.git"].map(|name| (folder.path().join(name), Filler::Folder));
+        let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
+        assert!(held.places.is_empty());
+    }
+}

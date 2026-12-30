@@ -82,6 +82,8 @@ pub struct Options {
     pub forbidden_modes: Vec<PermissionMode>,
     /// No motion at all.
     pub still: bool,
+    /// The permission mode is told by an event, and isn't shown before that.
+    pub mode_comes: bool,
 }
 
 /// How the person wants the screen to be. It comes from the settings, a moment after the start.
@@ -121,6 +123,7 @@ pub struct App {
     model: String,
     effort: Option<Effort>,
     mode: PermissionMode,
+    mode_is_known: bool,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
@@ -281,6 +284,7 @@ impl App {
         let meter = Meter::new(options.budget_usd);
         Self {
             model: options.model.clone(),
+            mode_is_known: !options.mode_comes,
             options,
             now: 0,
             has_clock: false,
@@ -490,7 +494,7 @@ impl App {
             EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
                 self.transcript_of(None).set_folder(&cwd);
                 self.model = model;
-                self.mode = permission_mode;
+                (self.mode, self.mode_is_known) = (permission_mode, true);
             }
             EventBody::TurnStarted { .. } => {
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
@@ -522,7 +526,7 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
                 self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
@@ -541,7 +545,9 @@ impl App {
             }
             EventBody::ModelChanged { model } => self.model = model,
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
-            EventBody::PermissionModeChanged { mode } => (self.mode, self.wanted_mode) = (mode, None),
+            EventBody::PermissionModeChanged { mode } => {
+                (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
+            }
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)

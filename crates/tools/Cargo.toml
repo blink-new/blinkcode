@@ -33,9 +33,9 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+blinkcode-sandbox.workspace = true
 blinkcode-testkit.workspace = true
 blinkcode-models.workspace = true
-libc = "0.2"
 tempfile = "3.27"
 tokio = { workspace = true, features = ["io-util", "process"] }
 

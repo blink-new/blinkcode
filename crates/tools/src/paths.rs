@@ -59,11 +59,20 @@ impl Shared {
                     "{path} leads somewhere else than when this call was allowed. Nothing was done; call again."
                 )));
             }
-            if is_hidden(path, &context.confinement) {
+            if is_hidden(path, self.confinement(path, context)) {
                 return Err(ToolError::Failed(format!("{} may not be read.", path.display())));
             }
         }
         Ok(paths)
+    }
+
+    /// What holds for reading at `path`. Our own data is hidden from commands, and with it the
+    /// outputs of this session. The model gets their names from us, so it may read those.
+    pub(crate) fn confinement<'a>(&self, path: &Path, context: &'a ToolContext) -> &'a Confinement {
+        if real(path).starts_with(real(&self.options.output_folder)) {
+            return &Confinement::None;
+        }
+        &context.confinement
     }
 
     /// Short, for reading: relative when it is inside the agent's folder.
