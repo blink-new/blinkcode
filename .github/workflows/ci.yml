@@ -66,18 +66,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load) and not test(a_million_files)' --no-capture
-
-  # Makes a million files, so it has a machine of its own. Not required to merge: shared
-  # machines differ too much in disk speed for a stopwatch to decide.
-  limits-files:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: limits, save-if: false }
-      - uses: taiki-e/install-action@nextest
-      - run: cargo nextest run -p blinkcode-tools --locked --cargo-profile limits --run-ignored only -E 'test(a_million_files)' --no-capture
+      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:
