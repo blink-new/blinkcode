@@ -64,9 +64,20 @@ pub fn check(ledger: &Ledger, tests: &[Test]) -> Vec<Mistake> {
             })
             .collect();
         let Some((&last, place)) = numbers.last_key_value() else { continue };
-        for number in (1..last).filter(|number| !numbers.contains_key(number)) {
-            let id = ids::write(kind, number);
-            say(place, format!("{id} is gone. Put it back, or list it in not-planned.md with the reason"));
+        let gone: Vec<String> = (1..last)
+            .filter(|number| !numbers.contains_key(number))
+            .map(|number| ids::write(kind, number))
+            .collect();
+        if let Some(first) = gone.first() {
+            let more = if gone.len() > 1 { format!(", like {} more", gone.len() - 1) } else { String::new() };
+            let last = ids::write(kind, last);
+            say(
+                place,
+                format!(
+                    "{first} is gone{more}. Put it back, or list it in not-planned.md with the reason. The \
+                     highest number is {last}, and a new row takes the next one"
+                ),
+            );
         }
     }
 
@@ -225,6 +236,8 @@ mod tests {
         one_mistake(&ledger, &[], "TUI-001 is gone");
         ledger.not_planned.push(listed("TUI-001"));
         assert!(check(&ledger, &[]).is_empty());
+        ledger.edges[0].id = "TUI-900".into();
+        one_mistake(&ledger, &[], "TUI-002 is gone, like 897 more");
     }
 
     #[test]
