@@ -12,16 +12,20 @@ publish = false
 
 [workspace.dependencies]
 blinkcode-api = { path = "crates/api" }
+blinkcode-http = { path = "crates/http" }
 blinkcode-protocol = { path = "crates/protocol" }
+blinkcode-testkit = { path = "crates/testkit" }
 
 anyhow = "1"
 async-trait = "0.1"
 futures-core = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "stream", "socks", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process", "fs", "signal"] }
 tokio-util = "0.7"
+url = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

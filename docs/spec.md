@@ -43,6 +43,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 |---|---|---|
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
+| `http` | The one HTTP client: proxies, certificates, network errors in plain words | nothing |
 | `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
