@@ -119,7 +119,7 @@ async fn a_server_of_the_project_waits() {
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"LOG": log}});
     stage.write(".mcp.json", &json!({"mcpServers": {"team": entry}}).to_string());
     let all = servers(&stage).await;
-    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("needs_approval")), "{all:?}");
+    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("held_back")), "{all:?}");
     assert!(all[0]["target"].as_str().unwrap().contains("mcp_test_server"), "what it would run is shown");
     assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("waits for your yes"));
     assert!(!log.exists(), "it never started");
