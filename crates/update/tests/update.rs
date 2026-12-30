@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::{fs, process::Command};
+use std::fs;
 
 use blinkcode_net::{Net, Settings};
 use blinkcode_testkit::{FakeModel, Reply};
 use blinkcode_update::{Channel, Releases, Rules, UpdateError, Updater};
-use common::{EXE, Place, package, program, version};
+use common::{EXE, Place, Running, package, program, version};
 use serde_json::{Value, json};
 
 /// STATE-129, AGENT-106
@@ -24,20 +24,13 @@ async fn an_update_is_installed_when_asked_and_undone_in_one_step() {
     assert_eq!(updater.before(), None);
     assert!(matches!(updater.go_back().await, Err(UpdateError::NothingBefore)));
 
-    let mut running = Command::new(place.program())
-        .arg("wait")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let running = Running::start(&place.program());
     let seen = std::cell::Cell::new(0);
     let changed = updater.install(&offer.version, |bytes, _| seen.set(bytes)).await.unwrap();
     assert_eq!((changed.from, changed.to), (version("1.0.0"), version("1.1.0")));
     assert!(seen.get() > 0);
     assert_eq!(place.says(), "blinkcode 1.1.0");
-    drop(running.stdin.take());
-    let output = running.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), "blinkcode 1.0.0", "it runs on as it was");
+    assert_eq!(running.end(), "blinkcode 1.0.0", "it runs on as it was");
 
     let new = place.updater("1.1.0", Rules::default());
     assert_eq!(new.before(), Some(version("1.0.0")));

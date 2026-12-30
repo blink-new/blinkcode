@@ -3,8 +3,9 @@
 
 use std::{
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, ChildStdout, Command, Stdio},
 };
 
 use blinkcode_net::{Net, Settings};
@@ -22,10 +23,10 @@ pub fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
 }
 
-/// A program that says a version.
+/// A program that says a version. With `wait` it first says `ready`, and goes on after a line.
 #[cfg(unix)]
 pub fn program(says: &str) -> Vec<u8> {
-    format!("#!/bin/sh\n[ \"$1\" = wait ] && read line\necho blinkcode {says}\n").into_bytes()
+    format!("#!/bin/sh\n[ \"$1\" = wait ] && echo ready && read line\necho blinkcode {says}\n").into_bytes()
 }
 
 /// Windows runs no scripts under the name of a program, so this one is compiled.
@@ -33,7 +34,7 @@ pub fn program(says: &str) -> Vec<u8> {
 pub fn program(says: &str) -> Vec<u8> {
     let folder = tempfile::tempdir().unwrap();
     let source = folder.path().join("p.rs");
-    let text = "fn main() { if std::env::args().nth(1).as_deref() == Some(\"wait\") { let _ = std::io::stdin().read_line(&mut String::new()); } println!(\"blinkcode SAYS\"); }";
+    let text = "fn main() { if std::env::args().nth(1).as_deref() == Some(\"wait\") { println!(\"ready\"); let _ = std::io::stdin().read_line(&mut String::new()); } println!(\"blinkcode SAYS\"); }";
     fs::write(&source, text.replace("SAYS", says)).unwrap();
     let done = folder.path().join("p.exe");
     assert!(Command::new("rustc").arg(&source).arg("-o").arg(&done).status().unwrap().success());
@@ -115,4 +116,34 @@ impl Place {
 pub fn said_by(program: &Path) -> String {
     let output = Command::new(program).arg("--version").output().unwrap();
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The program, running: it has said `ready`, so the system has read all it needs of the file.
+pub struct Running {
+    child: Child,
+    output: BufReader<ChildStdout>,
+}
+
+impl Running {
+    pub fn start(program: &Path) -> Self {
+        let mut command = Command::new(program);
+        let mut child = command.arg("wait").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut running = Self { output: BufReader::new(child.stdout.take().unwrap()), child };
+        assert_eq!(running.line(), "ready");
+        running
+    }
+
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        line.trim().to_owned()
+    }
+
+    /// Lets it go on, and gives the version it says.
+    pub fn end(mut self) -> String {
+        drop(self.child.stdin.take());
+        let said = self.line();
+        self.child.wait().unwrap();
+        said
+    }
 }
