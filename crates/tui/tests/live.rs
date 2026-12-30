@@ -150,6 +150,38 @@ fn commands_are_typed_and_never_pasted() {
     assert_eq!(played.commands(3).len(), 3, "not a paid message by accident");
 }
 
+/// CC-178, CC-179, CC-1406: chosen from a list, filtered by a few letters, or typed whole.
+#[test]
+fn a_model_and_an_effort_are_chosen_from_lists() {
+    let played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model").unwrap();
+    terminal.wait_for("› /model").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› deepseek/deepseek-v4.1-flash").unwrap();
+    terminal.type_text("kimi").unwrap();
+    terminal.wait_for("› moonshotai/kimi-k3.2-flash").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(
+        played.commands(1)[0],
+        serde_json::json!({"type": "set_model", "model": "moonshotai/kimi-k3.2-flash"})
+    );
+
+    terminal.type_text("/effort ").unwrap();
+    terminal.wait_for("For hard problems").unwrap();
+    terminal.wait_for("› high").unwrap();
+    terminal.type_text("ma").unwrap();
+    terminal.wait_for("› max").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(2)[1], serde_json::json!({"type": "set_effort", "effort": "max"}));
+
+    terminal.type_text("/model my-own/model").unwrap();
+    terminal.wait_for("Nothing known fits").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(played.commands(3)[2]["model"], "my-own/model");
+}
+
 #[test]
 fn files_are_found_by_a_few_letters() {
     let played = play("first-start", &[], light());

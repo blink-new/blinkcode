@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::Cleared;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
@@ -15,10 +16,17 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{text, variables::ReadyLaunch, wire::Flow};
+use crate::{
+    Launch, text,
+    variables::{ReadyLaunch, Variables},
+    wire::Flow,
+};
 
 /// Between closing its input and asking it to stop, and between asking and forcing.
 const GRACE: Duration = Duration::from_millis(500);
+
+/// For a server whose entry in the files is no longer the one that was read here.
+pub(crate) const CHANGED: &str = "its settings have changed since they were read. Reload the servers";
 
 const LAST_WORDS: Duration = Duration::from_millis(200);
 
@@ -35,9 +43,31 @@ pub(crate) struct Process {
 }
 
 impl Process {
+    /// The one way to start a server: what `cleared` holds, with its variables filled in.
+    /// `launch` is what was shown and approved here.
+    pub(crate) async fn start(
+        cleared: Cleared,
+        launch: &Launch,
+        variables: &Variables,
+    ) -> Result<(Self, ChildStdout, ChildStdin), String> {
+        let started = cleared.start(async |program| {
+            if !launch.is(&program) {
+                return Err(CHANGED.to_owned());
+            }
+            let ready = variables.launch(launch)?;
+            Self::spawn(&ready).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => {
+                    format!("the program {:?} was not found. Is it installed, and in PATH?", ready.command)
+                }
+                _ => format!("{:?} could not be started: {error}", ready.command),
+            })
+        });
+        started.await.map_err(|error| error.to_string())
+    }
+
     /// Start it as the leader of a group of its own, without a shell in between: an argument is
     /// never read as syntax.
-    pub(crate) fn start(launch: &ReadyLaunch) -> io::Result<(Self, ChildStdout, ChildStdin)> {
+    fn spawn(launch: &ReadyLaunch) -> io::Result<(Self, ChildStdout, ChildStdin)> {
         let mut command = Command::new(program(launch)?);
         command
             .args(&launch.args)

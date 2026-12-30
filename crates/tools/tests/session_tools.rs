@@ -109,17 +109,13 @@ async fn an_interrupt_ends_a_question() {
 
 /// The list is sent with every request: small means cheap, and stable means cached.
 #[test]
-fn the_tool_list_is_small_and_always_the_same() {
+fn the_tool_list_is_always_the_same() {
     let list = || {
         let bench = Bench::new();
         let specs: Vec<_> = bench.tools.iter().map(|tool| tool.spec().clone()).collect();
         serde_json::to_string(&specs).unwrap()
     };
-    let bytes = list();
-    assert_eq!(bytes, list());
-    // JSON of this kind takes about 4 bytes a token.
-    assert!(bytes.len() / 4 < 2_500, "{} tokens", bytes.len() / 4);
-
+    assert_eq!(list(), list());
     let bench = Bench::new();
     for tool in &bench.tools {
         let schema = &tool.spec().input_schema;
@@ -128,6 +124,49 @@ fn the_tool_list_is_small_and_always_the_same() {
         assert!(
             schema["required"].as_array().unwrap().iter().all(|n| known.contains_key(n.as_str().unwrap()))
         );
+        assert!(!schema.to_string().contains("quiet"), "{schema}");
     }
     assert_eq!(bench.access("TodoWrite", json!({"todos": []})).unwrap(), Access::None);
+}
+
+/// What a session sends before the first word of the person has a limit of 2,500 tokens, and
+/// these definitions get 1,700 of them. The other tools are loaded when they are needed.
+#[test]
+fn the_tools_sent_from_the_start_keep_to_their_budget() {
+    let first = [
+        "Read",
+        "Edit",
+        "Write",
+        "Grep",
+        "Glob",
+        "Bash",
+        "TodoWrite",
+        "AskUserQuestion",
+        "Task",
+        "Skill",
+        "ToolSearch",
+    ];
+    let bench = Bench::new();
+    let sizes: Vec<(&str, u64)> = first
+        .iter()
+        .map(|name| {
+            let spec = serde_json::to_string(bench.tool(name).spec()).unwrap();
+            (*name, blinkcode_models::estimate_tokens(&spec))
+        })
+        .collect();
+    let sum: u64 = sizes.iter().map(|(_, size)| size).sum();
+    assert!(sum <= 1_700, "{sum} tokens: {sizes:?}");
+}
+
+/// An argument that isn't sent still works, and an error names it.
+#[tokio::test]
+async fn arguments_that_are_not_advertised_are_understood() {
+    let bench = Bench::new();
+    bench.write("a.txt", "one\ntwo\nthree\n");
+    let grep = bench.tool("Grep").spec().input_schema.to_string();
+    assert!(!grep.contains("\"-A\"") && grep.contains("\"-C\""), "{grep}");
+    let after = json!({"pattern": "one", "output_mode": "content", "path": "a.txt", "-A": 1});
+    assert_eq!(bench.ok("Grep", after).await, "1:one\n2-two");
+    let error = bench.err("Grep", json!({"output_mode": "content"})).await;
+    assert!(error.contains("-A (whole number)") && error.contains("`pattern` is missing"), "{error}");
 }

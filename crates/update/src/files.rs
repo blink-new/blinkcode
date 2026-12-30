@@ -86,20 +86,11 @@ impl NewProgram {
 
     /// From here on the next start uses the new program. The one that runs keeps its own file.
     pub(crate) fn put_in_place(self, program: &Path) -> Result<(), UpdateError> {
+        crate::at("ready");
+        let placed = fs::rename(&self.path, program);
         #[cfg(windows)]
-        {
-            // A running program can't be replaced, but it can be moved out of the way.
-            let old = program.with_file_name(format!(".blinkcode-old-{}.exe", std::process::id()));
-            remove_old_ones(program);
-            fs::rename(program, &old).map_err(|error| file_error(program, error))?;
-            if let Err(error) = fs::rename(&self.path, program) {
-                fs::rename(&old, program).map_err(|error| file_error(&old, error))?;
-                return Err(file_error(program, error));
-            }
-            Ok(())
-        }
-        #[cfg(unix)]
-        fs::rename(&self.path, program).map_err(|error| file_error(program, error))
+        let placed = placed.or_else(|_| crate::swap::in_two_steps(&self.path, program));
+        placed.map_err(|error| file_error(program, error))
     }
 }
 
@@ -110,14 +101,20 @@ impl Drop for NewProgram {
     }
 }
 
-/// Those that still run can't be deleted, and are deleted the next time.
-#[cfg(windows)]
-fn remove_old_ones(program: &Path) {
+/// What updates that were killed left beside the program. Call it under the lock: then nobody
+/// else is at work. A program that still runs can't be deleted, and is deleted the next time.
+pub(crate) fn clear_leftovers(program: &Path) {
     let Some(entries) = program.parent().and_then(|folder| fs::read_dir(folder).ok()) else { return };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(".blinkcode-old-") {
+        let name = entry.file_name();
+        if [".blinkcode-new-", ".blinkcode-old-"].iter().any(|ours| name.to_string_lossy().starts_with(ours))
+        {
             let _ = fs::remove_file(entry.path());
         }
+    }
+    #[cfg(windows)]
+    if program.exists() {
+        crate::swap::remove_way_back(program);
     }
 }
 
@@ -159,30 +156,36 @@ pub(crate) fn copy_beside(program: &Path, from: &Path) -> Result<NewProgram, Upd
     Ok(new)
 }
 
-/// Keeps a copy of the program that is about to be replaced. There is one at a time, and its name
-/// holds its version, so the two can't disagree.
+/// Keeps a copy of the program that is about to be replaced, with its version in the name. Older
+/// copies stay until the new program is in place: see [`forget_older`].
 pub(crate) fn keep(folder: &Path, program: &Path, version: &Version) -> Result<(), UpdateError> {
     let waiting = folder.join(format!("waiting-{}", std::process::id()));
-    let kept = folder.join(format!("{KEPT}{version}{}", std::env::consts::EXE_SUFFIX));
-    let result = fs::copy(program, &waiting).and_then(|_| fs::rename(&waiting, &kept));
-    result.map_err(|error| {
+    let kept = kept_path(folder, version);
+    fs::copy(program, &waiting).and_then(|_| fs::rename(&waiting, &kept)).map_err(|error| {
         let _ = fs::remove_file(&waiting);
         file_error(&kept, error)
-    })?;
+    })
+}
+
+pub(crate) fn forget_older(folder: &Path, version: &Version) {
+    let kept = kept_path(folder, version);
     for (_, path) in all_kept(folder).into_iter().filter(|(_, path)| *path != kept) {
         // One too many does no harm.
         let _ = fs::remove_file(path);
     }
-    Ok(())
 }
 
 const KEPT: &str = "before-";
 
-pub(crate) fn kept(folder: &Path) -> Option<(Version, PathBuf)> {
-    // Two are there only when an update was killed at the last moment. The younger one counts.
-    all_kept(folder)
-        .into_iter()
-        .max_by_key(|(_, path)| fs::metadata(path).and_then(|data| data.modified()).ok())
+fn kept_path(folder: &Path, version: &Version) -> PathBuf {
+    folder.join(format!("{KEPT}{version}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The version to go back to. After an update that was killed the current one can be there too,
+/// and an older one; the current one is no way back, and of the others the younger counts.
+pub(crate) fn kept(folder: &Path, current: &Version) -> Option<(Version, PathBuf)> {
+    let others = all_kept(folder).into_iter().filter(|(version, _)| version != current);
+    others.max_by_key(|(_, path)| fs::metadata(path).and_then(|data| data.modified()).ok())
 }
 
 fn all_kept(folder: &Path) -> Vec<(Version, PathBuf)> {

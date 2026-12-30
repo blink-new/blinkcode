@@ -14,11 +14,13 @@
 mod failure;
 #[cfg(target_os = "linux")]
 mod mozilla;
+mod public;
 mod settings;
 
 use std::{fs, sync::Arc, time::Duration};
 
 pub use failure::{FailureKind, NetError};
+pub use public::is_public;
 pub use reqwest;
 use reqwest::{Certificate, Client, Identity, NoProxy, Proxy, redirect};
 use rustls::{
@@ -42,19 +44,33 @@ struct Inner {
     routed: OnceCell<Client>,
     /// For this machine itself, which a proxy can't reach.
     direct: OnceCell<Client>,
+    /// For pages a model picked: never this machine or the network around it.
+    public: OnceCell<Client>,
+}
+
+#[derive(Clone, Copy)]
+enum Route {
+    Proxied,
+    Direct,
+    Public,
 }
 
 impl Net {
     /// Does no work: certificates are read when the first request needs them.
     pub fn new(settings: Settings) -> Self {
-        Self(Arc::new(Inner { settings, routed: OnceCell::new(), direct: OnceCell::new() }))
+        Self(Arc::new(Inner {
+            settings,
+            routed: OnceCell::new(),
+            direct: OnceCell::new(),
+            public: OnceCell::new(),
+        }))
     }
 
     /// Read certificates in the background, so the first request doesn't wait for them.
     /// Needs a running Tokio runtime. A problem shows up at the first request.
     pub fn warm_up(&self) {
         let net = self.clone();
-        tokio::spawn(async move { net.get(false).await.map(drop).ok() });
+        tokio::spawn(async move { net.get(Route::Proxied).await.map(drop).ok() });
     }
 
     /// The client for this address. It never follows a redirect: a key must not travel to a
@@ -68,14 +84,27 @@ impl Net {
                 failure::shown(url)
             )));
         }
-        self.get(is_this_machine(&parsed)).await
+        self.get(if is_this_machine(&parsed) { Route::Direct } else { Route::Proxied }).await
     }
 
-    async fn get(&self, direct: bool) -> Result<&Client, NetError> {
-        let cell = if direct { &self.0.direct } else { &self.0.routed };
+    /// The client for addresses nobody vouches for. It connects to the open internet only,
+    /// checked when it connects. Follows no redirect either.
+    ///
+    /// An address written as a number is not looked up: check it with [`is_public`]. Behind a
+    /// proxy it is the proxy that looks names up.
+    pub async fn public_client(&self) -> Result<&Client, NetError> {
+        self.get(Route::Public).await
+    }
+
+    async fn get(&self, route: Route) -> Result<&Client, NetError> {
+        let cell = match route {
+            Route::Proxied => &self.0.routed,
+            Route::Direct => &self.0.direct,
+            Route::Public => &self.0.public,
+        };
         cell.get_or_try_init(|| async {
             let settings = self.0.settings.clone();
-            tokio::task::spawn_blocking(move || build(&settings, direct))
+            tokio::task::spawn_blocking(move || build(&settings, route))
                 .await
                 .map_err(|_| NetError::settings("The network could not be set up."))?
         })
@@ -105,7 +134,7 @@ fn is_this_machine(url: &reqwest::Url) -> bool {
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
-fn build(settings: &Settings, direct: bool) -> Result<Client, NetError> {
+fn build(settings: &Settings, route: Route) -> Result<Client, NetError> {
     let mut builder = Client::builder()
         .user_agent(&settings.user_agent)
         .redirect(redirect::Policy::none())
@@ -114,7 +143,15 @@ fn build(settings: &Settings, direct: bool) -> Result<Client, NetError> {
         .http2_adaptive_window(true)
         .http2_keep_alive_interval(PING_EVERY)
         .http2_keep_alive_timeout(PING_EVERY);
-    if direct {
+    if matches!(route, Route::Public) {
+        let proxies = [&settings.https_proxy, &settings.http_proxy];
+        let hosts = proxies
+            .into_iter()
+            .flatten()
+            .filter_map(|proxy| reqwest::Url::parse(proxy).ok()?.host_str().map(str::to_owned));
+        builder = builder.dns_resolver(public::PublicOnly { proxies: hosts.collect() });
+    }
+    if matches!(route, Route::Direct) {
         builder = builder.no_proxy();
     } else {
         for proxy in proxies(settings)? {

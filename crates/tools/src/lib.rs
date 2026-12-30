@@ -16,28 +16,38 @@ mod session_tools;
 mod shell;
 mod tool;
 mod walk;
+mod web;
 
 use std::sync::Arc;
 
 use blinkcode_api::Tool;
+pub use blinkcode_lsp as lsp;
 use tool::Shared;
 
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};
+pub use web::BlinkSearch;
 
 /// Every built-in tool, for one session.
 pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
     let shared = Arc::new(Shared::new(options));
     let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(files::Read::new(Arc::clone(&shared))),
-        Arc::new(files::Edit::new(Arc::clone(&shared))),
+        match shared.options.edit_form {
+            EditForm::Patch => Arc::new(files::ApplyPatch::new(Arc::clone(&shared))),
+            EditForm::Replace | EditForm::Anchors => Arc::new(files::Edit::new(Arc::clone(&shared))),
+        },
         Arc::new(files::Write::new(Arc::clone(&shared))),
         Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
         Arc::new(search::Grep::new(Arc::clone(&shared))),
         Arc::new(search::Glob::new(Arc::clone(&shared))),
         Arc::new(shell::Bash::new(Arc::clone(&shared))),
         Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
-        Arc::new(shell::KillShell::new(shared)),
+        Arc::new(shell::KillShell::new(Arc::clone(&shared))),
+        Arc::new(web::WebFetch::new(Arc::clone(&shared))),
     ];
+    if !shared.options.search.is_empty() {
+        tools.push(Arc::new(web::WebSearch::new(shared)));
+    }
     tools.extend(session_tools::all());
     tools
 }

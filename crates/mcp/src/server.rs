@@ -348,10 +348,17 @@ impl Server {
         let clues = Clues::default();
         let open = async {
             let _place = self.shared.places.acquire().await;
+            let clear = || self.shared.settings.clear_to_start(&self.entry);
             let work = async {
-                let connection =
-                    Connection::open(&self.entry.name, config, &self.shared.context, memory.era, &clues)
-                        .await?;
+                let connection = Connection::open(
+                    &self.entry.name,
+                    config,
+                    &clear,
+                    &self.shared.context,
+                    memory.era,
+                    &clues,
+                )
+                .await?;
                 let connection = Arc::new(connection);
                 match connection.list().await {
                     Ok(listing) => Ok((connection, listing)),

@@ -11,10 +11,8 @@
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +24,7 @@ use crate::{
     PluginPart, PluginPin, Problem, Severity, Start, State, Switch, WriteError,
     check::{Check, clean},
     files::{self, Unread},
+    git,
     instructions::normal,
     jsonc::{self, Edit, Node},
     shape::Shaped,
@@ -35,7 +34,6 @@ use crate::{
 const MOST_FILES: usize = 20_000;
 const MOST_BYTES: u64 = 200 << 20;
 const DEEPEST: usize = 24;
-const GIT_TIME: Duration = Duration::from_secs(120);
 /// The marketplace of plugins that were installed from a folder or repository directly.
 const DIRECT: &str = "direct";
 
@@ -1312,83 +1310,11 @@ impl Source {
     }
 }
 
-/// Runs Git so that nothing of the repository can run: no hooks, no file system monitor, no
-/// strange protocols, no questions.
 fn git(folder: &Path, args: &[&str]) -> Result<String, PluginError> {
-    let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let mut command = Command::new("git");
-    for setting in [
-        &format!("core.hooksPath={nowhere}"),
-        "core.fsmonitor=false",
-        "core.autocrlf=false",
-        "core.symlinks=true",
-        "protocol.ext.allow=never",
-        "submodule.recurse=false",
-        "advice.detachedHead=false",
-    ] {
-        command.args(["-c", setting]);
+    match git::run(folder, args, &[], None) {
+        Ok(out) => Ok(String::from_utf8_lossy(&out).into_owned()),
+        Err(why) => refused(why),
     }
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_COMMON_DIR",
-        "GIT_TEMPLATE_DIR",
-    ] {
-        command.env_remove(name);
-    }
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        command.env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes");
-    }
-    let started = command
-        .args(args)
-        .current_dir(folder)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match started {
-        Ok(child) => child,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return refused("Git is needed to install from a repository, and it was not found.");
-        }
-        Err(error) => return Err(error.into()),
-    };
-    // Both outputs are read while it runs, so that a full pipe can't hold it up.
-    let read = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            // What was read before an error is still worth showing.
-            let _ = pipe.read_to_end(&mut text);
-            String::from_utf8_lossy(&text).into_owned()
-        })
-    };
-    let out = child.stdout.take().map(|pipe| read(Box::new(pipe)));
-    let err = child.stderr.take().map(|pipe| read(Box::new(pipe)));
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if start.elapsed() > GIT_TIME {
-            child.kill()?;
-            child.wait()?;
-            return refused(format!("Git took longer than {} seconds and was stopped.", GIT_TIME.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    let text = |pipe: Option<std::thread::JoinHandle<String>>| {
-        pipe.and_then(|pipe| pipe.join().ok()).unwrap_or_default()
-    };
-    let (out, err) = (text(out), text(err));
-    if !status.success() {
-        let why = clean(err.trim()).chars().take(600).collect::<String>();
-        return refused(format!("Git could not get it: {why}"));
-    }
-    Ok(out)
 }
 
 /// Copies the files of a folder. Leaves `.git` out, takes the content of links that stay inside,

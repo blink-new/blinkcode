@@ -26,6 +26,10 @@ pub fn files(root: &Path, confinement: &Confinement) -> WalkBuilder {
         if entry.file_name().to_str().is_some_and(|name| NEVER.contains(&name)) {
             return false;
         }
+        // Not files anybody wrote, and some of them hold the keys of running programs.
+        if real_root.starts_with("/proc") || entry.path() == Path::new("/proc") {
+            return false;
+        }
         hidden.is_empty() || {
             // Links are not followed, so below the root every path is real.
             let inside = entry.path().strip_prefix(&given_root).unwrap_or(entry.path());
