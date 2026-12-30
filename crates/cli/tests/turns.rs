@@ -254,7 +254,7 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert_eq!(result["result"], "days() works in both directions.", "{}", ended.stderr);
     assert_eq!(stage.read("dates.py"), "def days(a, b):\n    return abs(b - a)\n");
     let review = &result["receipt"]["review"];
-    assert_eq!(review["passed"], true, "{result}");
+    assert_eq!(review["passed"], false, "nobody looked at the repair: {result}");
     assert!(review["summary"].as_str().unwrap().starts_with("It is negative when a is later."));
     let asked = stage.asked();
     let look = asked.iter().map(last_text).find(|text| text.contains("Check the change against")).unwrap();

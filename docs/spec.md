@@ -98,10 +98,14 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
 4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once. A call to a tool that was only named brings it in and runs.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
-6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+6. If files changed, and the settings or the model's profile say so, a fresh reviewer checks the work against the task once. It sees the task and the difference, never how the work was done, and changes nothing. What it finds goes back to the agent. The receipt keeps the finding also after a repair, because nobody looked again.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages.
+
+**Attachments.** `@path` in a prompt, `-f` and `-i` add a file as it is now, `@path#20-45` some lines, a folder its list of names, and `@agent` asks for that agent. What a rule forbids to read isn't attached. What can't be attached is said to the person, and the prompt goes on without it. An attached file counts as read.
+
+**Plan mode** denies every change, also for agents. The agent shows its plan with `ExitPlanMode`. Yes carries it out in the mode the person picks, and the plan outlives a summary of the conversation. No goes back with the person's words. Without a person nobody can say yes, so a run with `-p` ends with the plan.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
