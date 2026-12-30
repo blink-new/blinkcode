@@ -236,9 +236,10 @@ async fn nothing_goes_around_the_proxy() {
     }
 }
 
-/// Nobody in the network can connect to it and fetch something.
+/// Nobody in the network can connect to it and fetch something. macOS has no such wall.
+#[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_server_of_a_command_is_for_this_computer_only() {
+async fn a_server_of_a_command_is_out_of_reach_for_the_network() {
     let session = Session::new(&["*"]);
     let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
     probe.connect("192.0.2.1:9").unwrap();
