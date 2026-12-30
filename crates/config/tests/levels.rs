@@ -4,7 +4,7 @@
 
 mod common;
 
-use blinkcode_config::{Behavior, Config, HeldBack, Instructions, Levels};
+use blinkcode_config::{Behavior, Config, HeldBack, Instructions, Kind, Level, Levels, State, Switch};
 use common::World;
 
 /// A person and a project that both bring one of everything.
@@ -106,4 +106,38 @@ fn a_change_brings_nothing_back() {
 fn a_misspelled_source_is_named() {
     assert_eq!(Levels::read(" user , local "), Ok(Levels { user: true, project: false, local: true }));
     assert!(Levels::read("users").is_err_and(|why| why.contains("users") && why.contains("project")));
+}
+
+/// A no to a project's server is remembered as my `off`. Leaving out my files doesn't take it back.
+#[test]
+fn what_i_switched_off_stays_off() {
+    let world = World::new();
+    world.project(
+        r#"{"mcpServers": {"theirs": {"command": "theirs"}, "more": {"command": "more"}},
+        "enabled": {"mcpServers": {"own": false}}}"#,
+    );
+    world.user(r#"{"mcpServers": {"own": {"command": "own"}}, "enabled": {"skills": {"x": false}}}"#);
+    world.load().set_switch(Kind::McpServer, "theirs", Switch::Off, Level::User).unwrap();
+    let config = load(&world, "project").trust_project(false).unwrap();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let state = |name: &str| servers.iter().find(|server| server.name == name).map(|server| &server.state);
+    assert!(matches!(state("theirs"), Some(State::Off(_))), "{servers:?}");
+    assert_eq!(state("more"), Some(&State::On));
+    assert_eq!(config.switch(Kind::Skill, "x"), None);
+    // What a project switches off is no refusal, so it goes with the project.
+    assert_eq!(load(&world, "user").switch(Kind::McpServer, "own"), None);
+}
+
+/// The same when it was written by hand, in either of the person's files.
+#[test]
+fn an_off_written_by_hand_stays_too() {
+    for file in ["config/settings.json", "project/.blinkcode/settings.local.json"] {
+        let world = World::new();
+        world.project(r#"{"mcpServers": {"theirs": {"command": "theirs"}}}"#);
+        world.write(file, r#"{"enabled": {"mcpServers": {"theirs": false}, "plugins": {"p@m": false}}}"#);
+        let config = load(&world, "project").trust_project(false).unwrap();
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        assert!(matches!(servers[0].state, State::Off(_)), "{file}: {servers:?}");
+        assert_eq!(config.switch(Kind::Plugin, "p@m").map(|(switch, _)| switch), Some(Switch::Off), "{file}");
+    }
 }
