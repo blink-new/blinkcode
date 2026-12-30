@@ -255,7 +255,9 @@ impl Tokens {
                 Kept::File(self.0.files.path(&self.0.account))
             }
             Err(refused) if self.known().signing_in => {
-                return Err(format!("it could not be kept, because {refused}. Unlock it and sign in again"));
+                let refused = refused.to_string();
+                let refused = refused.trim_end_matches('.');
+                return Err(format!("{refused}. Unlock it and sign in again"));
             }
             Err(refused) => {
                 // Renewed while nobody watches: it works until the program ends.

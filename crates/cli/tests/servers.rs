@@ -217,7 +217,8 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     done(&stage, &["mcp", "add-json", "web", &entry.to_string()]).await;
     assert_eq!(servers(&stage).await[0]["state"], "needs_sign_in");
 
-    let mut command = stage.command(&["mcp", "login", "web"]);
+    let keychain = Keychain::here();
+    let mut command = keychain.command(&stage, &["mcp", "login", "web"]);
     command.env("SSH_CONNECTION", "here");
     let (mut child, said, page) = login(command).await;
     let asked: HashMap<String, String> = Url::parse(&page).unwrap().query_pairs().into_owned().collect();
@@ -230,6 +231,8 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     let (result, rest) = finished(child, said).await;
     assert_eq!(result, "Signed in to web.\n");
     assert!(rest.contains("not the page the sign-in ends on"), "a wrong paste is no end: {rest}");
+    let forgotten = stage.end(keychain.command(&stage, &["mcp", "logout", "web"]), None).await;
+    assert_eq!(forgotten.code, Some(0), "{}", forgotten.stderr);
 }
 
 /// The keychain a sign-in finds on this computer.
@@ -243,6 +246,10 @@ enum Keychain {
 }
 
 impl Keychain {
+    fn here() -> Self {
+        if cfg!(target_os = "linux") { Self::None } else { Self::System }
+    }
+
     /// `None` where GNOME's isn't installed.
     async fn gnome(stage: &Stage) -> Option<Self> {
         let home = stage.home.path();
@@ -282,8 +289,7 @@ impl Keychain {
 #[tokio::test]
 async fn a_sign_in_lasts_and_renews_itself() {
     let stage = Stage::new([]).await;
-    let keychain = if cfg!(target_os = "linux") { Keychain::None } else { Keychain::System };
-    lasts(&stage, &keychain).await;
+    lasts(&stage, &Keychain::here()).await;
 }
 
 /// F-0335: the keychain of a Linux desktop. CI has it installed.
