@@ -20,6 +20,7 @@ use crate::{
     front,
     instructions::markdown_in,
     jsonc::{Kind, Node},
+    runs::{Line, lines_of_hook, lines_of_server},
     shape::{Shaped, settings},
     text,
     trust::fingerprint,
@@ -347,6 +348,7 @@ impl Config {
         out.styles = settle(styles, |style| &mut style.entry, |_| 0, &mut out.problems);
         out.plugins = plugins;
         out.count_parts();
+        self.hold_changed(&mut out);
         out
     }
 
@@ -667,6 +669,7 @@ impl Builder<'_> {
                     what,
                     origin: origin.clone(),
                     fingerprint: print,
+                    ..HeldBack::default()
                 });
                 return State::Held;
             }
@@ -696,13 +699,15 @@ impl Builder<'_> {
             Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
             other => other.to_string(),
         };
-        let what = clean(&shown);
+        let shown = clean(&shown);
         self.out.held.push(HeldBack {
             kind: "rights".into(),
             name,
-            what,
+            what: shown,
             origin: entry.origin.clone(),
             fingerprint: print,
+            lines: lines_of_rights(key, what),
+            ..HeldBack::default()
         });
         false
     }
@@ -887,6 +892,23 @@ fn empty_tools(node: &Node) -> Option<u32> {
     node.members().iter().find(line).map(|member| member.line)
 }
 
+/// The command lines in the hooks and servers of a skill or agent.
+fn lines_of_rights(key: &str, what: &Value) -> Vec<Line> {
+    match key {
+        "hooks" => {
+            let groups: BTreeMap<String, Vec<HookGroup>> =
+                serde_json::from_value(what.clone()).unwrap_or_default();
+            groups.values().flatten().flat_map(|group| &group.hooks).flat_map(lines_of_hook).collect()
+        }
+        "mcpServers" => {
+            let servers: BTreeMap<String, McpEntry> =
+                serde_json::from_value(what.clone()).unwrap_or_default();
+            servers.values().flat_map(lines_of_server).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn hooks_of(groups: BTreeMap<String, Vec<HookGroup>>, entry: &Entry) -> Vec<Hook> {
     let mut hooks = Vec::new();
     for (event, groups) in groups {
@@ -896,7 +918,7 @@ fn hooks_of(groups: BTreeMap<String, Vec<HookGroup>>, entry: &Entry) -> Vec<Hook
                 matcher: group.matcher.clone(),
                 handler,
                 origin: entry.origin.clone(),
-                plugin: None,
+                ..Hook::default()
             }));
         }
     }
