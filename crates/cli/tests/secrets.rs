@@ -1,0 +1,218 @@
+//! Secrets of the person: one command has the value, and nothing else ever does.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test may stop at the first surprise")]
+
+use std::path::Path;
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+
+mod support;
+use support::{
+    Ended, Stage,
+    calls::{plan, results},
+};
+
+const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
+const BASE64: &str = "c2tfbGl2ZV81MUh4UXc3elBxOVJ0WXZC";
+const HEX: &str = "736b5f6c6976655f35314878517737";
+const WITH_IT: &[&str] = &["-p", "go", "--permission-mode", "bypass", "--secret-env", "STRIPE_KEY"];
+
+/// Not below `/tmp`, where every command may write.
+async fn stage() -> Stage {
+    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    Stage { home: place(), project: place(), ..Stage::new([]).await }
+}
+
+/// A command that gets the secret.
+fn with_secret(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command, "secrets": ["STRIPE_KEY"]}))
+}
+
+fn run(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command}))
+}
+
+async fn play(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) -> (Ended, Vec<String>) {
+    plan(stage, calls);
+    let mut command = stage.command(&[WITH_IT, args].concat());
+    command.env("STRIPE_KEY", VALUE);
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    (ended, results(stage))
+}
+
+/// Every form of the value that somebody could turn back, and what holds it.
+fn traces(name: &str, bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    [VALUE, &VALUE[..12], &VALUE[12..], &BASE64[..16], &BASE64[16..], HEX]
+        .into_iter()
+        .filter(|form| text.contains(form))
+        .map(|form| format!("{form} is in {name}"))
+        .collect()
+}
+
+fn traces_below(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        found.extend(traces("the name of a file", path.as_os_str().as_encoded_bytes()));
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => found.extend(traces_below(&path)),
+            Ok(kind) if kind.is_file() => {
+                found.extend(traces(&path.display().to_string(), &std::fs::read(&path).unwrap_or_default()));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// F-0692. The command has it, and whatever way it prints it, nothing else does: no request, no
+/// session file, no saved output, no log, nothing on the screen or for a script.
+#[tokio::test]
+async fn a_secret_of_a_variable_reaches_one_command_and_nothing_else() {
+    let stage = stage().await;
+    let proof = r#"[ "$STRIPE_KEY" = "$(cat expected)" ] && echo "it is right""#;
+    stage.write("expected", VALUE);
+    let calls = [
+        with_secret(proof),
+        with_secret(
+            r#"echo "$STRIPE_KEY"; printf %s "$STRIPE_KEY" | base64; printf %s "$STRIPE_KEY" | od -An -v -tx1"#,
+        ),
+        with_secret(
+            r#"echo "${STRIPE_KEY:0:12}"; echo "${STRIPE_KEY:12}"; printf %s "${STRIPE_KEY:0:12}"; sleep 0.3; echo "${STRIPE_KEY:12}""#,
+        ),
+        with_secret(
+            r#"env; printf "user:$STRIPE_KEY" | base64; printf %s "$STRIPE_KEY" | od -An -v -tx1 | tr -d ' \n'"#,
+        ),
+        // Long enough to be saved whole.
+        with_secret(
+            r#"for i in $(seq 1 4000); do echo "$i $STRIPE_KEY and more words to fill the line"; done"#,
+        ),
+        with_secret(r#"echo "$STRIPE_KEY" >&2; exit 3"#),
+        with_secret(r#"mkdir -p "/tmp/x-$$/$STRIPE_KEY" && cd "/tmp/x-$$/$STRIPE_KEY""#),
+        run(r#"echo "<$STRIPE_KEY>"; env | grep -c STRIPE"#),
+        run("pwd"),
+    ];
+    let args = [
+        "--debug",
+        "--debug-file",
+        "debug.txt",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+    ];
+    let (ended, got) = play(&stage, &args, &calls).await;
+
+    assert!(got[0].starts_with("it is right"), "{got:#?}");
+    assert!(got[1].contains("[hidden]") && got[4].contains("[hidden]"), "{got:#?}");
+    assert!(got[5].contains("exit code 3"), "{got:#?}");
+    assert!(got[7].starts_with("<>\n0"), "the next command has nothing: {}", got[7]);
+    std::fs::remove_file(stage.project.path().join("expected")).unwrap();
+    let mut found = traces("what a script reads", ended.stdout.as_bytes());
+    found.extend(traces("the messages", ended.stderr.as_bytes()));
+    for (at, request) in stage.asked().iter().enumerate() {
+        found.extend(traces(&format!("request {at}"), request.to_string().as_bytes()));
+    }
+    found.extend(traces_below(stage.home.path()));
+    found.extend(traces_below(stage.project.path()));
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// F-0692. The variable is gone from our own environment too, so nothing that inherits it has it.
+#[tokio::test]
+async fn no_hook_and_no_other_command_inherits_it() {
+    let stage = stage().await;
+    let hook = |file: &str| json!([{"hooks": [{"type": "command", "command": format!("(cat; env) >> \"$HOME/{file}\"")}]}]);
+    let settings = json!({"hooks": {
+        "SessionStart": hook("a"), "PreToolUse": hook("b"), "PostToolUse": hook("c"), "Stop": hook("d"),
+    }});
+    let settings = settings.to_string();
+    let outside = |command: &str| ("Bash", json!({"command": command, "unconfined_reason": "a test"}));
+    let calls =
+        [with_secret("echo $STRIPE_KEY"), outside("env | grep -c STRIPE"), run("env | grep -c STRIPE")];
+    let (_, got) = play(&stage, &["--settings", &settings], &calls).await;
+    assert!(got[1].starts_with('0') && got[2].starts_with('0'), "{got:#?}");
+    let heard: String = ["a", "b", "c", "d"]
+        .map(|file| std::fs::read_to_string(stage.home.path().join(file)).unwrap())
+        .concat();
+    assert!(heard.contains("HOME=") && heard.contains("echo $STRIPE_KEY"), "{heard}");
+    let mut found = traces("a hook", heard.as_bytes());
+    found.extend(heard.contains("STRIPE_KEY=").then(|| "a hook has the variable".to_owned()));
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// F-0692. `ps` shows the arguments of every program to everybody on the computer.
+#[tokio::test]
+async fn no_list_of_programs_shows_it() {
+    let stage = stage().await;
+    let wait = "touch started; until [ -e go ]; do sleep 0.05; done; [ -n \"$STRIPE_KEY\" ] && echo had it";
+    plan(&stage, &[with_secret(wait)]);
+    let mut command = stage.command(WITH_IT);
+    command.env("STRIPE_KEY", VALUE);
+    let child = command.spawn().unwrap();
+    let started = stage.project.path().join("started");
+    let begun = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), begun).await.expect("the command started");
+    let list = std::process::Command::new("ps").args(["axww", "-o", "args"]).output().unwrap();
+    stage.write("go", "");
+    support::ended(child).await;
+    assert!(String::from_utf8_lossy(&list.stdout).contains("until [ -e go ]"), "the list has the command");
+    assert_eq!(traces("the list of programs", &list.stdout), Vec::<String>::new());
+    assert!(results(&stage)[0].contains("had it"), "{:?}", results(&stage));
+}
+
+/// F-0692. Without it the run ends at once, with the name and what to do.
+#[tokio::test]
+async fn a_missing_secret_ends_the_run_with_its_name() {
+    let wish = json!({"name": "STRIPE_KEY", "label": "Stripe key", "why": "to list the plans"});
+    for call in [("RequestSecret", wish), with_secret("echo started > ran")] {
+        let stage = stage().await;
+        plan(&stage, &[call]);
+        let ended = stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+        assert_ne!(ended.code, Some(0), "{}", ended.stdout);
+        assert!(ended.stderr.contains("--secret-env STRIPE_KEY"), "{}", ended.stderr);
+        assert_eq!(stage.asked().len(), 1, "no guess is paid for");
+        assert!(!stage.project.path().join("ran").exists());
+    }
+    let stage = stage().await;
+    let ended = stage.run(WITH_IT).await;
+    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+    assert!(ended.stderr.contains("there is no variable STRIPE_KEY"), "{}", ended.stderr);
+    assert!(stage.asked().is_empty());
+}
+
+/// F-0692. With it, asking is answered at once.
+#[tokio::test]
+async fn an_agent_that_asks_for_it_is_told_that_it_is_there() {
+    let stage = stage().await;
+    let wish = json!({"name": "STRIPE_KEY", "label": "Stripe key", "why": "to list the plans"});
+    let (_, got) = play(&stage, &[], &[("RequestSecret", wish)]).await;
+    assert!(
+        got[0].contains("It is there already") && got[0].contains("secrets: [\"STRIPE_KEY\"]"),
+        "{got:?}"
+    );
+}
+
+/// A short one is hidden as well where its own command prints it, and garbles nothing elsewhere.
+#[tokio::test]
+async fn a_short_secret_is_hidden_in_its_own_command() {
+    let stage = stage().await;
+    stage.model.push(Reply::tool_calls(&[(
+        "a",
+        "Bash",
+        json!({"command": "echo $PIN", "secrets": ["PIN"]}),
+    )]));
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({"command": "echo 4711"}))]));
+    stage.model.push(Reply::text("Done."));
+    let mut command = stage.command(&["-p", "go", "--permission-mode", "bypass", "--secret-env", "PIN"]);
+    command.env("PIN", "4711");
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    assert_eq!(results(&stage), ["[hidden]", "4711"]);
+}
