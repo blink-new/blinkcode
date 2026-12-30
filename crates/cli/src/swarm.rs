@@ -150,7 +150,7 @@ async fn work(arguments: &Arguments) -> Exit {
     let session = arguments.session();
     let worker = arguments.worker_model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let priced = [worker];
-    let request = Request { args: &session, attended: false, priced: &priced };
+    let request = Request { args: &session, attended: false, has_screen: false, priced: &priced };
     let assembled = match session::assemble(request).await {
         Ok(assembled) => assembled,
         Err(Failure { exit, message }) => return failed(arguments, exit, &message),

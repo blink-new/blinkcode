@@ -256,6 +256,7 @@ impl Crew for Team {
             Verdict::Deny { reason } => return Err(reason),
             Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement,
         };
+        self.host.guard_command(command, &place.cwd, stop).await?;
         let shared = &self.host.shared;
         let request = CommandRequest {
             command: command.into(),

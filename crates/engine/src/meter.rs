@@ -70,32 +70,44 @@ pub(crate) struct Reservation {
 
 /// Every meter a call counts in: the agent's own first, the session's last.
 #[derive(Clone)]
-pub(crate) struct Purses(Vec<Arc<Meter>>);
+pub(crate) struct Purses {
+    list: Vec<Arc<Meter>>,
+    /// One more limit while a prompt runs that came by itself. The agents it starts share it.
+    round: Arc<Mutex<Option<Arc<Meter>>>>,
+}
 
 /// Money set aside for one call in every purse it is paid from.
 pub(crate) struct SetAside(Vec<Reservation>);
 
 impl Purses {
     pub fn of_session(meter: &Arc<Meter>) -> Self {
-        Self(vec![Meter::new(Limits::default(), Spent::default()), Arc::clone(meter)])
+        let own = Meter::new(Limits::default(), Spent::default());
+        Self { list: vec![own, Arc::clone(meter)], round: Arc::default() }
     }
 
     /// For an agent that is started by the one these belong to.
     pub fn within(&self, purse: Option<Arc<Meter>>) -> Self {
         let own = Meter::new(Limits::default(), Spent::default());
-        Self([own].into_iter().chain(purse).chain(self.0.iter().cloned()).collect())
+        let list = [own].into_iter().chain(purse).chain(self.list.iter().cloned()).collect();
+        Self { list, round: Arc::clone(&self.round) }
+    }
+
+    pub fn limit_round(&self, purse: Option<Arc<Meter>>) {
+        *lock(&self.round) = purse;
     }
 
     /// What this agent and those it started have cost.
     pub fn spent(&self) -> Spent {
-        self.0[0].spent()
+        self.list[0].spent()
     }
 
     /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
     /// own to the session's, so no two ever wait for each other.
     pub async fn reserve(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<SetAside, String> {
-        let mut aside = Vec::with_capacity(self.0.len());
-        for meter in &self.0 {
+        let mut meters = self.list.clone();
+        meters.splice(meters.len() - 1..meters.len() - 1, lock(&self.round).clone());
+        let mut aside = Vec::with_capacity(meters.len());
+        for meter in &meters {
             aside.push(meter.reserve(info, input, cached).await?);
         }
         Ok(SetAside(aside))
@@ -180,8 +192,8 @@ impl Meter {
             if state.spent_nano + nano_usd > limit_nano {
                 return Err(format!(
                     "The limit of ${limit:.2} is reached: {} is spent, and the next call costs at least {}.",
-                    dollars(state.spent_nano),
-                    dollars(nano_usd)
+                    in_words(state.spent_nano),
+                    in_words(nano_usd)
                 ));
             }
             if state.spent_nano + state.reserved_nano + nano_usd > limit_nano {
@@ -227,6 +239,13 @@ impl Drop for Reservation {
     }
 }
 
+/// How much of the price of a call was for reading.
+pub(crate) fn share_of_reading(price: Option<Price>, usage: &Usage) -> f64 {
+    let Some(price) = price else { return 0.0 };
+    let of = |output| price_of(&price, usage.input, usage.cache_read, output) as f64;
+    of(0) / of(usage.output).max(1.0)
+}
+
 /// In billionths of a dollar: a price for a million tokens is that many thousandths of it.
 fn price_of(price: &Price, input: u64, cached: u64, output: u64) -> u64 {
     let cached = cached.min(input);
@@ -241,7 +260,11 @@ fn nano(usd: f64) -> u64 {
 }
 
 /// A sum above nothing is never shown as nothing.
-fn dollars(nano: u64) -> String {
+pub(crate) fn dollars(usd: f64) -> String {
+    in_words(nano(usd))
+}
+
+fn in_words(nano: u64) -> String {
     match nano {
         0 => "$0".into(),
         1..10_000_000 => format!("${:.4}", (nano as f64 / 1e9).max(0.0001)),
@@ -328,8 +351,8 @@ mod tests {
             reservation.settle(Usage::default(), reported(0.000_123), None);
         }
         assert_eq!(meter.spent().usd, 1.23);
-        assert_eq!(dollars(4_900_000), "$0.0049");
-        assert_eq!(dollars(3), "$0.0001");
+        assert_eq!(in_words(4_900_000), "$0.0049");
+        assert_eq!(in_words(3), "$0.0001");
     }
 
     /// MODEL-183, MODEL-267

@@ -1,12 +1,15 @@
 //! Agents the program itself starts, in place of a model: it gives an order and gets data back.
 
-use std::{pin::Pin, sync::Arc};
+use std::{path::Path, pin::Pin, sync::Arc};
 
-use blinkcode_protocol::{EventBody, TurnOutcome};
+use blinkcode_protocol::{Access, EventBody, TurnOutcome};
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::{Crew, Order};
 use crate::{
+    PermissionCheck,
+    hooks::Moment,
     host::{AgentHost, Input},
     lock,
 };
@@ -46,6 +49,31 @@ impl AgentHost {
     ) -> Result<Working, String> {
         self.wake_agent(id, words, stop.child_token())?;
         Ok(self.working(id))
+    }
+
+    /// Asks the hooks before the program itself runs a command, such as a check of a plan the
+    /// person has said yes to. A hook that says no wins over that yes.
+    pub(crate) async fn guard_command(
+        self: &Arc<Self>,
+        command: &str,
+        cwd: &Path,
+        stop: &CancellationToken,
+    ) -> Result<(), String> {
+        if !self.shared.hooks.has("PreToolUse") {
+            return Ok(());
+        }
+        let input = json!({"command": command});
+        let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
+        let mode = self.mode();
+        let check = PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd };
+        let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
+        let fields = json!({"tool_name": "Bash", "tool_input": input, "tool_use_id": "", "cwd": cwd});
+        let said =
+            self.hooks(Moment { event: "PreToolUse", subject: "Bash", fields, fits: &fits }, stop).await;
+        match said.block.or(said.stop) {
+            Some(reason) => Err(format!("A hook of the person said no. {reason}")),
+            None => Ok(()),
+        }
     }
 
     fn working(self: &Arc<Self>, id: &str) -> Working {

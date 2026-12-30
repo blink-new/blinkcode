@@ -12,6 +12,8 @@ use crate::{
 };
 
 const PROMPT: &str = include_str!("review.md");
+/// The name of the kind of agent that reviews.
+pub(crate) const REVIEW: &str = "review";
 /// The words the last line of a review ends with.
 const GOOD: &str = "VERDICT: ok";
 const BAD: &str = "VERDICT: problems";
@@ -42,15 +44,7 @@ impl AgentHost {
         change: &str,
         options: &ReviewOptions,
     ) -> Result<Reviewed, String> {
-        let kind = AgentDefinition {
-            name: "review".into(),
-            prompt: PROMPT.into(),
-            tools: Some(["Read", "Glob", "Grep", "Bash"].map(str::to_owned).to_vec()),
-            model: options.model.clone(),
-            permission_mode: Some(PermissionMode::Plan),
-            max_turns: Some(STEPS),
-            ..AgentDefinition::default()
-        };
+        let kind = kind(options.model.clone());
         let prompt = format!(
             "<task>\n{}\n</task>\n\n<change>\n{}\n</change>\n\nCheck the change against the task.",
             defang(task),
@@ -59,7 +53,7 @@ impl AgentHost {
         let (_, work) = self.start_order(Order {
             kind,
             prompt,
-            title: "review".into(),
+            title: REVIEW.into(),
             model: None,
             place: None,
             opening: None,
@@ -86,16 +80,36 @@ impl AgentHost {
     }
 }
 
+/// The agent that reviews: it reads and checks, and changes nothing.
+pub(crate) fn kind(model: Option<String>) -> AgentDefinition {
+    AgentDefinition {
+        name: REVIEW.into(),
+        prompt: PROMPT.into(),
+        tools: Some(["Read", "Glob", "Grep", "Bash"].map(str::to_owned).to_vec()),
+        model,
+        permission_mode: Some(PermissionMode::Plan),
+        max_turns: Some(STEPS),
+        ..AgentDefinition::default()
+    }
+}
+
+/// The report as a person reads it. The verdict is for us.
+pub(crate) fn without_verdict(words: &str) -> String {
+    let kept: Vec<&str> = words.lines().filter(|line| !is_verdict(line)).collect();
+    kept.join("\n").trim().to_owned()
+}
+
+fn is_verdict(line: &str) -> bool {
+    let line = line.trim().trim_matches(['*', '`', '.']);
+    line.eq_ignore_ascii_case(GOOD) || line.eq_ignore_ascii_case(BAD)
+}
+
 /// The first sentence is the summary, and the last line the verdict. Without one there is
 /// something to look at, because nobody said that it is good.
-fn read(words: &str) -> (Review, bool) {
+pub(crate) fn read(words: &str) -> (Review, bool) {
     let last = words.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
     let last = last.trim().trim_matches(['*', '`', '.']);
     let is_good = last.eq_ignore_ascii_case(GOOD);
-    let is_verdict = |line: &&str| {
-        let line = line.trim().trim_matches(['*', '`', '.']);
-        line.eq_ignore_ascii_case(GOOD) || line.eq_ignore_ascii_case(BAD)
-    };
     let first = words.lines().find(|line| !line.trim().is_empty() && !is_verdict(line)).unwrap_or_default();
     let first = first.trim().trim_start_matches(['#', '-', '*', ' ']);
     let summary: String = first.chars().take(LONGEST_SUMMARY).collect();

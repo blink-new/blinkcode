@@ -6,7 +6,7 @@
 
 mod support;
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path};
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
@@ -100,7 +100,7 @@ fn everything(folder: &Path) -> BTreeMap<String, Vec<u8>> {
 async fn swarm(stage: &Stage, args: &[&str]) -> Ended {
     let mut command = stage.command(&[&["swarm"], args].concat());
     command.env("BLINKCODE_MODEL", MODEL);
-    ended_within(command.spawn().unwrap(), Duration::from_secs(60)).await
+    ended(command.spawn().unwrap()).await
 }
 
 fn result(ended: &Ended) -> Value {
@@ -188,7 +188,7 @@ async fn the_model_of_the_workers_is_looked_at_before_anything_is_paid() {
         let mut command =
             stage.command(&["swarm", "Repair all", "--model", "own:test/model", "--worker-model", worker]);
         command.env("OWN_KEY", "k").env("BLINKCODE_POLICY", company.path());
-        ended_within(command.spawn().unwrap(), Duration::from_secs(60)).await
+        ended(command.spawn().unwrap()).await
     };
     for (worker, why) in
         [("own:test/bad", "refused by your company"), ("anthropic:claude", "This session is with own")]

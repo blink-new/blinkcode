@@ -128,14 +128,20 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         "turn_finished" => EventKind::TurnFinished,
         "compacted" => EventKind::Compacted,
         "rewound" => EventKind::Rewound,
-        "usage_updated" => EventKind::Usage,
+        "usage_updated" | "carried" => EventKind::Usage,
         "session_started"
         | "turn_started"
+        | "agent_started"
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
-        | "agent_started"
         | "todos_changed"
+        | "plan_proposed"
+        | "plan_answered"
+        | "goal"
+        | "goal_ended"
+        | "scheduled"
+        | "unscheduled"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
         "swarm" => EventKind::Swarm,
@@ -152,14 +158,20 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         EventBody::TurnFinished { .. } => EventKind::TurnFinished,
         EventBody::Compacted { .. } => EventKind::Compacted,
         EventBody::Rewound { .. } => EventKind::Rewound,
-        EventBody::UsageUpdated { .. } => EventKind::Usage,
+        EventBody::UsageUpdated { .. } | EventBody::Carried { .. } => EventKind::Usage,
         EventBody::SessionStarted { .. }
         | EventBody::TurnStarted { .. }
+        | EventBody::AgentStarted { .. }
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }
-        | EventBody::AgentStarted { .. }
         | EventBody::TodosChanged { .. }
+        | EventBody::PlanProposed { .. }
+        | EventBody::PlanAnswered { .. }
+        | EventBody::Goal { .. }
+        | EventBody::GoalEnded { .. }
+        | EventBody::Scheduled { .. }
+        | EventBody::Unscheduled { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
         EventBody::Swarm(_) => EventKind::Swarm,
