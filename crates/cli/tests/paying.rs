@@ -93,16 +93,24 @@ async fn renew(more: &[&str]) {
     let terminal = open(&stage, &[&["--permission-mode", "bypass"], more].concat(), &OVER_SSH);
     say(&terminal, "count");
     terminal.wait_for("Your sign-in has ended").unwrap();
-    terminal.wait_for("enter").unwrap();
+    // Somebody writes on first, and signs in after that.
+    terminal.type_text("half a thought").unwrap();
+    terminal.wait_for("› half a thought").unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.type_text("login").unwrap();
+    terminal.wait_for("/login").unwrap();
     stage.model.push(Reply::text("Counted."));
     terminal.press(Key::Enter).unwrap();
     finish_in_browser(&terminal);
     terminal.wait_for("Counted.").unwrap();
-    assert!(terminal.screen().contains("count"), "the conversation is there");
+    terminal.wait_for("› half a thought").unwrap();
+    assert!(terminal.screen().contains("count.txt"), "the conversation is there");
     assert_eq!(stage.read("count.txt"), "0\n1\n");
     assert_eq!(keys_of(&stage), [KEY, KEY, KEY, NEW]);
     let asked = stage.asked();
     assert_eq!(asked[2]["messages"], asked[3]["messages"], "the same request, and nothing was typed again");
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").ok();
     assert_eq!(leave(terminal), 0);
     for file in files(stage.home.path()) {
         let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();

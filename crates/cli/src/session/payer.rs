@@ -87,7 +87,7 @@ impl Payer {
         }
         let name = self.account.workspace(&new.key).await.map(|workspace| workspace.name);
         *lock(&self.waiting) = Some(new);
-        Ok(SignedIn::Other(name.unwrap_or_else(|_| "another workspace".into())))
+        Ok(SignedIn::Other(name.unwrap_or_else(|_| "a workspace that can't be named".into())))
     }
 
     /// The person said yes to the other workspace.

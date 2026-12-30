@@ -83,7 +83,7 @@ impl Question {
             }
             Self::Help(Help::Read { words, .. }) => text::prose(words).into_owned(),
             Self::Other(name) => format!(
-                "You signed in to another workspace. From now on “{}” would pay for this session.",
+                "This sign-in is not the one from before. From now on “{}” would pay for this session.",
                 text::exact(name)
             ),
         }
