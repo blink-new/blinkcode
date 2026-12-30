@@ -4,14 +4,18 @@
 mod account;
 mod auth;
 mod exit;
+mod headless;
 mod interactive;
 mod login;
 mod logout;
 mod out;
 mod secret_field;
+mod session;
+mod update;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
+use headless::args::RunArgs;
 
 /// An open-source coding agent for your terminal.
 #[derive(Parser)]
@@ -19,9 +23,14 @@ use exit::Exit;
     name = "blinkcode",
     version,
     disable_help_subcommand = true,
-    args_conflicts_with_subcommands = true
+    args_conflicts_with_subcommands = true,
+    after_help = headless::args::EXIT_CODES
 )]
 struct Arguments {
+    #[command(flatten)]
+    run: RunArgs,
+    #[command(flatten)]
+    screen: interactive::ScreenArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -35,14 +44,20 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Look for a new version, install it, or go back to the one before
+    #[command(alias = "upgrade")]
+    Update(update::Arguments),
 }
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
-    match Arguments::parse().command {
-        None => interactive::run(),
+    let arguments = Arguments::parse();
+    match arguments.command {
+        None if arguments.run.print => headless::main(arguments.run),
+        None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Update(arguments)) => update::run(arguments),
     }
 }

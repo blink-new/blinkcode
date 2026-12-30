@@ -41,6 +41,8 @@ pub struct Transcript {
     items: Vec<Item>,
     /// The first item of the model call that is running, which `MessageAdded` settles.
     live_from: usize,
+    /// The project folder, which paths are shown without.
+    folder: String,
     /// The event that is being added.
     seq: u64,
     /// Bytes of output that are kept, and the item from which on none has been cut yet.
@@ -201,6 +203,21 @@ impl Transcript {
         self.push(Body::Answer(document));
     }
 
+    pub fn set_folder(&mut self, folder: &str) {
+        folder.clone_into(&mut self.folder);
+    }
+
+    fn new_tool(&self, call: &ToolCall, title: &str) -> Tool {
+        let mut tool = Tool::new(call, title);
+        let inside = tool.object.strip_prefix(self.folder.as_str()).filter(|_| !self.folder.is_empty());
+        if let Some(path) =
+            inside.and_then(|rest| rest.strip_prefix(['/', '\\'])).filter(|path| !path.is_empty())
+        {
+            tool.object = path.to_owned();
+        }
+        tool
+    }
+
     /// What comes next belongs to this event.
     pub fn at_event(&mut self, seq: u64) {
         self.seq = seq;
@@ -246,7 +263,7 @@ impl Transcript {
     /// A call that a rule refused, or that needed a person when nobody was there.
     pub fn refused(&mut self, call: &ToolCall, reason: &str) {
         if self.tool(&call.id).is_none() {
-            self.push(Body::Tool(Box::new(Tool::new(call, ""))));
+            self.push(Body::Tool(Box::new(self.new_tool(call, ""))));
         }
         // Its `ToolFinished` still comes, and says no more than this.
         if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
@@ -278,7 +295,7 @@ impl Transcript {
         self.end_thinking(now);
         if self.tool(call_id).is_none() {
             let call = ToolCall { id: call_id.to_owned(), name: name.to_owned(), arguments: String::new() };
-            self.push(Body::Tool(Box::new(Tool::new(&call, ""))));
+            self.push(Body::Tool(Box::new(self.new_tool(&call, ""))));
         }
     }
 
@@ -293,8 +310,13 @@ impl Transcript {
     pub fn message(&mut self, message: &Message, now: u64) {
         match message.role {
             Role::User => {
-                let images = message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
-                self.push(Body::Prompt { text: message.plain_text(), images });
+                let parts = own_parts(&message.parts);
+                let images = parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
+                let words = parts.iter().filter_map(|part| match part {
+                    Part::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+                self.push(Body::Prompt { text: words.collect::<Vec<_>>().join("\n"), images });
             }
             Role::Assistant => {
                 self.settle(message, now);
@@ -340,7 +362,7 @@ impl Transcript {
                 }
                 Part::ToolCall(call) => {
                     let item = take(&|body| matches!(body, Body::Tool(tool) if tool.call_id == call.id));
-                    let mut tool = Tool::new(call, "");
+                    let mut tool = self.new_tool(call, "");
                     if let Some(Item { body: Body::Tool(live), .. }) = item {
                         tool.state = live.state;
                     }
@@ -353,7 +375,7 @@ impl Transcript {
     }
 
     pub fn tool_started(&mut self, call: &ToolCall, access: &Access, title: &str, now: u64) {
-        let mut tool = Tool::new(call, title);
+        let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
             tool.object = one_line(command);
         }
@@ -868,6 +890,15 @@ impl Body {
     }
 }
 
+/// What the person wrote. The engine puts the state of the machine in front of the first
+/// prompt, as a part of its own that begins with this tag.
+pub fn own_parts(parts: &[Part]) -> &[Part] {
+    match parts {
+        [Part::Text { text }, rest @ ..] if !rest.is_empty() && text.starts_with("<environment>\n") => rest,
+        all => all,
+    }
+}
+
 /// One row of the ledger.
 pub fn ledger(
     verb: &str,
@@ -1139,6 +1170,24 @@ mod tests {
         let shown: String = transcript.view(40, 10).iter().map(|row| row.line.text.clone()).collect();
         assert!(shown.contains("prompt 3") && !shown.contains("prompt 20"), "{shown}");
         assert!(transcript.as_markdown().contains("> prompt 3\n"));
+    }
+
+    #[test]
+    fn only_the_persons_own_words_are_shown_and_paths_without_the_folder() {
+        let mut transcript = Transcript::default();
+        transcript.set_folder("/work/shop");
+        let part = |text: &str| Part::Text { text: text.into() };
+        let parts = vec![part("<environment>\nDate: x\n</environment>"), part("fix it")];
+        transcript.message(&Message { role: Role::User, parts }, 0);
+        transcript.message(&Message::user("<environment>\nmine"), 0);
+        for (id, path) in [("a", "/work/shop/src/a.rs"), ("b", "/work/shopping/b.rs")] {
+            let arguments = format!(r#"{{"file_path":"{path}"}}"#);
+            let call = ToolCall { id: id.into(), name: "Read".into(), arguments };
+            transcript.tool_started(&call, &Access::None, "", 0);
+        }
+        let shown = text(&mut transcript);
+        assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
+        assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }
 
     #[test]

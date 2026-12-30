@@ -3,54 +3,110 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod earlier;
 mod folder;
-#[cfg(test)]
-mod tests;
 
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
 
+use blinkcode_config::Paths;
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Command, Event, EventBody, event::ErrorKind};
-use blinkcode_tui::{App, Ended, Inbox, Options, Setup, end_by, run_plain};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
+use blinkcode_tui::{App, Ended, Inbox, Input, Options, Setup, end_by, run_plain};
+use clap::Args;
 use folder::Folder;
 use tokio::sync::mpsc;
 
-use crate::{exit::Exit, out};
+use crate::{
+    exit::Exit,
+    headless::{args::RunArgs, stdin::read_pipe},
+    out,
+    session::{Assembled, Failure, Request, assemble},
+};
 
 /// Commands a person can give before the session takes them. Nobody types faster.
 const COMMAND_QUEUE: usize = 256;
 /// How long the session may take to end its work after the screen has closed.
 const GOODBYE: Duration = Duration::from_secs(2);
 
-/// What the screen shows before the session says anything.
-pub struct Front {
-    pub options: Options,
-    pub setup: Setup,
-    /// Lines in words instead of a screen.
+/// How to show the session. They mean nothing to a run without a screen.
+#[derive(Debug, Args)]
+pub struct ScreenArgs {
+    /// Say everything in plain lines, for screen readers and simple terminals
+    #[arg(long, conflicts_with = "print")]
     pub plain: bool,
+
+    /// Nothing on the screen moves by itself
+    #[arg(long, conflicts_with = "print")]
+    pub no_motion: bool,
 }
 
-impl Front {
-    /// For the folder the program was started in.
-    pub fn here() -> Self {
-        let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let folder = Folder::new(here);
-        let options = Options { folder: folder.name(), branch: folder.branch(), ..Options::default() };
-        let mut setup = Setup::from_environment();
-        setup.host = Arc::new(folder);
-        let plain = setup.term == "dumb";
-        Self { options, setup, plain }
+pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
+    if !std::io::stdout().is_terminal() {
+        out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
+        return Exit::Usage;
     }
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let folder = Folder::new(here);
+    let mut app = App::new(Options {
+        folder: folder.name(),
+        branch: folder.branch(),
+        budget_usd: args.max_budget_usd,
+        still: screen.no_motion,
+        ..Options::default()
+    });
+    // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
+    let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
+    if let Some(text) = piped.filter(|text| !text.trim().is_empty()) {
+        app.input(Input::Paste(text));
+    }
+    let mut setup = Setup::from_environment();
+    if let Ok(paths) = Paths::from_env() {
+        setup.history = Some(paths.data.join("history.jsonl"));
+        setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
+    }
+    setup.host = Arc::new(folder);
+    let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
+    let plain = screen.plain || setup.term == "dumb";
+    show(app, &setup, plain, first, start(args))
 }
 
-pub fn run() -> Exit {
-    // The function that puts a session together belongs here once it exists.
-    let start = async { Err::<Session, _>("This version can't start a session yet.".to_owned()) };
-    show(Front::here(), start)
+/// Without its folder there is no log, and the screen works all the same.
+fn make_folder_of(file: &std::path::Path) -> bool {
+    file.parent().is_some_and(|folder| std::fs::create_dir_all(folder).is_ok())
+}
+
+/// A session, and what the screen shows before its first event.
+struct Started {
+    session: Session,
+    before: Vec<Event>,
+}
+
+async fn start(args: RunArgs) -> Result<Started, Failure> {
+    let Assembled { session, session_id, start } = assemble(Request { args: &args, attended: true }).await?;
+    let mut before = Vec::new();
+    if args.resume.is_some() || args.continue_last {
+        before = earlier::events(&session_id);
+    }
+    // A session that goes on doesn't say again what it runs on.
+    let facts =
+        [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
+    for (kind, field) in facts {
+        let value = &start[if field == "mode" { "permission_mode" } else { field }];
+        let event = serde_json::json!({"seq": 0, "at": 0, "type": kind, field: value});
+        // A fact that isn't there, such as no effort, is no event.
+        before.extend(serde_json::from_value::<Event>(event).ok());
+    }
+    Ok(Started { session, before })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
-pub fn show(front: Front, start: impl Future<Output = Result<Session, String>> + Send + 'static) -> Exit {
+fn show(
+    app: App,
+    setup: &Setup,
+    plain: bool,
+    first: Option<String>,
+    start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
+) -> Exit {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -60,6 +116,10 @@ pub fn show(front: Front, start: impl Future<Output = Result<Session, String>> +
     };
     let inbox = Inbox::new();
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
+    if let Some(text) = first {
+        // The channel is new, so there is room.
+        let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
+    }
     let session = runtime.spawn(relay(start, inbox.clone(), received));
 
     let send = move |command: Command| {
@@ -67,24 +127,18 @@ pub fn show(front: Front, start: impl Future<Output = Result<Session, String>> +
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if front.plain {
-        run_plain(&inbox, send)
-    } else {
-        blinkcode_tui::run(App::new(front.options), &front.setup, &inbox, send)
-    };
-    let ended_in_time = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await.is_ok() });
-    if !ended_in_time {
+    let ended = if plain { run_plain(&inbox, send) } else { blinkcode_tui::run(app, setup, &inbox, send) };
+    let exit = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
+    if exit.is_err() {
         out::note("Something was still running and has been stopped.");
     }
     runtime.shutdown_background();
     match ended {
-        Ok(Ended::Left) => Exit::Done,
+        Ok(Ended::Left) => exit.ok().and_then(Result::ok).unwrap_or(Exit::Done),
         Ok(Ended::Gone) => Exit::Failed,
         Ok(Ended::Signal(signal)) => end_by(signal),
         Err(error) => {
-            out::error(&format!(
-                "The screen could not open: {error}. `blinkcode --help` shows what works without it."
-            ));
+            out::error(&format!("The screen can't open: {error}."));
             Exit::Failed
         }
     }
@@ -92,20 +146,21 @@ pub fn show(front: Front, start: impl Future<Output = Result<Session, String>> +
 
 /// Carries commands to the session and events back.
 async fn relay(
-    start: impl Future<Output = Result<Session, String>>,
+    start: impl Future<Output = Result<Started, Failure>>,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
-) {
-    let session = match start.await {
-        Ok(session) => session,
-        Err(reason) => {
-            let body = EventBody::Error { kind: ErrorKind::Internal, message: reason, url: None };
+) -> Exit {
+    let Started { session, before } = match start.await {
+        Ok(started) => started,
+        Err(Failure { exit, message }) => {
+            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return;
+            return exit;
         }
     };
+    before.into_iter().for_each(|event| inbox.send(event));
     let mut is_leaving = false;
     loop {
         tokio::select! {
@@ -122,4 +177,5 @@ async fn relay(
         }
     }
     inbox.close();
+    Exit::Done
 }

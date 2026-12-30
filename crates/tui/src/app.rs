@@ -377,7 +377,8 @@ impl App {
             turn.retry = None;
         }
         match body {
-            EventBody::SessionStarted { model, permission_mode, .. } => {
+            EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
+                self.transcript_of(None).set_folder(&cwd);
                 self.model = model;
                 self.mode = permission_mode;
             }
