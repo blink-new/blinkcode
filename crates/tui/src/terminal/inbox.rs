@@ -12,7 +12,7 @@ use std::{
 use blinkcode_protocol::{Event, EventBody};
 
 use super::clipboard::Copied;
-use crate::attach::Dropped;
+use crate::{attach::Dropped, commands::Choice};
 
 /// Of what a running command prints, only the end is shown; its result has the whole.
 const MAX_LIVE_OUTPUT: usize = 64 * 1024;
@@ -35,6 +35,7 @@ pub enum Message {
     },
     /// Earlier prompts have been read.
     History(Vec<String>),
+    Models(Vec<Choice>),
     Copied {
         what: String,
         how: Copied,

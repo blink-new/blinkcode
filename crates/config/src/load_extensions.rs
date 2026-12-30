@@ -349,7 +349,31 @@ impl Config {
         out.plugins = plugins;
         out.count_parts();
         self.hold_changed(&mut out);
+        self.say_missing_here(&mut out);
         out
+    }
+
+    /// Git leaves ignored folders out of a new worktree. They may also be gone on purpose, so this
+    /// only says it.
+    fn say_missing_here(&self, out: &mut Extensions) {
+        let project = self.read_project();
+        if project.main == project.root {
+            return;
+        }
+        for hidden in [".blinkcode", ".agents", ".claude"] {
+            for part in ["skills", "agents", "commands", "output-styles"] {
+                let inside = Path::new(hidden).join(part);
+                let main = project.main.join(&inside);
+                if main.is_dir() && !project.root.join(&inside).exists() {
+                    let message = format!(
+                        "The main folder has {} and this worktree doesn't. If Git ignores it, link it here.",
+                        inside.display()
+                    );
+                    let origin = Origin { level: Level::Project, file: main, line: 0 };
+                    out.problems.push(Problem { severity: Severity::Hint, origin, message });
+                }
+            }
+        }
     }
 
     /// The output style the settings name, or the standard one and why.
@@ -395,13 +419,14 @@ impl Config {
             add(home.join(".agents"), Level::User, None);
         }
         add(paths.config.clone(), Level::User, None);
-        let project = self.project();
+        let project = self.read_project();
         let folders = project.folders();
         let home = paths.home.as_deref().and_then(|home| files::canonical(home).ok());
         for folder in folders.iter().filter(|folder| Some(*folder) != home.as_ref()) {
             hidden(folder).for_each(|folder| add(folder, Level::Project, None));
         }
         for path in touched {
+            let path = self.view().map_or_else(|| path.clone(), |view| view.seen(path));
             let path = crate::instructions::normal(&project.cwd.join(path));
             for folder in crate::project::folders_between(&project.root, path.parent().unwrap_or(&path)) {
                 let inside = folder
@@ -622,7 +647,7 @@ impl Builder<'_> {
             name = format!("{plugin}:{name}");
         }
         let plugin = place.plugin.as_ref().map(|(id, _)| id.clone());
-        let project = self.config.project();
+        let project = self.config.read_project();
         let inside = real.starts_with(&project.root) || real.starts_with(&project.main);
         let outside = place.level.is_project() && !inside;
         let state = self.state(&origin, found.kind, &name, plugin.as_deref(), outside, &real);

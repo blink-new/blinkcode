@@ -19,7 +19,7 @@ use crate::{
     agents::{Agent, AgentList, Agents},
     ask::Ask,
     attach::{self, Dropped},
-    commands::CustomCommand,
+    commands::{self, CustomCommand},
     composer::Composer,
     format, fuzzy,
     input::{Code, Input, Key},
@@ -121,6 +121,7 @@ pub struct App {
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
+    models: Vec<commands::Choice>,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
@@ -227,6 +228,7 @@ impl App {
             is_command: false,
             confirmed_message: None,
             custom: Vec::new(),
+            models: Vec::new(),
             menu: None,
             asked: 0,
             history: Vec::new(),
@@ -377,7 +379,8 @@ impl App {
             turn.retry = None;
         }
         match body {
-            EventBody::SessionStarted { model, permission_mode, .. } => {
+            EventBody::SessionStarted { cwd, model, permission_mode, .. } => {
+                self.transcript_of(None).set_folder(&cwd);
                 self.model = model;
                 self.mode = permission_mode;
             }
