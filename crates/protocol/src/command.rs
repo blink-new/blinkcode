@@ -13,21 +13,6 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
-    /// What stands behind `/loop`: a prompt that comes again and again, with how often in front
-    /// (`5m check the build`) or without, or `stop`.
-    Loop {
-        words: String,
-    },
-    /// What stands behind `/schedule`: when and what (`17:30 write the summary`, `in 2h …`,
-    /// `daily 9:00 …`), `stop s1`, or nothing for the list.
-    Schedule {
-        words: String,
-    },
-    /// A question beside the work. It is answered from what the conversation holds, with
-    /// `EventBody::Beside`, and is not part of it afterwards.
-    Beside {
-        question: String,
-    },
     /// Say what fills the context window, with `EventBody::Context`. Asks no model.
     Context,
     /// Don't wait any longer to send a failed call again.

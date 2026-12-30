@@ -580,14 +580,7 @@ fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume {
-        messages,
-        todos: replay.todos,
-        turn: replay.turn,
-        spent,
-        agents: replay.agents,
-        schedules: replay.schedules,
-    })
+    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
 }
 
 type Tools = Vec<Arc<dyn Tool>>;

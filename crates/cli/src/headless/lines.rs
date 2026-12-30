@@ -99,7 +99,6 @@ fn is_urgent(command: &Command) -> bool {
         Command::Interrupt
             | Command::Prompt { .. }
             | Command::Context
-            | Command::Beside { .. }
             | Command::Permission { .. }
             | Command::Answer { .. }
             | Command::AnswerPlan { .. }

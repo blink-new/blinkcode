@@ -66,7 +66,6 @@ impl AgentHost {
         guard: &mut LoopGuard,
         cancel: &CancellationToken,
     ) -> CallsDone {
-        self.hear_of_hooks().await;
         let plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_)));
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];

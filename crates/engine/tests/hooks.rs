@@ -514,18 +514,3 @@ async fn a_key_in_the_words_of_a_hook_goes_nowhere() {
     let everything = format!("{events:?}{:?}", scene.stage.requests());
     assert!(!everything.contains("SECRETSECRET"));
 }
-
-/// A hook that runs once waits for a call it is made for.
-#[tokio::test]
-async fn a_hook_that_runs_once_is_not_used_up_by_another_call() {
-    let edits =
-        call(&[("a", "Read", r#"{"n":1}"#), ("b", "Edit", r#"{"n":2}"#), ("c", "Edit", r#"{"n":3}"#)]);
-    let scene = Scene::new([edits, say("done")], |folder| {
-        let once = saving("PreToolUse", "Edit", &folder.join("seen"), &json!({}));
-        vec![Hook { once: true, ..once }]
-    });
-    let scene = scene.with(FakeTool::echo("Read").reads()).with(FakeTool::echo("Edit").writes());
-    scene.stage.play("go").await;
-    let told = scene.told("seen");
-    assert_eq!((told.len(), &told[0]["tool_name"]), (1, &json!("Edit")));
-}

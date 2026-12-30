@@ -56,15 +56,6 @@ impl Toolbox {
         Self { may_use: Some(Box::new(may_use)), ..own.with_servers(servers) }
     }
 
-    /// The same tools in the same order, for one who goes on from a copy of the conversation.
-    pub fn copy(&self) -> Self {
-        Self {
-            shelves: Mutex::new(lock(&self.shelves).clone()),
-            servers: self.servers.clone(),
-            may_use: None,
-        }
-    }
-
     /// These too, after the others.
     pub fn with(self, more: Vec<Arc<dyn Tool>>) -> Self {
         lock(&self.shelves).ready.extend(more);

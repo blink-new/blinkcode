@@ -2,7 +2,7 @@
 //! ended.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     thread,
@@ -33,8 +33,6 @@ use args::{InputFormat, OutputFormat, RunArgs};
 use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
-/// A prompt that came once, as planned, is no news.
-const ON_TIME: &str = "its time has come";
 /// How long a run waits for background commands that say nothing.
 const BACKGROUND: Duration = Duration::from_secs(10 * 60);
 
@@ -225,8 +223,7 @@ async fn drive(
             forced = Some(Exit::Failed);
             session.send(Command::Interrupt).await;
         }
-        let waits_for_background =
-            report.agents > 0 || !report.schedules.is_empty() || report.background > 0 && !run.keep_running;
+        let waits_for_background = report.agents > 0 || report.background > 0 && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -344,7 +341,8 @@ fn check(file: &Path, as_picture: bool) -> Result<(), String> {
     }
 }
 
-/// Commands that are no prompt.
+/// `/compact` makes room, and what stands behind it says what matters. `/context` says what
+/// fills the window.
 fn own_command(task: &str) -> Option<Command> {
     let task = task.trim();
     let (name, rest) = task.split_once(char::is_whitespace).unwrap_or((task, ""));
@@ -352,9 +350,6 @@ fn own_command(task: &str) -> Option<Command> {
         ("/compact", "") => Some(Command::Compact { instructions: None }),
         ("/compact", wishes) => Some(Command::Compact { instructions: Some(wishes.to_owned()) }),
         ("/context", "") => Some(Command::Context),
-        ("/btw", question) if !question.is_empty() => Some(Command::Beside { question: question.to_owned() }),
-        ("/loop", words) => Some(Command::Loop { words: words.to_owned() }),
-        ("/schedule", words) => Some(Command::Schedule { words: words.to_owned() }),
         _ => None,
     }
 }
@@ -381,8 +376,6 @@ struct Report {
     /// Agents at work.
     agents: usize,
     in_turn: bool,
-    /// Prompts that will come by themselves.
-    schedules: BTreeSet<String>,
     /// Questions that wait for an answer.
     questions: usize,
     /// The result of the last turn was printed already.
@@ -452,17 +445,6 @@ impl Report {
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::Context { report } => self.answer = context::table(report),
-            EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
-            EventBody::Beside { answer, .. } => {
-                self.error = Some((ErrorKind::Unavailable, answer.clone(), None));
-                self.outcome = Some(TurnOutcome::Failed);
-            }
-            EventBody::Scheduled { schedule } => {
-                self.schedules.insert(schedule.id.clone());
-            }
-            EventBody::Unscheduled { id, .. } => {
-                self.schedules.remove(id);
-            }
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
@@ -519,9 +501,6 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => note(text),
-        EventBody::Unscheduled { id, reason } if reason != ON_TIME => {
-            note(&format!("{id} comes no more: {reason}."))
-        }
         EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
             note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));

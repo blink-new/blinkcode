@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Limits, SystemPrompt,
-    agent::{Agent, from_program},
+    agent::Agent,
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
@@ -34,7 +34,6 @@ use crate::{
 mod orders;
 
 const NOTE: &str = include_str!("agent-note.md");
-const COPY_NOTE: &str = "From here on you are an agent with a copy of this conversation, started for one piece of side work. The other one goes on with the main work and reads only your last message. Do what follows and nothing else, don't go on with what was going on above, and report what you did or found in your last message.";
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
 /// The tool that shows a plan.
@@ -66,8 +65,6 @@ pub struct AgentDefinition {
     pub worktree: bool,
     /// Leave the project's instruction files out.
     pub without_instructions: bool,
-    /// Go on from a copy of the whole conversation of the one who starts it.
-    pub continues: bool,
 }
 
 impl AgentDefinition {
@@ -105,14 +102,6 @@ impl AgentDefinition {
                         .into(),
                 tools: read_only,
                 permission_mode: Some(PermissionMode::Plan),
-                ..Self::default()
-            },
-            Self {
-                name: "fork".into(),
-                description:
-                    "Goes on from a copy of this whole conversation. For side work that needs all of it."
-                        .into(),
-                continues: true,
                 ..Self::default()
             },
         ]
@@ -456,17 +445,6 @@ impl AgentHost {
             Some(name) => self.shared.parts.catalog.find(&name)?,
             None => self.model_for(&kind, None, &using.model)?,
         };
-        // The copy is what was sent last, so a provider has all of it in its cache.
-        let copy = match (kind.continues, lock(&self.last_request).clone()) {
-            (false, _) => None,
-            (true, Some(request)) if request.model == model => Some(request),
-            (true, Some(_)) => {
-                return Err(
-                    "An agent with a copy of the conversation uses your model. Leave `model` out.".into()
-                );
-            }
-            (true, None) => return Err("There is no conversation to copy yet.".into()),
-        };
         if counted && crew.started.fetch_add(1, Ordering::Relaxed) >= crew.limits.total {
             return Err(format!(
                 "This session has started {} agents, which is the limit for all of them together. Do \
@@ -480,8 +458,7 @@ impl AgentHost {
         let purses = self.purses_for(&place);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
-            host.tools =
-                if copy.is_some() { self.tools.copy() } else { self.tools_for(&kind, &model) }.with(tools);
+            host.tools = self.tools_for(&kind, &model).with(tools);
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
@@ -503,23 +480,10 @@ impl AgentHost {
             (!all.is_empty()).then(|| all.join("\n\n"))
         });
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
-        let mut parts = vec![Part::Text { text: words.clone() }];
-        let mut agent = match copy {
-            Some(request) => {
-                parts.insert(0, Part::Text { text: from_program(COPY_NOTE) });
-                let mut agent = Agent::new(Arc::clone(&host), request.system.clone(), None, limits);
-                agent.go_on_from(request);
-                agent
-            }
-            None => {
-                let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
-                agent.conversation =
-                    self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
-                agent
-            }
-        };
+        let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
+        agent.conversation = self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
         agent.compaction = self.shared.compaction.clone();
-        host.deliver(Input::Prompt(parts));
+        host.deliver(Input::Prompt(vec![Part::Text { text: words.clone() }]));
         let member = Member {
             host,
             resting: Some(agent),
