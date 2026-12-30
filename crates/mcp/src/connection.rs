@@ -25,7 +25,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, Launch, ServerConfig, Transport,
+    Host, Launch, Refusal, ServerConfig, Transport,
     client::{Client, Progress},
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
@@ -80,7 +80,7 @@ impl Context {
 }
 
 /// Asks `config` for one start. Each start needs its own.
-pub(crate) type Clear<'a> = &'a (dyn Fn() -> Result<Cleared, String> + Sync);
+pub(crate) type Clear<'a> = &'a (dyn Fn() -> Result<Cleared, Refusal> + Sync);
 
 /// Why a server isn't there. `reason` is for the person and holds no secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +98,12 @@ pub(crate) struct Failure {
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
         Self { reason, output: Vec::new(), again: false, passing: false, challenge: None }
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Self::from(refusal.to_string())
     }
 }
 

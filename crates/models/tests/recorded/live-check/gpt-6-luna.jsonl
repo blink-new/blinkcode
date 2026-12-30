@@ -1,0 +1,37 @@
+{"type":"start","model":"openai/gpt-6-luna"}
+{"type":"tool_start","index":0,"name":"Read"}
+{"type":"tool_delta","index":0,"arguments":"{\""}
+{"type":"tool_delta","index":0,"arguments":"path"}
+{"type":"tool_delta","index":0,"arguments":"\":\""}
+{"type":"tool_delta","index":0,"arguments":"README"}
+{"type":"tool_delta","index":0,"arguments":".md"}
+{"type":"tool_delta","index":0,"arguments":"\"}"}
+{"type":"tool_end","index":0}
+{"type":"usage","usage":{"input":89,"cache_read":0,"cache_write":0,"output":18,"reasoning":0},"cost":{"usd":0.025,"reported":true}}
+{"type":"notice","text":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://developers.blink.new/ai/balance"}
+{"type":"finish","reason":"tool_calls"}
+{"type":"start","model":"openai/gpt-6-luna"}
+{"type":"reasoning_opaque","value":{"form":"responses","endpoint":"blink","model":"openai/gpt-6-luna","phase":"final_answer"}}
+{"type":"text","text":"README"}
+{"type":"text","text":".md"}
+{"type":"text","text":" was"}
+{"type":"text","text":" a"}
+{"type":"text","text":" short"}
+{"type":"text","text":" example"}
+{"type":"text","text":" document"}
+{"type":"text","text":"."}
+{"type":"usage","usage":{"input":148,"cache_read":0,"cache_write":0,"output":12,"reasoning":0},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"openai/gpt-6-luna"}
+{"type":"reasoning_opaque","value":{"form":"responses","endpoint":"blink","model":"openai/gpt-6-luna","item":{"type":"reasoning","summary":[{"type":"summary_text","text":""}],"encrypted_content":"gAAAAABrNUSrrghT400MJrsxQEAGcKYtW1ydYyzmKxMDVhBlbycZQUb_1ka6NgfStUUUJvERQ-69NccY3FVEpi5JzSYfjyaJcT1TJYXuBr2AUE75Emk3C7z5XOLx8oJ9qgCPvr5qlFOJHW91VDdkUS_I6KBKGjN1FNG_2bdGw9b8AFOmghoMLAbCUzU371Pjql14Dh-TIxnKgFr9UFGLvH23jGgV7SivkqnKdtkYKIVF3tuAuaNVb1yYraqw9QXVzNZ-Nwmyr1S9m8DLqVHJNK2Tva4Y6w_Bkasy_TsapWXA03WmM53O7tA2TonJyL6o50l3R26Pe0FC5R7Bmm70xD9wh3ywKwatzeBWEaoyfuJjZw6JKYFyZZ8aC3k1Nyrw8y2gRiN-0tYfBHahRzRU6cTuJMmaSVkKFe-WD3GI6WVo2APTSKO3HK3ZlAhdIQ9iQKmGDvy0qdDbXJ_H1MDVI9lp38PwPA5rvx4TpPMxVvH6IUc0P-GaR5xI7Kn4Vgm9eapuMGEPczEDNhfnNcCmgOzgKX3KA740n2Ps80DOwU3hr6daYFVjT0Lre2i9Yv01tkHwNmr5ZWaRwPuieRQmY2nfdE8MfIbZ2aCbEfKH4jXQ_LlAbova_nyqhooNkbJ7viIM2ErGhFEHSBeICw7xV7EysbbVN9oTq7RLOZ1f1NxaR1bM8Uq0crEyPSNhgTtqNePP2sTsRzLejk0IcJeZXqT9kMhNuDax2F6I0RgLOocKaVvY8G38fxVJTEC7-upZSg4tHGovBGFrN_BivzIFel-yuLsVe6qi8xYY0c2GpxILnH1OZcJdmvLtKSnA5b26pE3rwRqkUNTeBE4YT_rNX8si7y4YObMjS_OGCzjXhwx9TCg_pf3yyuR8BbhXGWSCXsdHKkuhfjBaSfrzBAr6U8H3CkY_Qbo5NhKoJfdnEEZmk_5uI182TQnABof-zszsGIDEiS6xxzYf6agRhT3mO9XwZb29UexbVdvizUHSB1M8WznUn740oIsTL8kZpZPQthnf4fVwltGOwDg38zMyXZY89-ReE2VF5Su2xsBZSIKx8ArHeAheeEIZGQR43GnEH5FjSnGZyZlwhHK_GE-Hn4it2TkaHHMaOgr-8QeJf2f8VgIDIHtCCMQcVrxX_GAwrTfCqm9aVEaHu1fi-qNBL47HTJdC8hdu137ycapVSA9pqo2k6DZMmbIArZykfzHlAfowGIN1dKZ9kKcgklBAKRP7sAi-H7DMp5cKxRM2IsOf9yaSVt7Tl_PxBUMYnlYYnC4N5VCHr9OikK5yUL-clBgkvKs1C-tllqEAZA_aPAAd1MeMMhCQahqSupjFfUj5-I3QwF0sKc0-jrera-FDiM0oK5dPzmIqrqEcMsXIcsDuQLG6RDGwu3ccKkiteF-K6YPea2kBMl03CXr5vDoeDwMSJwkn48iLFnx9m_Iy30cnQY5337WsJs4PctQedDxfxZSnTUwiFtN6MSXIXozZpbAMu_G88tmFACxM-GPuvC6z7OO2FRL6Tf8E86ikHusXMjlJVdV7g1bXMoH41NHvX5vAoMQWjyoN3LzzTnMzti3rELO-W5Xtyent7A0ZKcHIeEu8bLe-r7HAi0NzUE1p4-JgJ4m6XcHLIo_tVDLTLPUO7oXe-EMSXSTxoos3dDytzonwnM3mqRlPU3qX5d3s6GLN75qWfpTWopXpz0TP1exZTOVRAcmUXKaqRUtZOb6E3N3ux6oq1CRTRvJpkQaGp6H9-SwCNtZxKe1urGrDjzhzWpDgLVZhEE6xJ2PX0Xn3QPNeZOaIBnM1186lGWsmglKeJ3UhfbAL_ZlLimRoHO_ZDAvQ2HDm5JiDh79ubdpKi1qiQqIIHEmnUTh8iu1-GJxVpiS3wBaWahcpONke19iRbs6n0_fJqLtt34jOFhl5S6_dyliuQ44XHs-9muP1uKfPOz9PoigsfV4R1abb37lU4TItbYKq6M7_N_MwXaY7Pfg6OMvrv5dpdxAao3QOtveufZwoPY16j0HMtbLRC8db6JNoLZg8v2UdFlvNEMl1xYin0Rjpe3naMr5NqxiDwOSObuoYKqLdc_LOqoImUymRuwHAtX54Ey1fwnOpjPrAqFwe02u-DJD0yw4GvI9QU4VPRP-okPefchGylEA-W-C8fXj0ikWMiAyClVvFC7pE6LO2meEn38hp25UWEvLTQ3B9M5dYjU7__T0wIsr0028mZ9bfwMo2BsIczqDg6CzvyjIREP8Xf6n4TLxD89ZGE_k540n9kwKpkRo9W9i-KORZgdxMlQwX-uL7Y_4ji9AvCWG5mvylfBuyeMibPPPw6Sn0yqq1oGb_Vnc07rytMT_YSt5Jqs9zCSzayVV8oVef15dFB6sSYSDPc8_tbTuS0O7GYI4SQ8DkMwSjTLtpYd7hxZvr7ZXtKIHbNAogQ0WnnlBqMMviSnPoBoG7Or8r7YvhBBOJ_2eVHdvk2KbJeNHzfVwvibFDhBKz5wCmzUfHsEWYgpaFZ2bd74zdZ0LkQWcByLEitEvkAIpy-U6883882kyntNI9XRkZ_oH0pEMggqCuh9MZBL7CKvBHV0oNWT8Ae2qo7ITwcwFfgzB9iaIlWTHEsQo-5a8OBiAKJPxdADAn8mePVe01G9FfUwj-3DyZGRq4FNmqMutilJ3pGTJG-AasfbAJnaEEBB9LZiHyvULU5bOo-1Crf3yK4LqnrpP4GkGOQI2ieI-6JGJbsx7jzQtpgltOfovUni-RjwPvW6CCVgHOLsj992WSI3iHJYuz6mXZ5XHPmAPPTmDhnD-G44m6p59OGPDV-Acnk_QYgoynzFUOHRQfgX5BzMcmcNTq84N3CXIZcvWcT8jBsAsIvPa91aoJJyr6WhEQY-CJQUEgHaIwYJoRNC9Y4daZ3kyOREbsmGNgSkdnb1mIzq7t9PsYdicqa_8HPLapzaIQuuqIbNiJXlgfuSWQe4-s-NheKuwbXtQ6OgG43c2aUKcmV4F3s3g52m50ZHJkyytIgfmTIsleOWn-J-B-F8kUCPtWSqsqts6Hc7uGocH4BE5Lux9iwE0XHdwJ6zceA7y7sw3Au7s2qjchJTFuva9dUOFYhCoZXPNi5kr0m7vKD8eM7UCGKjjvToNRpt4U-2KImX9FW5GH5HcXLOvZ1B4rk5vqUvyxe0QcNW0TcEfGAdVxRnRMmUHyJpND29mJoEqmGCFE_Lb0FNjK1yepn2BABorADp1lpDiKTaQBQHH__kwV1zX1wjrbDXQ="}}}
+{"type":"reasoning_opaque","value":{"form":"responses","endpoint":"blink","model":"openai/gpt-6-luna","phase":"final_answer"}}
+{"type":"text","text":"README"}
+{"type":"text","text":".md"}
+{"type":"text","text":" was"}
+{"type":"text","text":" a"}
+{"type":"text","text":" short"}
+{"type":"text","text":" example"}
+{"type":"text","text":" document"}
+{"type":"text","text":"."}
+{"type":"usage","usage":{"input":178,"cache_read":0,"cache_write":0,"output":35,"reasoning":21},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}

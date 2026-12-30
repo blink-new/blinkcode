@@ -1,0 +1,53 @@
+{"type":"start","model":"anthropic/claude-haiku-5.5"}
+{"type":"reasoning_opaque","value":{"form":"messages","endpoint":"blink","model":"anthropic/claude-haiku-5.5","signature":"CAQS8ggKEAgkGAI4AUIIdGhpbmtpbmcSDDUWlqyo2sDtJFPX+xoMh0qg5Sg/fqhdYgtZIjALp0C287ALF00opomMO9MxxphS0CW47i+pfDe5Co+ObRKLG+rHEe4j39qEULlcPwQqjwgJtscHc38Svw9rQWNR37ODOOrjvrUPa9t3+jPIz/hlbVWSy/hgyS3zEE0Ly9I8p1dQKjKRWpZ/gLv2bFyYw8EaJ10Z26goUcBnHDIamNWB1G3mGHfruxhb6jrLsaNwgMs7mGriBqQ8QEC5QfX82HuEMD78+FIWCSWY6itUJLqqbcpQG2IPUhTl24IvPwmFr/Ql1ZtzvD2v3/jaYkxuQMnoibr9UB/pKc3Xi0VXEIFk4xA6ehG+1c6U7RFHdyD1xY3il/ClKE+pCNBoMpkDIOT/Ws3Hhp+AvnkAXfYsI8/NvRuFnLzJXAizJYZ4xQr3rrzgblm17XArN/HRm2vDnGI3wy486dJ1/ACDsBccVJT8zsyktjtp0ccyNOv/m3TPIt2rcsYcHMF4RBuxnW6DcnkfIN1buqXCzqesUhi7S3O6rFWr1+sYLyDgl37tRik5P0sJBlKNBMsxTNZ5UPCocLGi0CJn/bEzr3SUP69ZrDKzgcbcBwU6nTBQDv8rYnguMWpkzcEFvfFiCPWIjlfrwY96ZEh90QeKc3Gro9I68b4CwdSNU/jhKVVSKYBTGmprEBI3Q9JoHOnTxZsaEwjOxN3Oder2IaRKasjw2wYmfudkhb6NlBZ7e7NtT5JWTRdDEgFN7AVbyc/lwFSVLGDMQXQbTVH0Iyju4MwkBK6/mAzCn7WhT5qBdG9xZG8zZZqYcuw0ajeYXttaUpzELucc+KmjZ4TDumlhz3r/rfyFTasecMRB3Y55d5UeFgY9Ogiee1Ijpesh3oBE3eAQtJZn0iOnO+29+hF8rkJS4mLwI5Y9+MlkeFk4+zu05dHazMZ6qkncHavA86+5/xpfQ4z6AFTWmg1Kk4SVER3SsLHPmSNqltjf05x7Z7/cQ4i2HVpMubAEBc5O+7JGJKDwucP+S1JMfnvjiSaM+Sm9HbkqHKJOF8MolEifufWbtijIn2AgBP7NOrYAdz4Kou+H1DxPIX5mVV2ThHTy6eGSrExT5PWbmrcFBP3tA5TBCvvGWXcvRsLXg4a8H7vwdF/DdzUsKs3DydtRF4410Klp2V9JaGZHmqATjrDaHYl/1fGPihYSZ3OEQkZ5ALmF8acqKhs94ZkZiR5SIlhzTy/42Q0PwODtuk0S/p4kuSG+l54dTh6O+WK0t2n7JQT5j8Yn0GIcUGRws0K1NESajtlCnf1sY3bKG+U76xUElDi/sREiBoE5qDgDeBrI/g+5PxhAjt7XivLzknRLy58IKknTPewpE1lRw2wGnOSdr7fjkf4X9PgPB6TzgVLw4EGWCKD2hcxpQujSrs3a3zlBuBrJXZDv4Ih7Uqe94SogSrykayQC9V4Ur+xVOkA5erUO3V12vQZSCikUyVvkKhdCu0E1fvxAX7BiGAE="}}
+{"type":"text","text":"I can"}
+{"type":"text","text":"'t run that read"}
+{"type":"text","text":"."}
+{"type":"text","text":" This session"}
+{"type":"text","text":" doesn't allow tool"}
+{"type":"text","text":" calls or access"}
+{"type":"text","text":" to files on a"}
+{"type":"text","text":" machine, so"}
+{"type":"text","text":" I won't call"}
+{"type":"text","text":" Read on README."}
+{"type":"text","text":"md.\n\nIf you"}
+{"type":"text","text":" paste the contents"}
+{"type":"text","text":" of README.md here"}
+{"type":"text","text":", I can summar"}
+{"type":"text","text":"ize it, review it"}
+{"type":"text","text":", or answer quest"}
+{"type":"text","text":"ions about it."}
+{"type":"usage","usage":{"input":437,"cache_read":0,"cache_write":0,"output":224,"reasoning":150},"cost":{"usd":0.025,"reported":true}}
+{"type":"notice","text":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://developers.blink.new/ai/balance"}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"anthropic/claude-haiku-5.5"}
+{"type":"reasoning_opaque","value":{"form":"messages","endpoint":"blink","model":"anthropic/claude-haiku-5.5","signature":"CAQSrgcKEAgkGAI4AUIIdGhpbmtpbmcSDPxW4A+GmLkqRiaNMxoM4X/u3xmvg26aZivHIjCtAMe83sylowfc8SaUFofAB5mqg1rtdKyksBdvR0Y/ZZmjOph7v5lxMXXrqFb4tpgqywbOuhwJIUS3uhoE0eh/C3oVKHY9uMrMuZTNHL3sSDAMA0f5PCTFiDCrNv/e/+T3YPqbPAXvJ8UNI8lol42Q+6MX4qfFFf0KVJHnUg2911BLHSXMszirUG/DV5heI/2/sunXYe/RAg2PpC/iezItf0vcTiKngfG8AkNfLcs8EzxJZqVKnkFiqZYwJIWs0+U3ExhsZUjmueqcCvo4kiwu3M0I1O4Tjv6bu2cnELhJncKHClrfgqAjJ99zzRZidMf9J9MKFnt5NgGYDx7eRGu3gTSpvcjPdGNtVAl4ExK+YhFpEjAkFZz74JbLzjesqX/7LJo+pbwwNWRXmqRakE+h/hHzgVSk9aMEJWQpqYYiQBU+/VUHyQV70cgCzziFDsKy9dFEYXYd5D5IfP8h09BDlbTzi0Mdv7lSJCVVRdNMNH2iBUv/vrVd89SgrHiUUTkGL8Cur2b8gYTubjDrEj6wI9zyG/OWGVmoW/10JmLLwd9lwwg3loQxY9I3+jteAxZEnZf//FjiENZXkuvsyC7WvTus894Wx5DLNiUPe8ZTrBWxel4BnNdf8d/7xPppY6p8VmP9atShTqLKTCpp7I8BRoOyXrc2NpuJDPUty1BV+o9s8eSL5pJQ2VG7AVLRzoedzt4I43XGvb2isrRSVsYuL39sC74Dv0UfHXviODi3q51C5nFrOGEv8uWcuU3hYQGceQy2n2nl/jnyMBDHdABTfBQDQ6/yGRKcwQRYY2vxE1DSvysYOCSJxCzjfgNuVCzpFk6pU6wVLKzkZ3EFvPXBhWO5cucYKCWTp5FD6yY6rcc/wP84Li+SecYGr3orNuI/TPfHumLMOj1bcMu6M9XfQrboStrx4jg3b25YEsxsiq/bzSfe3sTRRdnBDk4FKhqxsdf3wKQHwSD1KmDqaWLEdVRFv25l69c5bBpMHOD6l0krPfyclTHF9tEXTTAzatZW8vcgPmA91eVOzdval6WiGg5j7DuILVd56w2Bc7Z4OCM5BwDXYE3Fp7uVmnMmlzR8bY5bUDhM2dOCYZEN4B3ZZhs4OiZ44g1/urXRY3jn5+pTFewmtaaNHFouibOR9XPj89ZYgaz7P8o9RvurdFwO6PNDNoCbCM/O8vz7qHYYAQ=="}}
+{"type":"text","text":"I did"}
+{"type":"text","text":"n't call Read, so there"}
+{"type":"text","text":"'s no result to describe. If"}
+{"type":"text","text":" you paste README"}
+{"type":"text","text":".md's contents here, I"}
+{"type":"text","text":"'"}
+{"type":"text","text":"ll summarize them in one s"}
+{"type":"text","text":"entence."}
+{"type":"usage","usage":{"input":535,"cache_read":0,"cache_write":531,"output":130,"reasoning":86},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"anthropic/claude-haiku-5.5"}
+{"type":"text","text":"I don"}
+{"type":"text","text":"'t have a final conclusion"}
+{"type":"text","text":" to"}
+{"type":"text","text":" give, because no"}
+{"type":"text","text":" file"}
+{"type":"text","text":" was read. The only thing established"}
+{"type":"text","text":" in"}
+{"type":"text","text":" this conversation is that I did"}
+{"type":"text","text":" not call Read on README.md"}
+{"type":"text","text":", since"}
+{"type":"text","text":" this session doesn't allow"}
+{"type":"text","text":" tool calls or mach"}
+{"type":"text","text":"ine access. If you paste the"}
+{"type":"text","text":" README.md contents here"}
+{"type":"text","text":", I can summarize them in"}
+{"type":"text","text":" one sentence."}
+{"type":"usage","usage":{"input":601,"cache_read":531,"cache_write":66,"output":86,"reasoning":0},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
