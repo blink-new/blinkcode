@@ -131,16 +131,19 @@ fn mark(call: &Call) -> Value {
     }
 }
 
-/// Marks a stable early boundary and the newest user message. The early boundary stays in every
-/// later request, so adding a turn never changes bytes that the provider already cached.
+/// Marks the end of the last two user messages: the newest one to write the cache, and the one
+/// before it, because that is where the last request wrote. From a mark the provider looks back
+/// over 20 blocks only. A step with many results can be longer: a run of them counts as one
+/// block on Claude's own API, and nobody promises that for other hosts.
+///
+/// A mark can move on. Blocks marked on an earlier turn need no mark to be read again, says
+/// <https://platform.claude.com/docs/en/build-with-claude/prompt-caching> (2026-12-30).
+/// With the system prompt that makes three of the four marks a request may have.
 fn mark_messages(messages: &mut [Value], mark: &Value) {
-    let first = messages.iter().position(|message| message.text("role") == Some("user"));
-    let last = messages.iter().rposition(|message| message.text("role") == Some("user"));
-    for index in [first, last].into_iter().flatten() {
-        let message = &mut messages[index];
-        if let Some(last) =
-            message.get_mut("content").and_then(Value::as_array_mut).and_then(|blocks| blocks.last_mut())
-        {
+    let users = messages.iter_mut().rev().filter(|message| message.text("role") == Some("user"));
+    for message in users.take(2) {
+        let blocks = message.get_mut("content").and_then(Value::as_array_mut);
+        if let Some(last) = blocks.and_then(|blocks| blocks.last_mut()) {
             last["cache_control"] = mark.clone();
         }
     }

@@ -216,6 +216,7 @@ pub fn current(
             "{name} is too large to edit ({size}). Use a command such as `sed`."
         )));
     }
+    open::writable(path, name)?;
     let bytes = context.files.read(path)?;
     let text = open::decode(&bytes, encoding).ok_or_else(|| {
         ToolError::Failed(format!(
