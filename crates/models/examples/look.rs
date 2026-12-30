@@ -5,6 +5,8 @@
 //! LOOK_KEY=… cargo run -p blinkcode-models --example look -- https://llm.example.com
 //! ```
 
+#![allow(clippy::print_stdout)]
+
 use std::collections::BTreeMap;
 
 use blinkcode_models::look::{Asked, look_at, read_address};
