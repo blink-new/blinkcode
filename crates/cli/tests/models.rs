@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
 use serde_json::{Value, json};
 use support::*;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 
@@ -237,7 +238,7 @@ async fn words_are_there_before_the_answer_ends() {
     let args = [&["-p", "go", "--include-partial-messages"], &STREAM[..]].concat();
     let mut child = stage.command(&args).spawn().unwrap();
     let out = child.stdout.take().unwrap();
-    let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(out));
+    let mut lines = BufReader::new(out).lines();
     let mut first = None;
     while let Some(line) = lines.next_line().await.unwrap() {
         if line.contains("\"text_delta\"") {
@@ -294,6 +295,25 @@ async fn a_call_runs_once_though_its_stream_was_cut() {
     assert_eq!(asked(&stage.model).len(), 4);
 }
 
+/// The first failure a person is told of, and whether it is tried again. Then the run is ended:
+/// eleven tries take minutes, and how long one takes to fail is up to the system.
+async fn first_failure(stage: &Stage, args: &[&str]) -> (bool, String) {
+    let mut child = stage.command(&[args, &STREAM[..]].concat()).spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let find = async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let line: Value = serde_json::from_str(&line).unwrap();
+            match line["type"].as_str() {
+                Some("retrying") => return (true, line["reason"].as_str().unwrap().to_owned()),
+                Some("result") => return (false, line["error"]["message"].as_str().unwrap().to_owned()),
+                _ => {}
+            }
+        }
+        panic!("the run ended without a word");
+    };
+    tokio::time::timeout(Duration::from_secs(20), find).await.expect("a failure within 20 s")
+}
+
 /// F-0391: what happened, who it was, and what to do next.
 #[tokio::test]
 async fn each_failure_says_what_to_do_next() {
@@ -316,15 +336,8 @@ async fn each_failure_says_what_to_do_next() {
         let stage = Stage::new([]).await;
         let reply = Reply::error(status, json!({"error": {"message": words, "code": code}}));
         stage.model.route("/api/v1/ai/chat/completions", reply);
-        // What can pass is tried again; its reason is shown at the first try.
-        let args = ["-p", "go", "--max-time", "1s", "--output-format", "stream-json"];
-        let lines = stage.run(&args).await.lines();
-        let retried = lines.iter().find(|line| line["type"] == "retrying");
-        let message = match retried {
-            Some(line) => line["reason"].as_str().unwrap().to_owned(),
-            None => lines.last().unwrap()["error"]["message"].as_str().unwrap().to_owned(),
-        };
-        assert_eq!(retried.is_some(), matches!(status, 429 | 500..), "{status} {code}: {message}");
+        let (retried, message) = first_failure(&stage, &["-p", "go"]).await;
+        assert_eq!(retried, matches!(status, 429 | 500..), "{status} {code}: {message}");
         assert!(message.starts_with(words) && message.contains("Blink, "), "{message}");
         assert!(message.contains(&status.to_string()) && message.contains(next), "{message}");
         told.push(message);
@@ -336,9 +349,9 @@ async fn each_failure_says_what_to_do_next() {
     // And when it is the network.
     let stage = Stage::new([]).await;
     settings(&stage, &json!({"providers": {"corp": {"baseUrl": "http://127.0.0.1:9/v1"}}}));
-    let ended = stage.run(&["-p", "go", "--model", "corp:m", "--max-time", "1s"]).await;
+    let (retried, message) = first_failure(&stage, &["-p", "go", "--model", "corp:m"]).await;
     let line = "Nothing answers at http://127.0.0.1:9/v1/chat/completions. Is the server running?";
-    assert!(ended.stderr.contains(line), "{}", ended.stderr);
+    assert!(retried && message.contains(line), "{message}");
 }
 
 /// F-0394, MODEL-210: twenty steps, and each request begins with all of the one before.
