@@ -9,44 +9,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
 use serde_json::json;
-use support::*;
-
-/// The program in a terminal, with the home and the project of the stage.
-fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
-    let given = stage.command(&[]);
-    let mut env: Vec<(String, String)> = given
-        .as_std()
-        .get_envs()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
-        .collect();
-    env.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
-    env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
-    env.retain(|(_, value)| !value.is_empty());
-    let options = TerminalOptions {
-        program: env!("CARGO_BIN_EXE_blinkcode").into(),
-        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
-        cwd: stage.project.path().into(),
-        env,
-        rows: 40,
-        cols: 100,
-    };
-    Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
-}
-
-fn say(terminal: &Terminal, text: &str) {
-    terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
-    terminal.press(Key::Enter).unwrap();
-}
-
-fn leave(mut terminal: Terminal) -> u32 {
-    // While it works, Ctrl+C stops the work and doesn't leave.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("ctrl+c again leaves").unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for_exit().unwrap()
-}
+use support::{person::*, *};
 
 /// CC-001, CC-169: asked, allowed, changed, answered.
 #[tokio::test(flavor = "multi_thread")]
@@ -64,7 +27,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     say(&terminal, "fix the typo");
 
     terminal.wait_for("Change greeting.txt?").unwrap();
-    terminal.wait_for("+ world").unwrap();
+    terminal.wait_for("1 + hello world").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello wrold\n", "nothing changes before the answer");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -74,6 +37,42 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
     let screen = terminal.screen();
     assert!(screen.contains("› fix the typo") && !screen.contains("<environment>"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
+/// to what was undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("greeting.txt", "hello wrold\n");
+    let path = path.to_str().unwrap();
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("Fixed."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("/undo takes back changes to files").unwrap();
+    say(&terminal, "fix the typo");
+    terminal.wait_for("Fixed.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+
+    say(&terminal, "/undo");
+    terminal.wait_for("1 file goes back, nothing is lost").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n", "a plan changes nothing");
+    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_back = |screen: &str| screen.contains("› fix the typo") && !screen.contains("Fixed.");
+    terminal.wait_until("the prompt to be there to change", is_back).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello wrold\n");
+
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "/redo");
+    terminal.wait_for("Fixed.").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
     assert_eq!(leave(terminal), 0);
 }
 
@@ -140,13 +139,16 @@ async fn a_session_goes_on_after_a_restart() {
     assert_eq!(leave(second), 0);
 }
 
-/// Nobody is signed in: the screen says so in words, and the exit code says it to scripts.
+/// Nobody is signed in and nobody wants to be: the exit code says it to scripts.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_sign_in_it_says_what_to_do() {
+async fn without_a_sign_in_nothing_opens() {
     let stage = Stage::new([]).await;
-    let terminal = open(&stage, &[], &[("BLINK_API_KEY", "")]);
-    terminal.wait_for("blinkcode login").unwrap();
-    assert_eq!(leave(terminal), 3);
+    let mut terminal = open(&stage, &[], &[("BLINK_API_KEY", ""), ("BROWSER", "none")]);
+    terminal.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    terminal.wait_for("paste a key").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 3);
+    assert!(!terminal.screen().contains("Ask for anything"), "{}", terminal.screen());
 }
 
 /// The project's hook and the script behind it are shown and stay off; a yes lasts, until the

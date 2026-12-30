@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
 
 pub mod calls;
+pub mod person;
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 

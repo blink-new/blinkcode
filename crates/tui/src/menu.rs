@@ -16,6 +16,8 @@ pub enum Kind {
     /// What may follow a command.
     Argument,
     History,
+    /// Prompts of this session, to go back to.
+    Turn,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +133,7 @@ impl Menu {
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
                 (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
+                (false, Kind::Turn) => "No prompt of this session fits",
             };
             rows.push(Line::new(what, SOFT));
         }

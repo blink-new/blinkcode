@@ -141,6 +141,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         abilities: Abilities { whole_frames: false, links: setup.links },
         clock: Clock::start(),
         drawn_at: None,
+        has_backlog: false,
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
@@ -191,6 +192,8 @@ struct Window<'a> {
     clock: Clock,
     drawn_at: Option<Instant>,
     is_dirty: bool,
+    /// Events went back, because there was no time for all of them.
+    has_backlog: bool,
     /// When the screen changes by itself, as the app said before the last wait.
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
@@ -213,7 +216,9 @@ impl Window<'_> {
         }
         loop {
             self.wakes_at = app.wakes_at();
-            let batch = self.inbox.take(self.wait(started));
+            // With a frame to come anyway, what arrives until then is drawn with it.
+            let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
+            let batch = self.inbox.take(self.wait(started), collects);
             app.set_time(self.clock.now());
             if let Some(ended) = self.handle(app, batch)? {
                 return Ok(ended);
@@ -246,6 +251,10 @@ impl Window<'_> {
                             };
                             inbox.system(Message::Said(said));
                         });
+                    }
+                    Effect::Status => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Status(host.status())));
                     }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -328,6 +337,18 @@ impl Window<'_> {
                     app.without_sandbox();
                     self.is_dirty = true;
                 }
+                Message::Preview { request_id, path, change } => {
+                    app.preview(request_id, &path, &change);
+                    self.is_dirty = true;
+                }
+                Message::StatusLine(text) => {
+                    app.set_status_line(&text);
+                    self.is_dirty = true;
+                }
+                Message::Status(more) => {
+                    app.show_status(&more);
+                    self.is_dirty = true;
+                }
                 Message::Held(held) => {
                     app.hold(held);
                     self.is_dirty = true;
@@ -359,6 +380,7 @@ impl Window<'_> {
             app.event(event);
             if begun.elapsed() > SLICE {
                 self.inbox.give_back(events);
+                self.has_backlog = true;
                 return Ok(None);
             }
         }

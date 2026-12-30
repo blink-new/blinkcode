@@ -49,7 +49,10 @@ impl Permissions for CarefulPermissions {
             {
                 allow("mode acceptEdits")
             }
-            _ => ask(format!("{} is not allowed by any rule.", request.tool)),
+            Access::Write { .. } => ask("Changing files needs your yes in this mode.".into()),
+            Access::Read { .. } => ask("This is outside your project.".into()),
+            Access::Network { .. } => ask("Going online needs your yes in this mode.".into()),
+            Access::Mcp { server, .. } => ask(format!("What {server} offers needs your yes in this mode.")),
         }
     }
 

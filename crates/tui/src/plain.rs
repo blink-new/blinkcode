@@ -89,6 +89,8 @@ impl Plain {
                     reason: reason.clone(),
                     rule: suggested_rule.clone(),
                     destructive: *destructive,
+                    may_free_edits: false,
+                    preview: None,
                 };
                 self.waiting.push(Waiting::Permission(Box::new(permission)));
                 self.ask_first(now, 1);
@@ -255,7 +257,8 @@ impl Plain {
                 | Asked::Agents
                 | Asked::Trust
                 | Asked::Switch(_)
-                | Asked::Theme(_) => {
+                | Asked::Theme(_)
+                | Asked::Status => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}
