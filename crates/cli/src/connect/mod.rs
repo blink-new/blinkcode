@@ -232,16 +232,25 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
         plan.models.insert(0, model.clone());
         plan.entry.insert("models".into(), json!(plan.models));
     }
-    if let Some(found) = &key
-        && let Source::New = found.source
+    let was_there = here.config.settings().providers.contains_key(&plan.id);
+    let holder = Holder { here, plan: &plan, endpoint: &endpoint };
+    let mut is_new = false;
+    if let Some(found) = &mut key
+        && found.source == Source::New
     {
-        let holder = Holder { here, plan: &plan, endpoint: &endpoint };
         holder.save(&found.secret, arguments.in_file).await?;
+        found.source = Source::Saved(if arguments.in_file { "file" } else { "keychain" }.into());
+        is_new = true;
     }
     if !plan.entry.is_empty() {
         let tried = here.config.for_session(&plan.edits())?;
-        if let Some(own) = tried.settings().providers.get(&plan.id) {
-            here.config.save_provider(&plan.id, own)?;
+        if let Some(own) = tried.settings().providers.get(&plan.id)
+            && let Err(error) = here.config.save_provider(&plan.id, own)
+        {
+            if is_new && !was_there {
+                holder.forget().await;
+            }
+            return Err(error.into());
         }
     }
     if let Some(model) = &arguments.model {
@@ -274,7 +283,8 @@ fn report(arguments: &Arguments, plan: &Plan, endpoint: &Endpoint, key: Option<O
         let address = endpoint.resolve(&endpoint.base_url, "", |_| None);
         let needs = match &plan.key {
             read::Key::Variable(name) => Some(name.as_str()),
-            read::Key::Needed | read::Key::Given(_) => Some("needed"),
+            read::Key::Needed => Some("needed"),
+            read::Key::Given(_) => Some("given"),
             read::Key::NotSaid => None,
         };
         let whole = json!({
@@ -352,9 +362,11 @@ async fn test(here: &Here, name: &str, json: bool) -> Result<Exit, Failure> {
 
 async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
     let was_there = here.config.settings().providers.contains_key(name);
-    if !was_there && Plan::known(name).is_none() {
-        return Err(wrong(format!("There is no provider named {name}. See: blinkcode connect --list")));
-    }
+    let plan = Plan::own(name, &here.config).or_else(|| Plan::known(name));
+    let plan = plan
+        .ok_or_else(|| wrong(format!("There is no provider named {name}. See: blinkcode connect --list")))?;
+    // One without an address must be possible to take out, too.
+    let endpoint = endpoint(&here.config, &plan).ok();
     if was_there {
         let config =
             here.config.write(Level::User, &[Edit::Remove(vec!["providers".into(), name.into()])])?;
@@ -374,7 +386,16 @@ async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
     if uses_it {
         out::note("Your usual model was one of it. Choose another one with /model.");
     }
-    crate::provider_key::forget(here, name).await
+    if let Some(endpoint) = &endpoint {
+        let holder = Holder { here, plan: &plan, endpoint };
+        if holder.is_saved().await {
+            return crate::provider_key::forget(here, name).await;
+        }
+    }
+    if !was_there {
+        out::line(&format!("Nothing of {name} is saved here."));
+    }
+    Ok(Exit::Done)
 }
 
 /// Whether a person can be asked.

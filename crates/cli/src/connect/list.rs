@@ -5,7 +5,7 @@ use blinkcode_models::Endpoint;
 use blinkcode_net::Net;
 use serde_json::json;
 
-use super::found::{self, Place};
+use super::found;
 use crate::{
     account::{Failure, Here},
     exit::Exit,
@@ -93,8 +93,8 @@ pub async fn found(here: &Here, as_json: bool) -> Result<Exit, Failure> {
             found.id
         ));
     }
-    if let Some(found) = all.iter().find(|found| matches!(found.place, Place::Settings { .. })) {
-        out::note(&format!("To take one over from another tool: blinkcode connect {}", found.id));
+    if let Some(found) = all.iter().find(|found| !found.is_ready) {
+        out::note(&format!("To use one of the others: blinkcode connect {}", found.id));
     }
     out::note(
         "\nEvery model with one balance: blinkcode login\nAny other provider: blinkcode connect ADDRESS, or put \

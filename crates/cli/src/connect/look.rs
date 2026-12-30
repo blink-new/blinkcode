@@ -99,7 +99,8 @@ pub fn way_on(kind: &Kind, id: &str, is_local: bool) -> Option<String> {
         Kind::WrongKey | Kind::NotAllowed => {
             Some(format!("Try another key: printenv KEY | blinkcode connect {id} --with-key"))
         }
-        Kind::NobodyThere if is_local => Some("Start the server, then run this again.".into()),
+        // Its sentence asks already whether the server runs.
+        Kind::NobodyThere if is_local => None,
         Kind::NobodyThere | Kind::UnknownName | Kind::NoModels => {
             Some("Compare the address with the one in its documentation.".into())
         }

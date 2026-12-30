@@ -111,6 +111,23 @@ impl Holder<'_> {
         provider_key::keep(self.here, &self.plan.id, secret, in_file, Some(&self.home()?), otherwise).await
     }
 
+    /// Whether a key is saved for it, also one for another address.
+    pub async fn is_saved(&self) -> bool {
+        let (keys, _) = provider_key::saved(&self.here.environment, self.here.config.paths());
+        let Ok(home) = self.home() else { return false };
+        let source = &ProviderKeySource::Keychain;
+        matches!(
+            keys.get(&self.plan.id, source, &home).await,
+            Ok(_) | Err(ProviderKeyError::OtherAddress { .. } | ProviderKeyError::BlinkKey(_))
+        )
+    }
+
+    pub async fn forget(&self) {
+        let (keys, _) = provider_key::saved(&self.here.environment, self.here.config.paths());
+        // What can't be taken back was never kept.
+        let _ = keys.forget(&self.plan.id).await;
+    }
+
     fn new_one(&self, secret: Secret) -> Result<Found, Failure> {
         Ok(Found { secret: self.checked(secret)?, source: Source::New })
     }

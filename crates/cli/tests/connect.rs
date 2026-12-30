@@ -164,6 +164,7 @@ async fn an_address_and_a_variable_are_enough_for_a_script() {
     assert_eq!((&test["works"], &test["models"]), (&json!(true), &json!(2)), "{test}");
 
     let removed = computer.run(&["connect", "--remove", "acme"], &[], "");
+    assert_eq!(removed.status.code(), Some(0), "{}", all(&removed));
     assert!(!computer.settings().contains("acme"), "{}\n{}", all(&removed), computer.settings());
 }
 
@@ -206,11 +207,16 @@ async fn a_saved_key_never_goes_to_another_address() {
     assert!(all(&refused).contains("belongs to"), "{}", all(&refused));
     assert!(other.requests().is_empty());
 
+    let kept = || fs::read_to_string(computer.home.path().join("data/provider-keys.json")).unwrap();
+    assert!(kept().contains(SECRET));
+
     // The same name for another address is refused as well.
     computer.write("settings.json", &computer.settings().replace(other.url(), computer.server.url()));
     let taken = computer.run(&["connect", &format!("{}/v1", other.url()), "--name", "acme"], &[], "");
     assert_eq!(taken.status.code(), Some(2), "{}", all(&taken));
     assert!(all(&taken).contains("at another address"), "{}", all(&taken));
+    let removed = computer.run(&["connect", "--remove", "acme"], &[], "");
+    assert_eq!((removed.status.code(), kept().contains(SECRET)), (Some(0), false), "{}", all(&removed));
 }
 
 /// What goes wrong is said in plain words, and nothing is left behind.
@@ -223,7 +229,7 @@ async fn a_mistake_changes_nothing_and_names_the_way_on() {
     for (words, input, code, expected) in [
         (vec!["connect", &address, "--with-key"], SECRET, 3, "not connected"),
         (vec!["connect", &address], "", 3, "--with-key"),
-        (vec!["connect", "http://127.0.0.1:1/v1"], "", 7, "Start it"),
+        (vec!["connect", "http://127.0.0.1:1/v1"], "", 7, "Is the server running"),
         (vec!["connect", "nobody-we-know"], "", 2, "openrouter"),
         (vec!["connect", SECRET], "", 2, "looks like a key"),
         (vec!["connect", "-"], "curl https://api.perplexity.ai/search -d '{}'", 2, "/search"),
