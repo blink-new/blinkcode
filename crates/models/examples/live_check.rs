@@ -3,7 +3,7 @@
 //! The key is read from standard input. This program never runs a tool and never opens a file.
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     sync::Arc,
     time::Duration,
 };
@@ -163,36 +163,43 @@ async fn run_model(client: &Client, model: &str, cancellation: bool) -> Result<(
     messages.push(second.message.clone());
     messages.push(Message::user("Give the final one-sentence conclusion from the same conversation."));
     let third = answer(client, request(model, &conversation, &messages, &tools)).await?;
-    println!(
-        "model={} turn2_reasoning_accepted=true turn3_cache_read={} turn3_cost_usd={}",
-        model,
-        third.usage.cache_read,
-        third.cost.map_or(0.0, |cost| cost.usd)
+    output(
+        io::stdout(),
+        format!(
+            "model={} turn2_reasoning_accepted=true turn3_cache_read={} turn3_cost_usd={}",
+            model,
+            third.usage.cache_read,
+            third.cost.map_or(0.0, |cost| cost.usd)
+        ),
     );
     for (turn, recorded) in [(1, first.fixture), (2, second.fixture), (3, third.fixture)] {
         for event in recorded {
-            println!("fixture model={} turn={} event={}", model, turn, event);
+            output(io::stdout(), format!("fixture model={} turn={} event={}", model, turn, event));
         }
     }
     if cancellation {
         let mut stream = client.stream(request(model, &conversation, &messages, &tools)).await?;
         let _ = tokio::time::timeout(Duration::from_secs(15), stream.next()).await;
         drop(stream);
-        println!("model={} cancellation_stream_dropped=true", model);
+        output(io::stdout(), format!("model={} cancellation_stream_dropped=true", model));
     }
     Ok(())
+}
+
+fn output(mut stream: impl Write, line: String) {
+    let _ = writeln!(stream, "{line}");
 }
 
 #[tokio::main]
 async fn main() {
     let mut key = String::new();
     if io::stdin().read_to_string(&mut key).is_err() {
-        eprintln!("could not read the key");
+        output(io::stderr(), "could not read the key".into());
         return;
     }
     let key = key.trim();
     if key.is_empty() {
-        eprintln!("the key was empty");
+        output(io::stderr(), "the key was empty".into());
         return;
     }
     let client = Client::new(
@@ -211,7 +218,7 @@ async fn main() {
     .enumerate()
     {
         if let Err(error) = run_model(&client, model, at == 0).await {
-            eprintln!("model={} error={}", model, error);
+            output(io::stderr(), format!("model={} error={}", model, error));
         }
     }
 }
