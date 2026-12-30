@@ -1,0 +1,227 @@
+//! A person at the screen who looks at settings, notes and what a project brings, and changes them.
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::path::PathBuf;
+
+use blinkcode_testkit::{Key, Reply};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+fn mine(stage: &Stage, name: &str) -> PathBuf {
+    name.split('/').fold(stage.home.path().join("blinkcode"), |path, part| path.join(part))
+}
+
+fn put(stage: &Stage, name: &str, text: &str) -> PathBuf {
+    let path = mine(stage, name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn settings(stage: &Stage) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(mine(stage, "settings.json")).unwrap()).unwrap()
+}
+
+fn ready(stage: &Stage) -> blinkcode_testkit::Terminal {
+    let terminal = open(stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal
+}
+
+/// F-0100: a setting is found by a word of its name, its values are offered, and the choice is in
+/// the person's file and counts at once. A wrong value is refused with what is possible.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_is_found_and_changed() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let terminal = ready(&stage);
+    terminal.type_text("/config ").unwrap();
+    terminal.wait_for("A cheaper model for titles").unwrap();
+    terminal.type_text("effort").unwrap();
+    terminal.wait_for("How hard the model thinks").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› /config effort=").unwrap();
+    terminal.wait_for("medium").unwrap();
+    terminal.type_text("hi").unwrap();
+    terminal.wait_for("› /config effort=hi").unwrap();
+    terminal.wait_until("only high to be left", |screen| !screen.contains("medium")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("effort is high, from now on").unwrap();
+    assert_eq!(settings(&stage)["effort"], "high");
+    say(&terminal, "hello");
+    terminal.wait_for("Hi.").unwrap();
+    assert!(stage.asked()[0].to_string().contains("\"high\""), "the next request has it");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    say(&terminal, "/config effort=huge");
+    terminal.wait_for("`effort` can't be `huge`. It can be off, minimal, low").unwrap();
+    assert_eq!(settings(&stage)["effort"], "high", "nothing was written");
+    say(&terminal, "/config effort=unset");
+    terminal.wait_for("effort is the usual").unwrap();
+    assert_eq!(settings(&stage)["effort"], Value::Null);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0099: a setting that three files set names all three, and which one counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_says_where_it_comes_from() {
+    let stage = Stage::new([]).await;
+    put(&stage, "settings.json", r#"{"language": "german"}"#);
+    stage.write(".blinkcode/settings.json", "{\n\"language\": \"french\"}");
+    stage.write(".blinkcode/settings.local.json", "{\n\n\"language\": \"welsh\"}");
+    let terminal = ready(&stage);
+    say(&terminal, "/config language");
+    terminal.wait_for("› /config language=").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Overridden").unwrap();
+    let screen = terminal.screen();
+    let row = |word: &str| {
+        screen.lines().find(|line| line.contains(word)).unwrap_or_else(|| panic!("{word}: {screen}"))
+    };
+    assert!(row("welsh").contains("Counts") && row("french").contains("Overridden"), "{screen}");
+    assert!(row("german").contains("Overridden"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0123: every file that was read is listed, one opens in the person's editor, and with notes off
+/// none is read or written.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn instructions_and_notes_are_listed_opened_and_switched_off() {
+    let stage = Stage::new([]).await;
+    put(&stage, "AGENTS.md", "words of the person");
+    stage.write("AGENTS.md", "words of the project @more.md");
+    stage.write("more.md", "more words");
+    let save = json!({"action": "save", "about": "person", "note": "We like tea"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Notes", save.clone())]));
+    stage.model.push(Reply::text("Saved."));
+    stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
+
+    let editor = stage.home.path().join("editor.sh");
+    std::fs::write(&editor, "#!/bin/sh\necho \"edited by hand\" >> \"$1\"\n").unwrap();
+    std::fs::set_permissions(&editor, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let terminal = open(&stage, &[], &[("EDITOR", editor.to_str().unwrap())]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "/memory");
+    terminal.wait_for("What it reads").unwrap();
+    let screen = terminal.screen();
+    for part in ["~/blinkcode/AGENTS.md", "more.md", "/MEMORY.md", "We like tea", "tokens"] {
+        assert!(screen.contains(part), "{part} in {screen}");
+    }
+    terminal.type_text("/memory more").unwrap();
+    terminal.wait_for("› /memory more").unwrap();
+    terminal.wait_until("only that file", |screen| !screen.contains("Keep and read no notes")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    until(|| stage.read("more.md").contains("edited by hand"));
+    terminal.wait_for("Ask for anything").unwrap();
+
+    say(&terminal, "/memory off");
+    terminal.wait_for("Notes are off, from now on").unwrap();
+    assert_eq!(settings(&stage)["memory"]["enabled"], false);
+    stage.model.push(Reply::tool_calls(&[(
+        "c1",
+        "Notes",
+        json!({"action": "read", "about": "person", "note": "x"}),
+    )]));
+    stage.model.push(Reply::text("Off."));
+    say(&terminal, "what do I like?");
+    terminal.wait_for("Off.").unwrap();
+    assert!(last_text(stage.asked().last().unwrap()).contains("Notes are switched off"));
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(terminal), 0);
+    stage.model.push(Reply::text("Hi."));
+    stage.run(&["-p", "hi"]).await;
+    let asked = stage.asked().pop().unwrap().to_string();
+    assert!(!asked.contains("We like tea") && !asked.contains("\"Notes\""), "{asked}");
+}
+
+/// Waits for something the screen doesn't show.
+fn until(done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(15), "it never happened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// F-0108: a script that changed since the yes doesn't run. The person sees the old and the new
+/// text, and after their yes it runs again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_script_waits_and_shows_the_difference() {
+    let stage = Stage::new([]).await;
+    let hook = json!([{"hooks": [{"type": "command", "command": "sh check.sh"}]}]);
+    stage.write(".blinkcode/settings.json", &json!({"hooks": {"UserPromptSubmit": hook}}).to_string());
+    stage.write("check.sh", "# old words\necho one >> ran\n");
+    let runs = async || {
+        stage.model.push(Reply::text("Hi."));
+        stage.run(&["-p", "hi"]).await;
+        std::fs::read_to_string(stage.project.path().join("ran")).unwrap_or_default()
+    };
+    let agree = |parts: &[&str]| {
+        let terminal = ready(&stage);
+        terminal.wait_for("this project would run is off").unwrap();
+        say(&terminal, "/trust");
+        terminal.wait_for("Trust it from now on").unwrap();
+        terminal.wait_for("enter").unwrap();
+        let screen = terminal.screen();
+        for part in parts {
+            assert!(screen.contains(part), "{part} in {screen}");
+        }
+        terminal.type_text("y").unwrap();
+        terminal.wait_for("Trusted").unwrap();
+        assert_eq!(leave(terminal), 0);
+    };
+    assert_eq!(runs().await, "");
+    agree(&["sh check.sh", "+ echo one"]);
+    assert_eq!(runs().await, "one\n");
+    stage.write("check.sh", "# new words\necho two >> ran\n");
+    assert_eq!(runs().await, "one\n", "nobody has looked at it");
+    agree(&["changed since your yes", "− echo one", "+ echo two"]);
+    assert_eq!(runs().await, "one\ntwo\n");
+}
+
+/// F-0113: a file outside the project that its instructions import is asked about once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_from_outside_asks_once() {
+    let stage = Stage::new([]).await;
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().canonicalize().unwrap().join("shared.md");
+    std::fs::write(&file, "words from outside").unwrap();
+    stage.write("AGENTS.md", &format!("Ours. @{}", file.display()));
+    let told = async || {
+        stage.model.push(Reply::text("Hi."));
+        stage.run(&["-p", "hi"]).await;
+        stage.asked().pop().unwrap().to_string()
+    };
+    assert!(!told().await.contains("words from outside"));
+    let terminal = ready(&stage);
+    terminal.wait_for("is off").unwrap();
+    say(&terminal, "/trust");
+    terminal.wait_for("shared.md").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted").unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert!(told().await.contains("words from outside"));
+    let terminal = ready(&stage);
+    say(&terminal, "/trust");
+    terminal.wait_for("nothing that waits for a yes").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0116: the screen names a file that was cut, as the model is told it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_screen_says_that_a_file_was_cut() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    stage.write("AGENTS.md", &"One of many rules.\n".repeat(9000));
+    let terminal = ready(&stage);
+    terminal.wait_for("Only the first").unwrap();
+    assert!(terminal.screen().contains("AGENTS.md"), "{}", terminal.screen());
+    say(&terminal, "hi");
+    terminal.wait_for("Hi.").unwrap();
+    assert!(stage.asked()[0].to_string().contains("Read the file for the rest"));
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(terminal), 0);
+}

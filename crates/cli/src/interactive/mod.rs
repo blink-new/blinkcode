@@ -7,6 +7,7 @@ mod earlier;
 mod first_start;
 mod folder;
 mod look;
+mod ours;
 mod own_line;
 mod preview;
 mod status;

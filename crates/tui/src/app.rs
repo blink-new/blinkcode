@@ -1,6 +1,8 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
     event::TurnOutcome,
@@ -20,7 +22,7 @@ use crate::{
     ansi,
     ask::Ask,
     attach::{self, Dropped},
-    commands::{self, CustomCommand},
+    commands::{self, Answer, CustomCommand},
     composer::Composer,
     diff::Diff,
     format, fuzzy,
@@ -193,6 +195,19 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find what may follow a command of the program; answer with [`App::found_sessions`].
+    FindArguments {
+        asked: u64,
+        command: &'static str,
+        query: String,
+    },
+    /// Carry one out; answer with [`App::answered`].
+    Ours {
+        command: &'static str,
+        argument: String,
+    },
+    /// Open a file in the person's own editor.
+    EditFile(PathBuf),
     /// Close this session and open that one, or a new one.
     Switch(Option<String>),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
@@ -688,6 +703,26 @@ impl App {
         row("Mode", draw::mode_name(self.mode));
         more.iter().for_each(|(name, value)| row(name, value));
         self.transcript.page(&page);
+    }
+
+    /// What came of a command of the program.
+    pub fn answered(&mut self, answer: Answer) {
+        if let Some((title, rows)) = answer.page {
+            let cell = |text: &str| text::exact(text).replace('|', "\\|").replace('\n', " ");
+            let mut page = format!("**{}**\n\n| | |\n|---|---|\n", cell(&title));
+            for (name, what) in rows {
+                page.push_str(&format!("| {} | {} |\n", cell(&name), cell(&what)));
+            }
+            self.transcript.page(&page);
+        }
+        if let Some(said) = answer.said {
+            self.say(&said);
+        }
+        if let Some(look) = answer.look {
+            self.set_look(look);
+        }
+        self.commands.extend(answer.engine);
+        self.effects.extend(answer.edit.map(Effect::EditFile));
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {

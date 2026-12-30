@@ -328,6 +328,10 @@ impl Config {
         self.origin_at(&key.split('.').collect::<Vec<_>>())
     }
 
+    pub(crate) fn value_at(&self, key: &str) -> Option<Value> {
+        self.merged.at(&key.split('.').collect::<Vec<_>>()).map(Node::to_value)
+    }
+
     pub fn origin_at(&self, path: &[&str]) -> Option<Origin> {
         self.merged.at(path).map(|node| self.origin_of(node))
     }

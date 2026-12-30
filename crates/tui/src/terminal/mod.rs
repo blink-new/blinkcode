@@ -235,6 +235,24 @@ impl Window<'_> {
                             inbox.system(Message::Sessions { asked, sessions });
                         });
                     }
+                    Effect::FindArguments { asked, command, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.arguments(command, &query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
+                    Effect::Ours { command, argument } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Answered(Box::new(host.carry_out(command, &argument))));
+                        });
+                    }
+                    Effect::EditFile(path) => self.with_the_terminal(app, |app| {
+                        if let Err(why) = editor::open(&path) {
+                            app.say(&why);
+                        }
+                    })?,
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
@@ -343,6 +361,10 @@ impl Window<'_> {
                 }
                 Message::Status(more) => {
                     app.show_status(&more);
+                    self.is_dirty = true;
+                }
+                Message::Answered(answer) => {
+                    app.answered(*answer);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {
@@ -456,16 +478,20 @@ impl Window<'_> {
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
+        self.with_the_terminal(app, |app| app.edited(editor::edit(text)))
+    }
+
+    /// Another program has the terminal while this works.
+    fn with_the_terminal(&mut self, app: &mut App, work: impl FnOnce(&mut App)) -> io::Result<()> {
         self.writer.wait_until_free(Duration::from_millis(200));
         self.system.pause();
         system::restore();
-        let result = editor::edit(text);
+        work(app);
         self.system.resume()?;
         self.parser.forget();
         self.screen.forget();
         self.is_dirty = true;
         self.refresh();
-        app.edited(result);
         Ok(())
     }
 

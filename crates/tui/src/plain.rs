@@ -258,7 +258,8 @@ impl Plain {
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
-                | Asked::Status => {
+                | Asked::Status
+                | Asked::Ours(..) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}

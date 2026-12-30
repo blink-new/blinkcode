@@ -434,6 +434,7 @@ impl App {
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Status => self.effects.push(Effect::Status),
+            Asked::Ours(command, argument) => self.effects.push(Effect::Ours { command, argument }),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true
@@ -550,7 +551,8 @@ impl App {
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty() || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+        ((is_one_word && is_known) || is("resume", name) || commands::is_ours(name).is_some())
+            .then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -593,6 +595,7 @@ impl App {
 
     fn search(&mut self, query: String) {
         let Some(menu) = &mut self.menu else { return };
+        menu.takes_next = false;
         menu.query.clone_from(&query);
         self.asked += 1;
         menu.asked = self.asked;
@@ -607,6 +610,15 @@ impl App {
                 menu.is_searching = true;
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            return;
+        }
+        if kind == Kind::Argument
+            && let Some(command) = commands::is_ours(self.command_name())
+        {
+            if let Some(menu) = &mut self.menu {
+                menu.is_searching = true;
+            }
+            self.effects.push(Effect::FindArguments { asked: self.asked, command, query });
             return;
         }
         let all: Vec<Item> = match kind {
@@ -642,8 +654,10 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            Item::new(format!("/{}", builtin.name), builtin.description)
-                .that_wants_more(matches!(builtin.name, "model" | "effort" | "mode" | "resume" | "theme"))
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
+                builtin.name,
+                "model" | "effort" | "mode" | "resume" | "theme" | "config"
+            ))
         });
         let custom =
             self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));
@@ -668,6 +682,9 @@ impl App {
                 Item { value: Some(session.value), ..Item::new(label, session.detail) }
             };
             menu.show(sessions.into_iter().map(item).collect(), true);
+            if std::mem::take(&mut menu.takes_next) {
+                self.menu_key(Code::Enter.into());
+            }
         }
     }
 
@@ -689,7 +706,10 @@ impl App {
             }
             Code::Tab => self.take_item(false),
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
-                if menu.marked().is_none() {
+                if menu.is_searching && menu.kind == Kind::Argument {
+                    // What is marked belongs to fewer letters than the person has typed.
+                    menu.takes_next = true;
+                } else if menu.marked().is_none() {
                     // Nothing fits, so there is nothing to take.
                     let is_command = matches!(menu.kind, Kind::Command | Kind::Argument);
                     self.menu = None;
@@ -744,8 +764,13 @@ impl App {
                 }
             }
             Kind::Argument => {
-                self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
-                if may_run {
+                let taken = item.value.as_ref().unwrap_or(&item.label).clone();
+                self.draft.complete(menu.from, &taken);
+                if taken.ends_with('=') {
+                    // Its value comes next.
+                    self.menu = Some(Menu::new(Kind::Argument, menu.from));
+                    self.search(taken);
+                } else if may_run {
                     self.send();
                 }
             }

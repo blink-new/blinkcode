@@ -1,5 +1,7 @@
 //! Words that begin with a slash.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
 use crate::theme;
@@ -51,6 +53,8 @@ pub const BUILTINS: &[Builtin] = &[
         "mode",
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
+    builtin("config", &["settings"], "key=value", "See and change a setting"),
+    builtin("memory", &[], "file", "The instructions and notes it reads, to open or to switch off"),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
@@ -67,6 +71,25 @@ pub struct Choice {
     /// What the person reads, when that isn't the value itself.
     pub label: Option<String>,
     pub detail: String,
+}
+
+/// Commands the program around the screen carries out. It also knows what may follow them.
+pub fn is_ours(name: &str) -> Option<&'static str> {
+    find(name).map(|builtin| builtin.name).filter(|name| ["config", "memory"].contains(name))
+}
+
+/// What the program says to a command it carried out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Answer {
+    /// One line for a moment.
+    pub said: Option<String>,
+    /// A page in the conversation: a title, and rows with a name and what there is to say.
+    pub page: Option<(String, Vec<(String, String)>)>,
+    /// Open this file in the person's editor.
+    pub edit: Option<PathBuf>,
+    /// The session has to know too.
+    pub engine: Option<Command>,
+    pub look: Option<crate::Look>,
 }
 
 /// What may follow, where that is known here. Models come from outside.
@@ -98,6 +121,8 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
 pub enum Asked {
     Help,
     Status,
+    /// For the program around the screen, with what stands behind it.
+    Ours(&'static str, String),
     Usage,
     Trust,
     Theme(String),
@@ -128,6 +153,7 @@ pub fn read(line: &str) -> Asked {
         "help" => Asked::Help,
         "usage" => Asked::Usage,
         "status" => Asked::Status,
+        name if is_ours(name).is_some() => Asked::Ours(name, rest.to_owned()),
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,

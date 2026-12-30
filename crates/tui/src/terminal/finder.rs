@@ -10,7 +10,12 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
+use crate::{
+    app::RESULTS,
+    commands::{Answer, Choice},
+    fuzzy,
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -39,6 +44,17 @@ pub trait Host: Send + Sync {
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
+    }
+
+    /// What may follow a command that this program carries out, such as `config`, with these words
+    /// in it. A value that ends with `=` wants more behind it.
+    fn arguments(&self, _command: &str, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// Carry such a command out.
+    fn carry_out(&self, command: &str, _argument: &str) -> Answer {
+        Answer { said: Some(format!("There is no /{command} here")), ..Answer::default() }
     }
 
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.

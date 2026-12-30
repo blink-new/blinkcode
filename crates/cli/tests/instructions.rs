@@ -70,7 +70,7 @@ async fn every_folder_down_to_the_work_has_its_say() {
     assert_eq!(said, "");
 }
 
-/// F-0116: a file that is too long is cut at a line. The model is told where the rest is, and the
+/// A file that is too long is cut at a line. The model is told where the rest is, and the
 /// person which file it was.
 #[tokio::test]
 async fn a_file_that_is_too_long_is_cut_and_both_are_told() {

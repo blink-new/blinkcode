@@ -8,10 +8,10 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Trusted};
+use blinkcode_tui::{Answer, Choice, Host, Trusted};
 use ignore::WalkBuilder;
 
-use super::{look, trust::Waiting};
+use super::{look, ours, trust::Waiting};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -103,6 +103,14 @@ impl Host for Folder {
 
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    fn arguments(&self, command: &str, query: &str) -> Vec<Choice> {
+        ours::arguments(&self.path, command, query)
+    }
+
+    fn carry_out(&self, command: &str, argument: &str) -> Answer {
+        ours::carry_out(&self.path, command, argument)
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {

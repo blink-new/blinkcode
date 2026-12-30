@@ -43,6 +43,8 @@ pub struct Menu {
     /// The newest question that was asked for this list.
     pub asked: u64,
     pub is_searching: bool,
+    /// Enter was pressed before the answer to what was typed was there. It takes from that one.
+    pub takes_next: bool,
     /// Stays the same while the list is open, so that nothing jumps while it changes.
     height: usize,
 }
@@ -69,6 +71,7 @@ impl Menu {
             has_moved: false,
             asked: 0,
             is_searching: false,
+            takes_next: false,
             height: HEIGHT,
         }
     }

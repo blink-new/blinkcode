@@ -15,7 +15,7 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::Choice,
+    commands::{Answer, Choice},
     trust::{HeldBack, Trusted},
 };
 
@@ -54,6 +54,8 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    /// What came of a command of the program.
+    Answered(Box<Answer>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// What a yes to some of it did, or why it did nothing.
