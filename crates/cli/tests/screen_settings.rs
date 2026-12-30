@@ -187,9 +187,11 @@ async fn a_changed_script_waits_and_shows_the_difference() {
 async fn an_import_from_outside_asks_once() {
     let stage = Stage::new([]).await;
     let outside = tempfile::tempdir().unwrap();
-    let file = outside.path().canonicalize().unwrap().join("shared.md");
-    std::fs::write(&file, "words from outside").unwrap();
-    stage.write("AGENTS.md", &format!("Ours. @{}", file.display()));
+    let file = outside.path().canonicalize().unwrap().join("shared.md").display().to_string();
+    // Windows writes a true path with a mark that nobody types.
+    let file = file.trim_start_matches(r"\\?\");
+    std::fs::write(file, "words from outside").unwrap();
+    stage.write("AGENTS.md", &format!("Ours. @{file}"));
     let told = async || {
         stage.model.push(Reply::text("Hi."));
         stage.run(&["-p", "hi"]).await;

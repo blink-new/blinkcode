@@ -32,7 +32,7 @@ pub fn carry_out(folder: &Path, command: &str, argument: &str) -> Answer {
         "output-style" => write_as(&config, argument),
         _ => remember(&config, argument),
     });
-    done.unwrap_or_else(|why| said(why))
+    done.unwrap_or_else(said)
 }
 
 fn said(text: impl Into<String>) -> Answer {
