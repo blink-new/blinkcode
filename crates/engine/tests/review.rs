@@ -35,7 +35,7 @@ fn receipt(events: &[Event]) -> Receipt {
         EventBody::TurnReceipt { receipt, .. } => Some(receipt.clone()),
         _ => None,
     };
-    events.iter().find_map(of).unwrap()
+    events.iter().find_map(of).expect("the turn has a receipt")
 }
 
 /// The requests of reviewers.

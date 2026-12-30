@@ -290,7 +290,7 @@ impl Agent {
             review
         });
         let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
-        receipt.not_reviewed = self.not_reviewed.take();
+        receipt.not_reviewed.clone_from(&self.not_reviewed);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 

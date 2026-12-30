@@ -158,6 +158,35 @@ async fn a_change_comes_back_with_a_word_about_checking() {
     }
 }
 
+/// The review costs one request, and none for a few lines whose tests passed. Its reader gets the
+/// names of files as the person writes them, and hears of no tool it doesn't have.
+#[tokio::test]
+async fn a_review_is_one_request_or_none() {
+    let settings = |when: &str| json!({"review": {"when": when}}).to_string();
+    for (when, is_reviewed) in [("large", false), ("always", true), ("never", false)] {
+        let stage = stage().await;
+        stage.write("AGENTS.md", "Prices are whole numbers.");
+        write(&stage, "12");
+        bash(&stage, "sh ./run_tests.sh");
+        stage.model.push(Reply::text("Set."));
+        stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
+        let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", &settings(when)];
+        let receipt = stage.run(&args).await.result()["receipt"].clone();
+        let is_small = json!("small, and its tests passed");
+        assert_eq!(receipt["not_reviewed"] == is_small, when == "large", "{when}: {receipt}");
+        assert_eq!(receipt["review"]["passed"] == json!(true), is_reviewed, "{when}: {receipt}");
+        assert_eq!(stage.asked().len(), if is_reviewed { 4 } else { 3 }, "{when}");
+        if is_reviewed {
+            let asked = stage.asked().pop().unwrap();
+            let sent = asked["messages"].to_string();
+            assert!(sent.contains("+++ b/price.txt") && sent.contains("3 passed in 0.01s"), "{sent}");
+            assert!(sent.contains("Prices are whole numbers."), "it knows the rules of the project: {sent}");
+            assert!(asked["tools"].as_array().is_none_or(Vec::is_empty), "{}", asked["tools"]);
+            assert!(!sent.contains("Kinds of agents") && !sent.contains("More tools"), "{sent}");
+        }
+    }
+}
+
 /// F-0209: twenty steps that edit and test in the project need no yes with the settings we ship.
 #[tokio::test]
 async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {

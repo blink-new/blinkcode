@@ -228,8 +228,8 @@ async fn the_reviewer_changes_nothing() {
         ("r2", "Bash", outside("touch spoiled").1),
         ("r3", "Bash", run("touch $TMPDIR/x && echo it can").1),
     ]);
-    let review = "Check the change against the task.";
-    stage.model.answer_to(review, looks);
+    stage.model.answer_to("Answer now, in one message.", Reply::text("I need a.txt.\n\nVERDICT: look"));
+    stage.model.answer_to("Now you have tools.", looks);
     stage.model.answer_to("it can", Reply::text("All is as it was asked.\n\nVERDICT: ok"));
     let own_file = stage.project.path().join("by-the-session");
     for (mode, own) in
