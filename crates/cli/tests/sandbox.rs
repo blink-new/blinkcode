@@ -161,6 +161,7 @@ async fn a_command_cannot_read_keys_and_logins() {
         at_home(&stage, ".aws/credentials", "SECRET 2"),
         at_home(&stage, ".config/blink/config.toml", "SECRET 3"),
         at_home(&stage, "blinkcode/data/notes/key", "SECRET 4"),
+        at_home(&stage, "blinkcode/provider-keys.json", "SECRET 5"),
     ];
     let note = at_home(&stage, "notes.txt", "milk");
     let all: Vec<_> = secrets.iter().map(|path| run(&format!("cat '{path}'"))).collect();
@@ -170,7 +171,10 @@ async fn a_command_cannot_read_keys_and_logins() {
     assert_eq!(call(&stage, &[run(&format!("cat '{note}'"))]).await, ["milk\n"]);
 
     let all: Vec<_> = secrets.iter().map(|path| outside(&format!("cat '{path}'"))).collect();
-    assert_eq!(call(&stage, &all).await, ["SECRET 1\n", "SECRET 2\n", "SECRET 3\n", "SECRET 4\n"]);
+    assert_eq!(
+        call(&stage, &all).await,
+        ["SECRET 1\n", "SECRET 2\n", "SECRET 3\n", "SECRET 4\n", "SECRET 5\n"]
+    );
 }
 
 /// F-0466: what is confined runs unasked. What leaves the sandbox needs a yes, and with rules

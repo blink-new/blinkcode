@@ -85,6 +85,8 @@ impl Walls {
         folders.extend(settings.writable.iter().map(place));
         let mut hidden: Vec<PathBuf> = settings.unreadable.iter().map(place).collect();
         hidden.push(config.paths().data.clone());
+        // Keys of other providers, as text, where there is no keychain.
+        hidden.push(config.paths().config.join("provider-keys.json"));
         let may_leave = settings.allow_unconfined != Some(false) && !settings.required;
         Self {
             folders,
