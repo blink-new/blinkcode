@@ -266,6 +266,24 @@ impl Terminal {
         lock(&self.raw).clone()
     }
 
+    /// What a person finds when they scroll up: the lines that left the window at its top, and
+    /// then the window.
+    pub fn scrollback(&self) -> String {
+        let mut parser = lock(&self.screen);
+        let screen = parser.screen_mut();
+        let cols = screen.size().1.get();
+        screen.set_scrollback(usize::MAX);
+        let above = screen.scrollback();
+        let mut lines: Vec<String> = Vec::new();
+        for offset in (1..=above).rev() {
+            screen.set_scrollback(offset);
+            lines.extend(screen.rows(0, cols).next());
+        }
+        screen.set_scrollback(0);
+        lines.extend(screen.rows(0, cols));
+        lines.iter().map(|line| format!("{}\n", line.trim_end())).collect()
+    }
+
     /// Wait until the screen shows `text`; the error shows the screen instead.
     pub fn wait_for(&self, text: &str) -> Result<Duration> {
         self.wait_until(&format!("the screen to show {text:?}"), |screen| screen.contains(text))

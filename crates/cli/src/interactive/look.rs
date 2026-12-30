@@ -18,6 +18,11 @@ pub fn of(config: &Config) -> Look {
     }
 }
 
+/// The person wants the terminal's own scrollback.
+pub fn is_inline(config: &Config) -> bool {
+    config.settings().screen.full_screen == Some(false)
+}
+
 /// Keep a setting such as `screen.theme` for every session from now on.
 pub fn save(folder: &Path, key: &str, value: &str) -> Result<(), String> {
     let path = key.split('.').map(str::to_owned).collect();

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     search,
     style::{GOOD, Paper},
-    transcript::{MOMENT_MS, Moment, counted},
+    transcript::{MOMENT_MS, Moment, Row, counted},
 };
 
 impl App {
@@ -16,6 +16,26 @@ impl App {
             panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
         }
         self.draw(screen);
+    }
+
+    /// What will not change any more, drawn for the terminal's own scrollback. Everything, when
+    /// the session `is_over`.
+    pub fn settled(&mut self, cols: usize, is_over: bool) -> Option<Screen> {
+        let place = Place::new(cols, self.look.text_width.unwrap_or(MAX_TEXT).max(20));
+        if place.width == 0 {
+            return None;
+        }
+        let works = self.turn.is_some();
+        let mut transcript = std::mem::take(&mut self.transcript);
+        let rows = transcript.take_settled(place.width, works, is_over);
+        let screen = (!rows.is_empty()).then(|| {
+            let mut screen = Screen::new(cols, rows.len());
+            let view = View { now: self.now, still: true, marked: None, wanted: "" };
+            draw_conversation(&mut screen, &place, 0, &rows, &view);
+            screen
+        });
+        self.transcript = transcript;
+        screen
     }
 
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
@@ -288,8 +308,13 @@ impl App {
         if self.transcript.is_empty() {
             return self.draw_welcome(screen, place, height);
         }
-        let now = self.now;
         self.places.transcript.1 = height;
+        let view = View {
+            now: self.now,
+            still: self.options.still,
+            marked: self.reading.as_ref().map(|reading| reading.item),
+            wanted: self.reading.as_ref().map_or("", |reading| reading.wanted.as_str()),
+        };
         let rows = self.transcript.view(place.width, height);
         // The newest text is always next to the prompt, where the eyes are.
         let top = height - rows.len();
@@ -297,32 +322,7 @@ impl App {
         self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
         // With no room left above the notes, they matter more.
         is_welcome &= top > 8;
-        let marked = self.reading.as_ref().map(|reading| reading.item);
-        let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
-        let mut has_mark = false;
-        for (at, row) in rows.iter().enumerate() {
-            if row.is_prompt {
-                screen.put(place.mark, top + at, place.left, "›", ACCENT);
-            }
-            screen.put_line(place.left, top + at, place.right, row.line);
-            if marked == Some(row.item) && row.line.width() > 0 {
-                // Of a block that begins above the window, the first row that can be seen.
-                let is_mark = !std::mem::replace(&mut has_mark, true);
-                screen.put(place.mark, top + at, place.left, if is_mark { "▸" } else { " " }, ACCENT);
-            }
-            for (from, to) in find_words(&row.line.text, wanted) {
-                let paper = if marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
-                screen.highlight(place.left + from, top + at, place.left + to, paper);
-            }
-            if let Some(moment) = row.moment.filter(|_| !self.options.still) {
-                draw_moment(screen, place, top + at, moment, now);
-            }
-            if let Some(since) = row.since {
-                let clock = format::elapsed(now.saturating_sub(since));
-                let col = place.right.saturating_sub(clock.len());
-                screen.put(col, top + at, place.right, &clock, SOFT);
-            }
-        }
+        draw_conversation(screen, place, top, &rows, &view);
         if is_welcome {
             self.draw_welcome(screen, place, top - 1);
         }
@@ -370,6 +370,42 @@ impl App {
             screen.put_line(place.left, top + at, place.right, line);
         }
         screen.put(place.mark, top, place.left, "▍", ACCENT);
+    }
+}
+
+/// How the conversation is looked at.
+struct View<'a> {
+    now: u64,
+    still: bool,
+    /// The block that is marked, and the word that is searched for.
+    marked: Option<usize>,
+    wanted: &'a str,
+}
+
+fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &View<'_>) {
+    let mut has_mark = false;
+    for (at, row) in rows.iter().enumerate() {
+        if row.is_prompt {
+            screen.put(place.mark, top + at, place.left, "›", ACCENT);
+        }
+        screen.put_line(place.left, top + at, place.right, row.line);
+        if view.marked == Some(row.item) && row.line.width() > 0 {
+            // Of a block that begins above the window, the first row that can be seen.
+            let is_mark = !std::mem::replace(&mut has_mark, true);
+            screen.put(place.mark, top + at, place.left, if is_mark { "▸" } else { " " }, ACCENT);
+        }
+        for (from, to) in find_words(&row.line.text, view.wanted) {
+            let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
+            screen.highlight(place.left + from, top + at, place.left + to, paper);
+        }
+        if let Some(moment) = row.moment.filter(|_| !view.still) {
+            draw_moment(screen, place, top + at, moment, view.now);
+        }
+        if let Some(since) = row.since {
+            let clock = format::elapsed(view.now.saturating_sub(since));
+            let col = place.right.saturating_sub(clock.len());
+            screen.put(col, top + at, place.right, &clock, SOFT);
+        }
     }
 }
 

@@ -41,6 +41,8 @@ struct Arguments {
     held: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
+    /// In the terminal's own scrollback.
+    inline: bool,
     /// The file of earlier prompts.
     history: Option<String>,
     /// Break on purpose at the first command: `drawing` or `other-thread`.
@@ -80,6 +82,7 @@ fn arguments() -> Result<Arguments, String> {
         typed: String::new(),
         held: None,
         plain: false,
+        inline: false,
         history: None,
         panic: None,
     };
@@ -91,6 +94,7 @@ fn arguments() -> Result<Arguments, String> {
             "--svg" => out.svg = Some(value()?),
             "--text" => out.text = true,
             "--plain" => out.plain = true,
+            "--inline" => out.inline = true,
             "--agents" => out.agents = true,
             "--held" => out.held = Some(value()?),
             "--type" => out.typed = value()?,
@@ -178,6 +182,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     let mut setup = Setup::from_environment();
     setup.history = arguments.history.as_deref().map(Into::into);
     setup.host = Arc::new(ThisFolder);
+    setup.inline = arguments.inline;
     let send = |command: Command| {
         match panic.as_deref() {
             Some("drawing") => panic!("broken on purpose, on the drawing thread"),

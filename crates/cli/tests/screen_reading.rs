@@ -662,3 +662,55 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     }
     assert_eq!(stage.asked().len(), 1);
 }
+
+/// F-0654: afterwards the whole conversation is in the terminal's own scrollback, once and in
+/// order, under what the shell printed before and above what it prints next.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn an_inline_session_stays_in_the_scrollback() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one\n");
+    let long = |name: &str| (1..=30).map(|line| format!("- {name} line {line}\n")).collect::<String>();
+    stage.model.push(Reply::text(&long("first")));
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text(&long("second")));
+    let script = "echo before; \"$BLINKCODE\" --inline; echo after";
+    let terminal = open_shell(&stage, script, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for (prompt, last) in [("the first prompt", "first line 30"), ("the second prompt", "second line 30")] {
+        say(&terminal, prompt);
+        terminal.wait_for(last).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    // While it runs, the prompt stands under the text, and lists open and close.
+    terminal.type_text("/").unwrap();
+    terminal.wait_for("› /help").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.contains("› /help")).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    twice(&terminal, 'd');
+    terminal.wait_for("after").unwrap();
+
+    let seen = raw(&terminal);
+    assert!(
+        !seen.contains("\x1b[?1049h") && !seen.contains("\x1b[?1000h"),
+        "the window stays the terminal's"
+    );
+    let all = terminal.scrollback();
+    let mut from = 0;
+    let lines = |name: &str| (1..=30).map(|line| format!("{name} line {line}\n")).collect::<Vec<_>>();
+    let mut wanted = vec!["before\n".to_owned(), "› the first prompt".to_owned()];
+    wanted.extend(lines("first"));
+    wanted.extend(["› the second prompt".to_owned(), "Read     a.txt".to_owned()]);
+    wanted.extend(lines("second"));
+    wanted.push("after\n".to_owned());
+    for text in &wanted {
+        let at = all[from..]
+            .find(text.as_str())
+            .unwrap_or_else(|| panic!("{text:?} is missing or not in order in\n{all}"));
+        from += at + text.len();
+        assert_eq!(all.matches(text.as_str()).count(), 1, "{text:?} is there more than once in\n{all}");
+    }
+    assert!(!all.contains("Ask for anything"), "nothing of the prompt is left\n{all}");
+}

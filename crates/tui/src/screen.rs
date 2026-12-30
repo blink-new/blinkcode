@@ -114,6 +114,9 @@ pub struct Screen {
     pub cursor: Option<(usize, usize)>,
     shown_cursor: Option<(usize, usize)>,
     stale: bool,
+    /// Where row 0 stands in the terminal. Above 0 only rows that are in the terminal are used.
+    pub top: isize,
+    is_printing: bool,
 }
 
 impl Screen {
@@ -128,6 +131,8 @@ impl Screen {
             cursor: None,
             shown_cursor: None,
             stale: true,
+            top: 0,
+            is_printing: false,
         }
     }
 
@@ -278,7 +283,7 @@ impl Screen {
             out.extend_from_slice(b"\x1b[0m");
         }
         if let Some((col, row)) = self.cursor {
-            move_to(col, row, out);
+            self.move_to(col, row, out);
             out.extend_from_slice(b"\x1b[?25h");
         }
         if abilities.whole_frames {
@@ -314,7 +319,9 @@ impl Screen {
         if rows < stay + LEAST_MOVED {
             return;
         }
-        out.extend_from_slice(format!("\x1b[{};{}r\x1b[{by}S\x1b[r", first + 1, last + 1).as_bytes());
+        out.extend_from_slice(
+            format!("\x1b[{};{}r\x1b[{by}S\x1b[r", self.at(first) + 1, self.at(last) + 1).as_bytes(),
+        );
         self.shown.copy_within((first + by) * cols..(last + 1) * cols, first * cols);
         self.shown[(last + 1 - by) * cols..(last + 1) * cols].fill(BLANK);
     }
@@ -343,7 +350,7 @@ impl Screen {
                 continue;
             }
             if pen.at != Some((col, row)) {
-                move_to(col, row, out);
+                self.move_to(col, row, out);
             }
             if pen.style != Some(cell.style) {
                 theme.write(cell.style, out);
@@ -359,7 +366,7 @@ impl Screen {
             if force {
                 // Terminals disagree about this one: blank its cells, draw it, and say where to go on.
                 out.extend(std::iter::repeat_n(b' ', width));
-                move_to(col, row, out);
+                self.move_to(col, row, out);
             }
             out.extend_from_slice(symbol.as_bytes());
             col += width;
@@ -367,7 +374,7 @@ impl Screen {
         }
         if shown[end..].iter().any(|cell| *cell != BLANK) {
             if pen.at != Some((end, row)) {
-                move_to(end, row, out);
+                self.move_to(end, row, out);
             }
             if pen.style != Some(Style::default()) {
                 out.extend_from_slice(b"\x1b[0m");
@@ -376,6 +383,80 @@ impl Screen {
             out.extend_from_slice(b"\x1b[K");
             pen.at = None;
         }
+    }
+
+    /// The row of the terminal.
+    fn at(&self, row: usize) -> usize {
+        usize::try_from(self.top + row as isize).unwrap_or(0)
+    }
+
+    fn move_to(&self, col: usize, row: usize, out: &mut Vec<u8>) {
+        if self.is_printing {
+            // Only the column is known: the row is wherever the text has come to.
+            out.extend_from_slice(format!("\x1b[{}G", col + 1).as_bytes());
+        } else {
+            move_to(col, self.at(row), out);
+        }
+    }
+
+    /// The first row with something on it.
+    pub fn first_used(&self) -> usize {
+        self.next
+            .chunks(self.cols.max(1))
+            .position(|row| row.iter().any(|cell| *cell != BLANK))
+            .unwrap_or(self.rows)
+    }
+
+    /// Write the rows from `first` on one under the other, from where the cursor is: the terminal
+    /// scrolls by itself when they reach its end. What stands above goes into its scrollback.
+    pub fn print(&mut self, first: usize, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
+        self.shown.fill(BLANK);
+        self.is_printing = true;
+        for row in first..self.rows {
+            if row > first {
+                out.extend_from_slice(b"\r\n");
+            }
+            let mut pen = Pen { style: None, link: 0, at: None };
+            self.flush_row(row, theme, abilities, &mut pen, out);
+            if pen.link != 0 {
+                out.extend_from_slice(b"\x1b]8;;\x1b\\");
+            }
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        self.is_printing = false;
+        self.shown.copy_from_slice(&self.next);
+        self.shown_cursor = None;
+        self.stale = false;
+    }
+
+    /// Has the terminal to be drawn afresh?
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// The row the cursor stands in, in the terminal's last frame.
+    pub fn cursor_shown(&self) -> Option<usize> {
+        self.shown_cursor.map(|(_, row)| row)
+    }
+
+    /// How many more rows the ones from `first` to the cursor take in a window of `cols`
+    /// columns, which breaks what is longer.
+    pub fn wraps_above_cursor(&self, first: usize, cols: usize) -> usize {
+        let until = self.cursor_shown().unwrap_or(first);
+        let used = |row: usize| {
+            let cells = &self.shown[row * self.cols..(row + 1) * self.cols];
+            cells.iter().rposition(|cell| *cell != BLANK).map_or(0, |last| last + 1)
+        };
+        (first..until).map(|row| used(row).saturating_sub(1) / cols.max(1)).sum()
+    }
+
+    /// Put the cursor where it belongs after [`Screen::print`], and show it.
+    pub fn place_cursor(&mut self, out: &mut Vec<u8>) {
+        if let Some((col, row)) = self.cursor {
+            self.move_to(col, row, out);
+            out.extend_from_slice(b"\x1b[?25h");
+        }
+        self.shown_cursor = self.cursor;
     }
 
     fn write_link(&self, link: u16, out: &mut Vec<u8>) {

@@ -54,6 +54,8 @@ pub struct Transcript {
     anchor: Option<Anchor>,
     /// Width and height of the last view.
     size: (usize, usize),
+    /// The items before this one are in the terminal's scrollback, where nothing changes.
+    printed: usize,
 }
 
 /// A row of the conversation: an item, and a row in it, blank rows before it included. It
@@ -187,7 +189,8 @@ impl Transcript {
     /// Something that is complete. An answer that is still being written stays the last thing,
     /// because its message will take the place of all its pieces.
     fn add(&mut self, body: Body) {
-        let at = self.live_from.min(self.items.len());
+        // What is printed can't get anything put before it any more.
+        let at = self.live_from.clamp(self.printed.min(self.items.len()), self.items.len());
         self.items.insert(at, Item { seq: self.seq, body, rows: None });
         self.live_from = at + 1;
         if let Some(anchor) = self.anchor.as_mut().filter(|anchor| anchor.item >= at) {
@@ -262,6 +265,7 @@ impl Transcript {
         let from = self.items.iter().position(|item| item.seq >= to_event)?;
         let gone = self.items.split_off(from);
         (self.live_from, self.anchor) = (from, None);
+        self.printed = self.printed.min(from);
         self.output.1 = self.output.1.min(from);
         gone.into_iter().find_map(|item| match item.body {
             Body::Prompt { text, .. } => Some(text),
@@ -477,9 +481,9 @@ impl Transcript {
         self.size = (width, height);
         let from = match self.anchor {
             Some(anchor) if anchor.item < self.items.len() => anchor,
-            _ => self.back_from_end(height),
+            _ => self.newest(height),
         };
-        let (mut rows, mut item, mut skip) = (Vec::new(), from.item, from.row);
+        let (mut item, mut skip) = (from.item, from.row);
         let mut height_so_far = 0;
         while item < self.items.len() && height_so_far < height {
             height_so_far += self.height(item).saturating_sub(skip);
@@ -489,10 +493,43 @@ impl Transcript {
         if item == self.items.len() && height_so_far <= height {
             self.anchor = None;
         }
-        let first = if self.anchor.is_none() { self.back_from_end(height) } else { from };
+        let first = if self.anchor.is_none() { self.newest(height) } else { from };
+        self.collect(first, item, height)
+    }
+
+    /// Where a view of the newest rows begins: not in what the scrollback has already.
+    fn newest(&mut self, height: usize) -> Anchor {
+        let from = self.back_from_end(height);
+        if from.item < self.printed { Anchor { item: self.printed, row: 0 } } else { from }
+    }
+
+    /// The rows of what will not change any more and isn't in the scrollback yet. With `is_over`
+    /// that is everything.
+    pub fn take_settled(&mut self, width: usize, works: bool, is_over: bool) -> Vec<Row<'_>> {
+        let is_done = |index: usize, item: &Item| {
+            index < self.live_from
+                && match &item.body {
+                    Body::Tool(tool) => matches!(tool.state, State::Done | State::Failed),
+                    Body::Todos(_) => !works,
+                    _ => true,
+                }
+        };
+        let from = self.printed.min(self.items.len());
+        let waits = self.items.iter().enumerate().skip(from).find(|(index, item)| !is_done(*index, item));
+        let end = waits.map_or(self.items.len(), |(index, _)| index);
+        let end = if is_over { self.items.len() } else { end };
+        self.printed = end;
+        self.size.0 = width;
+        let height = (from..end).map(|item| self.height(item)).sum();
+        self.collect(Anchor { item: from, row: 0 }, end, height)
+    }
+
+    /// The rows from `first` up to the item `end`. They have been laid out.
+    fn collect(&self, first: Anchor, end: usize, height: usize) -> Vec<Row<'_>> {
+        let mut rows = Vec::new();
         static BLANK: Line =
             Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
-        for index in first.item..item {
+        for index in first.item..end {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for _ in skip..gap {
