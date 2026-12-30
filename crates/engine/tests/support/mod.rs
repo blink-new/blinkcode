@@ -298,6 +298,7 @@ impl Permissions for Rules {
         if self.asks.lock().unwrap().contains(&tool) && request.mode != PermissionMode::Bypass {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
+                destructive: tool == "Delete",
                 suggested_rule: Some(tool),
                 confinement: Confinement::None,
             };
