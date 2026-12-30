@@ -1,9 +1,6 @@
 //! A real folder, real files and a real shell for the tools, and a session that takes notes.
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
-#[cfg(unix)]
-mod shell;
-
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -11,10 +8,11 @@ use std::{
 };
 
 use blinkcode_api::{
-    AgentRequest, CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal,
-    RunningCommand, SessionHost, Tool, ToolContext, ToolError, ToolOutput,
+    AgentRequest, CommandRunner, Confinement, FileChange, FileJournal, SessionHost, Tool, ToolContext,
+    ToolError, ToolOutput,
 };
 use blinkcode_protocol::{Access, Question, Todo, ToolContent, ToolSpec};
+use blinkcode_sandbox::SandboxRunner;
 use blinkcode_tools::{ToolOptions, builtin};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -28,6 +26,8 @@ pub struct Bench {
     pub files: Arc<Files>,
     pub cancel: CancellationToken,
     pub confinement: Confinement,
+    /// The runner of the program itself.
+    pub commands: Arc<dyn CommandRunner>,
     pub agent: Option<String>,
 }
 
@@ -40,7 +40,7 @@ impl Bench {
         let outputs = tempfile::tempdir().unwrap();
         let mut options = ToolOptions::new(outputs.path());
         change(&mut options);
-        Self {
+        let mut bench = Self {
             folder: tempfile::tempdir().unwrap(),
             outputs,
             tools: builtin(options),
@@ -48,8 +48,18 @@ impl Bench {
             files: Arc::default(),
             cancel: CancellationToken::new(),
             confinement: Confinement::None,
+            commands: Arc::new(SandboxRunner::new()),
             agent: None,
+        };
+        // The same tests once more, with every command held to the project.
+        if std::env::var_os("BLINKCODE_TEST_CONFINED").is_some() {
+            bench.confinement = bench.confined();
         }
+        bench
+    }
+
+    pub fn confined(&self) -> Confinement {
+        Confinement::Sandbox { writable: vec![self.root()], unreadable: vec![], network: false }
     }
 
     /// The project folder, by its real name.
@@ -87,7 +97,7 @@ impl Bench {
             cwd: self.root(),
             cancel: self.cancel.clone(),
             live: mpsc::unbounded_channel().0,
-            commands: commands(),
+            commands: self.commands.clone(),
             confinement: self.confinement.clone(),
             files: self.files.clone(),
             session: self.host.clone(),
@@ -262,27 +272,4 @@ impl FileJournal for Files {
 pub fn without_tools(mut bench: Bench) -> Bench {
     bench.tools.clear();
     bench
-}
-
-#[cfg(unix)]
-fn commands() -> Arc<dyn CommandRunner> {
-    Arc::new(shell::RealShell)
-}
-
-#[cfg(not(unix))]
-fn commands() -> Arc<dyn CommandRunner> {
-    Arc::new(NoCommands)
-}
-
-struct NoCommands;
-
-#[async_trait::async_trait]
-impl CommandRunner for NoCommands {
-    async fn start(&self, _request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
-        Err(CommandError::Start("this test has no shell".into()))
-    }
-
-    fn can_confine(&self) -> bool {
-        false
-    }
 }

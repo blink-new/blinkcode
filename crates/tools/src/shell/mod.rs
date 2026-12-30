@@ -212,14 +212,11 @@ impl Bash {
         }
         let id = shells.next_id(&options.output_folder);
         let file = options.output_folder.join(format!("{id}.txt"));
-        // A pipe to us breaks when we end. What must outlive us writes to a file.
-        let writes_to = (shells.keep_running && args.run_in_background && !args.tty).then(|| {
-            let folder = match context.confinement {
-                Confinement::None => options.output_folder.clone(),
-                Confinement::Sandbox { .. } => std::env::temp_dir(),
-            };
-            folder.join(format!("{id}-{:08x}.log", random() as u32))
-        });
+        // A pipe to us breaks when we end. What must outlive us writes to a file. In the sandbox
+        // there is no place for it that both sides reach.
+        let outlives = shells.keep_running && args.run_in_background && !args.tty;
+        let writes_to = (outlives && context.confinement == Confinement::None)
+            .then(|| options.output_folder.join(format!("{id}-{:08x}.log", random() as u32)));
         if let Some(folder) = writes_to.as_ref().and_then(|path| path.parent()) {
             std::fs::create_dir_all(folder).map_err(|error| ToolError::Failed(error.to_string()))?;
         }
