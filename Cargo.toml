@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 blinkcode-api = { path = "crates/api" }
 blinkcode-protocol = { path = "crates/protocol" }
+blinkcode-testkit = { path = "crates/testkit" }
 blinkcode-store = { path = "crates/store" }
 
 anyhow = "1"

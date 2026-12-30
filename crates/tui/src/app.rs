@@ -2,7 +2,7 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
+    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
     event::TurnOutcome,
 };
 use serde::Deserialize;
@@ -26,6 +26,11 @@ const MAX_TEXT: usize = 100;
 const MARGIN: usize = 4;
 /// After this long without a sign from the model, say so.
 const SILENCE_MS: u64 = 10_000;
+
+/// How long a passing line stays.
+const SAID_MS: u64 = 4_000;
+/// How long the second press that leaves may take.
+const LEAVE_MS: u64 = 2_000;
 
 /// How long the mark stays lit after a sign from the model.
 const BEAT_MS: u64 = 400;
@@ -55,6 +60,8 @@ struct Turn {
     since: u64,
     /// When the model last sent something.
     heard: u64,
+    /// Esc was pressed, and the engine hasn't ended the turn yet.
+    is_stopping: bool,
     retry: Option<Retry>,
 }
 
@@ -69,6 +76,8 @@ struct Retry {
 pub struct App {
     options: Options,
     now: u64,
+    /// Somebody tells us the time. Until then the events do, as when a file is drawn.
+    has_clock: bool,
     model: String,
     effort: Option<Effort>,
     mode: PermissionMode,
@@ -79,9 +88,25 @@ pub struct App {
     agents_running: usize,
     draft: String,
     commands: Vec<Command>,
+    effects: Vec<Effect>,
+    /// A line above the prompt that goes away by itself, and until when.
+    said: Option<(String, u64)>,
+    /// The last text that was cleared, which Ctrl+Y brings back.
+    cleared: String,
+    /// Ctrl+C or Ctrl+D was pressed, and once more until then leaves.
+    leaving_until: u64,
     tokens_this_turn: u64,
     receipt: Option<Receipt>,
     panel: Option<Panel>,
+}
+
+/// What only the terminal can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Quit,
+    Suspend,
+    /// Draw every cell again.
+    Redraw,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -104,6 +129,7 @@ impl App {
             model: options.model.clone(),
             options,
             now: 0,
+            has_clock: false,
             effort: None,
             mode: PermissionMode::Default,
             transcript: Transcript::default(),
@@ -113,6 +139,10 @@ impl App {
             agents_running: 0,
             draft: String::new(),
             commands: Vec::new(),
+            effects: Vec::new(),
+            said: None,
+            cleared: String::new(),
+            leaving_until: 0,
             tokens_this_turn: 0,
             receipt: None,
             panel: None,
@@ -121,11 +151,14 @@ impl App {
 
     /// Milliseconds since 1970, like the time of an event.
     pub fn set_time(&mut self, now: u64) {
+        self.has_clock = true;
         self.now = self.now.max(now);
     }
 
     pub fn event(&mut self, event: Event) {
-        self.set_time(event.at);
+        if !self.has_clock {
+            self.now = self.now.max(event.at);
+        }
         let is_main = event.agent_id.is_none();
         match event.body {
             EventBody::UsageUpdated { usage, cost, context_window, .. } => {
@@ -145,6 +178,7 @@ impl App {
                     access,
                     reason,
                     rule: suggested_rule,
+                    destructive: false,
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
@@ -171,7 +205,7 @@ impl App {
                 self.mode = permission_mode;
             }
             EventBody::TurnStarted { .. } => {
-                self.turn = Some(Turn { since: now, heard: now, retry: None });
+                self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
@@ -254,7 +288,41 @@ impl App {
         std::mem::take(&mut self.commands)
     }
 
+    pub fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// Say something that goes away by itself.
+    pub fn say(&mut self, text: &str) {
+        self.said = Some((text.to_owned(), self.now + SAID_MS));
+    }
+
+    /// When the screen changes although nothing arrives. `None` lets the program sleep.
+    pub fn wakes_at(&self) -> Option<u64> {
+        let after = |at: u64| Some(at).filter(|at| *at > self.now);
+        let mut times = vec![self.questions.arms_at().and_then(after)];
+        times.push(self.said.as_ref().and_then(|(_, until)| after(*until)));
+        times.push(
+            self.panel
+                .as_ref()
+                .and_then(|panel| panel.quiet_since)
+                .and_then(|since| after(since + question::QUIET_MS)),
+        );
+        if let Some(turn) = &self.turn {
+            times.push(after(turn.heard + BEAT_MS));
+            // Clocks tick with the turn, all at once.
+            times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        times.into_iter().flatten().min()
+    }
+
     pub fn input(&mut self, input: Input) {
+        if let Input::Key(key) = input
+            && key.ctrl
+            && self.control_key(key)
+        {
+            return;
+        }
         match input {
             Input::Key(key) if self.questions.is_empty() && self.panel.is_some() => self.panel_key(key),
             Input::Key(key) if self.questions.is_empty() => self.prompt_key(key),
@@ -264,6 +332,49 @@ impl App {
                 self.draft.push_str(&text);
             }
             Input::Focus(_) => self.questions.key_pressed(self.now),
+            Input::PasteKey | Input::Mouse(_) => {}
+        }
+    }
+
+    /// Keys that mean the same everywhere. Returns false for the others.
+    fn control_key(&mut self, key: Key) -> bool {
+        match key.code {
+            Code::Char('c') => self.control_c(),
+            Code::Char('d') if self.draft.is_empty() => self.leave("ctrl+d"),
+            Code::Char('z') => self.effects.push(Effect::Suspend),
+            Code::Char('l') => self.effects.push(Effect::Redraw),
+            _ => return false,
+        }
+        true
+    }
+
+    /// One thing at a time: stop the turn, then clear the draft, then leave.
+    fn control_c(&mut self) {
+        if self.turn.as_ref().is_some_and(|turn| !turn.is_stopping) {
+            self.stop();
+        } else if !self.draft.is_empty() {
+            self.cleared = std::mem::take(&mut self.draft);
+            self.say("Cleared. ctrl+y brings it back");
+        } else {
+            self.leave("ctrl+c");
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.is_stopping = true;
+            self.commands.push(Command::Interrupt);
+        }
+    }
+
+    fn leave(&mut self, key: &str) {
+        if self.now <= self.leaving_until {
+            self.commands.push(Command::Shutdown);
+            self.effects.push(Effect::Quit);
+        } else {
+            self.leaving_until = self.now + LEAVE_MS;
+            let what = if self.turn.is_some() { "stops the work and leaves" } else { "leaves" };
+            self.say(&format!("{key} again {what}"));
         }
     }
 
@@ -330,7 +441,7 @@ impl App {
                 let text = std::mem::take(&mut self.draft);
                 self.commands.push(Command::Prompt { parts: vec![Part::Text { text }] });
             }
-            Code::Escape if self.turn.is_some() => self.commands.push(Command::Interrupt),
+            Code::Escape if self.turn.is_some() => self.stop(),
             _ => self.edit_draft(key),
         }
     }
@@ -338,6 +449,9 @@ impl App {
     fn edit_draft(&mut self, key: Key) {
         match key.code {
             Code::Char(letter) if !key.ctrl && !key.alt => self.draft.push(letter),
+            Code::Char('j') if key.ctrl => self.draft.push('\n'),
+            Code::Char('u') if key.ctrl => self.cleared = std::mem::take(&mut self.draft),
+            Code::Char('y') if key.ctrl => self.draft.push_str(&self.cleared),
             Code::Backspace => {
                 self.draft.pop();
             }
@@ -363,6 +477,9 @@ impl App {
             Code::Char(digit @ '1'..='9') if counts && self.draft.is_empty() => {
                 let index = digit as usize - '1' as usize;
                 if self.questions.mark(index) { self.questions.choose() } else { None }
+            }
+            Code::Char('y') if counts && self.draft.is_empty() && self.questions.takes_y() => {
+                self.questions.answer(Decision::Allow)
             }
             _ => {
                 self.questions.key_pressed(self.now);
@@ -460,6 +577,7 @@ impl App {
     }
 
     fn draw_question(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        self.questions.draw();
         // The rule, the line above it and at least a little of the conversation stay.
         let height = bottom.saturating_sub(if screen.rows() > 24 { 6 } else { 3 });
         let mut panel = self.questions.rows(place.width, height.saturating_sub(2), self.now);
@@ -491,6 +609,10 @@ impl App {
     /// sends something, and only then.
     fn draw_now(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            screen.put(place.left, row, place.right, &text::shorten(said, place.width), SOFT);
+            return row;
+        }
         let Some(turn) = &self.turn else {
             // A row less than while it works: nothing is said here when nothing goes on.
             return row;
@@ -521,6 +643,9 @@ impl App {
             let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
             let reason = text::exact(&retry.reason);
             return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
+        }
+        if turn.is_stopping {
+            return ("Stopping".to_owned(), Some(turn.since));
         }
         let silent = self.now.saturating_sub(turn.heard) >= SILENCE_MS;
         match self.transcript.doing() {
