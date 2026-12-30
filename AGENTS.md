@@ -21,7 +21,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |
 | `crates/api` | The traits the engine is assembled from: `ModelClient`, `Tool`, `CommandRunner`, `FileJournal` |
 | `crates/config` | Everything read from files: settings, company policy, trust, instructions, notes, skills, agents, plugins |
-| `crates/models` | Endpoints, a profile for each model family, the model list, prices |
+| `crates/models` | `Client`, the `ModelClient`: three wire formats, endpoints, a profile for each model family, the model list, prices |
 | `crates/net` | The one HTTP client: proxy, certificates, errors a person can act on |
 | `crates/tools` | The built-in tools, and the repair of their arguments |
 | `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
@@ -29,6 +29,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/tui` | The screen: state, layout and drawing. `blinkcode-play` plays a recorded session, or draws a picture of it |
 | `crates/engine` | The loop: turns, tool calls, permission questions, retries, budgets. Knows the rest of the program only through `Parts` |
 | `crates/account` | The Blink account: sign-in, keys and profiles, plan, balance and limits, keys of other providers |
+| `crates/update` | New versions: telling about one, installing it when asked, going back |
 | `crates/cli` | The program `blinkcode`: `main.rs` has the table of commands, and each command has its own file or folder |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
 

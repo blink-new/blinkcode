@@ -180,6 +180,13 @@ pub struct SignIn {
 pub struct PasteField(Arc<Flow>);
 
 impl Account {
+    /// Checks a key with the service. Only a good one comes back, ready to be saved.
+    pub async fn sign_in_with_key(&self, key: &Secret) -> Result<SignedIn, AccountError> {
+        let standing = self.standing(key).await?;
+        let (workspace_id, workspace_name) = standing.workspace.clone().map(|w| (w.id, w.name)).unzip();
+        Ok(SignedIn { key: key.clone(), workspace_id, workspace_name, email: None, standing: Ok(standing) })
+    }
+
     /// Starts a sign-in: opens a port on this computer and makes the address to open.
     pub async fn sign_in(&self, kind: SignInKind, patience: Duration) -> Result<SignIn, SignInError> {
         let (listeners, port) =
@@ -264,12 +271,8 @@ impl PasteField {
             return Ok(());
         }
         let key = clean_pasted_key(pasted)?;
-        let standing = self.0.account.standing(&key).await.map_err(PasteError::Refused)?;
-        let workspace = standing.workspace.clone();
-        let (workspace_id, workspace_name) = workspace.map(|w| (w.id, w.name)).unzip();
-        self.0
-            .report(Ok(SignedIn { key, workspace_id, workspace_name, email: None, standing: Ok(standing) }))
-            .await;
+        let done = self.0.account.sign_in_with_key(&key).await.map_err(PasteError::Refused)?;
+        self.0.report(Ok(done)).await;
         Ok(())
     }
 }

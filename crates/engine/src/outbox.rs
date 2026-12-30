@@ -38,7 +38,8 @@ impl Outbox {
         Self { log, state: Mutex::default(), arrived: Notify::new(), drained: Notify::new() }
     }
 
-    pub fn emit(&self, agent_id: Option<&str>, body: EventBody) {
+    /// Returns the number of the event.
+    pub fn emit(&self, agent_id: Option<&str>, body: EventBody) -> u64 {
         // Held over the call to the log, so that the file and the front end see one order.
         let mut state = lock(&self.state);
         let agent = agent_id.map(str::to_owned);
@@ -49,42 +50,47 @@ impl Outbox {
             event
         } else {
             if state.reader_gone || state.merge(&agent, &body) {
-                return;
+                return state.last.0;
             }
             let place = state.taken + state.queue.len() as u64;
             state.open.insert(agent.clone(), place);
             Event { seq: state.last.0, at: state.last.1, agent_id: agent, body }
         };
-        if state.reader_gone {
-            return;
+        let number = event.seq;
+        if !state.reader_gone {
+            state.queue.push_back(event);
+            drop(state);
+            self.arrived.notify_one();
         }
-        state.queue.push_back(event);
-        drop(state);
-        self.arrived.notify_one();
+        number
     }
 
     /// The next event, or `None` once the session has ended and everything was read.
     pub async fn next(&self) -> Option<Event> {
         loop {
-            {
-                let mut state = lock(&self.state);
-                if let Some(event) = state.queue.pop_front() {
-                    let place = state.taken;
-                    state.taken += 1;
-                    if state.open.get(&event.agent_id) == Some(&place) {
-                        state.open.remove(&event.agent_id);
-                    }
-                    if state.queue.len() < HIGH_WATER {
-                        self.drained.notify_waiters();
-                    }
-                    return Some(event);
-                }
-                if state.finished {
-                    return None;
-                }
+            if let Some(event) = self.take() {
+                return Some(event);
+            }
+            if lock(&self.state).finished {
+                // An event may have come between the two looks.
+                return self.take();
             }
             self.arrived.notified().await;
         }
+    }
+
+    pub fn take(&self) -> Option<Event> {
+        let mut state = lock(&self.state);
+        let event = state.queue.pop_front()?;
+        let place = state.taken;
+        state.taken += 1;
+        if state.open.get(&event.agent_id) == Some(&place) {
+            state.open.remove(&event.agent_id);
+        }
+        if state.queue.len() < HIGH_WATER {
+            self.drained.notify_waiters();
+        }
+        Some(event)
     }
 
     /// Waits while the reader is far behind. This keeps the queue bounded without losing

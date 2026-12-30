@@ -1,7 +1,5 @@
 //! Puts one answer together from its stream.
 
-use std::collections::HashSet;
-
 use blinkcode_protocol::{
     EventBody, FinishReason, MaskStream, Masker, Message, ModelEvent, Part, Role, ToolCall,
 };
@@ -118,8 +116,10 @@ impl Draft {
         self.parts
             .iter()
             .map(|part| match part {
-                DraftPart::Text(text) | DraftPart::Reasoning { text, .. } => crate::estimate_tokens(text),
-                DraftPart::Call { call, .. } => crate::estimate_tokens(&call.arguments),
+                DraftPart::Text(text) | DraftPart::Reasoning { text, .. } => {
+                    blinkcode_models::estimate_tokens(text)
+                }
+                DraftPart::Call { call, .. } => blinkcode_models::estimate_tokens(&call.arguments),
             })
             .sum()
     }
@@ -140,9 +140,8 @@ impl Draft {
         (!text.trim().is_empty()).then(|| self.masker.mask(&text).into_owned())
     }
 
-    /// `used` holds every call id of the conversation. An id that is missing or was used
-    /// before gets a new one, so that each result finds its own call.
-    pub fn finish(self, finish: FinishReason, used: &mut HashSet<String>) -> Answer {
+    /// The whole answer. A call that never came to its end is no part of it.
+    pub fn finish(self, finish: FinishReason) -> Answer {
         let mut parts = Vec::with_capacity(self.parts.len());
         let mut cut_calls = Vec::new();
         for part in self.parts {
@@ -152,10 +151,7 @@ impl Draft {
                 }
                 DraftPart::Reasoning { text, opaque } => parts.push(Part::Reasoning { text, opaque }),
                 DraftPart::Call { call, closed: false, .. } => cut_calls.push(call),
-                DraftPart::Call { mut call, .. } => {
-                    call.id = unique_id(call.id, used);
-                    parts.push(Part::ToolCall(call));
-                }
+                DraftPart::Call { call, .. } => parts.push(Part::ToolCall(call)),
             }
         }
         Answer { message: Message { role: Role::Assistant, parts }, cut_calls, finish }
@@ -163,6 +159,10 @@ impl Draft {
 
     fn write(&mut self, kind: Kind, piece: &str) -> Vec<EventBody> {
         if piece.is_empty() {
+            // An empty block between two signed ones is part of what the signatures cover.
+            if kind == Kind::Text && matches!(self.parts.last(), Some(DraftPart::Reasoning { .. })) {
+                self.parts.push(DraftPart::Text(String::new()));
+            }
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -224,27 +224,6 @@ impl Answer {
     }
 }
 
-/// Some models number their calls (`functions.Bash:0`) and start again at zero in every
-/// answer. The number is moved on, so the id keeps the form its model knows.
-fn unique_id(id: String, used: &mut HashSet<String>) -> String {
-    let (stem, first) = match id.rsplit_once(':').and_then(|(stem, n)| Some((stem, n.parse::<u64>().ok()?))) {
-        Some((stem, number)) => (format!("{stem}:"), number),
-        None if id.is_empty() => ("call_".to_owned(), 1),
-        None => (format!("{id}_"), 2),
-    };
-    if !id.is_empty() && used.insert(id.clone()) {
-        return id;
-    }
-    let mut number = first;
-    loop {
-        let candidate = format!("{stem}{number}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        number += 1;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,7 +274,7 @@ mod tests {
             arguments(0, "{}"),
             end(0),
         ]);
-        let answer = draft.finish(FinishReason::Stop, &mut HashSet::new());
+        let answer = draft.finish(FinishReason::Stop);
         assert_eq!(calls(&answer), [("a", "{}"), ("b", "{\"p\":1}"), ("c", "{}")]);
         assert!(matches!(&answer.message.parts[3], Part::Text { text } if text == "and"));
     }
@@ -305,26 +284,9 @@ mod tests {
     fn a_call_cut_by_the_output_limit_is_taken_out_even_if_it_is_valid() {
         let (draft, _) =
             draft(vec![start(0, "a"), arguments(0, "{}"), end(0), start(1, "b"), arguments(1, "{}")]);
-        let answer = draft.finish(FinishReason::Length, &mut HashSet::new());
+        let answer = draft.finish(FinishReason::Length);
         assert_eq!(calls(&answer), [("a", "{}")]);
         assert_eq!(answer.cut_calls.len(), 1);
-    }
-
-    /// MODEL-083, MODEL-084, MODEL-085, MODEL-087
-    #[test]
-    fn every_call_of_a_conversation_has_its_own_id() {
-        let mut used = HashSet::new();
-        let ids = |ids: &[&str], used: &mut HashSet<String>| -> Vec<String> {
-            ids.iter().map(|id| unique_id((*id).to_owned(), used)).collect()
-        };
-        assert_eq!(
-            ids(&["functions.Bash:0", "functions.Read:1"], &mut used),
-            ["functions.Bash:0", "functions.Read:1"]
-        );
-        assert_eq!(
-            ids(&["functions.Bash:0", "x", "x", "", ""], &mut used),
-            ["functions.Bash:1", "x", "x_2", "call_1", "call_2"]
-        );
     }
 
     /// MODEL-142, MODEL-143, MODEL-145
@@ -336,11 +298,12 @@ mod tests {
             thought("\n"),
             opaque(json!("S1")),
             opaque(json!("hidden")),
+            text(""),
             thought("b"),
             opaque(json!("S2")),
             text("done"),
         ]);
-        let answer = draft.finish(FinishReason::Stop, &mut HashSet::new());
+        let answer = draft.finish(FinishReason::Stop);
         let reasoning =
             |text: &str, opaque| Part::Reasoning { text: text.into(), opaque: Some(json!(opaque)) };
         assert_eq!(
@@ -348,6 +311,7 @@ mod tests {
             [
                 reasoning("a \n", "S1"),
                 reasoning("", "hidden"),
+                Part::Text { text: String::new() },
                 reasoning("b", "S2"),
                 Part::Text { text: "done".into() }
             ]
@@ -371,7 +335,7 @@ mod tests {
                 seen.push_str(&text);
             }
         }
-        let answer = draft.finish(FinishReason::Stop, &mut HashSet::new());
+        let answer = draft.finish(FinishReason::Stop);
         assert_eq!(seen, "It is blnk_ak_[hidden] and [hidden]");
         assert_eq!(answer.message.plain_text(), seen);
     }

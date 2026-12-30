@@ -15,7 +15,7 @@ expression: "screen(\"first-start\", 110, 30)"
    ▍ Blink Code   0.1.0
      ~/code/orders   main, 3 files changed
 
-     Model    deepseek-v4.1-flash   $0.14 in, $0.28 out per million tokens
+     Model    deepseek-v4.1-flash   $0.25 in, $1.00 out per million tokens
      Sandbox  Commands write only inside this folder and have no network
      Undo     /undo takes back every change, also what commands did
      Try      explain how the parts of this project fit together
