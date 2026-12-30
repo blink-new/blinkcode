@@ -43,10 +43,13 @@ async fn nothing_typed_during_the_start_is_lost() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_line_in_every_terminal() {
     let modern: &[&[u8]] = &[b"\x1b[13;2u", b"\x1b[13;3u", b"\x1b[106;5u", b"\n", b"\r"];
-    let old: &[&[u8]] = &[b"\x1b[27;2;13~", b"\x1b\r", b"\n", b"\r"];
+    // The old console of Windows keeps such codes to itself.
+    let old: &[&[u8]] =
+        if cfg!(windows) { &[b"\n", b"\r"] } else { &[b"\x1b[27;2;13~", b"\x1b\r", b"\n", b"\r"] };
     // A person takes a moment between two keys.
     let moment = || std::thread::sleep(std::time::Duration::from_millis(60));
-    for (answers, ways) in [(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), modern), (Answers::none(), old)]
+    for (answers, ways) in
+        [(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), modern), (Answers::cursor(), old)]
     {
         let stage = Stage::new([Reply::text("Done.")]).await;
         let terminal = open_in(answers, &stage, &[], &[]);

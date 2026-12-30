@@ -351,17 +351,19 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("This session").unwrap();
     let screen = terminal.screen();
+    // A long path goes over several rows, in the middle of a word.
+    let joined: String = screen.split_whitespace().collect();
     for part in [
         env!("CARGO_PKG_VERSION"),
         "test/model",
         "low",
-        "Asks first",
+        "Asksfirst",
         "BLINK_API_KEY",
-        "1 allow, 1 deny",
+        "1allow,1deny",
         "settings.json:",
-        "Thinking set in",
+        "Thinkingsetin",
     ] {
-        assert!(screen.contains(part), "{part} is missing\n{screen}");
+        assert!(joined.contains(part), "{part} is missing\n{screen}");
     }
     assert!(screen.contains("esc to stop"), "the answer goes on\n{screen}");
 }
