@@ -1,0 +1,450 @@
+"""The only way from a harness to a model: it counts, holds every arm to the same terms, and stops at a limit.
+
+    DEEPSEEK_API_KEY=... python -m blinkcode_bench.proxy --model deepseek-v4.1-flash-1214 --effort high \\
+        --limit 50 --log calls.jsonl --listen 172.17.0.1:8500
+
+It runs outside the containers. The real key is only here; a harness gets a token that is worth nothing
+elsewhere and names the trial it belongs to. The answers themselves pass through as they are.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import dataclasses
+import json
+import os
+import secrets
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+from aiohttp import web
+
+from . import prices, tokens, wire
+from .prices import Model, Tokens
+from .usage import StreamReader, from_block
+
+#: Tools a provider runs on its own side, such as a web search. They would reach the open internet, where
+#: the tasks and their answers are, from a container that has none.
+_CLIENT_TOOLS = {"function", "custom", "local_shell", "shell", "apply_patch", "namespace", None}
+
+
+class LimitReached(Exception):
+    pass
+
+
+@dataclass
+class Trial:
+    """One attempt of one arm at one task."""
+
+    key: str
+    arm: str
+    #: Dollars this trial may use; crossing it is the agent's own doing.
+    limit: float
+    spent: float = 0.0
+
+
+class Purse:
+    """Never lets the calls under way cost more than what is left, even if all give their longest answer."""
+
+    def __init__(self, limit: float, spent: float = 0.0):
+        self.limit = limit
+        self.spent = spent
+        self.promised = 0.0
+
+    def promise(self, most: float) -> None:
+        if self.spent + self.promised + most > self.limit:
+            raise LimitReached(
+                f"${self.spent:.2f} of ${self.limit:.2f} is spent and ${self.promised:.2f} promised to calls "
+                f"under way; this call could cost ${most:.2f}"
+            )
+        self.promised += most
+
+    def settle(self, most: float, cost: float) -> None:
+        self.promised -= most
+        self.spent += cost
+
+
+def spent_before(log: Path) -> float:
+    """What earlier runs with this log have cost, so that a restart doesn't start again from zero."""
+    if not log.exists():
+        return 0.0
+    total = 0.0
+    for number, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            total += json.loads(line)["cost_usd"]
+        except (ValueError, KeyError) as error:
+            raise RuntimeError(
+                f"{log}:{number} can't be read, so what was spent is unknown: {error}"
+            ) from error
+    return total
+
+
+class Proxy:
+    def __init__(self, model: Model, effort: str, key: str, limit: float, log: Path, timeout: float = 1800):
+        if effort not in model.provider.efforts:
+            raise ValueError(f"{model.provider.name} takes the efforts {', '.join(model.provider.efforts)}")
+        if not key:
+            raise ValueError(f"the key of {model.provider.name} is empty; set {model.provider.key_variable}")
+        self.model = model
+        self.effort = effort
+        self.log = log
+        self.purse = Purse(limit, spent_before(log))
+        self.trials: dict[str, Trial] = {}
+        self.port = 0
+        self._key = key
+        self._timeout = timeout
+        self._http: aiohttp.ClientSession | None = None
+        self._runner: web.AppRunner | None = None
+
+    def admit(self, key: str, arm: str, limit: float) -> str:
+        """Makes the token with which this trial's harness may call the model."""
+        token = f"bench-{secrets.token_urlsafe(24)}"
+        self.trials[token] = Trial(key, arm, limit)
+        return token
+
+    def dismiss(self, token: str) -> None:
+        """After its trial a token opens nothing, so a process left behind can't spend."""
+        self.trials.pop(token, None)
+
+    async def start(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        limits = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=self._timeout)
+        self._http = aiohttp.ClientSession(
+            timeout=limits, connector=aiohttp.TCPConnector(limit=0), auto_decompress=True
+        )
+        app = web.Application(client_max_size=512 * 1024 * 1024)
+        app.router.add_route("*", "/{path:.*}", self._handle)
+        self._runner = web.AppRunner(app, access_log=None)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, host, port).start()
+        self.port = self._runner.addresses[0][1]
+
+    async def stop(self) -> None:
+        if self._runner:
+            await self._runner.cleanup()
+        if self._http:
+            await self._http.close()
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        form = wire.format_of(request.path) if request.method == "POST" else None
+        trial = self.trials.get(_token(request))
+        if trial is None:
+            return _refuse(form, 401, "This address needs the token of a running trial.")
+        if form is None:
+            return self._not_a_call(request)
+        try:
+            body = json.loads(await request.read())
+            asked = wire.read(form, body)
+        except (ValueError, AttributeError, TypeError) as error:
+            self._write(trial, form, 400, note=f"the harness sent a request that can't be read: {error}")
+            return _refuse(form, 400, "The request can't be read as JSON of this format.")
+        if asked.model not in (self.model.name, self.model.upstream_model):
+            self._write(trial, form, 400, asked=asked, note=f"asked for another model: {asked.model}")
+            return _refuse(form, 400, f"Only {self.model.name} may be used here, not {asked.model}.")
+        address = self.model.provider.addresses.get(form)
+        if address is None:
+            self._write(trial, form, 501, asked=asked, note="the provider doesn't speak this format")
+            return _refuse(form, 501, f"{self.model.provider.name} doesn't speak the {form} format.")
+        return await self._forward(request, trial, form, address, body, asked)
+
+    def _not_a_call(self, request: web.Request) -> web.Response:
+        if request.method == "GET" and request.path.rstrip("/").endswith("/models"):
+            return web.json_response({"object": "list", "data": [{"id": self.model.name, "object": "model"}]})
+        return web.Response(status=404 if request.method != "HEAD" else 200)
+
+    async def _forward(
+        self,
+        request: web.Request,
+        trial: Trial,
+        form: wire.Format,
+        address: str,
+        body: dict[str, Any],
+        asked: wire.Request,
+    ) -> web.StreamResponse:
+        assert self._http is not None
+        usage_wanted = bool((body.get("stream_options") or {}).get("include_usage"))
+        removed = self._same_terms(form, body)
+        # Counting is slow for a long conversation, so it must not hold up the other trials.
+        size = await asyncio.to_thread(tokens.count_request, wire.read(form, body))
+        most = self.model.dollars(Tokens(input=size * 2 + 1000, output=self._longest_answer(asked)))
+        try:
+            if trial.spent >= trial.limit:
+                raise LimitReached(f"this trial has used its ${trial.limit:.2f}")
+            self.purse.promise(most)
+        except LimitReached as reason:
+            whose = "trial_limit" if trial.spent >= trial.limit else "run_limit"
+            self._write(trial, form, 402, asked=asked, note=str(reason), stopped=whose)
+            return _refuse(form, 402, "The spending limit of this run is reached.")
+        call = _Call(self, trial, form, asked, size, removed)
+        try:
+            return await call.run(request, address, body, usage_wanted)
+        finally:
+            self.purse.settle(most, call.cost)
+            trial.spent += call.cost
+
+    def _longest_answer(self, asked: wire.Request) -> int:
+        return min(asked.max_output_tokens or self.model.max_output_tokens, self.model.max_output_tokens)
+
+    def _same_terms(self, form: wire.Format, body: dict[str, Any]) -> list[str]:
+        """The same model, effort and tools for every arm, whatever it wrote. Returns what was removed."""
+        body["model"] = self.model.upstream_model
+        if form == "chat":
+            body.pop("reasoning", None)
+            body["reasoning_effort"] = self.effort
+            body["thinking"] = {"type": "enabled"}
+            if body.get("stream"):
+                body["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
+        elif form == "responses":
+            body["reasoning"] = {**(body.get("reasoning") or {}), "effort": self.effort}
+        else:
+            body["thinking"] = {"type": "enabled"}
+            body["output_config"] = {**(body.get("output_config") or {}), "effort": self.effort}
+        given = body.get("tools") or []
+        kept = [tool for tool in given if tool.get("type") in _CLIENT_TOOLS]
+        if len(kept) == len(given):
+            return []
+        body["tools"] = kept
+        if not kept:
+            del body["tools"]
+            body.pop("tool_choice", None)
+        return [str(tool.get("type")) for tool in given if tool not in kept]
+
+    def headers(self, form: wire.Format, request: web.Request) -> dict[str, str]:
+        passed = {
+            name: value
+            for name, value in request.headers.items()
+            if name.lower() in ("accept", "anthropic-version", "anthropic-beta", "openai-beta")
+        }
+        key = {"x-api-key": self._key} if form == "messages" else {"authorization": f"Bearer {self._key}"}
+        return {**passed, **key, "content-type": "application/json", "accept-encoding": "identity"}
+
+    def without_key(self, data: bytes) -> bytes:
+        """Some providers repeat the key in an error."""
+        return data.replace(self._key.encode(), b"***")
+
+    def _write(
+        self,
+        trial: Trial,
+        form: wire.Format,
+        status: int,
+        asked: wire.Request | None = None,
+        used: Tokens = Tokens(),  # noqa: B008
+        **more: Any,
+    ) -> None:
+        line = {
+            "at": time.time(),
+            "trial": trial.key,
+            "arm": trial.arm,
+            "format": form,
+            "model": self.model.name,
+            "provider": self.model.provider.name,
+            "effort": self.effort,
+            "asked_effort": asked.effort if asked else None,
+            "status": status,
+            **{f"{name}_tokens": count for name, count in dataclasses.asdict(used).items()},
+            "cost_usd": self.model.dollars(used),
+            **more,
+        }
+        with self.log.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(line) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+
+
+class _Call:
+    """One request on its way to the provider and back."""
+
+    def __init__(
+        self,
+        proxy: Proxy,
+        trial: Trial,
+        form: wire.Format,
+        asked: wire.Request,
+        size: int,
+        removed: list[str],
+    ):
+        self.proxy = proxy
+        self.trial = trial
+        self.form = form
+        self.asked = asked
+        self.size = size
+        self.removed = removed
+        self.cost = 0.0
+        self.started = time.monotonic()
+        self.first_byte: float | None = None
+
+    async def run(
+        self, request: web.Request, address: str, body: dict[str, Any], usage_wanted: bool
+    ) -> web.StreamResponse:
+        assert self.proxy._http is not None
+        headers = self.proxy.headers(self.form, request)
+        try:
+            async with self.proxy._http.post(address, json=body, headers=headers) as upstream:
+                self.first_byte = time.monotonic()
+                streamed = "text/event-stream" in upstream.headers.get("content-type", "")
+                if upstream.status >= 400 or not streamed:
+                    return await self._whole(upstream)
+                return await self._stream(request, upstream, usage_wanted)
+        except (aiohttp.ClientError, TimeoutError) as error:
+            self._done(502, None, provider_error=f"{type(error).__name__}: {error}"[:500])
+            return _refuse(self.form, 502, "The provider could not be reached.")
+
+    async def _whole(self, upstream: aiohttp.ClientResponse) -> web.Response:
+        data = self.proxy.without_key(await upstream.read())
+        used = None
+        with contextlib.suppress(ValueError, AttributeError):
+            if usage := json.loads(data).get("usage"):
+                used = from_block(self.form, usage)
+        if upstream.status >= 400:
+            self._done(upstream.status, used or Tokens(), **{_whose(upstream.status): _short(data)})
+        else:
+            self._done(upstream.status, used, answer=data.decode(errors="replace"))
+        kept = {
+            name: upstream.headers[name]
+            for name in ("content-type", "retry-after")
+            if name in upstream.headers
+        }
+        return web.Response(status=upstream.status, body=data, headers=kept)
+
+    async def _stream(
+        self, request: web.Request, upstream: aiohttp.ClientResponse, usage_wanted: bool
+    ) -> web.StreamResponse:
+        reader = StreamReader(self.form)
+        response = web.StreamResponse(
+            status=upstream.status, headers={"content-type": "text/event-stream", "cache-control": "no-cache"}
+        )
+        await response.prepare(request)
+        hide_usage = self.form == "chat" and not usage_wanted
+        note: dict[str, Any] = {}
+        try:
+            async for event in _events(upstream.content):
+                reader.feed(event)
+                if not (hide_usage and _only_usage(event)):
+                    await response.write(event)
+            if not reader.finished and not reader.error:
+                note["provider_error"] = "the stream ended before the answer did"
+        except (aiohttp.ClientError, TimeoutError) as error:
+            if isinstance(error, aiohttp.ClientConnectionResetError):
+                note["harness_left"] = True
+            else:
+                note["provider_error"] = f"{type(error).__name__}: {error}"[:500]
+        except (ConnectionError, asyncio.CancelledError) as error:
+            self._done(upstream.status, reader.used, answer="".join(reader.text), harness_left=True)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            return response
+        if reader.error:
+            note["provider_error"] = reader.error
+        self._done(upstream.status, reader.used, answer="".join(reader.text), **note)
+        if "provider_error" in note and not reader.error and request.transport:
+            # The harness must see a cut stream as a cut stream, not as a clean end.
+            request.transport.abort()
+            return response
+        with contextlib.suppress(ConnectionError, aiohttp.ClientError):
+            await response.write_eof()
+        return response
+
+    def _done(self, status: int, used: Tokens | None, answer: str = "", **note: Any) -> None:
+        """Writes the call down. Without the provider's own count we count ourselves, and say so."""
+        counted_by = "provider"
+        if used is None or (used.input == 0 and used.output == 0 and status < 400):
+            counted_by = "us"
+            written = tokens.count(answer) if answer else 0
+            reached = status < 400
+            used = Tokens(input=self.size if reached else 0, output=written)
+        self.cost = self.proxy.model.dollars(used)
+        now = time.monotonic()
+        self.proxy._write(
+            self.trial,
+            self.form,
+            status,
+            self.asked,
+            used,
+            counted_by=counted_by,
+            first_byte_seconds=round(self.first_byte - self.started, 3) if self.first_byte else None,
+            seconds=round(now - self.started, 3),
+            **({"removed_tools": self.removed} if self.removed else {}),
+            **note,
+        )
+
+
+async def _events(content: aiohttp.StreamReader):
+    """Whole events, so that one can be left out. What follows the last empty line is passed on too."""
+    waiting = b""
+    async for data in content.iter_any():
+        waiting += data
+        while (end := _end_of_event(waiting)) >= 0:
+            yield waiting[:end]
+            waiting = waiting[end:]
+    if waiting:
+        yield waiting
+
+
+def _end_of_event(data: bytes) -> int:
+    ends = [at + len(mark) for mark in (b"\n\n", b"\r\n\r\n") if (at := data.find(mark)) >= 0]
+    return min(ends, default=-1)
+
+
+def _only_usage(event: bytes) -> bool:
+    """The extra piece that was asked for by us and not by the harness."""
+    if not event.startswith(b"data: {"):
+        return False
+    with contextlib.suppress(ValueError):
+        found = json.loads(event[6:])
+        return bool(found.get("usage")) and found.get("choices") == []
+    return False
+
+
+def _token(request: web.Request) -> str:
+    given = request.headers.get("authorization", "")
+    return given.removeprefix("Bearer ").strip() if given else request.headers.get("x-api-key", "")
+
+
+def _whose(status: int) -> str:
+    """A request the provider finds wrong is the harness's doing; anything else is the provider's."""
+    return "harness_error" if status in (400, 404, 405, 413, 415, 422) else "provider_error"
+
+
+def _short(data: bytes) -> str:
+    return data[:500].decode(errors="replace")
+
+
+def _refuse(form: wire.Format | None, status: int, message: str) -> web.Response:
+    error: dict[str, Any] = {"type": "bench_proxy", "message": message}
+    if form == "messages":
+        return web.json_response({"type": "error", "error": error}, status=status)
+    return web.json_response({"error": error}, status=status)
+
+
+async def _serve(options: argparse.Namespace) -> None:
+    chosen = prices.model(options.model)
+    key = os.environ.pop(chosen.provider.key_variable, "")
+    proxy = Proxy(chosen, options.effort, key, options.limit, options.log)
+    host, port = options.listen.rsplit(":", 1)
+    await proxy.start(host, int(port))
+    token = proxy.admit("by-hand", options.arm, options.limit)
+    print(f"http://{host}:{proxy.port} with the token {token}, up to ${options.limit:.2f}", flush=True)
+    await asyncio.Event().wait()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--effort", required=True)
+    parser.add_argument("--limit", type=float, required=True, help="dollars")
+    parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--arm", default="by-hand")
+    parser.add_argument("--listen", default="127.0.0.1:8500")
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(_serve(parser.parse_args()))
+
+
+if __name__ == "__main__":
+    main()
