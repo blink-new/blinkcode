@@ -26,6 +26,9 @@ tokio-util = { workspace = true, features = ["rt"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+
 [dev-dependencies]
 blinkcode-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,45 @@
+# The harnesses that are compared, each run by Harbor's own adapter in the task's container.
+# Every arm gets the same model, provider, effort, time, machine and network; the proxy enforces the first
+# three. What is set here is only how to reach the model, its true size, and what its vendor publishes for it.
+# `{effort}` is the effort of the run; each adapter has its own place for it.
+
+[claude-code]
+label = "Claude Code"
+agent = "claude-code"
+version = "2.1.358"
+format = "messages"
+# https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/, read 2026-12-30.
+env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW = "786432" }
+kwargs = { reasoning_effort = "{effort}" }
+
+[codex]
+label = "Codex CLI"
+agent = "codex"
+version = "0.180.0"
+format = "responses"
+path = "/v1"
+kwargs = { reasoning_effort = "{effort}" }
+
+[opencode]
+label = "OpenCode"
+agent = "opencode-v2"
+version = "2.7.0"
+format = "chat"
+path = "/v1"
+kwargs = { reasoning_effort = "{effort}" }
+
+[pi]
+label = "Pi"
+agent = "pi"
+version = "1.12.0"
+format = "chat"
+path = "/v1"
+kwargs = { reasoning_effort = "{effort}", context_window = 1000000, max_output_tokens = 384000 }
+
+[kimi-code]
+label = "Kimi Code"
+agent = "kimi-code"
+version = "2.12.0"
+format = "chat"
+path = "/v1"
+env = { KIMI_MODEL_MAX_CONTEXT_SIZE = "1000000", KIMI_MODEL_THINKING_EFFORT = "{effort}" }
