@@ -110,6 +110,10 @@ async def fetch_nothing(package, home):
     pass
 
 
+async def as_it_is(trial, home):
+    return trial.arm
+
+
 def a_bench(folder: Path, start) -> trials.Bench:
     model = prices.model("deepseek-v4.1-flash-1214")
     proxy = Proxy(model, "high", "key", 1.0, folder / "calls.jsonl")

@@ -97,6 +97,12 @@ def invalid_trajectories(folder: Path, shown: bool) -> list[str]:
     return problems
 
 
+async def _always_fitted(trial: trials.Planned, _: Path) -> harbor_job.Arm:
+    from . import kits
+
+    return await kits.fitted(trial.arm) if kits.needs_kit(trial.arm) else trial.arm
+
+
 async def prove(
     arms: list[harbor_job.Arm],
     names: list[str],
@@ -104,6 +110,7 @@ async def prove(
     solve: bool,
     key: str,
     by_writing: bool,
+    from_kits: bool,
 ) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
     chosen = [listed[name] for name in names]
@@ -125,6 +132,8 @@ async def prove(
         trial_limit=1.0,
         pause=5,
     )
+    if from_kits:
+        bench.fit = _always_fitted
     try:
         await bench.run(trials.plan(arms, chosen, 1), at_once=4, hours=0.5)
     finally:
@@ -145,6 +154,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
     parser.add_argument("--by-writing", action="store_true", help="solve with the tool that writes files")
+    parser.add_argument("--from-kits", action="store_true", help="install as in a task without internet")
     parser.add_argument(
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
     )
@@ -154,7 +164,9 @@ def main() -> None:
     chosen = source.with_program([known[key] for key in options.arms], options.blinkcode)
     out = options.out.resolve()
     key = f"sk-{secrets.token_hex(24)}"
-    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key, options.by_writing))
+    found = asyncio.run(
+        prove(chosen, options.tasks, out, not options.do_nothing, key, options.by_writing, options.from_kits)
+    )
     for line in found:
         shown = (
             "arm",

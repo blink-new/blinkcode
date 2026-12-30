@@ -145,6 +145,16 @@ class Ledger:
 
 Start = Callable[[dict[str, Any], Path, str], Any]
 Fetch = Callable[[str, Path], Any]
+Fit = Callable[["Planned", Path], Any]
+
+
+async def _fit(trial: Planned, home: Path) -> Arm:
+    """The arm as it can be installed in this task's container: where there is no internet, from a kit."""
+    from . import kits
+
+    if not kits.needs_kit(trial.arm) or not kits.is_offline(home, trial.task.package):
+        return trial.arm
+    return await kits.fitted(trial.arm)
 
 
 @dataclass
@@ -159,9 +169,10 @@ class Bench:
     environment: str = "docker"
     #: Seconds before a trial that failed through others is tried again.
     pause: float = 60
-    #: How a job is run and a task is fetched. Only the tests put something else here.
+    #: Runs a job, fetches a task, makes an arm fit for it. Only the tests put something else here.
     start: Start = harbor_job.run
     fetch: Fetch = harbor_job.fetch
+    fit: Fit = _fit
 
     def __post_init__(self) -> None:
         self.ledger = Ledger(self.folder / "trials.jsonl")
@@ -174,7 +185,7 @@ class Bench:
         due = [trial for trial in planned if self._due(trial) is not None]
         for package in sorted({trial.task.package for trial in due}):
             await self.fetch(package, self._home())
-        waiting = iter(due)
+        waiting = iter([dataclasses.replace(trial, arm=await self.fit(trial, self._home())) for trial in due])
 
         async def worker() -> None:
             for trial in waiting:
