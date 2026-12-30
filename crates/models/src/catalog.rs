@@ -625,8 +625,10 @@ mod tests {
         let all: Vec<ModelInfo> = serde_json::from_str(BUILT_IN).unwrap();
         for id in ["deepseek/deepseek-v4.1-flash-1214", "moonshotai/kimi-k3.1-pro", "zai/glm-5.4"] {
             let model = all.iter().find(|model| model.id == id).unwrap();
-            assert!(!model.window().1 && model.prices.is_some() && model.tools == Some(true), "{id}");
+            assert!(!model.window().1 && model.tools == Some(true), "{id}");
         }
+        // Prices and plans are the gateway's to say, and it can change them any day.
+        assert!(all.iter().all(|model| model.prices.is_none() && model.plan.is_none()));
         assert!(BUILT_IN.len() < 32_000);
     }
 

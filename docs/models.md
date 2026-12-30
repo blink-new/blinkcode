@@ -53,6 +53,34 @@ The first of these decides:
 
 `maxEffort` is a limit for all of them: with `medium` there, `--effort high` sends medium.
 
+## Where prices come from
+
+At Blink from the gateway's own list, which is read again when it is older than ten minutes. The program brings no price of its own along. Other providers' prices come from their lists, where they have them (OpenRouter, LiteLLM), or from your settings.
+
+## What a provider does differently
+
+Servers that speak the same protocol differ in small things. The built-in providers have theirs in `crates/models/src/endpoints.json`. The names in the last column are those of OpenCode's `compatibility`, and mean the same here.
+
+| Name | What it says | Usual | OpenCode |
+|---|---|---|---|
+| `maxTokensField` | the field for the longest answer | `max_tokens` | `maxTokensField` |
+| `reasoning` | how thinking is asked for: `none`, `object`, `effort` or `thinking` | `none` | |
+| `reasoningField` | where an earlier answer has its thinking | `reasoning_content` | `reasoningField` |
+| `reasoningRequired` | each earlier answer needs that field, also an empty one | by model | `requireReasoning` |
+| `signatureRequired` | thinking without a signature is refused | `false` | `requireSignature` |
+| `endsWithoutReason` | the server never says why an answer ended | `false` | `requireFinishReason`, turned around |
+| `assistantAfterResults` | the person can't speak right behind a result | `false` | `requireAssistantAfterTool` |
+| `conversationField` | the field that names the conversation | none | `supportsPromptCacheKey` for `prompt_cache_key` |
+| `askForUsage` | tokens are only counted when asked for | `true` | `streamUsage` |
+| `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere` or `messages` | `none` | `cacheFormat` |
+| `cacheMarks` | the same in Messages | `true` | |
+| `parallelToolCalls` | several calls at once have to be asked for | `false` | |
+| `outputSchema` | an answer can be held to a schema | `true` | |
+| `refuses` | fields that are never sent | none | |
+| `body` | fields for each request | none | `body` |
+
+With `endsWithoutReason` an answer that was cut off can't be told from a whole one.
+
 ## What each family gets
 
 Each family has a profile, a data file in `crates/models/src/profiles/` that names its sources. This is what a request through Blink has for one model of each:

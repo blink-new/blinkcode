@@ -283,11 +283,10 @@ impl<'a> Reasoning<'a> {
         }
         let field = self.field.unwrap_or(default);
         // Some makers refuse a message without the field, even when there was no reasoning.
-        let required = call.endpoint.dialect.reasoning_required;
-        let needed = !self.text.is_empty() || required.unwrap_or(call.profile.replay == Replay::Required);
-        if needed && call.may_send(field) && call.endpoint.dialect.reasoning != ReasoningStyle::None
-            || !self.text.is_empty() && call.may_send(field)
-        {
+        let dialect = &call.endpoint.dialect;
+        let by_profile = call.profile.replay == Replay::Required && dialect.reasoning != ReasoningStyle::None;
+        let required = dialect.reasoning_required.unwrap_or(by_profile);
+        if (required || !self.text.is_empty()) && call.may_send(field) {
             message[field] = Value::String(self.text);
         }
     }
