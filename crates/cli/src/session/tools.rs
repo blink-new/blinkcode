@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use blinkcode_api::Tool;
+use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::Config;
+use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
 use super::{Draft, Ground, Notes};
@@ -30,6 +31,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     options.net = provider.net.clone();
     options.search = search;
     let tools = blinkcode_tools::builtin(options);
+    draft.parts.person = person_shell(&tools, ground.trial.runner());
     let has_skills = !ground.found.skill_list(0).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =
@@ -37,6 +39,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 }
 
 type Tools = Vec<Arc<dyn Tool>>;
+
+/// What the person's own commands run with, whatever the model is offered.
+fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<PersonShell> {
+    let find = |name: &str| tools.iter().find(|tool| tool.spec().name == name).cloned();
+    Some(PersonShell { run: find("Bash")?, kill: find("KillShell")?, commands: Arc::new(runner) })
+}
 
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
