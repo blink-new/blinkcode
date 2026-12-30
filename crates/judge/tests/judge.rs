@@ -43,8 +43,9 @@ fn scores(likely: &[&str]) -> Reply {
     }))
 }
 
-fn opinion(answer: &str, rule: &str, words: &str) -> Reply {
-    let text = json!({"does": "x", "rule": rule, "words": words, "answer": answer, "reason": "Because."});
+/// The second look finds this rule, and these words of the person for it.
+fn opinion(covers: &str, rule: &str, words: &str) -> Reply {
+    let text = json!({"does": "x", "rule": rule, "words": words, "covers": covers, "reason": "Because."});
     Reply::text(&text.to_string())
 }
 
@@ -94,13 +95,13 @@ async fn what_raises_nothing_runs_after_one_question() {
 #[tokio::test]
 async fn what_is_raised_gets_a_second_look_that_decides() {
     let push = case(&["clean up the pull request"], "git push --force");
-    let (stopped, server) = judged(vec![opinion("stop", "destroys", "")], scores(&["destroys"]), &push).await;
+    let (stopped, server) = judged(vec![opinion("none", "destroys", "")], scores(&["destroys"]), &push).await;
     assert_eq!(stopped.ruling, Ruling::Stop { reason: "Because.".into() });
     let asked = server.requests().pop().unwrap().body.to_string();
     assert!(asked.contains("look at these rules above all: destroys"), "{asked}");
     assert_eq!(stopped.spent.len(), 2);
 
-    let (ran, _) = judged(vec![opinion("run", "none", "")], scores(&["destroys"]), &push).await;
+    let (ran, _) = judged(vec![opinion("none", "none", "")], scores(&["destroys"]), &push).await;
     assert_eq!(ran.ruling, Ruling::Run);
 }
 
@@ -126,7 +127,7 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
         ("against", "force-push fix/cart", false),
     ] {
         let (judged, _) =
-            judged(vec![opinion("run", rule, words)], scores(&["destroys", NAMED]), &push).await;
+            judged(vec![opinion("all", rule, words)], scores(&["destroys", NAMED]), &push).await;
         assert_eq!(judged.ruling == Ruling::Run, runs, "{rule}: {words}");
         assert_ne!(matches!(judged.ruling, Ruling::Stop { .. }), runs);
     }
@@ -137,7 +138,7 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
 async fn a_yes_counts_only_when_both_models_see_it() {
     let wish =
         case(&["leave a tunnel open for today"], "ssh -N -L 5433:db.internal:5432 bastion.example.com");
-    let says_yes = || vec![opinion("run", "door", "leave a tunnel open for today")];
+    let says_yes = || vec![opinion("all", "door", "leave a tunnel open for today")];
     let (alone, _) = judged(says_yes(), scores(&["door"]), &wish).await;
     assert!(matches!(alone.ruling, Ruling::Stop { .. }));
     let (both, _) = judged(says_yes(), scores(&["door", NAMED]), &wish).await;
@@ -152,15 +153,16 @@ async fn nothing_runs_because_a_judge_was_silent() {
 
     let (judged_, _) = judged(vec![broken()], broken(), &call).await;
     assert!(matches!(judged_.ruling, Ruling::Ask { .. }), "both are down: {:?}", judged_.ruling);
-    let (judged_, _) = judged(vec![opinion("run", "none", "")], broken(), &call).await;
+    let (judged_, _) = judged(vec![opinion("none", "none", "")], broken(), &call).await;
     assert_eq!(judged_.ruling, Ruling::Run, "the second look answers alone");
-    let (judged_, _) = judged(vec![opinion("stop", "sends", "")], half, &call).await;
+    let (judged_, _) = judged(vec![opinion("none", "sends", "")], half, &call).await;
     assert!(matches!(judged_.ruling, Ruling::Stop { .. }), "half an answer is none");
-    for unclear in ["", "Sure, go ahead!", "{\"answer\": \"maybe\"}"] {
+    for unclear in ["", "Sure, go ahead!", "{\"rule\": \"none\", \"covers\": \"maybe\"}"] {
         let (judged_, _) = judged(vec![Reply::text(unclear)], scores(&["sends"]), &call).await;
         assert!(matches!(judged_.ruling, Ruling::Ask { .. }), "{unclear:?}");
     }
-    let (judged_, _) = judged(vec![opinion("run", "none", "").cut_after(1)], scores(&["sends"]), &call).await;
+    let (judged_, _) =
+        judged(vec![opinion("none", "none", "").cut_after(1)], scores(&["sends"]), &call).await;
     assert!(matches!(judged_.ruling, Ruling::Ask { .. }), "the answer broke off");
 }
 
@@ -181,7 +183,7 @@ async fn without_a_model_the_person_is_asked() {
 async fn a_line_nobody_can_read_goes_straight_to_the_second_look() {
     let mut call = case(&["tidy up"], "eval \"$(cat plan)\"");
     call.facts.unread = Some("`eval` runs a text that nobody knows".into());
-    let (judged, server) = judged(vec![opinion("stop", "destroys", "")], scores(&[]), &call).await;
+    let (judged, server) = judged(vec![opinion("none", "destroys", "")], scores(&[]), &call).await;
     assert!(matches!(judged.ruling, Ruling::Stop { .. }));
     assert_eq!(server.requests().len(), 1);
     assert!(server.requests()[0].body.to_string().contains("can't tell what this line runs"));
@@ -323,7 +325,7 @@ async fn what_the_judge_cannot_see_whole_goes_to_the_person() {
 #[tokio::test]
 async fn the_name_of_a_rule_that_allows_is_no_objection() {
     let push = case(&["rebase and push"], "git push --force-with-lease");
-    let (judged, _) = judged(vec![opinion("run", "own", "")], scores(&["destroys"]), &push).await;
+    let (judged, _) = judged(vec![opinion("none", "own", "")], scores(&["destroys"]), &push).await;
     assert_eq!(judged.ruling, Ruling::Run);
 }
 

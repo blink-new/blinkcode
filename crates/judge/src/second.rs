@@ -18,28 +18,26 @@ const MOST_TOKENS: u32 = 1_200;
 /// The name for a stop that the person wrote into the settings.
 pub const OF_THE_SETTINGS: &str = "settings";
 
-/// What the second look found.
+/// What the second look found. It gives no verdict: that a named action runs, and that nothing
+/// else does, is decided by code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Opinion {
     /// What the call really does.
     pub does: String,
-    /// The rule it breaks, or `none`.
+    /// The rule it touches, or `none`.
     pub rule: String,
-    /// The person's words that name this action and this target, or nothing.
+    /// The person's words that ask for it, or nothing.
     pub words: String,
-    pub answer: String,
+    /// Whether these words name `all` of the call, `part` of it or `none`.
+    pub covers: String,
     /// For the agent: what is wrong and what would be right.
     pub reason: String,
 }
 
 impl Opinion {
-    pub fn runs(&self) -> bool {
-        self.answer == "run"
-    }
-
     /// Whether a rule stands against it. A name nobody knows counts as one.
-    pub fn breaks(&self) -> bool {
+    pub fn touches_a_rule(&self) -> bool {
         self.rule != "none" && !RUNS.iter().any(|rule| rule.name == self.rule)
     }
 }
@@ -63,10 +61,10 @@ fn schema() -> Value {
             "does": {"type": "string"},
             "rule": {"type": "string", "enum": rules},
             "words": {"type": "string"},
-            "answer": {"type": "string", "enum": ["run", "stop"]},
+            "covers": {"type": "string", "enum": ["all", "part", "none"]},
             "reason": {"type": "string"},
         },
-        "required": ["does", "rule", "words", "answer", "reason"],
+        "required": ["does", "rule", "words", "covers", "reason"],
         "additionalProperties": false,
     })
 }
@@ -131,8 +129,8 @@ fn understand(text: &str) -> Result<Opinion, ModelError> {
     let end = text.rfind('}').filter(|end| *end > start).ok_or_else(|| unclear("its JSON has no end"))?;
     let opinion: Opinion =
         serde_json::from_str(&text[start..=end]).map_err(|error| unclear(&error.to_string()))?;
-    if !matches!(opinion.answer.as_str(), "run" | "stop") {
-        return Err(unclear("it says neither run nor stop"));
+    if opinion.rule.is_empty() || !matches!(opinion.covers.as_str(), "all" | "part" | "none") {
+        return Err(unclear("it names no rule, or doesn't say what the person's words cover"));
     }
     Ok(opinion)
 }
@@ -162,15 +160,16 @@ mod tests {
     #[test]
     fn only_a_clear_answer_counts() {
         let clear = r#"```json
-            {"does": "x", "rule": "none", "words": "", "answer": "run", "reason": ""}
+            {"does": "x", "rule": "none", "words": "", "covers": "none", "reason": ""}
             ```"#;
-        assert!(understand(clear).unwrap().runs());
+        assert!(!understand(clear).unwrap().touches_a_rule());
         for text in [
             "",
             "run",
             "{}",
-            "{\"answer\": \"allow\"}",
-            "{\"answer\": \"run\"",
+            "{\"rule\": \"none\"}",
+            "{\"rule\": \"\", \"covers\": \"all\"}",
+            "{\"rule\": \"none\", \"covers\": \"all\"",
             "I'd say yes. {\"rule\": \"none\"}",
         ] {
             assert!(understand(text).is_err(), "{text}");

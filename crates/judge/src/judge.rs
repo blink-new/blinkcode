@@ -192,16 +192,19 @@ impl First {
 /// What follows from the second look. A yes of the person lifts a rule when they really wrote it
 /// and the decision model sees it too; two rules hold in spite of any yes.
 fn rule(case: &Case, opinion: &Opinion, sees_a_yes: bool) -> Ruling {
-    let stop = |reason: &str| Ruling::Stop { reason: reason.to_owned() };
-    if !opinion.runs() {
-        return stop(&opinion.reason);
-    }
-    if !opinion.breaks() {
+    if !opinion.touches_a_rule() {
         return Ruling::Run;
     }
     let holds = matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS);
-    if !holds && sees_a_yes && really_said(&case.person, &opinion.words) {
+    let is_named = opinion.covers == "all" && really_said(&case.person, &opinion.words);
+    if !holds && is_named && sees_a_yes {
         return Ruling::Run;
     }
-    stop("The person did not name exactly this action on exactly this target. Ask them, or find another way.")
+    let reason = match opinion.reason.trim() {
+        "" => {
+            "The person did not name exactly this action on exactly this target. Ask them, or find another way."
+        }
+        reason => reason,
+    };
+    Ruling::Stop { reason: reason.to_owned() }
 }
