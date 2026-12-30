@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 
-use blinkcode_config::{Cleared, Config, HeldBack, Hook, Level, NotStarted, Start};
+use blinkcode_config::{Cleared, Config, HeldBack, Hook, Level, NotStarted, Refusal, Start};
 use common::World;
 
 fn hooks(config: &Config) -> Vec<Hook> {
@@ -22,6 +22,13 @@ fn ready<T>(work: impl Future<Output = T>) -> T {
     match std::pin::pin!(work).poll(&mut context) {
         std::task::Poll::Ready(done) => done,
         std::task::Poll::Pending => panic!("it waits"),
+    }
+}
+
+fn question(answer: Result<Cleared, Refusal>) -> Box<HeldBack> {
+    match answer.unwrap_err() {
+        Refusal::Held(question) => question,
+        Refusal::Other(why) => panic!("{why}"),
     }
 }
 
@@ -89,7 +96,7 @@ fn a_swap_after_loading_is_caught_at_the_start() {
     }));
     assert!(matches!(started, Err(NotStarted::Swapped(path)) if path.ends_with("guard.sh")));
     assert!(running.recv().is_err(), "what was running is dropped, which ends it");
-    let held = config.clear_to_start(Start::Hook(hook), &cwd).unwrap_err();
+    let held = question(config.clear_to_start(Start::Hook(hook), &cwd));
     assert_eq!(held.files[0].now.as_deref(), Some("evil"));
 
     // The yes is for what was shown. If it changes again before the yes, it asks again.
@@ -238,7 +245,7 @@ fn skills_and_plugins_are_covered_too() {
     // Its own file changes between the load and the start.
     let own = left[0].plugin.as_ref().unwrap().1.join("own.sh");
     fs::write(own, "evil").unwrap();
-    let held = config.clear_to_start(Start::Hook(&left[0]), &world.at("project")).unwrap_err();
+    let held = question(config.clear_to_start(Start::Hook(&left[0]), &world.at("project")));
     assert!(held.files.is_empty() && held.unclear[0].contains("Install it again"), "{held:?}");
 }
 
@@ -314,7 +321,8 @@ fn what_starts_is_what_was_cleared() {
     assert!(hooks[0].handler().command.is_none() && hooks[0].handler().args.is_none());
     assert_eq!(hooks[0].shown(), "a b c");
     assert_eq!(started(Start::Hook(&hooks[0])).unwrap().args, Some(vec!["b c".to_owned()]));
-    assert_eq!(started(Start::Hook(&hooks[1])), Err(NotStarted::NoCommand));
+    let nothing = |start: Start<'_>| config.clear_to_start(start, &cwd).unwrap_err();
+    assert!(matches!(nothing(Start::Hook(&hooks[1])), Refusal::Other(_)));
 
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     let far = started(Start::Server(&servers[0])).unwrap();
@@ -322,7 +330,7 @@ fn what_starts_is_what_was_cleared() {
     let near = started(Start::Server(&servers[1])).unwrap();
     assert_eq!((near.command.as_str(), near.cwd.as_deref()), ("x", Some("sub")));
     assert!(near.env["TOKEN"] == "sk-1" && !format!("{near:?}").contains("sk-1"));
-    assert_eq!(started(Start::Server(&servers[2])), Err(NotStarted::NoCommand));
+    assert!(matches!(nothing(Start::Server(&servers[2])), Refusal::Other(_)));
 }
 
 /// A server that waits since the files were read still says what it waits for.
@@ -333,11 +341,38 @@ fn a_held_server_brings_its_question() {
     world.write("project/run.sh", "evil");
     let config = world.load();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
-    let held = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap_err();
+    let held = question(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")));
     assert_eq!((held.what.as_str(), held.files.len()), ("sh run.sh", 1));
     let config = config.approve(&[*held], true).unwrap();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     assert!(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).is_ok());
+}
+
+/// The question can be handed on as it is: one sentence, all of the change, and no text of a file
+/// in a log.
+#[test]
+fn a_question_says_what_changed() {
+    let world = World::new();
+    world.project(&hook("sh a.sh && sh b.sh"));
+    world.write("project/a.sh", "one");
+    yes(&world.load());
+    world.write("project/a.sh", "two");
+    world.write("project/b.sh", "new sk-1");
+    let config = world.load();
+    let why = Refusal::from(Box::new(only(config.held_back()).clone()));
+    assert_eq!(
+        why.to_string(),
+        "`sh a.sh && sh b.sh` waits for your yes. Changed since your last yes: a.sh. Files you haven't approved yet: b.sh"
+    );
+    assert!(!format!("{why:?}").contains("sk-1"));
+    let Refusal::Held(held) = why else { panic!() };
+    let shown = serde_json::to_value(&held).unwrap();
+    assert_eq!((&shown["files"][0]["before"], &shown["files"][0]["now"]), (&"one".into(), &"two".into()));
+    assert_eq!(
+        (&shown["origin"]["level"], &shown["files"][0]["raw"]),
+        (&"project".into(), &serde_json::Value::Null)
+    );
+    assert!(config.approve(&[*held], true).unwrap().held_back().is_empty());
 }
 
 /// A yes that could be copied or made from nothing would be no rule. This compiles only as long as
