@@ -148,7 +148,7 @@ pub(crate) struct HookSet {
     session_id: String,
     done_once: Mutex<HashSet<String>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
-    aside: TaskTracker,
+    pub aside: TaskTracker,
     /// Variables hooks wrote for later commands.
     pub exported: Arc<Mutex<Vec<(String, String)>>>,
 }
