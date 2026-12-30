@@ -35,6 +35,34 @@ fn ready(terminal: &Terminal) {
     terminal.wait_for("Ask for anything").unwrap();
 }
 
+/// F-0693: from the prompt to the first answer of another provider, without opening a file or
+/// starting anything again. The words go to that provider and not to Blink.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_session_goes_on_with_the_chosen_model() {
+    let (stage, server) = (Stage::new([]).await, provider().await);
+    let more = [ALONE[0], ("ACME", SECRET)];
+    let terminal = open(&stage, &[], &more);
+    ready(&terminal);
+    say(&terminal, "/connect");
+    terminal.wait_for("All others").unwrap();
+    let example =
+        format!("curl {}/v1/chat/completions -H \"Authorization: Bearer $ACME\" -d '{{}}'", server.url());
+    terminal.paste(&example).unwrap();
+    terminal.wait_for("Which model").unwrap();
+    server.route("/v1/chat/completions", Reply::text("Here I am."));
+    terminal.press(Key::Enter).unwrap();
+    ready(&terminal);
+    let before = stage.asked().len();
+    say(&terminal, "are you there");
+    terminal.wait_for("Here I am.").unwrap();
+    assert_eq!(stage.asked().len(), before, "nothing of it goes to Blink");
+    let requests = server.requests();
+    let sent = requests.iter().rfind(|request| request.path.ends_with("/chat/completions")).unwrap();
+    assert_eq!(sent.body["model"], "org/coder");
+    assert_eq!(sent.header("authorization"), Some(format!("Bearer {SECRET}").as_str()));
+    assert_eq!(leave(terminal), 0);
+}
+
 /// An address that is typed where the list is, and nothing else: it is asked, corrected and saved.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_address_is_typed_into_the_list_and_connected() {

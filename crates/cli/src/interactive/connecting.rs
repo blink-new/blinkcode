@@ -123,7 +123,7 @@ impl State {
                 Some(place) => format!("signed in with {place}"),
                 None => "every model with one balance, on a paid plan".into(),
             };
-            entries.push(entry("Blink", "Blink", &detail, "blink"));
+            entries.push(entry("", "Blink", &detail, "blink"));
         }
         let own = &here.config.settings().providers;
         for name in own.keys() {
