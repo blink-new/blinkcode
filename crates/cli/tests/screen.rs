@@ -40,6 +40,8 @@ fn say(terminal: &Terminal, text: &str) {
 }
 
 fn leave(mut terminal: Terminal) -> u32 {
+    // While it works, Ctrl+C stops the work and doesn't leave.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
@@ -93,6 +95,8 @@ async fn a_session_goes_on_after_a_restart() {
     assert!(second.screen().contains("› what is the answer?"), "{}", second.screen());
     say(&second, "say it again");
     second.wait_for("As I said, 42.").unwrap();
+    // Before that, Ctrl+C would stop the turn instead of asking.
+    second.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     let asked = stage.asked().last().unwrap().to_string();
     assert!(asked.contains("The answer is 42.") && asked.contains("say it again"), "{asked}");
     assert_eq!(leave(second), 0);

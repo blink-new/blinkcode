@@ -14,7 +14,9 @@ use blinkcode_account::{Keychain, SECRET_VARIABLES, SystemKeychain};
 use blinkcode_config::{
     Candidate, Cleared, Config, Edit, HeldBack, Kind, Level, McpServer, Start, State, Switch, WriteError,
 };
-use blinkcode_mcp::{Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings, Vault};
+use blinkcode_mcp::{
+    Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings, Vault, VaultError,
+};
 use blinkcode_protocol::Secret;
 use serde_json::Value;
 
@@ -207,17 +209,24 @@ impl Settings for ServerFiles {
 /// The system's keychain, for the tokens of servers.
 struct Tokens(SystemKeychain);
 
+impl Tokens {
+    /// Only after a failure, because it asks the system once more.
+    fn why(&self, reason: String) -> VaultError {
+        if self.0.is_there() { VaultError::Refused(reason) } else { VaultError::Missing }
+    }
+}
+
 impl Vault for Tokens {
-    fn read(&self, account: &str) -> Result<Option<Secret>, String> {
-        self.0.read(account)
+    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+        self.0.read(account).map_err(|reason| self.why(reason))
     }
 
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        self.0.write(account, secret)
+    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+        self.0.write(account, secret).map_err(|reason| self.why(reason))
     }
 
-    fn delete(&self, account: &str) -> Result<(), String> {
-        self.0.delete(account)
+    fn delete(&self, account: &str) -> Result<(), VaultError> {
+        self.0.delete(account).map_err(|reason| self.why(reason))
     }
 }
 

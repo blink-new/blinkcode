@@ -1,0 +1,209 @@
+//! How a turn goes on, ends and is kept, and what happens when a conversation gets long.
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use blinkcode_models::estimate_tokens;
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+fn read_call(stage: &Stage, id: &str, name: &str) -> Reply {
+    Reply::tool_calls(&[(id, "Read", json!({"file_path": stage.project.path().join(name)}))])
+}
+
+/// F-0204: an empty answer, an announced step and an open list go on; a question waits.
+#[tokio::test]
+async fn a_turn_ends_when_the_work_does() {
+    let todos = |second: &str| {
+        let list = json!({"todos": [
+            {"content": "Write it", "status": "completed"},
+            {"content": "Test it", "status": second},
+        ]});
+        Reply::tool_calls(&[("t", "TodoWrite", list)])
+    };
+    let cases: [(&str, Vec<Reply>, usize); 4] = [
+        ("empty", vec![Reply::text(""), Reply::text("Done.")], 2),
+        ("announced", vec![Reply::text("Now I will edit the file:"), Reply::text("Done.")], 2),
+        (
+            "open list",
+            vec![todos("in_progress"), Reply::text("Finished."), todos("completed"), Reply::text("Done.")],
+            4,
+        ),
+        ("question", vec![todos("in_progress"), Reply::text("Shall I also test on Windows?")], 2),
+    ];
+    for (name, replies, requests) in cases {
+        let stage = Stage::new(replies).await;
+        let ended = stage.run(&["-p", "go"]).await;
+        assert_eq!((ended.code, stage.asked().len()), (Some(0), requests), "{name}: {}", ended.stderr);
+        if name == "open list" {
+            assert!(last_text(&stage.asked()[2]).contains("open items: Test it"));
+        }
+    }
+}
+
+/// F-0205: the third time the model hears that it goes in circles.
+#[tokio::test]
+async fn the_model_hears_that_it_repeats_itself() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the same as before");
+    for id in ["c1", "c2", "c3"] {
+        stage.model.push(read_call(&stage, id, "a.txt"));
+    }
+    stage.model.push(Reply::text("Done."));
+    stage.run(&["-p", "go"]).await;
+    let hints: Vec<bool> =
+        stage.asked()[1..].iter().map(|request| last_text(request).contains("this is call number")).collect();
+    assert_eq!(hints, [false, false, true]);
+}
+
+/// F-0394: what was sent once is sent again byte for byte, so a provider reads most from its
+/// cache.
+#[tokio::test]
+async fn the_start_of_every_request_stays_the_same() {
+    let stage = Stage::new([]).await;
+    for n in 0..19 {
+        stage.write(&format!("f{n}.txt"), &format!("content number {n}"));
+        stage.model.push(read_call(&stage, &format!("c{n}"), &format!("f{n}.txt")));
+    }
+    stage.model.push(Reply::text("Done."));
+    stage.run(&["-p", "read them"]).await;
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 20);
+    // As a provider sees it: the tools, then the messages.
+    let sent = |request: &Value| format!("{}{}", request["tools"], request["messages"]);
+    for pair in asked.windows(2) {
+        let (before, now) = (sent(&pair[0]), sent(&pair[1]));
+        let start = before.trim_end_matches(']');
+        assert!(now.starts_with(start), "the start changed");
+        let share = start.len() as f64 / now.len() as f64;
+        assert!(share > 0.9, "only {share} can come from the cache");
+    }
+}
+
+/// F-0385: a provider that is overloaded is asked again, no sooner than it wants.
+#[tokio::test]
+async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
+    let busy = || {
+        let error = json!({"error": {"type": "overloaded_error", "message": "Overloaded"}});
+        Reply::error(529, error).with_header("retry-after", "1")
+    };
+    let stage = Stage::new([busy(), busy(), Reply::text("Here.")]).await;
+    let began = Instant::now();
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
+    assert!(began.elapsed() >= Duration::from_secs(2));
+    assert!(ended.stderr.contains("(1 of 10)") && ended.stderr.contains("(2 of 10)"), "{}", ended.stderr);
+    let asked = stage.asked();
+    assert_eq!((asked.len(), &asked[0]), (3, &asked[2]), "the same request each time");
+}
+
+/// F-0492: killed in the middle, and everything that was finished is there.
+#[tokio::test]
+async fn a_killed_program_loses_nothing_that_was_finished() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "a finding");
+    stage.model.push(Reply::text("Hello there."));
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("never whole ").with_pause(Duration::from_secs(5)));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    let id = talk.until("init").await["session_id"].as_str().unwrap().to_owned();
+    talk.say(&said("Good morning")).await;
+    talk.until("turn_finished").await;
+    talk.say(&said("Read the file")).await;
+    talk.until("tool_finished").await;
+    // The next request is on its way when the end comes.
+    while stage.asked().len() < 3 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    child.kill().await.unwrap();
+
+    let sessions = stage.home.path().join("blinkcode");
+    let file = find(&sessions, &format!("{id}.jsonl")).expect("the session file is there");
+    let text = std::fs::read_to_string(file).unwrap();
+    for words in ["Good morning", "Hello there.", "Read the file", "a finding"] {
+        assert!(text.contains(words), "{words} is missing");
+    }
+    stage.model.push(Reply::text("I had read it."));
+    let ended = stage.run(&["-p", "Go on", "--resume", &id]).await;
+    assert_eq!(ended.stdout, "I had read it.\n", "{}", ended.stderr);
+    let sent = stage.asked().last().unwrap().to_string();
+    assert!(sent.contains("Good morning") && sent.contains("a finding"));
+}
+
+fn find(folder: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find_map(|path| if path.is_dir() { find(&path, name) } else { path.ends_with(name).then_some(path) })
+}
+
+/// An answer of about `tokens` that also reads a file.
+fn long_step(stage: &Stage, n: u64, tokens: u64) -> Reply {
+    let path = stage.project.path().join("a.txt");
+    // Not the same words over and over: a model that does that is stopped.
+    let thoughts: Vec<String> = (0..tokens / 3).map(|at| format!("thought {}", at * 7 + n)).collect();
+    let words = format!("Step {n}. {}", thoughts.join(", "));
+    let input = json!({"file_path": path, "offset": n + 1}).to_string();
+    let call = json!([{"index": 0, "id": format!("c{n}"), "type": "function",
+        "function": {"name": "Read", "arguments": input}}]);
+    // Without a count of tokens: one that didn't shrink with the conversation would be a lie.
+    Reply::chunks(vec![
+        json!({"choices": [{"index": 0, "delta": {"content": words}}]}),
+        json!({"choices": [{"index": 0, "delta": {"tool_calls": call}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+    ])
+}
+
+/// F-0220, F-0222, F-0224: a task longer than the window goes on to its end. A summary comes
+/// when the settings want it, keeps what they want, and can be read.
+#[tokio::test]
+async fn a_long_conversation_makes_room_by_itself() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", &"a line\n".repeat(40));
+    let steps = 14;
+    for n in 0..steps {
+        stage.model.push(long_step(&stage, n, 2_400));
+    }
+    stage.model.push(Reply::text("The task is done."));
+    let summary = "The first steps are done; port 8080 is taken.";
+    stage.model.answer_to("This conversation is getting too long", Reply::text(summary));
+    let settings = json!({
+        "models": {MODEL: {"contextWindow": 30_000}},
+        "compaction": {"atPercent": 50, "instructions": "Always keep the port numbers."},
+    });
+    let args = ["-p", "The long task", "--output-format", "stream-json", "--settings", &settings.to_string()];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.result()["error"]);
+    assert_eq!(ended.result()["result"], "The task is done.");
+    let (summaries, asked): (Vec<Value>, Vec<Value>) = stage
+        .asked()
+        .into_iter()
+        .partition(|request| last_text(request).contains("This conversation is getting too long"));
+    assert_eq!(asked.len() as u64, steps + 1, "no step was lost or done twice");
+    assert!(!summaries.is_empty());
+    assert!(last_text(&summaries[0]).contains("Always keep the port numbers."));
+
+    // All of it would not have fit. No request held much more than the half that was allowed.
+    let size = |request: &Value| estimate_tokens(&request["messages"].to_string());
+    let largest = asked.iter().map(size).max().unwrap();
+    assert!((9_000..17_000).contains(&largest), "{largest}");
+    let steps = asked.windows(2).filter(|pair| size(&pair[1]) > size(&pair[0]));
+    let whole: u64 = steps.map(|pair| size(&pair[1]) - size(&pair[0])).sum();
+    assert!(whole > 30_000, "{whole} tokens are no long task");
+    let last = asked.last().unwrap().to_string();
+    assert!(last.contains("The long task") && last.contains("port 8080 is taken"));
+    assert!(!last.contains("Step 0."));
+
+    let lines = ended.lines();
+    let shown = lines.iter().find(|line| line["type"] == "compacted").unwrap();
+    assert_eq!(shown["summary"], summary);
+    let id = lines[0]["session_id"].as_str().unwrap();
+    let file = find(&stage.home.path().join("blinkcode"), &format!("{id}.jsonl")).unwrap();
+    assert!(std::fs::read_to_string(file).unwrap().contains("Step 0."), "the file keeps everything");
+}

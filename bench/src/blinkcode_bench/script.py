@@ -36,6 +36,8 @@ class ScriptError(RuntimeError):
 class Scene:
     when: str
     commands: tuple[str, ...] = ()
+    #: (path, content), written after the commands with the harness's own tool for writing a file.
+    files: tuple[tuple[str, str], ...] = ()
     say: str = "Done."
     #: Streams this many short words in place of `say`, at `words_per_second`.
     stream_words: int = 0
@@ -65,6 +67,19 @@ def _shell(tools: Sequence[ToolSpec]) -> ToolSpec:
     raise ScriptError(f"no shell among the tools of this request: {sorted(by_name)}")
 
 
+def write_call(tools: Sequence[ToolSpec], path: str, content: str) -> ToolCall:
+    """A call of the agent's own tool that writes a whole file."""
+    tool = next((tool for tool in tools if tool.name.lower() in ("write", "write_file", "create_file")), None)
+    if tool is None:
+        raise ScriptError(f"no tool that writes a file among {sorted(tool.name for tool in tools)}")
+    properties = tool.schema.get("properties") or {}
+    names = {
+        next((name for name in choices if name in properties), choices[0]): value
+        for choices, value in ((("file_path", "filePath", "path"), path), (("content", "contents"), content))
+    }
+    return ToolCall(tool.name, names)
+
+
 def _filler(schema: dict[str, Any]) -> Any:
     if "enum" in schema:
         return schema["enum"][0]
@@ -74,11 +89,20 @@ def _filler(schema: dict[str, Any]) -> Any:
     )
 
 
+#: Codex can offer one tool that runs JavaScript, from which its shell is called.
+_FROM_JAVASCRIPT = """const command = %s;
+const found = await (tools.shell_command
+  ? tools.shell_command({ command })
+  : tools.exec_command({ cmd: command }));
+text(typeof found === "string" ? found : found.output ?? found);"""
+
+
 def shell_call(tools: Sequence[ToolSpec], command: str) -> ToolCall:
     """A call of the agent's own shell tool, with every argument its schema requires."""
     tool = _shell(tools)
     if tool.takes_text:
-        return ToolCall(tool.name, command)
+        javascript = tool.name == "exec"
+        return ToolCall(tool.name, _FROM_JAVASCRIPT % json.dumps(command) if javascript else command)
     properties = tool.schema.get("properties") or {}
     key = next((name for name in ("command", "cmd", "script") if name in properties), None)
     if key is None:
@@ -145,6 +169,9 @@ def play(scenes: Sequence[Scene], request: Request) -> Turn:
     done = sum(item.kind == "tool_result" for item in request.items[last:])
     if done < len(scene.commands):
         call = shell_call(request.tools, scene.commands[done])
+        return Turn(Answer(call=call, input_tokens=size, output_tokens=30), scene)
+    if done < len(scene.commands) + len(scene.files):
+        call = write_call(request.tools, *scene.files[done - len(scene.commands)])
         return Turn(Answer(call=call, input_tokens=size, output_tokens=30), scene)
     if scene.stream_words:
         pieces = (*streamed_words(scene.stream_words), f"\n\n{scene.say}")
