@@ -10,7 +10,7 @@ expression: "screen(\"undo\", 80, 32)"
     ────────────────────────────────────────────────────────────────────────
     Unproved Nothing was run to check this
 
-    2 changed, 1 new, 38 deleted  +6  −2.9k   u undo                  $0.004
+    2 changed, 1 new, 38 deleted  +6  −2.9k   u undo                  $0.001
 
 
   ━─────────────────────────────────────────────────────────────────────────
@@ -32,4 +32,4 @@ expression: "screen(\"undo\", 80, 32)"
     3  Undo all, also the one you changed (a copy is kept)
     4  Leave everything as it is                                         esc
 
-    Asks first   deepseek-v4.1-flash high        16k of 1M   $0.002 of $2.00
+    Asks first   deepseek-v4.1-flash high        17k of 1M   $0.001 of $2.00

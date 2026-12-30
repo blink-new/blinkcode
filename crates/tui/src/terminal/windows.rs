@@ -1,0 +1,273 @@
+//! The terminal on Windows. The console is asked to speak the same codes as any other
+//! terminal, in both directions, so everything above this file is the same.
+
+use std::{
+    io,
+    path::Path,
+    ptr,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use windows_sys::Win32::{
+    Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    Storage::FileSystem::WriteFile,
+    System::{
+        Console::{
+            CONSOLE_SCREEN_BUFFER_INFO, CTRL_CLOSE_EVENT, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_EXTENDED_FLAGS,
+            ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+            ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetConsoleMode, GetConsoleOutputCP,
+            GetConsoleScreenBufferInfo, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
+            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode, SetConsoleOutputCP,
+            WINDOW_BUFFER_SIZE_EVENT,
+        },
+        Threading::WaitForSingleObject,
+    },
+};
+
+use super::{
+    inbox::{Inbox, Message},
+    modes::{self, Kind},
+};
+
+struct Before {
+    input: u32,
+    output: u32,
+    code_page: u32,
+}
+
+static BEFORE: OnceLock<Before> = OnceLock::new();
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
+static CLOSING: OnceLock<Inbox> = OnceLock::new();
+
+const UTF8: u32 = 65001;
+/// The Alt key, whose release carries a character typed on the number pad.
+const VK_MENU: u16 = 0x12;
+
+pub struct System {
+    kind: Kind,
+}
+
+fn check(result: i32) -> io::Result<()> {
+    if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+fn handle(which: u32) -> HANDLE {
+    // SAFETY: a call without pointers.
+    unsafe { GetStdHandle(which) }
+}
+
+impl System {
+    pub fn open(kind: Kind, _log: Option<&Path>, inbox: &Inbox) -> io::Result<Self> {
+        let (input, output) = (handle(STD_INPUT_HANDLE), handle(STD_OUTPUT_HANDLE));
+        if input == INVALID_HANDLE_VALUE || output == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let (mut input_mode, mut output_mode) = (0, 0);
+        // SAFETY: the pointers are to live values.
+        unsafe {
+            check(GetConsoleMode(input, &raw mut input_mode))
+                .map_err(|_| io::Error::other("the input is not a terminal"))?;
+            check(GetConsoleMode(output, &raw mut output_mode))
+                .map_err(|_| io::Error::other("the output is not a terminal"))?;
+        }
+        // SAFETY: a call without pointers.
+        let code_page = unsafe { GetConsoleOutputCP() };
+        BEFORE.get_or_init(|| Before { input: input_mode, output: output_mode, code_page });
+        CLOSING.get_or_init(|| inbox.clone());
+        let system = Self { kind };
+        system.enter()?;
+        // SAFETY: the handler has the right type and lives as long as the program.
+        unsafe { check(SetConsoleCtrlHandler(Some(on_close), 1))? };
+        let inbox = inbox.clone();
+        thread::Builder::new().name("keyboard".into()).spawn(move || read(&inbox))?;
+        Ok(system)
+    }
+
+    pub fn enter(&self) -> io::Result<()> {
+        let output =
+            ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
+        // Without quick edit, which would freeze the program at a click.
+        let input = ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS;
+        // SAFETY: calls without pointers.
+        unsafe {
+            check(SetConsoleMode(handle(STD_OUTPUT_HANDLE), output)).map_err(|_| {
+                io::Error::other("this console can't show colors and positions. Use Windows Terminal")
+            })?;
+            check(SetConsoleMode(handle(STD_INPUT_HANDLE), input))?;
+            check(SetConsoleOutputCP(UTF8))?;
+        }
+        ACTIVE.store(true, Ordering::SeqCst);
+        write_all(&self.kind.enter())
+    }
+
+    pub fn close(&self, inbox: &Inbox) {
+        if !ACTIVE.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        // Nothing can be done about a terminal that is gone.
+        let _ = write_all(self.kind.leave());
+        let _ = write_all(modes::LAST_QUESTION);
+        inbox.wait_for_last_answer(Duration::from_millis(50));
+        self.pause();
+        // SAFETY: a call without pointers.
+        unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
+        set_before();
+    }
+
+    pub fn pause(&self) {
+        PAUSED.store(true, Ordering::SeqCst);
+        // The reader looks at this between two short waits.
+        thread::sleep(Duration::from_millis(60));
+    }
+
+    pub fn resume(&self) -> io::Result<()> {
+        self.enter()?;
+        PAUSED.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Windows has no job control.
+    pub fn suspend(&self) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        // SAFETY: the pointer is to a live value.
+        let size = unsafe {
+            let mut info = std::mem::zeroed::<CONSOLE_SCREEN_BUFFER_INFO>();
+            let result = GetConsoleScreenBufferInfo(handle(STD_OUTPUT_HANDLE), &raw mut info);
+            (result != 0).then(|| {
+                let window = info.srWindow;
+                let cells =
+                    |from: i16, to: i16| usize::try_from(i32::from(to) - i32::from(from) + 1).unwrap_or(0);
+                (cells(window.Left, window.Right), cells(window.Top, window.Bottom))
+            })
+        };
+        super::or_default_size(size)
+    }
+}
+
+/// The window is being closed. We have a few seconds.
+unsafe extern "system" fn on_close(event: u32) -> i32 {
+    if event != CTRL_CLOSE_EVENT {
+        return 1;
+    }
+    restore();
+    if let Some(inbox) = CLOSING.get() {
+        inbox.system(Message::Signal(1));
+    }
+    thread::sleep(Duration::from_secs(2));
+    1
+}
+
+pub fn restore() {
+    if ACTIVE.swap(false, Ordering::SeqCst) {
+        // Nothing can be done about a terminal that is gone.
+        let _ = write_all(Kind::Modern.leave());
+        set_before();
+    }
+}
+
+fn set_before() {
+    if let Some(before) = BEFORE.get() {
+        // SAFETY: calls without pointers.
+        unsafe {
+            SetConsoleMode(handle(STD_INPUT_HANDLE), before.input);
+            SetConsoleMode(handle(STD_OUTPUT_HANDLE), before.output);
+            SetConsoleOutputCP(before.code_page);
+        }
+    }
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
+pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let mut written = 0;
+        let length = u32::try_from(bytes.len().min(32 * 1024)).unwrap_or(0);
+        // SAFETY: the slice is live and at least `length` long.
+        unsafe {
+            check(WriteFile(
+                handle(STD_OUTPUT_HANDLE),
+                bytes.as_ptr(),
+                length,
+                &raw mut written,
+                ptr::null_mut(),
+            ))?;
+        }
+        bytes = &bytes[written as usize..];
+    }
+    Ok(())
+}
+
+fn read(inbox: &Inbox) {
+    let input = handle(STD_INPUT_HANDLE);
+    // SAFETY: zeroed records are valid values.
+    let mut records = [unsafe { std::mem::zeroed::<INPUT_RECORD>() }; 256];
+    let mut half: Option<u16> = None;
+    loop {
+        // SAFETY: a call without pointers.
+        if unsafe { WaitForSingleObject(input, 50) } != WAIT_OBJECT_0 {
+            continue;
+        }
+        if PAUSED.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let mut count = 0;
+        // SAFETY: the array is live, and its length is the one given.
+        let result =
+            unsafe { ReadConsoleInputW(input, records.as_mut_ptr(), records.len() as u32, &raw mut count) };
+        if result == 0 {
+            return inbox.system(Message::Gone);
+        }
+        let mut text = String::new();
+        for record in &records[..count as usize] {
+            match u32::from(record.EventType) {
+                KEY_EVENT => {
+                    // SAFETY: the type says which part of the union is set.
+                    let (key, unit) = unsafe {
+                        let key = record.Event.KeyEvent;
+                        (key, key.uChar.UnicodeChar)
+                    };
+                    let is_pad_character = key.bKeyDown == 0 && key.wVirtualKeyCode == VK_MENU && unit != 0;
+                    if (key.bKeyDown == 0 && !is_pad_character) || unit == 0 {
+                        continue;
+                    }
+                    for _ in 0..key.wRepeatCount.max(1) {
+                        push_unit(unit, &mut half, &mut text);
+                    }
+                }
+                WINDOW_BUFFER_SIZE_EVENT => inbox.system(Message::Resized),
+                _ => {}
+            }
+        }
+        if !text.is_empty() {
+            inbox.bytes(text.as_bytes());
+        }
+    }
+}
+
+/// Characters beyond the first 65,536 come as two halves.
+fn push_unit(unit: u16, half: &mut Option<u16>, text: &mut String) {
+    let units: Vec<u16> = half.take().into_iter().chain([unit]).collect();
+    match char::decode_utf16(units.iter().copied()).next() {
+        Some(Ok(letter)) => text.push(letter),
+        Some(Err(_)) if units.len() == 1 && (0xd800..0xdc00).contains(&unit) => *half = Some(unit),
+        _ => text.push('\u{fffd}'),
+    }
+}
+
+/// End after a closed window.
+pub fn end_by(signal: i32) -> ! {
+    restore();
+    std::process::exit(128 + signal)
+}

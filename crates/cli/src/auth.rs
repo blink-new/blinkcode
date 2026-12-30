@@ -1,0 +1,172 @@
+//! `blinkcode auth`: who is signed in, and switching between sign-ins.
+
+use blinkcode_account::{
+    AccountError, ChosenKey, KeyRequest, KeySource, NoKey, Profiles, Standing, choose_key,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    account::{self, Failure, Here},
+    exit::Exit,
+    login, logout, out,
+};
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Show which key is used and why, your plan and your balance
+    Status {
+        /// For scripts: one JSON object
+        #[arg(long)]
+        json: bool,
+        /// Ask about another saved sign-in
+        #[arg(long, value_name = "NAME")]
+        profile: Option<String>,
+    },
+    /// List the saved sign-ins
+    List,
+    /// Use another saved sign-in from now on
+    Switch {
+        /// A name from `blinkcode auth list`
+        name: String,
+    },
+    /// The same as `blinkcode login`
+    Login(login::Arguments),
+    /// The same as `blinkcode logout`
+    Logout(logout::Arguments),
+}
+
+pub fn run(arguments: Arguments) -> Exit {
+    match arguments.command {
+        Command::Status { json, profile } => account::run(|here| status(here, json, profile)),
+        Command::List => account::run(|here| async move { list(&here) }),
+        Command::Switch { name } => account::run(|here| async move { switch(&here, &name) }),
+        Command::Login(arguments) => login::run(arguments),
+        Command::Logout(arguments) => logout::run(arguments),
+    }
+}
+
+fn chosen(here: &Here, profile: Option<String>) -> Result<ChosenKey, NoKey> {
+    let request = KeyRequest { key: None, profile, active: here.active.get()? };
+    choose_key(&request, &here.environment, &here.profiles)
+}
+
+async fn status(here: Here, json: bool, profile: Option<String>) -> Result<Exit, Failure> {
+    let chosen = match chosen(&here, profile) {
+        Ok(chosen) => chosen,
+        Err(reason) => {
+            if json {
+                out::line(&json!({"signed_in": false, "problem": reason.to_string()}).to_string());
+            } else {
+                out::error(&reason.to_string());
+            }
+            return Ok(Exit::SignIn);
+        }
+    };
+    let standing = here.account.standing(&chosen.key).await;
+    if json {
+        out::line(&as_json(&here, &chosen, &standing).to_string());
+    } else {
+        for line in as_text(&here, &chosen, &standing) {
+            out::line(&line);
+        }
+    }
+    Ok(match &standing {
+        Ok(_) => Exit::Done,
+        Err(AccountError::Refused(refusal)) if refusal.status == 401 => Exit::SignIn,
+        Err(_) => Exit::Failed,
+    })
+}
+
+fn as_text(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountError>) -> Vec<String> {
+    let hosts = here.account.hosts();
+    let mut lines = vec![chosen.explain(), format!("Key: {}", chosen.key)];
+    match standing {
+        Ok(now) => {
+            if let Some(workspace) = &now.workspace {
+                lines.push(format!("Workspace: {}", workspace.name));
+            }
+            lines.push(format!("Plan: {}", now.key.plan.as_deref().unwrap_or("unknown")));
+            if let Some(credits) = &now.credits {
+                lines.push(format!("AI balance: {}, and {}", credits.balance, credits.plan_credits));
+            }
+            if let (Some(limit), Some(left)) = (now.key.limit, now.key.limit_remaining) {
+                lines.push(format!("Limit of this key: {left} left of {limit}"));
+            }
+            lines.push(format!("Spent this month with this key: {}", now.key.spent_this_month));
+            lines.extend(now.next_step(hosts).map(|step| step.to_string()).or_else(|| now.advice(hosts)));
+        }
+        Err(error) => {
+            lines.push(error.to_string());
+            let step = error.next_step(hosts, chosen.workspace_id.as_deref());
+            lines.extend(step.map(|step| step.to_string()));
+        }
+    }
+    lines
+}
+
+fn as_json(here: &Here, chosen: &ChosenKey, standing: &Result<Standing, AccountError>) -> Value {
+    let hosts = here.account.hosts();
+    let (source, profile) = match &chosen.source {
+        KeySource::CommandLine => ("command_line", None),
+        KeySource::Variable => ("BLINK_API_KEY", None),
+        KeySource::Profile(name) => ("profile", Some(name)),
+    };
+    let mut all = json!({
+        "signed_in": standing.is_ok(), "source": source, "profile": profile, "key": chosen.key.to_string(),
+        "explanation": chosen.explain(),
+    });
+    match standing {
+        Ok(now) => {
+            all["workspace"] = now.workspace.as_ref().map(|w| json!({"id": w.id, "name": w.name})).into();
+            all["plan"] = now.key.plan.clone().into();
+            all["balance_usd"] = now.credits.map(|credits| credits.balance.0).into();
+            all["plan_credits"] = now.credits.map(|credits| credits.plan_credits.0).into();
+            all["limit_usd"] = now.key.limit.map(|limit| limit.0).into();
+            all["limit_remaining_usd"] = now.key.limit_remaining.map(|left| left.0).into();
+            all["spent_this_month_usd"] = now.key.spent_this_month.0.into();
+            all["next_step"] = now.next_step(hosts).map(|step| step.to_string()).into();
+        }
+        Err(error) => {
+            all["problem"] = error.to_string().into();
+            let step = error.next_step(hosts, chosen.workspace_id.as_deref());
+            all["next_step"] = step.map(|step| step.to_string()).into();
+        }
+    }
+    all
+}
+
+fn list(here: &Here) -> Result<Exit, Failure> {
+    let active = here.active.get()?.unwrap_or_else(|| Profiles::DEFAULT.into());
+    let saved = here.profiles.list()?;
+    if saved.is_empty() {
+        out::error(&NoKey::SignedOut.to_string());
+        return Ok(Exit::SignIn);
+    }
+    for profile in saved {
+        let mark = if profile.name == active { "*" } else { " " };
+        let workspace = profile.workspace_id.as_deref().unwrap_or("workspace not known");
+        out::line(&format!("{mark} {}  {}  {workspace}", profile.name, profile.key));
+    }
+    if here.environment.get("BLINK_API_KEY").is_some() {
+        out::note("BLINK_API_KEY is set and wins over all of them.");
+    }
+    Ok(Exit::Done)
+}
+
+fn switch(here: &Here, name: &str) -> Result<Exit, Failure> {
+    let request = KeyRequest { key: None, profile: Some(name.into()), active: None };
+    // Without the variables: the question is whether this name has a key we can use.
+    let chosen = choose_key(&request, &blinkcode_account::Environment::default(), &here.profiles)?;
+    here.active.set(Some(name).filter(|name| *name != Profiles::DEFAULT))?;
+    out::line(&format!("New sessions use \"{name}\" ({}). Sessions that are open keep theirs.", chosen.key));
+    if here.environment.get("BLINK_API_KEY").is_some() {
+        out::note("BLINK_API_KEY is set and still wins. Unset it to use this sign-in.");
+    }
+    Ok(Exit::Done)
+}

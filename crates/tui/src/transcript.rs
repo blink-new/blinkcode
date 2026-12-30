@@ -12,6 +12,7 @@ use crate::{
     markdown::Document,
     receipt,
     style::{ACCENT, BAD, SOFT, Style, TEXT},
+    terminal::keep_end,
     text::{self, Line, wrap},
 };
 
@@ -23,6 +24,8 @@ const DIFF_PREVIEW: usize = 24;
 const FAILURE_PREVIEW: usize = 6;
 /// Rows of what a running command prints that are shown under it.
 const LIVE_PREVIEW: usize = 3;
+/// Bytes of a running command's output that are kept. Its result has the whole.
+const MAX_LIVE: usize = 64 * 1024;
 /// Rows of an opened block. Longer output has its own view.
 const MAX_OPEN: usize = 400;
 
@@ -268,7 +271,10 @@ impl Transcript {
             && let Body::Tool(tool) = &mut item.body
         {
             match &mut tool.detail {
-                Detail::Output(text) => text.push_str(output),
+                Detail::Output(text) => {
+                    text.push_str(output);
+                    keep_end(text, MAX_LIVE);
+                }
                 detail => *detail = Detail::Output(output.to_owned()),
             }
             item.rows = None;

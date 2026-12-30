@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, fmt, path::PathBuf, time::Duration};
 
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::Error;
 
@@ -132,6 +133,38 @@ impl Launch {
             .collect::<Vec<_>>()
             .join(" ")
     }
+}
+
+/// Stands for one exact entry, whatever the order of its keys. An approval is tied to it.
+pub(crate) fn fingerprint(value: &Value) -> String {
+    fn write(value: &Value, out: &mut Sha256) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.update(b"{");
+                for key in keys {
+                    out.update(Value::String(key.clone()).to_string());
+                    out.update(b":");
+                    write(&map[key], out);
+                    out.update(b",");
+                }
+                out.update(b"}");
+            }
+            Value::Array(items) => {
+                out.update(b"[");
+                for item in items {
+                    write(item, out);
+                    out.update(b",");
+                }
+                out.update(b"]");
+            }
+            simple => out.update(simple.to_string()),
+        }
+    }
+    let mut hash = Sha256::new();
+    write(value, &mut hash);
+    hash.finalize().iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `--api-key X`, `--api-key=X` and `Authorization: X` keep only their name. Variables stay,
@@ -454,5 +487,14 @@ mod tests {
             stdio.target(),
             "a '--key=…' --token '…' --port 80 --secret ${S} --header 'Authorization:…' 'https://…@h.example/?k=…'"
         );
+    }
+
+    #[test]
+    fn a_fingerprint_ignores_the_order_of_keys_and_nothing_else() {
+        let first = fingerprint(&json!({"command": "a", "args": ["1", "2"]}));
+        assert_eq!(first, fingerprint(&json!({"args": ["1", "2"], "command": "a"})));
+        assert_ne!(first, fingerprint(&json!({"command": "a", "args": ["2", "1"]})));
+        assert_ne!(first, fingerprint(&json!({"command": "a", "args": ["12"]})));
+        assert_eq!(first.len(), 32);
     }
 }

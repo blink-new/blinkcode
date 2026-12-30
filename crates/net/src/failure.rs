@@ -102,9 +102,22 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error) -> NetError {
     NetError { kind, message }
 }
 
+/// macOS tells about these two only as text that ends in its own number for them.
+fn known(reason: &rustls::CertificateError) -> &rustls::CertificateError {
+    use rustls::CertificateError as C;
+    let text = if matches!(reason, C::Other(_)) { reason.to_string() } else { String::new() };
+    if text.contains("-67818") {
+        &C::Expired
+    } else if text.contains("-67819") {
+        &C::NotValidYet
+    } else {
+        reason
+    }
+}
+
 fn certificate(host: &str, reason: &rustls::CertificateError) -> String {
     use rustls::CertificateError as C;
-    match reason {
+    match known(reason) {
         C::Expired | C::ExpiredContext { .. } => {
             format!("The certificate of {host} has expired. If it hasn't, check the clock of this computer.")
         }
@@ -147,6 +160,21 @@ pub(crate) fn redirected(response: &reqwest::Response) -> Option<NetError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MODEL-074
+    #[test]
+    fn the_numbers_of_macos_get_their_words() {
+        let words = |text: &str| {
+            let error = rustls::OtherError(std::sync::Arc::new(io::Error::other(text.to_owned())));
+            certificate("host.example", &rustls::CertificateError::Other(error))
+        };
+        assert!(
+            words("“x” certificate is expired: -67818")
+                .contains("has expired. If it hasn't, check the clock")
+        );
+        assert!(words("“x” certificate is not valid yet: -67819").contains("not valid yet. Check the clock"));
+        assert!(words("something else: -1").contains("was refused"));
+    }
 
     #[test]
     fn a_shown_address_has_no_password_and_no_query() {
