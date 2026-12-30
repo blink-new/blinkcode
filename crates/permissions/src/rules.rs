@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -381,11 +384,32 @@ fn glob_matches(pattern: &str, value: &str) -> bool {
 }
 
 fn normalize_for_rule(value: &str, root: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
     let raw = value.replace('\\', "/");
-    if raw.starts_with("./") || (!raw.starts_with('/') && raw.get(1..2) != Some(":")) {
-        return format!("{}/{}", root.to_string_lossy().trim_end_matches('/'), raw.trim_start_matches("./"));
+    let path = if raw.starts_with('/') || raw.get(1..2) == Some(":") || raw.starts_with("//") {
+        PathBuf::from(raw)
+    } else {
+        root.join(raw.trim_start_matches("./"))
+    };
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                clean.pop();
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                clean.push(component.as_os_str())
+            }
+        }
     }
-    raw
+    let resolved = fs::canonicalize(&clean).unwrap_or(clean);
+    let mut result = resolved.to_string_lossy().nfc().collect::<String>();
+    #[cfg(target_os = "windows")]
+    {
+        result = result.to_ascii_lowercase();
+    }
+    result
 }
 
 fn host(url: &str) -> Option<String> {

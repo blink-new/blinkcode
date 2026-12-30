@@ -23,6 +23,11 @@ pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFi
 pub use rules::{Effect, InvalidRule, Rule, RuleError, RuleKind, RuleScope, RuleSet};
 pub use shell::{CommandFacts, ShellAnalysis, ShellParser};
 
+/// Compatibility aliases for callers that prefer “rules” and “verdict” terminology.
+pub type Rules = RuleSet;
+pub type Verdict = Action;
+pub type PermissionDecision = Action;
+
 /// The outcome of a permission check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,7 +98,7 @@ impl PermissionEngine {
     /// decisions avoid walking the filesystem.
     pub fn new(rules: RuleSet, mode: PermissionMode, project_root: impl Into<PathBuf>) -> Self {
         let root = normalize_path(&project_root.into(), Path::new(".")).0;
-        Self { rules, mode, project_root: root, parser: ShellParser::default() }
+        Self { rules, mode, project_root: root, parser: ShellParser }
     }
 
     pub fn rules(&self) -> &RuleSet {
@@ -110,6 +115,10 @@ impl PermissionEngine {
     /// and never participate in a match, so a malformed allow rule cannot widen access.
     pub fn decide(&self, access: &Access) -> Evaluation {
         self.decide_request(&Request::Access(access.clone()))
+    }
+
+    pub fn evaluate(&self, access: &Access) -> Evaluation {
+        self.decide(access)
     }
 
     /// Decides a named task or skill as well as ordinary tool access.
@@ -144,11 +153,15 @@ impl PermissionEngine {
     fn decide_access(&self, access: &Access) -> Evaluation {
         let subject = access_subject(access);
         let display = safe_display(&subject);
-        let mut shell_summary = None;
+        let analysis = match access {
+            Access::Execute { command, .. } => Some(self.parser.analyze(command)),
+            _ => None,
+        };
+        let shell_summary = analysis.as_ref().map(ShellAnalysis::summary);
 
         // Deny rules always win, including a company rule. The order is intentionally kept
         // in one function so a new access kind cannot accidentally bypass it.
-        if let Some(result) = self.explicit_access(access, &subject, &display, true) {
+        if let Some(result) = self.explicit_access(access, analysis.as_ref(), &subject, &display, true) {
             return result;
         }
 
@@ -158,17 +171,17 @@ impl PermissionEngine {
             Access::Write { paths } => self.file_default(paths, true),
             Access::Network { url } => self.network_default(url),
             Access::Mcp { .. } => (Action::Ask, "an MCP tool can change data outside Blink Code".to_owned()),
-            Access::Execute { command, cwd, unconfined_reason } => {
-                let analysis = self.parser.analyze(command);
-                shell_summary = Some(analysis.summary());
-                self.execute_default(command, cwd, unconfined_reason.as_deref(), &analysis)
-            }
+            Access::Execute { command, cwd, unconfined_reason } => analysis
+                .as_ref()
+                .map_or((Action::Ask, "the shell command could not be parsed".into()), |parsed| {
+                    self.execute_default(command, cwd, unconfined_reason.as_deref(), parsed)
+                }),
         };
 
         // Explicit ask rules outrank every mode default. Explicit allows are considered only
         // after protected-path checks and the shell's high-risk facts have been collected.
-        if let Some(result) = self.explicit_access(access, &subject, &display, false) {
-            if result.action == Action::Allow && self.protected_access(access) {
+        if let Some(result) = self.explicit_access(access, analysis.as_ref(), &subject, &display, false) {
+            if result.action == Action::Allow && self.protected_access(access, analysis.as_ref()) {
                 return Evaluation {
                     action: Action::Ask,
                     reason: "the request touches a protected Blink Code or login path".into(),
@@ -178,7 +191,7 @@ impl PermissionEngine {
             return result;
         }
 
-        if self.protected_access(access) {
+        if self.protected_access(access, analysis.as_ref()) {
             action = Action::Ask;
             reason = "the request touches a protected Blink Code or login path".into();
         }
@@ -212,11 +225,12 @@ impl PermissionEngine {
     fn explicit_access(
         &self,
         access: &Access,
+        analysis: Option<&ShellAnalysis>,
         subject: &str,
         display: &str,
         deny_only: bool,
     ) -> Option<Evaluation> {
-        let matches = |effect: Effect| self.match_access_effect(access, effect);
+        let matches = |effect: Effect| self.match_access_effect(access, analysis, effect);
         if let Some(rule) = matches(Effect::Deny) {
             return Some(self.rule_evaluation(Action::Deny, rule, subject, display));
         }
@@ -226,65 +240,60 @@ impl PermissionEngine {
         if let Some(rule) = matches(Effect::Ask) {
             return Some(self.rule_evaluation(Action::Ask, rule, subject, display));
         }
-        if let Some(rule) = self.allow_access_rule(access) {
+        if let Some(rule) = self.allow_access_rule(access, analysis) {
             return Some(self.rule_evaluation(Action::Allow, rule, subject, display));
         }
         None
     }
 
-    fn allow_access_rule(&self, access: &Access) -> Option<&Rule> {
+    fn allow_access_rule(&self, access: &Access, analysis: Option<&ShellAnalysis>) -> Option<&Rule> {
         match access {
             Access::Read { paths } => {
                 if paths.is_empty() {
                     return None;
                 }
-                let rules: Vec<_> = paths
-                    .iter()
-                    .map(|path| {
-                        self.rules.match_path(Effect::Allow, RuleKind::Read, path, &self.project_root)
-                    })
-                    .collect();
-                rules.iter().all(Option::is_some).then(|| rules[0].unwrap())
+                let mut first = None;
+                for path in paths {
+                    let rule =
+                        self.rules.match_path(Effect::Allow, RuleKind::Read, path, &self.project_root)?;
+                    first.get_or_insert(rule);
+                }
+                first
             }
             Access::Write { paths } => {
                 if paths.is_empty() {
                     return None;
                 }
-                let rules: Vec<_> = paths
-                    .iter()
-                    .map(|path| {
-                        self.rules
-                            .match_path(Effect::Allow, RuleKind::Edit, path, &self.project_root)
-                            .or_else(|| {
-                                self.rules.match_path(
-                                    Effect::Allow,
-                                    RuleKind::Write,
-                                    path,
-                                    &self.project_root,
-                                )
-                            })
-                    })
-                    .collect();
-                rules.iter().all(Option::is_some).then(|| rules[0].unwrap())
+                let mut first = None;
+                for path in paths {
+                    let rule = self
+                        .rules
+                        .match_path(Effect::Allow, RuleKind::Edit, path, &self.project_root)
+                        .or_else(|| {
+                            self.rules.match_path(Effect::Allow, RuleKind::Write, path, &self.project_root)
+                        })?;
+                    first.get_or_insert(rule);
+                }
+                first
             }
-            Access::Execute { command, .. } => {
-                let analysis = self.parser.analyze(command);
+            Access::Execute { .. } => {
+                let Some(analysis) = analysis else {
+                    return None;
+                };
                 if analysis.unknown || analysis.commands.is_empty() {
                     return None;
                 }
-                let rules: Vec<_> = analysis
-                    .commands
-                    .iter()
-                    .map(|fact| {
-                        self.rules.first_match(
-                            Effect::Allow,
-                            &RuleKind::Bash,
-                            &fact.match_text,
-                            &self.project_root,
-                        )
-                    })
-                    .collect();
-                rules.iter().all(Option::is_some).then(|| rules[0].unwrap())
+                let mut first = None;
+                for fact in &analysis.commands {
+                    let rule = self.rules.first_match(
+                        Effect::Allow,
+                        &RuleKind::Bash,
+                        &fact.match_text,
+                        &self.project_root,
+                    )?;
+                    first.get_or_insert(rule);
+                }
+                first
             }
             Access::Network { url } => {
                 self.rules.first_match(Effect::Allow, &RuleKind::WebFetch, url, &self.project_root)
@@ -299,7 +308,12 @@ impl PermissionEngine {
         }
     }
 
-    fn match_access_effect(&self, access: &Access, effect: Effect) -> Option<&Rule> {
+    fn match_access_effect(
+        &self,
+        access: &Access,
+        analysis: Option<&ShellAnalysis>,
+        effect: Effect,
+    ) -> Option<&Rule> {
         match access {
             Access::None => None,
             Access::Read { paths } => paths
@@ -311,7 +325,14 @@ impl PermissionEngine {
                     .or_else(|| self.rules.match_path(effect, RuleKind::Write, p, &self.project_root))
             }),
             Access::Execute { command, .. } => {
-                let analysis = self.parser.analyze(command);
+                let owned;
+                let analysis = match analysis {
+                    Some(analysis) => analysis,
+                    None => {
+                        owned = self.parser.analyze(command);
+                        &owned
+                    }
+                };
                 analysis.commands.iter().find_map(|fact| {
                     self.rules.first_match(effect, &RuleKind::Bash, &fact.match_text, &self.project_root)
                 })
@@ -418,17 +439,14 @@ impl PermissionEngine {
         }
     }
 
-    fn protected_access(&self, access: &Access) -> bool {
+    fn protected_access(&self, access: &Access, analysis: Option<&ShellAnalysis>) -> bool {
         match access {
             Access::Read { paths } | Access::Write { paths } => {
                 paths.iter().any(|p| protected_path(&normalize_path(p, &self.project_root).0))
             }
-            Access::Execute { command, .. } => self
-                .parser
-                .analyze(command)
-                .paths
-                .iter()
-                .any(|p| protected_path(&normalize_path(p, &self.project_root).0)),
+            Access::Execute { .. } => analysis.is_some_and(|parsed| {
+                parsed.paths.iter().any(|p| protected_path(&normalize_path(p, &self.project_root).0))
+            }),
             _ => false,
         }
     }
@@ -473,9 +491,9 @@ fn suggest_access(access: &Access, root: &Path, shell: Option<&ShellSummary>) ->
         Access::Write { paths } => {
             paths.first().map(|p| format!("Edit({})", relative_or_absolute(p, root).display()))
         }
-        Access::Execute { command, .. } => shell
-            .filter(|s| !s.unknown && !s.destructive)
-            .and_then(|_| Some(format!("Bash({}:*)", command.trim()))),
+        Access::Execute { command, .. } => {
+            shell.filter(|s| !s.unknown && !s.destructive).map(|_| format!("Bash({}:*)", command.trim()))
+        }
         Access::Network { url } => host_from_url(url).map(|host| format!("WebFetch(domain:{host})")),
         Access::Mcp { server, tool } => Some(format!("mcp__{server}__{tool}")),
         Access::None => None,

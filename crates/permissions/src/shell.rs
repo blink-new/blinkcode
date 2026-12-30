@@ -194,9 +194,11 @@ fn facts_for_command(text: &str) -> CommandFacts {
                 || lower.contains("remove-item -recurse")
                 || lower.contains("format-volume");
         }
-        "sudo" | "doas" | "su" | "xargs" | "timeout" | "gtimeout" | "nohup" | "setsid" | "daemonize"
-        | "find" => {
+        "sudo" | "doas" | "su" | "xargs" | "timeout" | "gtimeout" | "nohup" | "setsid" | "daemonize" => {
             facts.unknown = true;
+        }
+        "find" => {
+            facts.read_only = true;
             if matches_any(
                 &args,
                 &["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"],
@@ -246,7 +248,11 @@ fn facts_for_command(text: &str) -> CommandFacts {
         "cat" | "head" | "tail" | "less" | "more" | "grep" | "egrep" | "fgrep" | "ls" | "dir" | "stat"
         | "file" | "wc" | "cut" | "tr" | "uniq" | "basename" | "dirname" | "realpath" | "readlink"
         | "which" | "where" | "type" | "uname" | "whoami" | "id" | "pwd" | "printf" | "echo" | "true"
-        | "false" | "test" | "env" | "printenv" => facts.read_only = true,
+        | "false" | "test" | "printenv" => facts.read_only = true,
+        "env" => {
+            facts.read_only = args.is_empty();
+            facts.unknown = !args.is_empty();
+        }
         "command" => facts.read_only = args.first().is_some_and(|a| a == "-v" || a == "-V" || a == "--help"),
         "cd" | "pushd" | "popd" => facts.read_only = true,
         "source" | "." | "eval" | "exec" | "export" | "set" | "unset" | "alias" | "unalias" | "trap"
@@ -462,6 +468,7 @@ fn matches_any(values: &[String], wanted: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     /// SAFE-020 SAFE-021 SAFE-097: shell operators and substitutions are inspected.
@@ -507,5 +514,15 @@ mod tests {
         let command = format!("echo {}\u{202e} rm", "x".repeat(500_000));
         let analysis = ShellParser.analyze(&command);
         assert!(!analysis.commands.is_empty());
+    }
+
+    proptest! {
+        /// SAFE-016 SAFE-017 SAFE-018 SAFE-019: arbitrary command bytes never panic the parser.
+        #[test]
+        fn arbitrary_bytes_are_fail_closed(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
+            let command = String::from_utf8_lossy(&bytes);
+            let analysis = ShellParser.analyze(&command);
+            prop_assert!(analysis.unknown || analysis.commands.iter().all(|fact| !fact.executable.is_empty()));
+        }
     }
 }
