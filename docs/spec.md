@@ -75,7 +75,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
-| `permissions` | Rules, shell parsing, the decision | `protocol` |
+| `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
@@ -152,12 +152,34 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 `Access` in, one of allow, ask or deny out. Order: company deny, any deny, company ask, any ask, allow rules, the mode's default. Rules look like `Bash(git status:*)`, `Read(./secrets/**)`, `Edit(src/**)`, `WebFetch(domain:example.com)`, `mcp__server__tool`.
 
-- A shell command is parsed, not matched as text. Each part of a chain, pipe or substitution must be allowed by itself. What we can't parse, we ask about.
-- Paths are resolved first: symlinks, `..`, case and Unicode form.
+- **A shell command is read, not matched as text.** Every part of a chain, pipe, substitution, loop or function is judged with the words the program really gets, and so is what `env`, `xargs`, `find -exec`, `sh -c` and the like start. Our reader accepts what Bash, Zsh and `sh` read in the same way and asks about the rest.
+- **What each command does stands in [a table](../crates/permissions/src/commands.txt)**: which options only read, which write or start something, which arguments are files. An option that isn't there makes the command one that can do anything.
+- **Files in a command are judged like those of the file tools**: arguments, options, `>` and `tee`. Symlinks, `..`, `~`, patterns, capital letters and Unicode are resolved first.
+- **Reading** is free in the project, in the temporary folder, and where nothing personal is: the system, toolchains, and the sources that package managers keep. Anything else of a person is a question, for every tool alike. Keys and logins are refused unless a rule names the file, and in the project files such as `.env` are a question.
+- **Always a question, whatever a rule says:** changing `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, shell start-up files and others that decide what runs; and deleting a disk, a home folder or a project, in `bypass` too.
+- **What destroys a lot asks**, unless a rule names just that: `Bash(git push --force:*)` does, `Bash(git:*)` doesn't.
+- **A rule for a command** covers its words. It doesn't cover another program that an option starts, a variable such as `PATH` before it, where its output goes, or a word nobody can know before it runs.
+- **"Don't ask again"** offers one rule, and only when that rule would have allowed exactly this call. Never for an interpreter or a program that starts others.
+- A misspelled refusal counts as the one that was meant. When that isn't clear, every call is asked about until it is corrected. A misspelled permission allows nothing.
+- PowerShell and cmd: harmless commands with plain words are known, everything else is a question.
 - The question shows exactly what will run. If the command changes after the answer, it is asked again.
-- `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json` and shell start-up files are always asked about, also in the sandbox.
 
-**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command where nothing can be confined or the person has switched the sandbox off.
+**What each mode does with a command**, after refusals, questions and permissions:
+
+| Mode | Changes a file it names | Can do anything, and the sandbox holds it | The same without a sandbox | Needs to leave the sandbox |
+|---|---|---|---|---|
+| `default` | asks | runs | asks | asks |
+| `accept-edits` | runs in the project | runs | asks | asks |
+| `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
+| `auto` | runs in the project | runs | asks | asks |
+| `dont-ask` | refused | runs | refused | refused |
+| `bypass` | runs | runs, still in the sandbox | runs | runs |
+
+Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
+
+**What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
+
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command that isn't known to only read, where nothing can be confined or the person has switched the sandbox off.
 
 - **Every mode keeps the walls.** `bypass` takes the questions away: a command that gives a reason to leave the sandbox runs outside without one, and any other slip, such as `rm -rf ~`, still does no harm. In `plan` a command writes only to its temporary folder.
 - **`sandbox.allowUnconfined: false` holds in every mode.** Then nothing runs outside, whatever the reason. A company can force it.
