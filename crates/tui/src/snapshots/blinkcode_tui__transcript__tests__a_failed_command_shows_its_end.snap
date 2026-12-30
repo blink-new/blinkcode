@@ -1,0 +1,13 @@
+---
+source: crates/tui/src/transcript.rs
+expression: text(&mut transcript)
+---
+Run      make …                                       failed
+
+         14 more lines
+         line 15
+         line 16
+         line 17
+         line 18
+         line 19
+         line 20

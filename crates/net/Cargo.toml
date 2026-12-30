@@ -1,0 +1,30 @@
+[package]
+name = "blinkcode-net"
+description = "The one HTTP client of Blink Code: proxy, certificates, timeouts, and errors a person can act on."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl-probe = "0.2"
+webpki-root-certs = "1"
+
+[dev-dependencies]
+blinkcode-testkit.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
+serde_json.workspace = true
+tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

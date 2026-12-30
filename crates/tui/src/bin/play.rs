@@ -1,0 +1,164 @@
+//! Plays a recorded session on the screen, for demos, pictures and tests.
+//!
+//! ```text
+//! blinkcode-play session.jsonl                    in the terminal, as fast as it happened
+//! blinkcode-play session.jsonl --speed 4          four times as fast; 0 is all at once
+//! blinkcode-play session.jsonl --svg out.svg      a picture of the end
+//! ```
+
+use std::{
+    fs::{self, File},
+    io::Write,
+    process::ExitCode,
+    thread,
+    time::Duration,
+};
+
+use blinkcode_protocol::Event;
+use blinkcode_tui::{App, Depth, Ended, Ground, Inbox, Options, Screen, Setup, Theme, end_by, picture, run};
+
+struct Arguments {
+    session: String,
+    options: Option<String>,
+    svg: Option<String>,
+    /// Print the end as text, and don't open the screen.
+    text: bool,
+    size: (usize, usize),
+    ground: Ground,
+    speed: f64,
+    /// Where to write what the person asked the engine for, one command a line.
+    commands: Option<String>,
+    /// Break on purpose at the first command: `drawing` or `other-thread`.
+    panic: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let result = arguments().and_then(|arguments| {
+        let events = read_events(&arguments.session)?;
+        let app = App::new(read_options(arguments.options.as_deref())?);
+        if arguments.svg.is_some() || arguments.text {
+            return draw(app, events, &arguments).map(|()| ExitCode::SUCCESS);
+        }
+        play(app, events, &arguments)
+    });
+    result.unwrap_or_else(|message| {
+        // Nothing is left to do when even this can't be written.
+        let _ = writeln!(std::io::stderr(), "{message}");
+        ExitCode::from(2)
+    })
+}
+
+fn arguments() -> Result<Arguments, String> {
+    let mut out = Arguments {
+        session: String::new(),
+        options: None,
+        svg: None,
+        text: false,
+        size: (110, 36),
+        ground: Ground::DARK,
+        speed: 1.0,
+        commands: None,
+        panic: None,
+    };
+    let mut rest = std::env::args().skip(1);
+    while let Some(argument) = rest.next() {
+        let mut value = || rest.next().ok_or(format!("{argument} needs a value"));
+        match argument.as_str() {
+            "--options" => out.options = Some(value()?),
+            "--svg" => out.svg = Some(value()?),
+            "--text" => out.text = true,
+            "--light" => out.ground = Ground::LIGHT,
+            "--commands" => out.commands = Some(value()?),
+            "--panic" => out.panic = Some(value()?),
+            "--speed" => {
+                let value = value()?;
+                out.speed = value.parse().map_err(|_| format!("--speed {value}: write a number"))?;
+            }
+            "--size" => {
+                let value = value()?;
+                let parsed =
+                    value.split_once('x').and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
+                out.size = parsed.ok_or(format!("--size {value}: write it as 110x36"))?;
+            }
+            _ => out.session = argument,
+        }
+    }
+    if out.session.is_empty() { Err("Which session? blinkcode-play session.jsonl".into()) } else { Ok(out) }
+}
+
+fn read(path: &str) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))
+}
+
+fn read_options(path: Option<&str>) -> Result<Options, String> {
+    let Some(path) = path else { return Ok(Options::default()) };
+    serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))
+}
+
+fn read_events(path: &str) -> Result<Vec<Event>, String> {
+    read(path)?
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.is_empty())
+        .map(|(number, line)| {
+            serde_json::from_str(line).map_err(|error| format!("{path} line {}: {error}", number + 1))
+        })
+        .collect()
+}
+
+fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), String> {
+    events.into_iter().for_each(|event| app.event(event));
+    let mut screen = Screen::new(arguments.size.0, arguments.size.1);
+    app.settle_for_picture(&mut screen);
+    let theme = Theme::new(Depth::True, Some(arguments.ground));
+    let written = match &arguments.svg {
+        Some(path) => fs::write(path, picture::svg(&screen, &theme)),
+        None => std::io::stdout().write_all(screen.text().as_bytes()),
+    };
+    written.map_err(|error| error.to_string())
+}
+
+fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode, String> {
+    let inbox = Inbox::new();
+    let (feed, speed) = (inbox.clone(), arguments.speed);
+    thread::spawn(move || {
+        let offset = now().saturating_sub(events.last().map_or(0, |event| event.at));
+        let mut before = events.first().map_or(0, |event| event.at);
+        for mut event in events {
+            if speed > 0.0 {
+                let wait = event.at.saturating_sub(before) as f64 / speed;
+                thread::sleep(Duration::from_millis(wait as u64));
+            }
+            before = event.at;
+            event.at = if speed > 0.0 { now() } else { event.at + offset };
+            feed.send(event);
+        }
+    });
+    let mut log = match &arguments.commands {
+        Some(path) => Some(File::create(path).map_err(|error| format!("{path}: {error}"))?),
+        None => None,
+    };
+    let panic = arguments.panic.clone();
+    let ended = run(app, &Setup::from_environment(), &inbox, |command| {
+        match panic.as_deref() {
+            Some("drawing") => panic!("broken on purpose, on the drawing thread"),
+            Some(_) => drop(thread::spawn(|| panic!("broken on purpose, on another thread"))),
+            None => {}
+        }
+        if let Some(log) = &mut log {
+            let line = serde_json::to_string(&command).unwrap_or_default();
+            // A demo without its log is still a demo.
+            let _ = writeln!(log, "{line}");
+        }
+    });
+    match ended.map_err(|error| error.to_string())? {
+        Ended::Left => Ok(ExitCode::SUCCESS),
+        Ended::Signal(signal) => end_by(signal),
+        Ended::Gone => Ok(ExitCode::from(1)),
+    }
+}
+
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(0)
+}
