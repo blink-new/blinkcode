@@ -9,7 +9,7 @@ What the program promises, how its parts fit, and the names everybody uses. Chan
 It is for a developer who runs coding agents for hours a day and wants open models to do most of the work. Three things must be better than anywhere else:
 
 1. **You see the meter.** Tokens, dollars and cache hits of every call, subagents included, always on screen. A budget stops the work before it is crossed.
-2. **Nothing happens that you didn't allow, and everything can be undone.** Commands run in a sandbox by default. Undo covers edits and what commands changed in the project. No update installs itself. No port is open. No telemetry.
+2. **Nothing happens that you didn't allow, and everything can be undone.** Commands run in a sandbox by default. Undo covers edits and what commands changed or deleted in the project. No update installs itself. No port is open. No telemetry.
 3. **Open models do their best work here.** Each model gets its own protocol, tool set and settings, proved by a published benchmark.
 
 ## Names
@@ -153,7 +153,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
-**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. In the code a start takes a `Cleared`, which only this check can make and which is used up by the start, so a new place that forgets the check doesn't compile. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
+**Trust covers what runs, not only the line that starts it.** When a hook, an MCP server, the status line, a helper or a variable names a file of the project, the yes is for that file with the content it had. That includes the script of an interpreter, `package.json` and the script behind `npm run`, and what those scripts start or import in turn. If one changed, that one command is held back, and the question shows the old and the new text. It makes no difference who changed it, the agent included, or whose settings name the command: your own `npm run lint` hook asks in a project it hasn't run in. The files are read again right before each start and compared once more right after it. In the code a start takes a `Cleared`, which only this check can make and which is used up by the start, so a new place that forgets the check doesn't compile. A refusal carries the whole question, with the old and the new text, so whoever shows it reads no file again and can start the command by itself after the yes. Where a line doesn't tell what it runs, as with `make` or `$TOOL`, the question says so.
 
 **In the build of a pull request** its author gives no orders. Settings, `.mcp.json`, instructions, rules, skills, agents, commands and styles of the project are read from the base branch, out of Git and not from the checkout. When the base branch isn't there, they are left out. The output says which it was, and names the files of the pull request that were not used. A hook of the base branch whose script the pull request changed doesn't run, whatever anybody says yes to. The usual CI systems are recognised by their variables; On GitHub a build that a comment starts reads the default branch's commit when something else is checked out. `BLINKCODE_PULL_REQUEST_BASE` names the base branch where nothing says it.
 
@@ -163,7 +163,21 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
 
-**Changes:** before a file is changed its old content is saved, once per content, compressed. A command that may write is covered by comparing the project before and after it. Undo and redo move files and conversation together, or either alone. They work without Git, never touch Git's own state, and stay under a disk limit.
+**Changes:** before a file is changed its old content is saved, once per content, compressed. A deleted file can't be read any more, so **the project is saved before a command that may write starts**, not after it. The first time takes as long as reading the project and happens in the background after the first frame; from then on only files whose size, time or number changed are read. Files over 64 KB are cloned where the disk can share their space (APFS, Btrfs, XFS). A command that comes before the first time is done waits for it, or the person is told that it isn't covered. After the command the project is compared, and what changed is recorded.
+
+Undo and redo move files and conversation together, or either alone. They work without Git and never touch its folder. A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
+
+What a command does is covered for everything in the project, ignored files such as `.env` included, except:
+
+| Not covered | Change it with |
+|---|---|
+| Version control's own folders (`.git`) | |
+| Folders that can be made again (ignored, marked as a cache, or called like `node_modules`) with more than 2,000 files or 50 MB | `folder_files`, `folder_bytes`, `include` |
+| Files over 10 MB where the disk can't clone | `command_file` |
+| Files after the first 200,000 | `command_files` |
+| What the person excludes | `exclude` |
+
+They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, and the screen says when a change is too old.
 
 ## The screen
 

@@ -30,14 +30,65 @@ const STRING: Rgb = Rgb(0x4f, 0xa8, 0x7a);
 const NUMBER: Rgb = Rgb(0xc9, 0x8a, 0x4b);
 const TYPE: Rgb = Rgb(0x3e, 0xa3, 0xb8);
 
-/// Contrast that text needs to be read with ease (WCAG AA).
+/// Blue and orange, which nearly everybody can tell apart.
+const GOOD_FOR_ALL: Rgb = Rgb(0x4f, 0xa9, 0xe0);
+const BAD_FOR_ALL: Rgb = Rgb(0xdd, 0x6b, 0x1a);
+
+/// Contrast that text needs to be read with ease (WCAG AA), and what the strong theme gives (AAA).
 const READABLE: f32 = 4.5;
+const STRONG: f32 = 7.0;
+
+/// What the person wants the colors to be. By default those of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Wish {
+    /// Paint this ground, whatever the terminal has.
+    ground: Option<Ground>,
+    is_for_all: bool,
+    is_strong: bool,
+    is_sixteen: bool,
+}
+
+/// The themes to choose from, and what each is like.
+pub const THEMES: &[(&str, &str)] = &[
+    ("auto", "The colors of your terminal"),
+    ("dark", "Light text on a dark ground"),
+    ("light", "Dark text on a white ground"),
+    ("colorblind", "Blue and orange in place of green and red"),
+    ("contrast", "Stronger greys and colors"),
+    ("ansi", "Only the 16 colors of your terminal"),
+];
+
+impl Wish {
+    /// `auto`, or words of the list joined, such as `dark-colorblind`. Names of other agents'
+    /// themes mean the same here.
+    pub fn named(name: &str) -> Option<Self> {
+        let mut wish = Self::default();
+        for word in name.split('-') {
+            match word {
+                "auto" | "system" => {}
+                "dark" => wish.ground = Some(Ground::DARK),
+                "light" => wish.ground = Some(Ground::LIGHT),
+                "colorblind" | "daltonized" => wish.is_for_all = true,
+                "contrast" => wish.is_strong = true,
+                "ansi" => wish.is_sixteen = true,
+                _ => return None,
+            }
+        }
+        if wish.is_sixteen {
+            // Those colors belong to the terminal's own ground.
+            wish.ground = None;
+        }
+        Some(wish)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
     pub depth: Depth,
     /// `None` until the terminal said what they are.
     ground: Option<Ground>,
+    /// The ground isn't the terminal's own, so every cell needs it.
+    paints: bool,
     palette: Palette,
 }
 
@@ -84,12 +135,32 @@ impl Ground {
     }
 }
 
+impl Wish {
+    fn good_and_bad(self) -> (Rgb, Rgb) {
+        if self.is_for_all { (GOOD_FOR_ALL, BAD_FOR_ALL) } else { (GOOD, BAD) }
+    }
+}
+
 impl Theme {
     pub fn new(depth: Depth, ground: Option<Ground>) -> Self {
+        Self::wanted(Wish::default(), depth, ground)
+    }
+
+    /// The colors the person wants, on a terminal that can show `depth` and has `ground`.
+    pub fn wanted(wish: Wish, depth: Depth, ground: Option<Ground>) -> Self {
+        let depth = if wish.is_sixteen && depth != Depth::None { Depth::Sixteen } else { depth };
+        // A ground of our own needs colors that aren't the person's to change.
+        let own = wish.ground.filter(|_| matches!(depth, Depth::Many | Depth::True));
         // Text and background too close to tell apart: the answer can't be right.
-        let ground = ground.filter(|ground| contrast(ground.text, ground.paper) >= 3.0);
-        let palette = ground.map_or_else(Palette::for_any_ground, Palette::mixed);
-        Self { depth, ground, palette }
+        let ground = own.or(ground).filter(|ground| contrast(ground.text, ground.paper) >= 3.0);
+        let palette =
+            ground.map_or_else(|| Palette::for_any_ground(wish), |ground| Palette::mixed(ground, wish));
+        Self { depth, ground, paints: own.is_some(), palette }
+    }
+
+    /// Does an empty cell need a color too?
+    pub fn paints(&self) -> bool {
+        self.paints
     }
 
     pub fn ground(&self) -> Option<Ground> {
@@ -126,12 +197,13 @@ impl Theme {
     }
 
     fn write_mixed(&self, style: Style, out: &mut Vec<u8>) {
+        let own = self.ground.filter(|_| self.paints);
         if let Ink::Ansi(index) = style.ink {
             write_number(b";38;5;", index, out);
-        } else if let Some(color) = self.palette.ink(style.ink) {
+        } else if let Some(color) = self.palette.ink(style.ink).or(own.map(|ground| ground.text)) {
             self.write_color(b'3', color, out);
         }
-        match (self.palette.paper(style.paper), style.paper) {
+        match (self.palette.paper(style.paper).or(own.map(|ground| ground.paper)), style.paper) {
             (Some(color), _) => self.write_color(b'4', color, out),
             (None, Paper::Selected | Paper::CurrentMatch) => out.extend_from_slice(b";7"),
             (None, Paper::Match | Paper::AddedWord | Paper::RemovedWord) => out.extend_from_slice(b";4"),
@@ -159,18 +231,22 @@ impl Theme {
 }
 
 impl Palette {
-    fn mixed(ground: Ground) -> Self {
+    fn mixed(ground: Ground, wish: Wish) -> Self {
         let Ground { text, paper } = ground;
-        let readable = |color: Rgb| until_readable(color, text, paper);
+        let (good, bad) = wish.good_and_bad();
+        let wanted = if wish.is_strong { STRONG } else { READABLE };
+        let readable = |color: Rgb| until_readable(color, text, paper, wanted);
         let tint = |color: Rgb, amount: f32| mix(paper, color, amount);
+        // Pale blue and pale orange need more color to look different than green and red do.
+        let (added, removed) = if wish.is_for_all { (0.18, 0.18) } else { (0.13, 0.12) };
         // Colored code sits closer to the text color, so a page of it stays quiet.
         let quiet = |color: Rgb| readable(mix(color, text, 0.22));
         Self {
-            soft: until_readable(mix(paper, text, 0.56), text, paper),
-            faint: mix(paper, text, 0.22),
+            soft: readable(mix(paper, text, 0.56)),
+            faint: mix(paper, text, if wish.is_strong { 0.5 } else { 0.22 }),
             accent: readable(ACCENT),
-            good: readable(GOOD),
-            bad: readable(BAD),
+            good: readable(good),
+            bad: readable(bad),
             warn: readable(WARN),
             keyword: quiet(KEYWORD),
             string: quiet(STRING),
@@ -178,10 +254,10 @@ impl Palette {
             kind: quiet(TYPE),
             papers: Some(Papers {
                 panel: mix(paper, text, if ground.is_dark() { 0.055 } else { 0.04 }),
-                added: tint(GOOD, 0.13),
-                added_word: tint(GOOD, 0.32),
-                removed: tint(BAD, 0.12),
-                removed_word: tint(BAD, 0.30),
+                added: tint(good, added),
+                added_word: tint(good, 0.32),
+                removed: tint(bad, removed),
+                removed_word: tint(bad, 0.30),
                 selected: tint(ACCENT, 0.28),
                 found: tint(WARN, 0.25),
                 current: tint(WARN, 0.55),
@@ -190,14 +266,15 @@ impl Palette {
     }
 
     /// Readable on black and on white alike, for a terminal that doesn't say which it is.
-    fn for_any_ground() -> Self {
+    fn for_any_ground(wish: Wish) -> Self {
         let middle = between_black_and_white;
+        let (good, bad) = wish.good_and_bad();
         Self {
             soft: Rgb(0x76, 0x76, 0x76),
             faint: Rgb(0x76, 0x76, 0x76),
             accent: middle(ACCENT),
-            good: middle(GOOD),
-            bad: middle(BAD),
+            good: middle(good),
+            bad: middle(bad),
             warn: middle(WARN),
             keyword: middle(KEYWORD),
             string: middle(STRING),
@@ -291,9 +368,9 @@ pub fn contrast(a: Rgb, b: Rgb) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-fn until_readable(color: Rgb, text: Rgb, paper: Rgb) -> Rgb {
+fn until_readable(color: Rgb, text: Rgb, paper: Rgb, wanted: f32) -> Rgb {
     // As much as the text itself has, when the person's own colors have less than we ask for.
-    let wanted = READABLE.min(contrast(text, paper) * 0.8);
+    let wanted = wanted.min(contrast(text, paper) * 0.8);
     (0..=20)
         .map(|step| mix(color, text, step as f32 / 20.0))
         .find(|color| contrast(*color, paper) >= wanted)
@@ -386,6 +463,44 @@ mod tests {
                 assert!(contrast(color, Rgb(255, 255, 255)) >= 4.4, "{ink:?} on white");
             }
             assert_eq!(theme.colors(TEXT.on(Paper::Added)).1, None);
+        }
+    }
+
+    /// CC-868, TUI-162: a ground of our own is painted with its text, wherever something stands.
+    #[test]
+    fn a_chosen_theme_paints_its_own_ground() {
+        let light = Theme::wanted(Wish::named("light").unwrap(), Depth::True, Some(Ground::DARK));
+        let mut out = Vec::new();
+        light.write(TEXT, &mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), "\x1b[0;38;2;31;35;43;48;2;255;255;255m");
+        let ansi = Theme::wanted(Wish::named("dark-ansi").unwrap(), Depth::True, Some(Ground::LIGHT));
+        assert_eq!((ansi.depth, ansi.paints()), (Depth::Sixteen, false));
+        assert_eq!(Wish::named("custom:mine"), None);
+        assert!(THEMES.iter().all(|(name, _)| Wish::named(name).is_some()));
+    }
+
+    /// Seen by somebody without red or green receptors the two must still differ, by their blue.
+    #[test]
+    fn good_and_bad_can_be_told_apart_by_everybody() {
+        for ground in [Ground::DARK, Ground::LIGHT] {
+            let theme = Theme::wanted(Wish::named("colorblind").unwrap(), Depth::True, Some(ground));
+            for (a, b) in [(style::GOOD, style::BAD), (TEXT.on(Paper::Added), TEXT.on(Paper::Removed))] {
+                let blue = |style: Style| {
+                    let (ink, paper) = theme.colors(style);
+                    i32::from(paper.unwrap_or(ink).2)
+                };
+                assert!((blue(a) - blue(b)).abs() >= 24, "{ground:?} {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_strong_theme_is_stronger() {
+        for ground in [Ground::DARK, Ground::LIGHT] {
+            let theme = Theme::wanted(Wish::named("contrast").unwrap(), Depth::True, Some(ground));
+            for ink in WORDS {
+                assert!(contrast(theme.colors(Style::ink(ink)).0, ground.paper) >= 6.99, "{ink:?}");
+            }
         }
     }
 

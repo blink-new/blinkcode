@@ -250,6 +250,31 @@ async fn claude_gets_its_own_form_with_marks_for_the_cache() {
     );
 }
 
+/// MODEL-210, MODEL-216: a cache mark is part of the cached prefix and must stay put.
+#[tokio::test]
+async fn claude_cache_marks_do_not_rewrite_an_older_turn() {
+    let answer = || {
+        Reply::chunks(vec![
+            json!({"type": "message_start", "message": {"model": "claude-opus-5-6"}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+            json!({"type": "message_stop"}),
+        ])
+    };
+    let server = FakeModel::start([answer(), answer(), answer()]).await.unwrap();
+    let client = client(preset("anthropic", server.url()));
+    let first = ask(&client, request("claude-opus-5-6", vec![Message::user("one")])).await.into_message();
+    let second_messages = vec![Message::user("one"), first, Message::user("two")];
+    let second = ask(&client, request("claude-opus-5-6", second_messages.clone())).await.into_message();
+    let third_messages = [second_messages, vec![second, Message::user("three")]].concat();
+    ask(&client, request("claude-opus-5-6", third_messages)).await;
+    let second_body = &server.requests()[1].body;
+    let third_body = &server.requests()[2].body;
+    assert_eq!(second_body["messages"][0], third_body["messages"][0]);
+}
+
 /// MODEL-148
 #[tokio::test]
 async fn gpt_gets_its_reasoning_back_encrypted_and_without_an_id() {
@@ -486,6 +511,20 @@ async fn packed_bytes_and_web_pages_are_never_an_answer() {
     assert!(error.to_string().contains("proxy or firewall") && !error.may_retry(), "{error}");
 }
 
+/// MODEL-052, MODEL-064: a URL userinfo value must not appear in a timeout error.
+#[tokio::test]
+async fn a_timeout_error_does_not_echo_url_credentials() {
+    let url = silent_after("").await;
+    let address = url.strip_prefix("http://").unwrap();
+    let mut endpoint = preset("blink", &url);
+    endpoint.base_url = format!("http://operator:private-password@{address}/v1");
+    endpoint.first_byte_seconds = 1;
+    let error = fail(&client(endpoint), hello("m")).await;
+    let text = error.to_string();
+    assert!(!text.contains("private-password") && !text.contains("operator:"), "{text}");
+    assert!(text.contains(address), "{text}");
+}
+
 /// MODEL-021, MODEL-056, MODEL-182
 #[tokio::test]
 async fn a_connection_that_breaks_can_be_tried_again() {
@@ -580,7 +619,7 @@ async fn comments_count_as_life() {
 /// MODEL-024
 #[tokio::test]
 async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
-    let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.1}}\n\n";
+    let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.1}}\n\ndata: [DONE]\n\n";
     let url = silent_after(Box::leak(format!("{STREAM}{last}").into_boxed_str())).await;
     let started = Instant::now();
     let answer = ask(&client(preset("blink", &url)), hello("m")).await;

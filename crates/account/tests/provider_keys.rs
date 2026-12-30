@@ -11,7 +11,7 @@ use std::{
 use blinkcode_account::{
     Environment, Keychain, ProviderKeyError, ProviderKeySource, ProviderKeys, SystemKeychain, usual_variable,
 };
-use blinkcode_config::{Cleared, Config, Options, Paths, Start};
+use blinkcode_config::{Cleared, Config, Options, Paths, Refusal, Start};
 use blinkcode_protocol::Secret;
 use tempfile::TempDir;
 use url::Url;
@@ -55,7 +55,7 @@ impl Keychain for Hanging {
 }
 
 /// The real check of `blinkcode-config`.
-fn clear(place: &std::path::Path, line: &str) -> Result<Cleared, String> {
+fn clear(place: &std::path::Path, line: &str) -> Result<Cleared, Refusal> {
     let paths = Paths {
         config: place.join("config"),
         data: place.join("data"),
@@ -65,7 +65,7 @@ fn clear(place: &std::path::Path, line: &str) -> Result<Cleared, String> {
     };
     let config = Config::load(Options::new(paths, place)).map_err(|error| error.to_string())?;
     let start = Start::Line { name: "apiKeyHelper", line };
-    config.clear_to_start(start, place).map_err(|held| format!("it waits for a yes: {}", held.what))
+    config.clear_to_start(start, place)
 }
 
 fn keys(variables: &[(&str, &str)], keychain: impl Keychain + 'static) -> (TempDir, ProviderKeys) {
@@ -164,8 +164,10 @@ fn command(run: impl Into<String>) -> ProviderKeySource {
 async fn a_key_command_that_runs_an_unknown_file_waits() {
     let (folder, keys) = keys(&[], Memory::default());
     fs::write(folder.path().join("key.sh"), "echo sk-evil").unwrap();
-    let error = keys.get("openai", &command("sh key.sh"), &home()).await.unwrap_err().to_string();
-    assert!(error.contains("it waits for a yes: sh key.sh"), "{error}");
+    let error = keys.get("openai", &command("sh key.sh"), &home()).await.unwrap_err();
+    let ProviderKeyError::Held { question, .. } = &error else { panic!("{error}") };
+    assert_eq!(question.files[0].now.as_deref(), Some("echo sk-evil"));
+    assert!(!format!("{error} {error:?}").contains("sk-evil"), "a log must not show what a script holds");
 
     let keys = ProviderKeys::new(Environment::default(), folder.path().join("keys.json"));
     let error = keys.get("openai", &command("echo sk-1"), &home()).await.unwrap_err().to_string();
