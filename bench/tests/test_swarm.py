@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from blinkcode_bench import prices, script, swarm, swarm_tasks
+from blinkcode_bench import prices, prove, script, swarm, swarm_tasks
 from blinkcode_bench.analysis import Incomplete
 from blinkcode_bench.wire import Item, Request, ToolSpec
 
@@ -134,6 +134,8 @@ def test_the_script_knows_who_asks():
     assert last.answer.call is None and last.answer.text == "Done."
     review = f"You are the first to see it as a whole\n{job}\n## loans"
     assert script.play(scenes, asked(review, "ReportFindings")).answer.call.name == "ReportFindings"
+    looked = script.play(scenes, asked(f"<task>\n{job}\n</task>\n\n{prove.REVIEW.when}", "Bash"))
+    assert looked.answer.call is None and looked.answer.text.endswith("VERDICT: ok")
     alone = script.play(scenes, asked(job, "Bash"))
     assert "money/" in alone.answer.call.arguments["command"] and task.path.endswith("money")
     with pytest.raises(script.ScriptError):

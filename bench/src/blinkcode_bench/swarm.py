@@ -228,6 +228,8 @@ def scenes(task: Task) -> list[Scene]:
     ]
     nothing = {"findings": [], "summary": "Nothing found."}
     return [
+        # Of the two agents that work alone. A swarm has one of its own for the whole.
+        prove.REVIEW,
         *workers,
         Scene("You are the first to see it as a whole", also=job, calls=(("ReportFindings", nothing),)),
         Scene("You split one large job", also=job, calls=(("ProposePlan", plan_of(parts)),)),
