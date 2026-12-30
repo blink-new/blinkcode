@@ -152,7 +152,7 @@ impl Connection {
                 Ok(service) => return Ok(Self::keep(service, client, Watch::Site(site), context).await),
                 Err(error) => error,
             };
-            match site.trouble(&error) {
+            match site.trouble(cause(&error)) {
                 Some(Trouble::OtherTransport(failure)) if !remote.guessed => return Err(failure),
                 Some(Trouble::OtherTransport(_)) => {}
                 Some(Trouble::Said(failure)) => return Err(failure),
@@ -163,7 +163,7 @@ impl Connection {
         match Arc::clone(&client).serve_with_lifecycle(site.sse().await?, handshake).await {
             Ok(service) => Ok(Self::keep(service, client, Watch::Site(site), context).await),
             Err(error) => {
-                Err(site.trouble(&error).map_or_else(|| explain_start(&error).into(), Failure::from))
+                Err(site.trouble(cause(&error)).map_or_else(|| explain_start(&error).into(), Failure::from))
             }
         }
     }
@@ -746,6 +746,15 @@ fn any_version() -> ClientLifecycleMode {
 
 fn is_worth_another_way(error: &ClientInitializeError) -> bool {
     !matches!(error, ClientInitializeError::NoCompatibleProtocolVersion { .. })
+}
+
+/// What went wrong on the way. The SDK doesn't name it as the source of its error.
+fn cause(error: &ClientInitializeError) -> &(dyn std::error::Error + 'static) {
+    match error {
+        ClientInitializeError::TransportError { error, .. } => error,
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => cause(fallback),
+        error => error,
+    }
 }
 
 pub(crate) fn explain_start(error: &ClientInitializeError) -> String {

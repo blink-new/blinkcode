@@ -210,7 +210,7 @@ async fn a_server_that_is_down_is_tried_again() {
 
 #[tokio::test]
 async fn what_is_wrong_with_an_address_is_said_plainly() {
-    let web = Web::new(|request| match request.path.as_str() {
+    let web = Web::new(|request| match request.path.split('?').next().unwrap() {
         "/page" => status(404),
         "/key" => status(403),
         "/silent" => Reply::Never,
