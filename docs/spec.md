@@ -81,7 +81,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
 | `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
-| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
+| `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
@@ -115,7 +116,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context fills up three times within ten calls, the turn stops and names what fills it.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -176,7 +177,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
-- Tokens are in the system's keychain, or in private files where there is none, each for one server at one address. No request follows a redirect to another host.
+- Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
 - `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
 - `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
 

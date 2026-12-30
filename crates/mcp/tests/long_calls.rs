@@ -5,7 +5,7 @@ mod support;
 
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
@@ -52,16 +52,20 @@ impl SessionHost for Notes {
 async fn a_long_call_goes_on_in_the_background() {
     let bench = Bench::with(&["good"], |options| options.background_after = Some(Duration::from_millis(300)));
     bench.connected("good").await;
-    let slow = bench.tool("mcp__good__slow");
+    let slow = bench.tool("mcp__good__wait_for");
+    let sign = bench.path("sign");
     let notes = Arc::new(Notes::default());
     let context = context_in(bench.cancel.clone(), mpsc::unbounded_channel().0, notes.clone());
-    let start = Instant::now();
-    let output = slow.run(json!({"step": 400}), context).await.unwrap();
-    assert!(start.elapsed() < Duration::from_millis(900), "{:?}", start.elapsed());
+    let output = slow.run(json!({"file": sign}), context).await.unwrap();
     assert!(text(&output.content).contains("in the background as mcp_call_1"));
-    assert_eq!(*notes.started.lock().unwrap(), [("mcp_call_1".into(), "good › slow 400".into())]);
+    assert_eq!(
+        *notes.started.lock().unwrap(),
+        [("mcp_call_1".into(), format!("good › wait_for {}", sign.display()))]
+    );
     // The person interrupts the turn. The call is no longer part of it.
     bench.cancel.cancel();
+    assert!(notes.ended.lock().unwrap().is_empty());
+    std::fs::write(&sign, "").unwrap();
     support::until("the call is done", || !notes.ended.lock().unwrap().is_empty()).await;
     let (id, note, ended) = notes.ended.lock().unwrap()[0].clone();
     assert!(id == "mcp_call_1" && ended && note.ends_with("done"), "{note}");
