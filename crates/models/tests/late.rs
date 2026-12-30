@@ -39,8 +39,8 @@ fn talk() -> Vec<Message> {
 /// The bodies of a request before anything was loaded, and of one after it.
 async fn sent(provider: &str, model: &str, talk: Vec<Message>, replies: Vec<Reply>) -> Vec<Value> {
     let server = FakeModel::start(replies).await.unwrap();
-    let mut endpoint = Endpoint::preset(provider).unwrap().with_key(Secret::new("sk-test-of-nobody"));
-    endpoint.base_url = format!("{}/v1", server.url());
+    let endpoint = Endpoint::preset(provider).unwrap().moved_to(format!("{}/v1", server.url()));
+    let endpoint = endpoint.with_key(Secret::new("sk-test-of-nobody"));
     let client = Client::new(endpoint, Net::new(Settings::default()), ClientOptions::default());
     for messages in [talk[..1].to_vec(), talk] {
         let request = ModelRequest {
