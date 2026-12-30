@@ -5,11 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{EventBody, Message, Part, SwarmStep};
+use blinkcode_protocol::{EventBody, SwarmStep};
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
-    log, pack, replay,
+    log, pack, replay, said_by_person,
 };
 use crate::{Result, StoreError, fsio};
 
@@ -166,10 +166,11 @@ impl SessionReader {
         if !self.ordered {
             self.drop_repeats();
         }
+        let mut broken = std::mem::take(&mut self.recovery.broken);
+        // What was half a line at the end was read again now, and may be whole.
+        broken.retain(|line| line.offset < self.end);
         self.end = scan.end;
         self.open_end = scan.open_end;
-        let mut broken = std::mem::take(&mut self.recovery.broken);
-        broken.retain(|line| line.offset < self.end);
         broken.extend(scan.broken);
         self.recovery = log::recovery(&self.entries, broken);
     }
@@ -382,11 +383,13 @@ impl SessionReader {
             for position in range.filter(is_point) {
                 for record in self.records(position..position + 1)? {
                     let text = match record.known() {
-                        Some(EventBody::MessageAdded { message }) => words_of(message),
-                        Some(EventBody::Swarm(SwarmStep::Applying)) => "/swarm apply".into(),
-                        _ => continue,
+                        Some(EventBody::MessageAdded { message }) => said_by_person(message),
+                        Some(EventBody::Swarm(SwarmStep::Applying)) => Some("/swarm apply".into()),
+                        _ => None,
                     };
-                    prompts.push(Prompt { seq: record.seq, at: record.at, text });
+                    if let Some(text) = text {
+                        prompts.push(Prompt { seq: record.seq, at: record.at, text });
+                    }
                 }
             }
         }
@@ -409,16 +412,4 @@ impl SessionReader {
 fn kind_of_record(record: &Record) -> EventKind {
     let Some(body) = record.known() else { return EventKind::Other };
     line::kind_of_body(body, record.agent_id.is_some())
-}
-
-/// What the person wrote, or how many pictures they sent.
-fn words_of(message: &Message) -> String {
-    let text = message.words_of_person().collect::<Vec<_>>().join("\n");
-    if !text.is_empty() {
-        return text;
-    }
-    match message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count() {
-        1 => "[picture]".into(),
-        pictures => format!("[{pictures} pictures]"),
-    }
 }

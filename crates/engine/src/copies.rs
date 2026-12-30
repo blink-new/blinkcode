@@ -382,7 +382,7 @@ mod tests {
         let edit = || Access::Write { paths: vec![folders.root.join("app/new.rs")] };
         let Verdict::Allow { confinement, .. } = folders.say(edit()) else { panic!("it is its own file") };
         let Confinement::Sandbox { writable, unreadable, .. } = confinement else { panic!("no walls") };
-        assert_eq!(writable, [folders.root.clone()]);
+        assert!(matches!(&writable[..], [only] if *only == folders.root), "{writable:?}");
         assert!(unreadable.contains(&folders.root.join("secrets")));
         let free = folders.say_in(PermissionMode::Default, false, edit());
         assert!(matches!(free, Verdict::Allow { confinement: Confinement::None, .. }), "{free:?}");

@@ -290,3 +290,34 @@ fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
         Duration::from_secs(2),
     );
 }
+
+/// Other agents keep years of sessions as well.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn sessions_of_other_agents_are_listed_quickly() {
+    let place = Place::new();
+    let codex = place.dir.path().join("codex");
+    let instructions = noise(20_000, 3);
+    for i in 0..5000 {
+        let folder = codex.join(format!("sessions/2026/{:02}/{:02}", 1 + i % 12, 1 + i % 28));
+        fs::create_dir_all(&folder).unwrap();
+        let cwd = if i % 100 == 0 { place.project.clone() } else { place.dir.path().join(format!("p{i}")) };
+        let meta = serde_json::json!({"id": format!("x{i}"), "cwd": cwd, "base_instructions": {"text": instructions}});
+        let said = serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("prompt {i}")}]});
+        let lines = [("session_meta", meta), ("response_item", said)].map(|(kind, payload)| {
+            format!(
+                "{}\n",
+                serde_json::json!({"timestamp": "2026-12-30T10:00:00Z", "type": kind, "payload": payload})
+            )
+        });
+        fs::write(folder.join(format!("rollout-{i}-x{i}.jsonl")), lines.concat()).unwrap();
+    }
+    let homes = blinkcode_store::foreign::Homes { codex: Some(codex), ..Default::default() };
+    assert_eq!(homes.sessions(Some(&place.project), 50).len(), 50);
+    within(
+        "50 sessions of this project among 5,000",
+        best(3, || homes.sessions(Some(&place.project), 50)),
+        Duration::from_millis(500),
+    );
+    within("the newest 50 of all", best(3, || homes.sessions(None, 50)), Duration::from_millis(200));
+}
