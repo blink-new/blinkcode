@@ -27,6 +27,7 @@ EMPTY = "—"
 #: Name in the result file, what the reader is told, unit, digits.
 SPEED_ROWS = (
     ("prompt_takes_key_ms", "Start until the prompt takes a key", "ms", 0),
+    ("first_request_after_ms", "From Enter to the first request, right after start", "ms", 0),
     ("version_ms", "`--version`", "ms", 0),
     ("memory_after_start_mb", "Memory after start", "MB", 0),
     ("memory_after_calls_mb", "Memory after 24 tool calls", "MB", 0),
@@ -35,12 +36,16 @@ SPEED_ROWS = (
     ("idle_cpu_percent", "CPU while idle", "% of a core", 1),
     ("idle_bytes_per_minute", "Written to the terminal while idle", "bytes a minute", 0),
     ("step_ms", "From a tool call to the next request, `cat` included", "ms", 0),
-    ("tokens_before_first_word", "Tokens sent before your first word", "", 0),
+    ("tokens_in_an_empty_folder", "Tokens sent before your first word, in an empty folder", "", 0),
+    ("tokens_before_first_word", "The same in a small project", "", 0),
 )
 
 
-def newest_speed_result() -> Path | None:
-    return max((RESULTS / "speed").glob("*.json"), default=None)
+def newest_speed_result(folder: Path = RESULTS / "speed") -> Path | None:
+    """By the time inside the file: a second run of the same day has any name."""
+    return max(
+        folder.glob("*.json"), key=lambda file: json.loads(file.read_text())["measured_at"], default=None
+    )
 
 
 def _cell(program: dict[str, Any], name: str, digits: int) -> str:
@@ -82,10 +87,16 @@ def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]
     for program in programs:
         if note := notes.get(program["label"]):
             lines += [f"**{program['label']}:** {note}", ""]
+        if (enters := program["summary"].get("enters")) and enters["high"] > 1:
+            lines += [
+                f"**{program['label']}** ignored Enter right after start, up to {enters['high'] - 1:.0f} "
+                "times in a run. The words stayed in the prompt until it was pressed again.",
+                "",
+            ]
         reasons = Counter(sample["problem"] for sample in program["samples"] if "problem" in sample)
         for reason, times in reasons.items():
             runs = f"{times} of {len(program['samples'])} runs"
-            lines += [f"**{program['label']}, {runs} without a number:** {reason}", ""]
+            lines += [f"**{program['label']}, {runs} incomplete:** {reason}", ""]
     virtual = (
         ""
         if machine["virtual_machine"] == "none"

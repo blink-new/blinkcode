@@ -8,7 +8,7 @@ RUN apt-get update -qq \
 # A number no person has, because the probe's folder belongs to whoever starts the test.
 RUN useradd --create-home --uid 4242 agent
 COPY make-project.sh /tmp/
-RUN sh /tmp/make-project.sh /work && chown -R agent:agent /work && rm /tmp/make-project.sh
+RUN sh /tmp/make-project.sh /work && mkdir /empty && chown -R agent:agent /work /empty && rm /tmp/make-project.sh
 ARG PROGRAM
 COPY ${PROGRAM}/ /opt/agent/
 RUN if [ -f /opt/agent/package-lock.json ]; then cd /opt/agent && npm ci --no-audit --no-fund --loglevel=error && rm -rf ~/.npm; fi
