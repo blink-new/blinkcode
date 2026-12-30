@@ -47,6 +47,7 @@ fn own(model: &ModelSettings) -> Own {
         temperature: model.temperature.map(|temperature| temperature as f32),
         prices: prices(&model.price),
         fields: model.extra_fields.clone().into_iter().collect(),
+        ..Own::default()
     }
 }
 

@@ -1,6 +1,6 @@
 //! Finds out what is behind an address, for somebody who adds a provider.
 //!
-//! [`look`] costs nothing: it reads the list of models, and asks each of the three forms with an
+//! [`look_at`] costs nothing: it reads the list of models, and asks each of the three forms with an
 //! empty request, which a server refuses before any model sees it. [`try_answer`] and
 //! [`try_tool`] are real requests to a model. Make them only after a yes; [`price_of_a_try`] says
 //! what one costs at most.
@@ -31,11 +31,11 @@ const TRY_OUTPUT: u32 = 1_000;
 /// More than a try sends, with the description of its tool.
 const TRY_INPUT: u64 = 400;
 
-/// What somebody typed or pasted.
-#[derive(Debug, Clone, Default)]
+/// What somebody gave us. [`read_address`] makes the address from what they typed.
+#[derive(Debug, Clone)]
 pub struct Asked {
-    /// `llm.example.com`, `http://localhost:8000/v1` or the whole address of a request.
-    pub address: String,
+    /// With or without `/v1`, or with the route of a request behind it.
+    pub base_url: Url,
     /// It goes to the host of this address and nowhere else, and never unprotected over a network.
     pub key: Option<Secret>,
     pub headers: BTreeMap<String, String>,
@@ -45,37 +45,44 @@ pub struct Asked {
 
 /// What is there.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Found {
-    /// Ready for a [`Client`], but for its key and its id.
+pub struct Seen {
+    /// Ready for a [`Client`], but for its key and its id. Its `key_header` is the one that worked:
+    /// `None` for `Authorization: Bearer`.
     pub endpoint: Endpoint,
+    /// `/v1` was added, or a route taken off.
+    pub address_changed: bool,
     /// One of the built-in endpoints, when the address is known.
     pub known: Option<String>,
     /// As the server lists them. Windows and prices are there when it says them.
     pub models: Vec<ModelInfo>,
     /// What was not as it was typed or said. All of it is dealt with in `endpoint`, as far as that
     /// goes, and worth a sentence.
-    pub problems: Vec<Problem>,
+    pub notes: Vec<Trouble>,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{message}")]
-pub struct Problem {
-    pub kind: Trouble,
+pub struct Trouble {
+    pub kind: Kind,
     /// A sentence or two for a person, without any key.
     pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trouble {
+pub enum Kind {
     /// What was typed is no address.
     NoAddress,
     WrongKey,
+    /// It wants a key, and there was none.
+    NeedsKey,
     /// The address of the provider is this one.
     WrongPath {
         right: String,
     },
-    /// Nobody answers there, or the name doesn't exist.
+    /// Nobody answers there.
     NobodyThere,
+    /// There is no host of this name.
+    UnknownName,
     /// Somebody is there and takes too long.
     Slow,
     /// This computer has no network.
@@ -99,16 +106,25 @@ pub enum Trouble {
     ServerFailed,
 }
 
-impl Problem {
-    fn new(kind: Trouble, message: impl Into<String>) -> Self {
+impl Trouble {
+    fn new(kind: Kind, message: impl Into<String>) -> Self {
         Self { kind, message: message.into() }
     }
 }
 
 /// Looks at an address. Free of charge, and nothing is saved.
-pub async fn look(net: &Net, asked: &Asked) -> Result<Found, Problem> {
+pub async fn look_at(asked: &Asked, net: &Net) -> Result<Seen, Trouble> {
     let visitor = Visitor { net, asked, masker: Masker::new(asked.key.clone()) };
-    let typed = visitor.address()?;
+    let typed = without_route(&asked.base_url);
+    if typed.scheme() == "http" && !is_near(&typed) && asked.key.is_some() {
+        return Err(Trouble::new(
+            Kind::NoAddress,
+            format!(
+                "{} has no protection, so everybody on the way could read your key. Use https://.",
+                shown(&typed)
+            ),
+        ));
+    }
     if let Some(found) = visitor.known(&typed).await? {
         return Ok(found);
     }
@@ -121,8 +137,8 @@ pub async fn look(net: &Net, asked: &Asked) -> Result<Found, Problem> {
         }
     }
     Err(last.unwrap_or_else(|| {
-        Problem::new(
-            Trouble::NoModels,
+        Trouble::new(
+            Kind::NoModels,
             format!("Something answers at {}, but it is no server of language models.", shown(&typed)),
         )
     }))
@@ -134,7 +150,7 @@ enum Visit {
         models: Option<Vec<ModelInfo>>,
     },
     /// Nothing can be said about this place without the right key, or while it fails.
-    Refused(Problem),
+    Refused(Trouble),
     Nothing,
 }
 
@@ -151,6 +167,56 @@ struct Heard {
     body: Option<Value>,
 }
 
+/// An address as somebody typed it: with or without a scheme, with the route of a request or not.
+/// Nothing is sent.
+pub fn read_address(text: &str) -> Result<Url, Trouble> {
+    let text = text.trim().trim_matches(['"', '\'', '`']);
+    let no_address = || {
+        Trouble::new(
+            Kind::NoAddress,
+            "That is no address. It looks like https://llm.example.com/v1 or localhost:8000.",
+        )
+    };
+    let with_scheme = if text.contains("://") {
+        text.to_owned()
+    } else {
+        // Without a scheme a server on this machine has none of the protection others need.
+        let guess = Url::parse(&format!("http://{text}")).map_err(|_| no_address())?;
+        format!("{}://{text}", if is_near(&guess) { "http" } else { "https" })
+    };
+    let url = Url::parse(&with_scheme).map_err(|_| no_address())?;
+    let is_host = url
+        .host_str()
+        .is_some_and(|host| host == "localhost" || host.contains(['.', ':']) || url.port().is_some());
+    if !matches!(url.scheme(), "http" | "https") || !is_host || text.contains(char::is_whitespace) {
+        return Err(no_address());
+    }
+    // A password in an address would end up in the settings.
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Trouble::new(
+            Kind::NoAddress,
+            "There is a password in this address. Give it as the key.",
+        ));
+    }
+    Ok(url)
+}
+
+fn as_given(url: &Url) -> &str {
+    url.as_str().trim_end_matches('/')
+}
+
+/// Without the route of a request, a slash at the end, or a part of a page.
+fn without_route(url: &Url) -> Url {
+    let mut url = url.clone();
+    let path = url.path().trim_end_matches('/').to_owned();
+    let routes = ["/chat/completions", "/responses", "/messages", "/models", "/completions"];
+    let path = routes.iter().find_map(|route| path.strip_suffix(route)).unwrap_or(&path).to_owned();
+    url.set_path(&path);
+    url.set_fragment(None);
+    url.set_query(None);
+    url
+}
+
 struct Visitor<'a> {
     net: &'a Net,
     asked: &'a Asked,
@@ -158,55 +224,8 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    /// The typed address as a base: with a scheme, without a route behind it.
-    fn address(&self) -> Result<Url, Problem> {
-        let text = self.asked.address.trim().trim_matches(['"', '\'', '`']);
-        let no_address = || {
-            Problem::new(
-                Trouble::NoAddress,
-                "That is no address. It looks like https://llm.example.com/v1 or localhost:8000.",
-            )
-        };
-        let with_scheme = if text.contains("://") {
-            text.to_owned()
-        } else {
-            // Without a scheme a server on this machine has none of the protection others need.
-            let guess = Url::parse(&format!("http://{text}")).map_err(|_| no_address())?;
-            format!("{}://{text}", if is_near(&guess) { "http" } else { "https" })
-        };
-        let mut url = Url::parse(&with_scheme).map_err(|_| no_address())?;
-        let is_host = url
-            .host_str()
-            .is_some_and(|host| host == "localhost" || host.contains(['.', ':']) || url.port().is_some());
-        if !matches!(url.scheme(), "http" | "https") || !is_host || text.contains(char::is_whitespace) {
-            return Err(no_address());
-        }
-        if url.scheme() == "http" && !is_near(&url) && self.asked.key.is_some() {
-            return Err(Problem::new(
-                Trouble::NoAddress,
-                format!(
-                    "{} has no protection, so everybody on the way could read your key. Use https://.",
-                    shown(&url)
-                ),
-            ));
-        }
-        let path = url.path().trim_end_matches('/').to_owned();
-        let routes = ["/chat/completions", "/responses", "/messages", "/models", "/completions"];
-        let path = routes.iter().find_map(|route| path.strip_suffix(route)).unwrap_or(&path).to_owned();
-        url.set_path(&path);
-        url.set_fragment(None);
-        // A password in an address would end up in the settings.
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err(Problem::new(
-                Trouble::NoAddress,
-                "There is a password in this address. Give it as the key.",
-            ));
-        }
-        Ok(url)
-    }
-
     /// The maker of an address we know by heart. Only the key is left to check.
-    async fn known(&self, typed: &Url) -> Result<Option<Found>, Problem> {
+    async fn known(&self, typed: &Url) -> Result<Option<Seen>, Trouble> {
         let host = |url: &str| {
             Url::parse(url)
                 .ok()
@@ -228,7 +247,7 @@ impl Visitor<'_> {
         }
         let mut endpoint = preset.clone();
         endpoint.headers.extend(self.asked.headers.clone());
-        let mut problems = Vec::new();
+        let mut notes = Vec::new();
         let models = match endpoint.list_url() {
             None => None,
             Some(url) => {
@@ -241,19 +260,20 @@ impl Visitor<'_> {
             }
         };
         if models.is_none() {
-            problems.push(no_list(typed));
+            notes.push(no_list(typed));
         }
-        problems.extend(self.other_form(&endpoint));
-        Ok(Some(Found {
+        notes.extend(self.other_form(&endpoint));
+        Ok(Some(Seen {
             known: Some(endpoint.id.clone()),
+            address_changed: endpoint.base_url != as_given(&self.asked.base_url),
             endpoint,
             models: models.unwrap_or_default(),
-            problems,
+            notes,
         }))
     }
 
     /// Looks for models and forms below one base address.
-    async fn visit(&self, base: &Url) -> Result<Visit, Problem> {
+    async fn visit(&self, base: &Url) -> Result<Visit, Trouble> {
         let base = base.as_str().trim_end_matches('/').to_owned();
         let mut key_in = KeyIn::Bearer;
         let mut heard = self.get(&format!("{base}/models"), key_in).await?;
@@ -265,7 +285,9 @@ impl Visitor<'_> {
         }
         let models = heard.body.as_ref().filter(|_| heard.status.is_success()).and_then(models_in);
         let refusal = self.judge(&heard);
-        if models.is_none() && refusal.as_ref().is_some_and(|problem| problem.kind == Trouble::WrongKey) {
+        if models.is_none()
+            && refusal.as_ref().is_some_and(|problem| matches!(problem.kind, Kind::WrongKey | Kind::NeedsKey))
+        {
             // The forms would only say the same.
             return Ok(Visit::Refused(refusal.unwrap_or_else(|| no_list_at(&base))));
         }
@@ -321,21 +343,22 @@ impl Visitor<'_> {
         (!models.is_empty()).then_some(models)
     }
 
-    fn found(&self, typed: &Url, endpoint: Endpoint, models: Option<Vec<ModelInfo>>) -> Found {
-        let mut problems = Vec::new();
+    fn found(&self, typed: &Url, endpoint: Endpoint, models: Option<Vec<ModelInfo>>) -> Seen {
+        let mut notes = Vec::new();
         let right = &endpoint.base_url;
         if right != typed.as_str().trim_end_matches('/') {
             let message = format!("The address is {}, not {}.", safe_address(right), shown(typed));
-            problems.push(Problem::new(Trouble::WrongPath { right: right.clone() }, message));
+            notes.push(Trouble::new(Kind::WrongPath { right: right.clone() }, message));
         }
         if models.is_none() {
-            problems.push(no_list(typed));
+            notes.push(no_list(typed));
         }
-        problems.extend(self.other_form(&endpoint));
-        Found { endpoint, known: None, models: models.unwrap_or_default(), problems }
+        notes.extend(self.other_form(&endpoint));
+        let address_changed = endpoint.base_url != as_given(&self.asked.base_url);
+        Seen { endpoint, address_changed, known: None, models: models.unwrap_or_default(), notes }
     }
 
-    fn other_form(&self, endpoint: &Endpoint) -> Option<Problem> {
+    fn other_form(&self, endpoint: &Endpoint) -> Option<Trouble> {
         let said = self.asked.format?;
         let speaks: Vec<Format> = endpoint.formats.iter().chain(endpoint.urls.keys()).copied().collect();
         if speaks.contains(&said) {
@@ -343,17 +366,17 @@ impl Visitor<'_> {
         }
         let names: Vec<&str> = speaks.iter().map(|format| title(*format)).collect();
         let message = format!("It speaks {}, and not {}.", names.join(" and "), title(said));
-        Some(Problem::new(Trouble::OtherForm { speaks }, message))
+        Some(Trouble::new(Kind::OtherForm { speaks }, message))
     }
 
-    async fn get(&self, url: &str, key_in: KeyIn) -> Result<Heard, Problem> {
+    async fn get(&self, url: &str, key_in: KeyIn) -> Result<Heard, Trouble> {
         self.ask(url, key_in, None).await
     }
 
     /// Whether somebody takes requests of this form there. An empty one has no model and no words,
     /// so there is nothing to pay for: the server says what is missing, or that there is no such
     /// place.
-    async fn knock(&self, url: &str, key_in: KeyIn) -> Result<bool, Problem> {
+    async fn knock(&self, url: &str, key_in: KeyIn) -> Result<bool, Trouble> {
         let heard = self.ask(url, key_in, Some("{}")).await?;
         let Some(body) = heard.body else { return Ok(false) };
         let says = body.to_string().to_lowercase();
@@ -365,26 +388,26 @@ impl Visitor<'_> {
             && !no_such_place.iter().any(|words| says.contains(words)))
     }
 
-    async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Problem> {
+    async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Trouble> {
         let place = safe_address(url);
         let told = |error: blinkcode_net::NetError| {
             let kind = match error.kind {
-                FailureKind::Offline => Trouble::Offline,
-                FailureKind::Certificate => Trouble::Certificate,
-                FailureKind::Proxy | FailureKind::Redirect => Trouble::InBetween,
-                FailureKind::Settings => Trouble::NoAddress,
-                FailureKind::Network | FailureKind::Unreachable => Trouble::NobodyThere,
+                FailureKind::Offline => Kind::Offline,
+                FailureKind::Certificate => Kind::Certificate,
+                FailureKind::Proxy | FailureKind::Redirect => Kind::InBetween,
+                FailureKind::Settings => Kind::NoAddress,
+                FailureKind::UnknownName => Kind::UnknownName,
+                FailureKind::Network | FailureKind::Unreachable => Kind::NobodyThere,
             };
-            Problem::new(kind, self.masker.mask(&error.message))
+            Trouble::new(kind, self.masker.mask(&error.message))
         };
         let http = self.net.client(url).await.map_err(told)?;
         let request = match body {
             Some(body) => http.post(url).header("content-type", "application/json").body(body),
             None => http.get(url),
         };
-        let slow = || {
-            Problem::new(Trouble::Slow, format!("{place} did not answer in {} seconds.", PATIENCE.as_secs()))
-        };
+        let slow =
+            || Trouble::new(Kind::Slow, format!("{place} did not answer in {} seconds.", PATIENCE.as_secs()));
         let answered = async {
             let response = request.headers(self.headers(key_in)?).send().await;
             let response = response.map_err(|error| told(self.net.explain(url, &error)))?;
@@ -397,18 +420,17 @@ impl Visitor<'_> {
         tokio::time::timeout(PATIENCE, answered).await.map_err(|_| slow())?
     }
 
-    fn headers(&self, key_in: KeyIn) -> Result<HeaderMap, Problem> {
+    fn headers(&self, key_in: KeyIn) -> Result<HeaderMap, Trouble> {
         let mut headers = HeaderMap::new();
-        let bad = |name: &str| {
-            Problem::new(Trouble::NoAddress, format!("The header {name} can't be sent as it is."))
-        };
+        let bad =
+            |name: &str| Trouble::new(Kind::NoAddress, format!("The header {name} can't be sent as it is."));
         if let Some(key) = &self.asked.key {
             let (name, value) = match key_in {
                 KeyIn::Bearer => ("authorization", format!("Bearer {}", key.expose().trim())),
                 KeyIn::Header => ("x-api-key", key.expose().trim().to_owned()),
             };
             let mut value = HeaderValue::try_from(value)
-                .map_err(|_| Problem::new(Trouble::WrongKey, "The key has letters a key can't have."))?;
+                .map_err(|_| Trouble::new(Kind::WrongKey, "The key has letters a key can't have."))?;
             value.set_sensitive(true);
             headers.insert(HeaderName::from_static(name), value);
         }
@@ -423,7 +445,7 @@ impl Visitor<'_> {
     }
 
     /// What an answer other than a list means. `None` when it says nothing against the place.
-    fn judge(&self, heard: &Heard) -> Option<Problem> {
+    fn judge(&self, heard: &Heard) -> Option<Trouble> {
         let words = heard.body.as_ref().and_then(|body| {
             let error = body.get("error").unwrap_or(body);
             error.as_str().or_else(|| error.get("message")?.as_str())
@@ -432,13 +454,13 @@ impl Visitor<'_> {
         let says = words.map(|words| format!(" It says: {words}")).unwrap_or_default();
         match heard.status.as_u16() {
             401 if self.asked.key.is_none() => {
-                Some(Problem::new(Trouble::WrongKey, format!("It wants a key.{says}")))
+                Some(Trouble::new(Kind::NeedsKey, format!("It wants a key.{says}")))
             }
-            401 => Some(Problem::new(Trouble::WrongKey, format!("It doesn't take this key.{says}"))),
-            402 | 403 => Some(Problem::new(Trouble::NotAllowed, format!("This key may not do that.{says}"))),
-            407 => Some(Problem::new(Trouble::InBetween, "The proxy wants a name and password.")),
-            429 | 500..=599 => Some(Problem::new(
-                Trouble::ServerFailed,
+            401 => Some(Trouble::new(Kind::WrongKey, format!("It doesn't take this key.{says}"))),
+            402 | 403 => Some(Trouble::new(Kind::NotAllowed, format!("This key may not do that.{says}"))),
+            407 => Some(Trouble::new(Kind::InBetween, "The proxy wants a name and password.")),
+            429 | 500..=599 => Some(Trouble::new(
+                Kind::ServerFailed,
                 format!("The server is there and has trouble of its own ({}).{says}", heard.status.as_u16()),
             )),
             _ => None,
@@ -462,13 +484,13 @@ fn is_about_the_key(status: StatusCode) -> bool {
     matches!(status.as_u16(), 401 | 403)
 }
 
-fn no_list(typed: &Url) -> Problem {
+fn no_list(typed: &Url) -> Trouble {
     no_list_at(&shown(typed))
 }
 
-fn no_list_at(place: &str) -> Problem {
-    Problem::new(
-        Trouble::NoList,
+fn no_list_at(place: &str) -> Trouble {
+    Trouble::new(
+        Kind::NoList,
         format!("{place} doesn't say which models it has. Take the name of one from its documentation."),
     )
 }
@@ -534,20 +556,20 @@ pub fn price_of_a_try(model: &ModelInfo) -> Option<f64> {
 }
 
 /// One short real request. It costs money: ask first.
-pub async fn try_answer(client: &Client, model: &str) -> Result<Tried, Problem> {
+pub async fn try_answer(client: &Client, model: &str) -> Result<Tried, Trouble> {
     let (events, tried) =
         one_try(client, model, "Answer with the word ready and nothing else.", false).await?;
     if tried.answer.trim().is_empty()
         && !events.iter().any(|event| matches!(event, ModelEvent::ReasoningDelta { .. }))
     {
-        return Err(Problem::new(Trouble::ServerFailed, format!("{model} gave an empty answer.")));
+        return Err(Trouble::new(Kind::ServerFailed, format!("{model} gave an empty answer.")));
     }
     Ok(tried)
 }
 
 /// One short real request that asks for a call of a tool, without which no work gets done here.
 /// It costs money: ask first.
-pub async fn try_tool(client: &Client, model: &str) -> Result<Tried, Problem> {
+pub async fn try_tool(client: &Client, model: &str) -> Result<Tried, Trouble> {
     let task = "Call the tool `note` once with the word heron. Don't answer in words.";
     let (events, mut tried) = one_try(client, model, task, true).await?;
     let mut arguments = String::new();
@@ -565,7 +587,7 @@ pub async fn try_tool(client: &Client, model: &str) -> Result<Tried, Problem> {
     if !is_whole || word.is_none_or(|word| !word.contains("heron")) {
         let message =
             format!("{model} answered and used no tool, or not as asked. Work here needs one that does.");
-        return Err(Problem::new(Trouble::NoTools, message));
+        return Err(Trouble::new(Kind::NoTools, message));
     }
     tried.answer = arguments;
     Ok(tried)
@@ -576,7 +598,7 @@ async fn one_try(
     model: &str,
     task: &str,
     tool: bool,
-) -> Result<(Vec<ModelEvent>, Tried), Problem> {
+) -> Result<(Vec<ModelEvent>, Tried), Trouble> {
     let note = ToolSpec {
         name: "note".into(),
         description: "Writes down one word.".into(),
@@ -608,14 +630,14 @@ async fn one_try(
     Ok((events, tried))
 }
 
-fn of_a_try(error: ModelError, tool: bool) -> Problem {
+fn of_a_try(error: ModelError, tool: bool) -> Trouble {
     let message = error.to_string();
     let kind = match error {
-        ModelError::SignIn { .. } => Trouble::WrongKey,
-        ModelError::Payment { .. } | ModelError::Refused { .. } => Trouble::NotAllowed,
-        ModelError::BadRequest { .. } if tool && message.to_lowercase().contains("tool") => Trouble::NoTools,
-        ModelError::Offline { .. } => Trouble::Offline,
-        _ => Trouble::ServerFailed,
+        ModelError::SignIn { .. } => Kind::WrongKey,
+        ModelError::Payment { .. } | ModelError::Refused { .. } => Kind::NotAllowed,
+        ModelError::BadRequest { .. } if tool && message.to_lowercase().contains("tool") => Kind::NoTools,
+        ModelError::Offline { .. } => Kind::Offline,
+        _ => Kind::ServerFailed,
     };
-    Problem::new(kind, message)
+    Trouble::new(kind, message)
 }

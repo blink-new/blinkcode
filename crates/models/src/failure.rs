@@ -194,7 +194,7 @@ impl Place {
     pub fn unreachable(&self, error: NetError) -> ModelError {
         let message = self.clean(&error.message);
         match error.kind {
-            FailureKind::Network | FailureKind::Unreachable => {
+            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
                 ModelError::Unavailable { message, retry_after: None }
             }
             FailureKind::Offline => {

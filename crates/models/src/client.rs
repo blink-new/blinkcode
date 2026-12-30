@@ -49,6 +49,7 @@ const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
 /// How long a server on this machine may take to list its models.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
+const COMMAND_HEADERS_LAST: Duration = Duration::from_secs(5 * 60);
 
 /// Where values of the environment come from.
 pub type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -109,6 +110,9 @@ struct Inner {
     signed_in: Mutex<Option<SignedIn>>,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+    /// Headers a program gave us, and when.
+    headers: Mutex<BTreeMap<String, String>>,
+    headers_asked: tokio::sync::Mutex<Option<Instant>>,
     /// A place for each request that may run at the same time, where there is a limit.
     places: Option<Arc<Semaphore>>,
     /// See [`Endpoint::is_ones_own`].
@@ -168,6 +172,8 @@ impl Client {
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             command_key: tokio::sync::Mutex::default(),
+            headers: Mutex::default(),
+            headers_asked: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -236,6 +242,8 @@ impl Client {
             model.context_window = own.context_window.or(model.context_window);
             model.max_output = own.max_output.or(model.max_output);
             model.images = own.images.or(model.images);
+            model.pdfs = own.pdfs.or(model.pdfs);
+            model.tools = own.tools.or(model.tools);
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
@@ -350,6 +358,7 @@ impl Client {
 
     async fn get_json(&self, url: &str, needs_key: bool) -> Result<Value, ModelError> {
         let url = self.resolve(url, "")?;
+        self.fetch_headers(false).await?;
         let key = match self.key(false).await {
             Ok(key) => key,
             Err(error) if needs_key => return Err(error),
@@ -387,7 +396,9 @@ impl Client {
             url: safe_address(url),
             model: model.to_owned(),
             sign_in: self.how_to_sign_in(key.is_some()),
-            masker: Masker::new(key.cloned()),
+            masker: Masker::new(
+                key.cloned().into_iter().chain(self.fetched_headers().values().map(Secret::new)),
+            ),
         }
     }
 
@@ -442,28 +453,69 @@ impl Client {
         {
             return Ok(key.clone());
         }
-        let name = command.first().cloned().unwrap_or_default();
-        let failed = |why: String| ModelError::SignIn {
-            message: format!("`{name}` gave no key for {}: {why}.", self.0.endpoint.title()),
-        };
-        let run = tokio::process::Command::new(&name)
+        let printed = self.printed_by(command, "key").await?;
+        let key = printed.trim();
+        // What it printed is not shown, because it may be half a key.
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return Err(self.gave_none(command, "key", "it did not print one word"));
+        }
+        let key = Secret::new(key);
+        *held = Some((key.clone(), Instant::now()));
+        Ok(key)
+    }
+
+    fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
+        let name = command.first().map(String::as_str).unwrap_or_default();
+        ModelError::SignIn {
+            message: format!("`{name}` gave no {what} for {}: {why}.", self.0.endpoint.title()),
+        }
+    }
+
+    /// What a program of the person prints.
+    async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
+        let failed = |why: &str| self.gave_none(command, what, why);
+        let run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default())
             .args(command.iter().skip(1))
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("it took longer than 30 seconds".into()))?
-            .map_err(|error| failed(error.to_string()))?;
-        let printed = String::from_utf8_lossy(&output.stdout);
-        let key = printed.trim();
-        // What it printed is not shown, because it may be half a key.
-        if !output.status.success() || key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(failed(format!("it ended with {} and did not print one word", output.status)));
+            .map_err(|_| failed("it took longer than 30 seconds"))?
+            .map_err(|error| failed(&error.to_string()))?;
+        if !output.status.success() {
+            return Err(failed(&format!("it ended with {}", output.status)));
         }
-        let key = Secret::new(key);
-        *held = Some((key.clone(), Instant::now()));
-        Ok(key)
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Asks the program for headers where there is one, and keeps what it said.
+    async fn fetch_headers(&self, renew: bool) -> Result<(), ModelError> {
+        let command = &self.0.endpoint.headers_command;
+        if command.is_empty() {
+            return Ok(());
+        }
+        // Held while the program runs, so many agents ask it once.
+        let mut asked = self.0.headers_asked.lock().await;
+        let lasts = if renew { Duration::from_secs(5) } else { COMMAND_HEADERS_LAST };
+        if asked.is_some_and(|since| since.elapsed() < lasts) {
+            return Ok(());
+        }
+        let printed = self.printed_by(command, "headers").await?;
+        let headers: BTreeMap<String, String> = serde_json::from_str(&printed).map_err(|_| {
+            self.gave_none(
+                command,
+                "headers",
+                "it has to print a JSON object with texts, such as {\"X-Token\": \"…\"}",
+            )
+        })?;
+        *self.fetched_headers() = headers;
+        *asked = Some(Instant::now());
+        Ok(())
+    }
+
+    fn fetched_headers(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.0.headers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn with_headers(
@@ -496,6 +548,12 @@ impl Client {
             let value = self.0.expand(value)?;
             let header = HeaderName::try_from(name.as_str()).map_err(|_| wrong(name))?;
             request = request.header(header, HeaderValue::try_from(value).map_err(|_| wrong(name))?);
+        }
+        for (name, value) in &*self.fetched_headers() {
+            let header = HeaderName::try_from(name.as_str()).map_err(|_| wrong(name))?;
+            let mut value = HeaderValue::try_from(value).map_err(|_| wrong(name))?;
+            value.set_sensitive(true);
+            request = request.header(header, value);
         }
         Ok(request)
     }
@@ -671,6 +729,7 @@ impl Client {
             Some(places) => Arc::clone(places).acquire_owned().await.ok(),
             None => None,
         };
+        self.fetch_headers(false).await?;
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -688,9 +747,11 @@ impl Client {
                     // Somebody may have signed in while this call was on its way.
                     let has_another =
                         self.signed_in().as_ref().is_some_and(|now| Some(&now.key) != key.as_ref())
-                            || matches!(self.0.endpoint.key, Key::Command(_));
+                            || matches!(self.0.endpoint.key, Key::Command(_))
+                            || !self.0.endpoint.headers_command.is_empty();
                     let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
+                        self.fetch_headers(true).await?;
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);

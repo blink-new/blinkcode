@@ -471,6 +471,12 @@ async fn provider_key(
     Ok((Some(key.secret().clone()), key.source))
 }
 
+/// A line of a person's settings, as their shell runs it.
+fn shell(line: &str) -> Vec<String> {
+    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    start.into_iter().chain([line]).map(str::to_owned).collect()
+}
+
 fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     use blinkcode_config::Protocol;
     use blinkcode_models::Format;
@@ -496,6 +502,9 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
             endpoint.key = Key::Env(vec![variable.clone()]);
         }
         endpoint.headers.extend(own.headers.clone());
+        if let Some(line) = &own.headers_helper {
+            endpoint.headers_command = shell(line);
+        }
         endpoint.idle_seconds = own.idle_seconds.unwrap_or(endpoint.idle_seconds);
         endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }

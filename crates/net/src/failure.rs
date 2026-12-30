@@ -7,8 +7,10 @@ use reqwest::Url;
 pub enum FailureKind {
     /// Trying again can help: the network, the server, or something between.
     Network,
-    /// Nobody answers at this address or name.
+    /// Nobody answers at this address.
     Unreachable,
+    /// There is no host of this name.
+    UnknownName,
     /// This computer has no network at all right now.
     Offline,
     /// The certificate is not trusted. Trying again gives the same.
@@ -31,7 +33,10 @@ pub struct NetError {
 
 impl NetError {
     pub fn may_retry(&self) -> bool {
-        matches!(self.kind, FailureKind::Network | FailureKind::Unreachable | FailureKind::Offline)
+        matches!(
+            self.kind,
+            FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName | FailureKind::Offline
+        )
     }
 
     pub(crate) fn settings(message: impl Into<String>) -> Self {
@@ -99,7 +104,7 @@ pub(crate) fn explain(url: &str, error: &reqwest::Error, has_route: fn() -> bool
         (FailureKind::Offline, format!("This computer has no network, so {host} can't be reached."))
     } else if said("dns error") {
         let text = format!("The name {host} can't be found. Check your connection, or the address {place}.");
-        (FailureKind::Unreachable, text)
+        (FailureKind::UnknownName, text)
     } else if io_kind == Some(io::ErrorKind::ConnectionRefused) {
         (FailureKind::Unreachable, format!("Nothing answers at {place}. Is the server running?"))
     } else if error.is_connect() {

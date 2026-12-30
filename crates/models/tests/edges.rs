@@ -262,3 +262,76 @@ async fn others_wait_in_line_where_there_is_one_place() {
         assert_eq!(answer.await.unwrap().unwrap().into_message().plain_text(), "a");
     }
 }
+
+/// What each quirk does to a request, and to reading the answer.
+#[tokio::test]
+async fn quirks_change_the_request_and_nothing_else() {
+    let no_reason =
+        Reply::chunks(vec![json!({"choices": [{"index": 0, "delta": {"content": "All of it."}}]})]);
+    let server = FakeModel::start([no_reason.clone(), no_reason]).await.unwrap();
+    let mut endpoint = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+    endpoint.query = BTreeMap::from([("api-version".to_owned(), "2026 10".to_owned())]);
+    let plain = client(endpoint.clone());
+    let call = ToolCall { id: "c1".into(), name: "Read".into(), arguments: "{}".into() };
+    let talk = || {
+        vec![
+            Message::user("Read it."),
+            Message { role: Role::Assistant, parts: vec![Part::ToolCall(call.clone())] },
+            Message { role: Role::Tool, parts: vec![Part::ToolResult(ToolResult::ok("c1", "heron"))] },
+            Message::user("And now?"),
+        ]
+    };
+    assert!(ask(&plain, request("m", talk())).await.is_err(), "without a reason it was cut off");
+    let quirks = json!({"endsWithoutReason": true, "assistantAfterResults": true, "refuses": ["stream_options"],
+        "chatCacheMarks": "everywhere", "reasoningRequired": true});
+    assert_eq!(endpoint.dialect.change(quirks.as_object().unwrap()), Vec::<String>::new());
+    let answer = ask(&client(endpoint), request("m", talk())).await.unwrap();
+    assert_eq!(answer.finish_reason(), Some(FinishReason::Stop));
+
+    let requests = server.requests();
+    assert!(requests[0].path.ends_with("/v1/chat/completions?api-version=2026+10"), "{}", requests[0].path);
+    let roles = |body: &Value| -> Vec<String> {
+        body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(roles(&requests[0].body), ["system", "user", "assistant", "tool", "user"]);
+    let body = &requests[1].body;
+    assert_eq!(roles(body), ["system", "user", "assistant", "tool", "assistant", "user"]);
+    assert!(requests[0].body.get("stream_options").is_some() && body.get("stream_options").is_none());
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages[2]["reasoning_content"], "");
+    let marked: Vec<bool> = messages.iter().map(|m| m.to_string().contains("cache_control")).collect();
+    assert_eq!(marked, [true, false, false, true, false, true]);
+    assert!(
+        body["tools"].to_string().contains("cache_control")
+            && !requests[0].body.to_string().contains("cache_control")
+    );
+}
+
+/// Tokens that change come from a program of the person. It is asked once, and again when the
+/// server refuses. What it printed is in no error.
+#[tokio::test]
+#[cfg(unix)]
+async fn headers_come_from_a_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let count = folder.path().join("count");
+    let line =
+        format!("echo x >> '{0}'; printf '{{\"X-Token\": \"secret-%s\"}}' $(wc -l < '{0}')", count.display());
+    let refused = Reply::error(401, json!({"error": {"message": "secret-1 has expired"}}));
+    let server = FakeModel::start([Reply::text("a"), Reply::text("b"), refused]).await.unwrap();
+    let mut endpoint = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+    endpoint.headers_command = ["sh", "-c", &line].map(str::to_owned).to_vec();
+    let client = client(endpoint);
+    for _ in 0..2 {
+        ask(&client, hello("m")).await.unwrap();
+    }
+    // It was asked a moment ago, so a refusal alone doesn't make it run again.
+    let error = ask(&client, hello("m")).await.unwrap_err();
+    assert!(!error.to_string().contains("secret-1"), "{error}");
+    let tokens: Vec<_> = server.requests().iter().map(|r| r.header("x-token").unwrap().to_owned()).collect();
+    assert!(tokens.iter().all(|token| token == "secret-1"), "{tokens:?}");
+
+    let mut broken = Endpoint::openai_compatible("mine", format!("{}/v1", server.url()));
+    broken.headers_command = ["sh", "-c", "echo secret-9"].map(str::to_owned).to_vec();
+    let error = ask(&self::client(broken), hello("m")).await.unwrap_err();
+    assert!(error.to_string().contains("JSON object") && !error.to_string().contains("secret-9"), "{error}");
+}

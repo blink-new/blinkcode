@@ -327,7 +327,7 @@ mod tests {
         let error = Client::new().get(url).send().await.unwrap_err();
         let (without, with) =
             (failure::explain(url, &error, || false), failure::explain(url, &error, || true));
-        assert_eq!((without.kind, with.kind), (FailureKind::Offline, FailureKind::Unreachable));
+        assert_eq!((without.kind, with.kind), (FailureKind::Offline, FailureKind::UnknownName));
         assert!(without.may_retry() && without.message.contains("no network"), "{without}");
     }
 

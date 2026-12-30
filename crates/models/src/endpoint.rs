@@ -230,6 +230,9 @@ pub struct Endpoint {
     /// The header for the key. Without one it is `Authorization: Bearer …`.
     pub key_header: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// A program that prints more headers as a JSON object, for tokens that change. It is asked
+    /// again after a while and when the server refuses.
+    pub headers_command: Vec<String>,
     /// Which account pays, when that is known. Encrypted reasoning is bound to it.
     pub account: Option<String>,
     /// Added to every address, as `api-version` at Microsoft's cloud.
@@ -265,6 +268,7 @@ impl fmt::Debug for Endpoint {
             .field("key", &key_kind)
             .field("key_header", &self.key_header)
             .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("has_headers_command", &!self.headers_command.is_empty())
             .field("account", &self.account)
             .field("query_names", &self.query.keys().collect::<Vec<_>>())
             .field("generation_url", &self.generation_url.as_deref().map(safe_address))
@@ -288,6 +292,7 @@ impl Default for Endpoint {
             key: Key::None,
             key_header: None,
             headers: BTreeMap::new(),
+            headers_command: Vec::new(),
             account: None,
             query: BTreeMap::new(),
             generation_url: None,

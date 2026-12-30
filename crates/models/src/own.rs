@@ -16,6 +16,8 @@ pub struct Own {
     /// The words for effort it takes.
     pub efforts: Option<Vec<String>>,
     pub images: Option<bool>,
+    pub pdfs: Option<bool>,
+    pub tools: Option<bool>,
     pub temperature: Option<f32>,
     /// They replace those of the list, and what the provider says a call cost: a contract can
     /// have other prices than either.
