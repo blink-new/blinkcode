@@ -12,7 +12,8 @@ use blinkcode_protocol::PermissionMode;
 use serde_json::Value;
 
 use crate::{
-    Behavior, Candidate, ExtraPolicy, HeldBack, Kind as Thing, Paths, PermissionRule, Settings, Switch,
+    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, McpServer, Paths, PermissionRule,
+    Settings, Switch,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Node},
@@ -22,6 +23,7 @@ use crate::{
     project::Project,
     secrets::has_secret,
     shape::Shaped,
+    start::{Checker, Item, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
 
@@ -158,7 +160,8 @@ impl Config {
             .iter()
             .map(|source| (&source.file, &source.text))
             .eq(self.sources.iter().map(|source| (&source.file, &source.text)));
-        Ok((!same || new.trust != self.trust || new.problems != self.problems).then_some(new))
+        Ok((!same || new.trust != self.trust || new.problems != self.problems || new.held != self.held)
+            .then_some(new))
     }
 
     /// The same options in another folder, for `/cd`.
@@ -229,14 +232,17 @@ impl Config {
     fn say_yes(&self, held: &[HeldBack], folder_too: bool, keep: bool) -> Result<Self, WriteError> {
         let approved: BTreeSet<String> = held.iter().map(|held| held.fingerprint.clone()).collect();
         let mut options = self.options.clone();
+        keep_contents(&options.paths.data, held)?;
         if keep && self.trust.can_be_kept {
             trust::change(&options.paths, &self.trust.folder, |folder| {
                 folder.trusted |= folder_too;
                 folder.approved.extend(approved);
+                approve_files(folder, held);
             })?;
         } else {
             options.session.trusted |= folder_too;
             options.session.approved.extend(approved);
+            approve_files(&mut options.session, held);
         }
         Ok(Self::load(options)?)
     }
@@ -499,7 +505,7 @@ impl Config {
         for source in &self.sources {
             (&source.file, &source.text).hash(&mut hasher);
         }
-        (&self.trust.approved, &self.project.cwd).hash(&mut hasher);
+        (&self.trust.approved, &self.trust.files, &self.project.cwd).hash(&mut hasher);
         hasher.finish()
     }
 
@@ -865,6 +871,66 @@ impl<'a> Loader<'a> {
         self.problems.push(Problem { severity, origin: Origin { level, file: file.into(), line }, message });
     }
 
+    /// Takes out every command whose files are not the approved ones, and says which files those
+    /// are. True when something was taken out.
+    fn hold_changed(&mut self, merged: &mut Node, settings: &Settings) -> bool {
+        let checker = Checker { project: &self.project, trust: &self.trust, data: &self.options.paths.data };
+        let folders = [self.project.cwd.clone(), self.project.root.clone()];
+        for held in self.held.iter_mut().filter(|held| !held.lines.is_empty()) {
+            for file in checker.complete(held, &folders) {
+                self.stamps.push((file.clone(), Stamp::of(&file)));
+            }
+        }
+        let origin = |path: &[&str]| {
+            let node = merged.at(path)?;
+            let source = self.sources.get(node.source)?;
+            Some(Origin { level: source.level, file: source.file.clone(), line: node.line })
+        };
+        let mut items: Vec<(Vec<String>, Item)> = Vec::new();
+        for (event, groups) in &settings.hooks {
+            for (group, hooks) in groups.iter().enumerate() {
+                for (index, handler) in hooks.hooks.iter().enumerate() {
+                    let path =
+                        ["hooks", event, &group.to_string(), "hooks", &index.to_string()].map(str::to_owned);
+                    let origin = origin(&path.each_ref().map(String::as_str)).unwrap_or_default();
+                    let hook =
+                        Hook { event: event.clone(), handler: handler.clone(), origin, ..Hook::default() };
+                    items.push((path.to_vec(), Item::of_hook(&hook)));
+                }
+            }
+        }
+        for (name, entry) in &settings.mcp_servers {
+            let path = vec!["mcpServers".to_owned(), name.clone()];
+            let origin = origin(&["mcpServers", name]).unwrap_or_default();
+            items.push((path, Item::of_server(&McpServer::new(name.clone(), entry.clone(), origin))));
+        }
+        for (name, value) in &settings.env {
+            let origin = origin(&["env", name]).unwrap_or_default();
+            items.push((vec!["env".to_owned(), name.clone()], Item::of_variable(name, value, origin)));
+        }
+        let status = settings.status_line.as_ref().map(|line| ("statusLine", &line.command));
+        for (key, line) in
+            status.into_iter().chain(settings.api_key_helper.as_ref().map(|line| ("apiKeyHelper", line)))
+        {
+            items.push((vec![key.to_owned()], Item::of_line(key, line, origin(&[key]).unwrap_or_default())));
+        }
+        let mut gone = Vec::new();
+        for (path, item) in items {
+            for file in checker.files_of(&item, &folders) {
+                self.stamps.push((file.clone(), Stamp::of(&file)));
+            }
+            if let Err(held) = checker.check(&item, &folders) {
+                self.held.push(*held);
+                gone.push(path);
+            }
+        }
+        // The last ones first, so that the places of the others stay right.
+        for path in gone.iter().rev() {
+            remove_at(merged, path);
+        }
+        !gone.is_empty()
+    }
+
     fn finish(mut self) -> Config {
         let fields = fields_of(&Settings::SHAPE);
         let mut merged = Node::new(Kind::Object(Vec::new()));
@@ -892,6 +958,9 @@ impl<'a> Loader<'a> {
             settings = protect(&mut merged, &self.sources, true, &self.policies);
         }
         let mut settings = settings.unwrap_or_default();
+        if self.hold_changed(&mut merged, &settings) {
+            settings = protect(&mut merged, &self.sources, cautious, &self.policies).unwrap_or_default();
+        }
         for source in &self.policies.sources {
             let limit = &source.policy.spending;
             let least = |mine: &mut Option<f64>, theirs: Option<f64>| {
@@ -920,6 +989,26 @@ impl<'a> Loader<'a> {
             cautious,
             stamps: self.stamps,
         }
+    }
+}
+
+fn remove_at(root: &mut Node, path: &[String]) {
+    let Some((key, above)) = path.split_last() else { return };
+    let node = above.iter().try_fold(root, |node, key| match &mut node.kind {
+        Kind::Object(members) => {
+            members.iter_mut().find(|member| member.key == *key).map(|member| &mut member.value)
+        }
+        Kind::List(items) => items.get_mut(key.parse::<usize>().ok()?),
+        _ => None,
+    });
+    match node.map(|node| &mut node.kind) {
+        Some(Kind::Object(members)) => members.retain(|member| member.key != *key),
+        Some(Kind::List(items)) => {
+            if let Some(index) = key.parse::<usize>().ok().filter(|index| *index < items.len()) {
+                items.remove(index);
+            }
+        }
+        _ => {}
     }
 }
 
