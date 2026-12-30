@@ -65,7 +65,7 @@ impl CarefulPermissions {
             };
         }
         let hold = if leaves_because.is_some() { Hold::Outside } else { Hold::sandbox() };
-        let mut why = leaves_because.map(|reason| format!("It wants to run outside the sandbox: {reason}"));
+        let mut why = leaves_because.map(|_| "It wants to run outside the sandbox.".to_owned());
         let mut held = self.walls.confinement(mode, &hold, &[]);
         if let Err(Refused::NeedsYes(reason)) = held {
             why = Some(reason);

@@ -96,7 +96,7 @@ async fn a_command_writes_where_it_works_and_nowhere_else() {
     let look = format!("cat '{0}/note'; echo hi > '{0}/new'", session.path().display());
     let got = call(&stage, &[run(&look), outside(&look)]).await;
     assert!(got[0].contains("[exit code") && !got[0].contains("OTHERS"), "{}", got[0]);
-    assert_eq!(got[1], "OTHERS");
+    assert_eq!(got[1], "OTHERS\n");
     assert!(session.path().join("new").exists());
 }
 
@@ -108,11 +108,10 @@ async fn a_command_cannot_read_keys_and_logins() {
         at_home(&stage, ".ssh/id_ed25519", "SECRET 1"),
         at_home(&stage, ".aws/credentials", "SECRET 2"),
         at_home(&stage, ".config/blink/config.toml", "SECRET 3"),
-        at_home(&stage, "blinkcode/profile", "SECRET 4"),
+        at_home(&stage, "blinkcode/data/notes/key", "SECRET 4"),
     ];
     let note = at_home(&stage, "notes.txt", "milk");
     let all: Vec<_> = secrets.iter().map(|path| run(&format!("cat '{path}'"))).collect();
-    // The profile that is chosen there is none, and the key of the environment counts.
     for got in call(&stage, &all).await {
         assert!(got.contains("[exit code 1]") && !got.contains("SECRET"), "{got}");
     }
@@ -131,7 +130,7 @@ async fn only_what_leaves_the_sandbox_needs_a_person() {
     assert_eq!(got[0], "(no output)");
     assert_eq!(stage.read("a"), "ran\n");
     assert!(
-        got[1].contains("nobody is here to give it") && got[1].contains("the test wants it"),
+        got[1].contains("nobody is here to give it") && got[1].contains("outside the sandbox"),
         "{}",
         got[1]
     );
@@ -168,8 +167,7 @@ async fn a_command_runs_outside_once_after_a_yes() {
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     assert!(terminal.screen().contains("the test wants it"), "{}", terminal.screen());
     assert!(!stage.home.path().join("second").exists(), "nothing runs before the answer");
-    terminal.wait_for("1  Yes").unwrap();
-    terminal.type_text("y").unwrap();
+    say_yes(&terminal);
     terminal.wait_for("Done.").unwrap();
     let made = |name: &str| stage.home.path().join(name).exists();
     assert_eq!((made("first"), made("second"), made("third")), (false, true, false));
@@ -290,7 +288,11 @@ const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
     let stage = stage().await;
     let slow = json!({"command": "echo early; sleep 3; echo late", "timeout": 1000});
-    let got = call(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]).await;
+    plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]);
+    stage.model.push(Reply::text("It has ended."));
+    let ended = stage.run(GO).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
     assert_eq!(got[0], "out\nerr\n[exit code 3]");
     assert!(got[1].contains("early\n[It still runs after 1 s"), "{}", got[1]);
     // The run waits for it, and the end comes by itself.
@@ -329,7 +331,8 @@ async fn a_long_output_is_kept_whole() {
     more(&format!("tail -n 1 '{file}'"));
     more(&format!("cat {}/blinkcode/sessions/*/*", stage.home.path().display()));
     stage.model.push(Reply::text("Done."));
-    assert_eq!(stage.run(&["-p", "go on", "--continue"]).await.code, Some(0));
+    let ended = stage.run(&["-p", "go on", "--continue"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[1], "row 5000\n");
     assert!(got[2].contains("[exit code"), "{}", got[2]);
@@ -389,8 +392,7 @@ async fn a_program_that_asks_gets_its_answer_after_a_yes() {
     for _ in 0..2 {
         // The question itself, and not what is left of the one before.
         terminal.wait_for("Run this outside the sandbox?").unwrap();
-        terminal.wait_for("1  Yes").unwrap();
-        terminal.type_text("y").unwrap();
+        say_yes(&terminal);
         terminal.wait_until("the question to go", |screen| !screen.contains("Run this outside")).unwrap();
     }
     terminal.wait_for("Done.").unwrap();
@@ -492,6 +494,13 @@ fn open(stage: &Stage, args: &[&str]) -> Terminal {
         cols: 100,
     };
     Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
+}
+
+/// A question takes no key before the person had a moment to see it.
+fn say_yes(terminal: &Terminal) {
+    let is_ready = |line: &str| line.contains("1  Yes") && line.trim_end().ends_with(" y");
+    terminal.wait_until("a question that takes a key", |screen| screen.lines().any(is_ready)).unwrap();
+    terminal.type_text("y").unwrap();
 }
 
 fn say(terminal: &Terminal, text: &str) {

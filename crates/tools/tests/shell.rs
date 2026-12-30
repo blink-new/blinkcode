@@ -367,7 +367,7 @@ async fn the_next_command_can_read_a_long_output() {
     assert!(file.starts_with(outputs.to_str().unwrap()), "{file}");
     let run = |command: String| ("Bash", json!({"command": command}));
     let (bash, tail) = run(format!("tail -n 1 '{file}'; grep -c 1999 '{file}'"));
-    assert_eq!(bench.ok(bash, tail).await, "20000\n11\n");
+    assert_eq!(bench.ok(bash, tail).await, "20000\n12\n");
     let (bash, cat) = run(format!("cat '{}'/auth.json", data.path().display()));
     let refused = bench.err(bash, cat).await;
     assert!(refused.contains("[exit code") && !refused.contains("SECRET"), "{refused}");
