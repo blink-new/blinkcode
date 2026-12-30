@@ -10,7 +10,7 @@ use blinkcode_api::{ModelError, ModelStream};
 use blinkcode_protocol::{Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Usage};
 use tokio_util::sync::CancellationToken;
 
-use crate::{ModelInfo, answer::Draft, host::AgentHost, meter::Reservation};
+use crate::{ModelInfo, answer::Draft, host::AgentHost, meter::SetAside};
 
 /// How long to wait for the price once an answer has ended.
 const AFTER_FINISH: Duration = Duration::from_secs(5);
@@ -63,7 +63,7 @@ impl Call<'_> {
     pub async fn make(
         self,
         request: ModelRequest,
-        reservation: Reservation,
+        reservation: SetAside,
         cancel: &CancellationToken,
     ) -> Heard {
         let shared = &self.host.shared;
@@ -116,6 +116,9 @@ impl Call<'_> {
                 () = &mut price_time, if finish.is_some() => None,
                 event = next(stream) => event,
             };
+            if matches!(event, Some(Ok(_))) {
+                self.host.was_heard();
+            }
             match (event, finish) {
                 (None, Some(reason)) | (Some(Err(_)), Some(reason)) => return End::Finished(reason),
                 (None, None) => return End::Failed(cut("The answer ended in the middle.")),
@@ -158,7 +161,7 @@ impl Call<'_> {
 
     /// Counts a call that was made, however it ended. A count that never came is guessed, so
     /// an interrupted call is never shown as free.
-    fn pay(&self, bill: &Bill, model: &str, draft: &Draft, reservation: Reservation) -> f64 {
+    fn pay(&self, bill: &Bill, model: &str, draft: &Draft, reservation: SetAside) -> f64 {
         let guess = || Usage { input: self.input, output: draft.written_tokens(), ..Usage::default() };
         let mut usage = bill.usage.unwrap_or_else(guess);
         if usage.input == 0 {

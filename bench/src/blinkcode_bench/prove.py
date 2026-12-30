@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import dataclasses
 import json
+import re
 import secrets
 import sys
 from pathlib import Path
 from typing import Any
 
-from . import harbor_job, prices, sets, trials
+from . import harbor_job, prices, sets, source, trials
 from .model_server import ModelServer
 from .prices import Model
 from .proxy import Proxy
@@ -43,14 +45,49 @@ def scripted(model: Model, port: int) -> Model:
     return dataclasses.replace(model, provider=dataclasses.replace(model.provider, addresses=addresses))
 
 
-def scene(task: Path, solve: bool) -> Scene:
+_FILE = re.compile(
+    r"^cat\s*(?:>\s*(?P<before>\S+)\s*<<|<<)\s*(['\"]?)(?P<end>\w+)\2(?:\s*>\s*(?P<after>\S+))?\n"
+    r"(?P<text>.*?)^(?P=end)$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def files_of(solution: str) -> tuple[tuple[str, str], ...]:
+    """The files a reference solution writes, if that is all it does."""
+    rest = "\n".join(
+        line for line in _FILE.sub("", solution).splitlines() if not line.startswith("#")
+    ).strip()
+    if rest:
+        raise ValueError(f"this solution does more than write files: {rest[:200]!r}")
+    found = [(match["before"] or match["after"], match["text"]) for match in _FILE.finditer(solution)]
+    # The folder tasks of Terminal-Bench start in.
+    return tuple((path if path.startswith("/") else f"/app/{path}", text) for path, text in found)
+
+
+#: Whether the internet can be reached, in one word. By bash alone: a missing `curl` would look like "closed".
+_INTERNET = (
+    "timeout 9 bash -c 'exec 3<>/dev/tcp/github.com/443' 2>/dev/null"
+    " && echo INTERNET-REACHED || echo INTERNET-CLOSED"
+)
+
+
+def scene(task: Path, solve: bool, by_writing: bool) -> Scene:
     """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
-    look = "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
+    look = _INTERNET + "; env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
     if not solve:
         return Scene(when=words, commands=(look,), say="Done.")
     solution = (task / "solution" / "solve.sh").read_text()
-    write = f"cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
+    if by_writing:
+        return Scene(when=words, files=files_of(solution), say="Done.")
+    # A solution may need the files beside it, such as a patch.
+    beside = [file for file in sorted((task / "solution").iterdir()) if file.name != "solve.sh"]
+    place = "".join(
+        f"mkdir -p /solution && base64 -d > /solution/{file.name} <<'END-OF-FILE'\n"
+        f"{base64.encodebytes(file.read_bytes()).decode()}END-OF-FILE\n"
+        for file in beside
+    )
+    write = f"{place}cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
     return Scene(when=words, commands=(look, write), say="Done.")
 
 
@@ -59,7 +96,7 @@ def holding(folder: Path, secret: str) -> list[Path]:
     return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
 
 
-def invalid_trajectories(folder: Path) -> list[str]:
+def invalid_trajectories(folder: Path, shown: bool, offline: bool) -> list[str]:
     """What Harbor's own validator says about the trajectories the adapters wrote."""
     from harbor.utils.trajectory_validator import TrajectoryValidator
 
@@ -68,22 +105,39 @@ def invalid_trajectories(folder: Path) -> list[str]:
         validator = TrajectoryValidator()
         if not validator.validate(file):
             problems.append(f"{file}: {validator.get_errors()}")
-        if "HOME=" not in file.read_text():
+        # Both ways, so that the check itself is known to work: ordinary tasks do have the internet.
+        found, other = ("CLOSED", "REACHED") if offline else ("REACHED", "CLOSED")
+        text = file.read_text()
+        if shown and (f"INTERNET-{found}\\n" not in text or f"INTERNET-{other}\\n" in text):
+            problems.append(f"{file} doesn't show that the internet was {found.lower()}")
+        if shown and "HOME=" not in text:
             problems.append(
                 f"{file} doesn't show what the harness was given, so nothing is known about leaks"
             )
     return problems
 
 
+async def _always_fitted(trial: trials.Planned, _: Path) -> harbor_job.Arm:
+    from . import kits
+
+    return await kits.fitted(trial.arm) if kits.needs_kit(trial.arm) else trial.arm
+
+
 async def prove(
-    arms: list[harbor_job.Arm], names: list[str], out: Path, solve: bool, key: str
+    arms: list[harbor_job.Arm],
+    names: list[str],
+    out: Path,
+    solve: bool,
+    key: str,
+    by_writing: bool,
+    from_kits: bool,
 ) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
     chosen = [listed[name] for name in names]
     # The script needs to read them. They stay out of this repository.
     for task in chosen:
         await harbor_job.fetch(task.package, out / "home", out / "tasks")
-    scenes = [scene(out / "tasks" / task.name, solve) for task in chosen]
+    scenes = [scene(out / "tasks" / task.name, solve, by_writing) for task in chosen]
     server = ModelServer(scenes, out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
@@ -98,6 +152,8 @@ async def prove(
         trial_limit=1.0,
         pause=5,
     )
+    if from_kits:
+        bench.fit = _always_fitted
     try:
         await bench.run(trials.plan(arms, chosen, 1), at_once=4, hours=0.5)
     finally:
@@ -113,17 +169,27 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--arms", nargs="+", choices=sorted(known), default=sorted(known))
+    # Blink Code runs no commands yet, so it is proved by itself, with --by-writing.
+    rivals = sorted(set(known) - {"blinkcode"})
+    parser.add_argument("--arms", nargs="+", choices=sorted(known), default=rivals)
     parser.add_argument("--tasks", nargs="+", default=list(TASKS))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
+    parser.add_argument("--by-writing", action="store_true", help="solve with the tool that writes files")
+    parser.add_argument("--offline", action="store_true", help="fail if a trial can reach the internet")
+    parser.add_argument("--from-kits", action="store_true", help="install as in a task without internet")
+    parser.add_argument(
+        "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
+    )
     options = parser.parse_args()
     harbor_job.harbor()
     wanted = "failed" if options.do_nothing else "solved"
-    chosen = [known[key] for key in options.arms]
+    chosen = source.with_program([known[key] for key in options.arms], options.blinkcode)
     out = options.out.resolve()
     key = f"sk-{secrets.token_hex(24)}"
-    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key))
+    found = asyncio.run(
+        prove(chosen, options.tasks, out, not options.do_nothing, key, options.by_writing, options.from_kits)
+    )
     for line in found:
         shown = (
             "arm",
@@ -139,7 +205,7 @@ def main() -> None:
         print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
     if leaks := holding(out, key):
         sys.exit(f"The key of the provider can be read in {leaks[0]}")
-    if problems := invalid_trajectories(out):
+    if problems := invalid_trajectories(out, shown=not options.by_writing, offline=options.offline):
         sys.exit("\n".join(problems))
     good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
     # A machine that failed is tried again, and only the last word on a trial counts.

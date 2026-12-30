@@ -40,6 +40,8 @@ fn say(terminal: &Terminal, text: &str) {
 }
 
 fn leave(mut terminal: Terminal) -> u32 {
+    // While it works, Ctrl+C stops the work and doesn't leave.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();

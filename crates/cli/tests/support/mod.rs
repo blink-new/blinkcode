@@ -148,3 +148,50 @@ pub fn text_of(message: &Value) -> String {
         _ => String::new(),
     }
 }
+
+/// A program that is spoken to line by line.
+pub struct Talk {
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+}
+
+impl Talk {
+    pub fn with(child: &mut tokio::process::Child) -> Self {
+        let out = child.stdout.take().unwrap();
+        let lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(out));
+        Self { stdin: child.stdin.take().unwrap(), lines }
+    }
+
+    pub async fn say(&mut self, line: &str) {
+        self.stdin.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+    }
+
+    /// Nothing more is said. Reads what still comes.
+    pub async fn finish(mut self) {
+        drop(self.stdin);
+        while self.lines.next_line().await.unwrap().is_some() {}
+    }
+
+    /// Reads until the main agent has an event of this kind.
+    pub async fn until(&mut self, kind: &str) -> Value {
+        let read = async {
+            while let Some(line) = self.lines.next_line().await.unwrap() {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                // The turns of an agent are its own business.
+                if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
+                    return event;
+                }
+                assert_ne!(event["type"], "notice", "{event}");
+            }
+            panic!("the program ended before {kind}");
+        };
+        tokio::time::timeout(Duration::from_secs(10), read)
+            .await
+            .unwrap_or_else(|_| panic!("no {kind} in 10 s"))
+    }
+}
+
+/// A line for `--input-format stream-json`, as scripts for Claude Code write it.
+pub fn said(text: &str) -> String {
+    json!({"type": "user", "message": {"content": text}}).to_string()
+}
