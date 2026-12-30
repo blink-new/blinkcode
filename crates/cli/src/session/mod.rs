@@ -171,6 +171,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
+    agents.instructions = Some(instructions.prompt()).filter(|text| !text.trim().is_empty());
     let effort = settings
         .models
         .get(&model)

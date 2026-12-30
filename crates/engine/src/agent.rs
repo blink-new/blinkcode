@@ -503,7 +503,7 @@ impl Agent {
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = shared.meter.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
             let call = Call { host: &self.host, info: &info, input, live: true };

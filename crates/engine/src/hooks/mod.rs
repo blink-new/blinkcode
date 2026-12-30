@@ -342,7 +342,7 @@ impl AgentHost {
         let time = set.time_for(hook);
         let done = match &hook.action {
             HookAction::Command(command) => {
-                run::command(&**command, &self.shared.cwd, self.hook_env(hook), input, time, &set.exported)
+                run::command(&**command, &self.place.cwd, self.hook_env(hook), input, time, &set.exported)
                     .await
             }
             HookAction::Http { url, headers } => match &set.setup.net {
@@ -388,7 +388,7 @@ impl AgentHost {
         let mut input = Map::new();
         input.insert("session_id".into(), json!(set.session_id));
         input.insert("transcript_path".into(), json!(set.setup.transcript));
-        input.insert("cwd".into(), json!(self.shared.cwd));
+        input.insert("cwd".into(), json!(self.place.cwd));
         input.insert("hook_event_name".into(), json!(moment.event));
         input.insert("permission_mode".into(), json!(mode_name(self.mode())));
         input.insert("model".into(), json!(using.model));

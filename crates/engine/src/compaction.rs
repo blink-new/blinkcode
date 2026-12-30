@@ -335,7 +335,7 @@ async fn write_summary(
     let mut failures = Failures::default();
     let mut without_text = 0;
     loop {
-        let reservation = host.shared.meter.reserve(info, input, input * 9 / 10).await?;
+        let reservation = host.purses.reserve(info, input, input * 9 / 10).await?;
         let call = Call { host, info, input, live: false };
         let error = match call.make(request.clone(), reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {

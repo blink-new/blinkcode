@@ -9,6 +9,10 @@
 //!               └── Outbox: every event, numbered, to the session file and the front end
 //! ```
 
+// The fakes of the tests outside are also used by those inside.
+#[cfg(test)]
+extern crate self as blinkcode_engine;
+
 mod agent;
 mod answer;
 mod arguments;
@@ -23,6 +27,7 @@ mod listen;
 mod loop_guard;
 mod meter;
 mod outbox;
+mod place;
 mod ports;
 mod prompt;
 mod receipt;

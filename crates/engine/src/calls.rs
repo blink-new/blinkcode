@@ -240,7 +240,7 @@ impl AgentHost {
             Confinement::None => true,
             Confinement::Sandbox { writable, .. } => !writable.is_empty(),
         };
-        if !matches!(access, Access::Execute { .. }) || !writes {
+        if !matches!(access, Access::Execute { .. }) || !writes || self.is_apart() {
             return None;
         }
         let (files, agent, id) = (Arc::clone(&self.shared.parts.files), self.id.clone(), id.to_owned());
@@ -255,6 +255,10 @@ impl AgentHost {
         began: u64,
         watch: Option<Box<dyn Watch>>,
     ) {
+        // What an agent does in a copy proves nothing about the project.
+        if self.is_apart() {
+            return;
+        }
         let evidence = &self.shared.evidence;
         match (access, outcome) {
             (Access::Write { .. }, Ok(output)) if !output.is_error => evidence.changed(),
@@ -284,7 +288,7 @@ impl AgentHost {
         ToolContext {
             call_id: id.to_owned(),
             agent_id: self.id.clone(),
-            cwd: self.shared.cwd.clone(),
+            cwd: self.place.cwd.clone(),
             cancel: cancel.child_token(),
             live,
             commands: Arc::clone(&self.shared.parts.commands),
@@ -294,7 +298,7 @@ impl AgentHost {
                 unreadable: Vec::new(),
                 network: false,
             },
-            files: Arc::clone(&self.files),
+            files: Arc::clone(&self.place.files),
             session: Arc::clone(self) as Arc<dyn blinkcode_api::SessionHost>,
         }
     }
@@ -354,13 +358,7 @@ impl AgentHost {
         if let (Some(fields), Value::Object(more)) = (fields.as_object_mut(), more) {
             fields.extend(more);
         }
-        let check = PermissionCheck {
-            tool: &ready.call.name,
-            input: &ready.input,
-            access,
-            mode: self.mode(),
-            cwd: &self.shared.cwd,
-        };
+        let check = self.check(&ready.call.name, &ready.input, access);
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);
         self.hooks(Moment { event, subject: &ready.call.name, fields, fits: &fits }, cancel).await
     }
@@ -436,28 +434,21 @@ impl AgentHost {
     ) -> Result<Confinement, ToolResult> {
         let id = &ready.call.id;
         let mode = self.mode();
-        let check = PermissionCheck {
-            tool: &ready.call.name,
-            input: &ready.input,
-            access,
-            mode,
-            cwd: &self.shared.cwd,
+        let check = PermissionCheck { mode, ..self.check(&ready.call.name, &ready.input, access) };
+        let (reason, suggested_rule, destructive, confinement) = match self.verdict(&check) {
+            Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
+                ("A hook wants you to decide.".into(), None, false, confinement)
+            }
+            Verdict::Allow { confinement, .. } => return Ok(confinement),
+            Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
+            // The yes of a hook answers a question. It never beats a rule that says no.
+            Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
+                return Ok(confinement);
+            }
+            Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
+                (reason, suggested_rule, destructive, confinement)
+            }
         };
-        let (reason, suggested_rule, destructive, confinement) =
-            match self.shared.parts.permissions.check(&check) {
-                Verdict::Allow { confinement, .. } if hook == Some(Permission::Ask) => {
-                    ("A hook wants you to decide.".into(), None, false, confinement)
-                }
-                Verdict::Allow { confinement, .. } => return Ok(confinement),
-                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
-                // The yes of a hook answers a question. It never beats a rule that says no.
-                Verdict::Ask { confinement, .. } if hook == Some(Permission::Allow) => {
-                    return Ok(confinement);
-                }
-                Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
-                    (reason, suggested_rule, destructive, confinement)
-                }
-            };
         if self.shared.hooks.has("PermissionRequest") {
             let more = json!({"permission_suggestions": suggested_rule.iter().collect::<Vec<_>>()});
             let said = self.call_hooks("PermissionRequest", ready, access, more, cancel).await;
