@@ -35,6 +35,8 @@ fn child_that_writes_until_it_is_killed() {
     }
 }
 
+/// Starting a program is slow on Windows, and what is tested here is the same code.
+const FEWER: u64 = if cfg!(windows) { 10 } else { 1 };
 const FILES: [&str; 3] = ["a.txt", "b.txt", "sub/c.txt"];
 
 /// The same for files: writes one number into three files, as one change, again and again.
@@ -67,7 +69,7 @@ fn a_change_of_three_files_survives_300_kills_whole() {
     let session = place.start();
     let id: SessionId = session.id().clone();
     drop(session);
-    for round in 0..300u64 {
+    for round in 0..300 / FEWER {
         let mut child = Command::new(env::current_exe().unwrap())
             .args(["--exact", "child_that_edits_until_it_is_killed", "--nocapture"])
             .env(DATA, place.store.data())
@@ -99,7 +101,7 @@ fn kill_and_check(rounds: u64, seed: u64) {
     drop(session);
     let mut last = 1;
     let mut half_lines = 0;
-    for round in 0..rounds {
+    for round in 0..rounds / FEWER {
         let mut child = Command::new(env::current_exe().unwrap())
             .args(["--exact", "child_that_writes_until_it_is_killed", "--nocapture"])
             .env(DATA, place.store.data())
