@@ -84,9 +84,12 @@ pub enum EventBody {
         call: ToolCall,
         access: Access,
         reason: String,
-        /// The rule "always allow" would add.
+        /// The rule "always allow" would add. It must cover this very call.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggested_rule: Option<String>,
+        /// It can destroy something. A front end must not let one careless key say yes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        destructive: bool,
     },
     PermissionResolved {
         request_id: String,

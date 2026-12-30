@@ -123,6 +123,7 @@ fn an_open_permission_question_survives() {
         access: blinkcode_protocol::Access::None,
         reason: "it deletes".into(),
         suggested_rule: None,
+        destructive: true,
     };
     add(&session, ask("p1"));
     add(&session, ask("p2"));
@@ -142,8 +143,17 @@ fn compaction_starts_the_conversation_anew() {
     let first = add(&session, user("old"));
     add(&session, assistant("old answer"));
     let summary = noise(20_000, 1);
-    let compacted =
-        add(&session, EventBody::Compacted { before_tokens: 9, after_tokens: 1, summary: summary.clone() });
+    let compacted = add(
+        &session,
+        EventBody::Compacted {
+            before_tokens: 9,
+            after_tokens: 1,
+            summary: summary.clone(),
+            start: None,
+            kept_from: None,
+            cleared_before: None,
+        },
+    );
     add(&session, user("new"));
     let reader = session.reader().unwrap();
     let state = reader.replay(None).unwrap();
