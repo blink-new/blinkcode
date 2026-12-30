@@ -94,7 +94,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 ## One turn
 
-1. Collect the prompt, attachments, and notes about what changed since the last turn.
+1. Collect the prompt, attachments, and notes about what changed since the last turn. Characters nobody can see are taken out of a prompt, and the person is told; what emoji, flags and scripts need stays.
 2. Send the request. The system prompt stays byte for byte the same during a session, tools are only added at the end, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
 4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once. A call to a tool that was only named brings it in and runs.
@@ -102,7 +102,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 6. If files changed, and the settings or the model's profile say so, a fresh reviewer checks the work against the task once. It sees the task and the difference, never how the work was done, and changes nothing. What it finds goes back to the agent. The receipt keeps the finding also after a repair, because nobody looked again.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
-**The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages.
+**The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages. A turn that changed files and checked nothing says so too: nothing was run, or a check ran before the last change and none after it.
 
 **Attachments.** `@path` in a prompt, `-f` and `-i` add a file as it is now, `@path#20-45` some lines, a folder its list of names, and `@agent` asks for that agent. What a rule forbids to read isn't attached. What can't be attached is said to the person, and the prompt goes on without it. An attached file counts as read.
 
@@ -112,15 +112,25 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Answers that aren't one.** An empty answer is asked for twice more. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
 
-**Hooks** use the public format of Claude Code: the same events, JSON on standard input, exit codes and JSON answers. They run as commands or web requests, get the person's environment without our keys, and at most 10 minutes, or 30 seconds where the person waits. A hook that says no wins over every rule that says yes; its yes answers a question, and never beats a rule that says no. Hooks at `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `PermissionRequest`, `PermissionDenied`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Interrupt` run.
+**Hooks** use the public format of Claude Code: the same events, JSON on standard input, exit codes and JSON answers. They run as commands or web requests, get the person's environment without our keys, and at most 10 minutes, or 30 seconds where the person waits. A hook that says no wins over every rule that says yes; its yes answers a question, and never beats a rule that says no. Hooks at `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `PermissionRequest`, `PermissionDenied`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Interrupt` run. A hook that is added or changed while a session runs counts from the next call on; one that came with the project waits for the person's yes first.
 
-**Agents** have a conversation, model and tools of their own and share the session's money, rules and questions. Sixteen work at a time, 200 in a session, two levels deep; the settings change the first and the last. None has more rights than the one that started it, and a no from the person holds for all. A model can't start one on a dearer model than its own. What comes back is the report, cut to 30,000 characters with the whole in a file, and facts from us: how it ended and how many tools it used. One in the background wakes whoever started it. A stopped or finished agent can be gone on with until the session ends. When a provider asks for quiet, all wait.
+**Agents** have a conversation, model and tools of their own and share the session's money, rules and questions. Sixteen work at a time, 200 in a session, two levels deep; the settings change the first and the last. Before more than eight work at the same time (`agents.askAbove`) the person is asked once, with the price, and a yes counts for as many from then on. After a no, or without a person when the setting is there, as many start as are allowed, and the model hears why the others didn't. None has more rights than the one that started it, and a no from the person holds for all. A model can't start one on a dearer model than its own. What comes back is the report, cut to 30,000 characters with the whole in a file, and facts from us: how it ended and how many tools it used. One in the background wakes whoever started it. A stopped or finished agent can be gone on with until the session ends. When a provider asks for quiet, all wait.
 
-**Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start.
+**A goal** (`/goal for 2h max $3 all tests pass`) goes on round after round. After each answer the agent says whether it is open, reached or impossible, and our exit codes decide whether "reached" counts: a check has to pass after the last change. When no command can show it, the goal ends as reached without proof, and says so. It rests at its budget ($10 unless the person writes another), its time (8 hours), an interrupt, a failed round, or after three rounds that changed and checked nothing. `/goal go on` continues it, also after a resume, and what was spent still counts. The goal goes along with every round word for word, and gives no rights.
+
+**Prompts that come by themselves.** `/loop 5m …` sends a prompt again after each pause, `/loop …` lets the agent name the next time, and `/schedule 17:30 …`, `in 2h …` and `daily 9:00 …` plan one. None comes while another turn runs. They go by the clock on the wall and the time zone they were made in: one that was missed because the computer slept comes once, late, and says so. Each has a budget and an end, shown before the first round: $5 and a day for a loop, $5 and 30 days for a daily one, or what the person writes (`/loop 5m for 2h max $3 …`). Nobody may be looking, so what would need a question is refused. A loop also ends with an interrupt, a failed round, or the session. Nothing comes after the program has ended: the others are still there after a resume, and one that was due meanwhile is named and doesn't start.
+
+**Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start. `/usage` says which agent and model spent what, and what of it was there because of a skill or an MCP server. It is made from the events of the session, so it still adds up after a resume.
+
+**The cost of a set-up.** At the first start in a project, one line says how many tokens the person's own instruction files, MCP servers, notes and list of skills add to every request, when that is a thousand or more. It comes again when it has grown by a fifth. `/context` shows all that fills the window.
+
+**Commits** follow the project: the model sees the state of the repository and its last five subject lines, and which line to put at the end of a commit message and a pull request (`attribution`; empty text means none).
+
+**A question on the side** (`/btw`) is answered from the conversation as it is, while the work goes on. No tool runs for it, and neither the question nor the answer becomes a part of the conversation. The agent kind `fork` begins with a copy of the whole conversation, byte for byte, so the provider's cache counts.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the plan, the to-do list, the files that were changed and what still runs in the background, and after it the text of each skill in use. The instructions are read again from the disk, so they are as they are now. Skills are never cleared as old results. The to-do list and the plan also hold after a resume. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -215,12 +225,12 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 ## MCP servers
 
-- One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
+- One set of connections for the whole program: agents share it. The first request waits a second at most for servers that start; the tools of a slower one come in at a later prompt. In a run, `--mcp-config` adds servers. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
 - **Before a server from the project folder runs**, the folder is trusted and the person has seen its exact command or address. A changed entry is asked about again. `mcp add` counts as the answer.
 - **Before every start**, restarts included, the files its program or header command runs are checked too. A server with a new or changed file is held back and shown with the difference; the others go on.
 - A server that is a program gets the variables every program needs and those its entry names, no others.
 - Its tools are `mcp__server__tool`, up to 64 characters. A tool whose description changed is held back until the person has read it. Unknown arguments stop a call: a misspelled `dryRun` must not become the real thing.
-- Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
+- Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to a file of the session. No other session looks there, and it goes when the session is deleted.
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
 - Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
@@ -248,6 +258,22 @@ What a command does is covered for everything in the project, ignored files such
 | What the person excludes | `exclude` |
 
 They are named before the command runs and on the undo screen. Nothing can take back network requests, changes in databases and services, a `git push`, or files outside the project; the undo screen says that too. Old contents are kept for 30 days and up to 2 GB for each project, the oldest go first, and the screen says when a change is too old.
+
+## Runs without the screen
+
+`blinkcode -p "…"` prints the answer and nothing else. `--output-format json` prints one object at the end, `stream-json` every event as a line. The first line says what the session has: model, tools, MCP servers, skills, agents, plugins, and what could not be loaded. How it ended is in the exit code: `blinkcode --help` lists them, and they never change their meaning.
+
+**Another program can drive a run** with `--input-format stream-json`: one command a line on stdin.
+
+- `{"type":"user"}` is a prompt with a turn and a `result` line of its own. What comes behind it waits behind it.
+- `{"type":"prompt"}` is read by the model as soon as it can, also in the middle of a turn. `interrupt` and answers take effect at once.
+- With `--attended`, questions come as events and wait for an answer on stdin. When stdin closes under a question, the run ends with an error. Without it, what needs a person is refused, and the model is told.
+
+**A run can do without** search, agents or notes (`--without`), and with `--bare` without everything the person or the project added. Settings, sign-in and the company's rules and hooks still count.
+
+**A review** (`blinkcode review`, or `/review` in a session) hands what isn't committed, a branch, a commit or a pull request to a fresh agent that can't change files. It gets the difference and, where there is one, what the author said it is for. Git and `gh` only read, and programs a repository names in its own configuration don't run before the folder is trusted. Findings end the run with exit code 11. Nothing is posted. In a session the report is an answer like any other, so the next prompt can speak of it.
+
+**`/context`** takes the next request apart: our instructions, each tool, each server, each instruction file, and each tool call with its result. The parts add up to the count of the provider.
 
 ## The screen
 

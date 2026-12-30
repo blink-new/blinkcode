@@ -347,7 +347,7 @@ fn stop(word: &str, details: Option<&Value>, to: &mut Emitter) -> Result<(), Tro
     if word == "pause_turn" {
         // Only a tool at the provider pauses an answer, and we never ask for one.
         let message = "The provider paused its answer, which we can't take up again.".to_owned();
-        return Err(Trouble::Sorted(ModelError::Unavailable { message, retry_after: None }));
+        return Err(Trouble::Sorted(ModelError::Unavailable { message, retry_after: None, status: None }));
     }
     if word == "refusal"
         && let Some(why) = details.and_then(|details| details.text("explanation"))

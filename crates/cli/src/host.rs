@@ -99,7 +99,9 @@ async fn run(
     events: mpsc::Sender<HostEvent>,
 ) {
     let name = open.session.clone();
-    let request = Request { args: &arguments(&open), attended: !open.unattended, folder: Some(folder) };
+    let attended = !open.unattended;
+    // Whoever answers questions gets the notes too.
+    let request = Request { args: &arguments(&open), attended, has_screen: attended, folder: Some(folder) };
     let assembled = match assemble(request).await {
         Ok(assembled) => assembled,
         Err(failure) => {
