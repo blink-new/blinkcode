@@ -13,7 +13,7 @@ use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
-use crate::{account::Failure, exit::Exit, out};
+use crate::{account::Failure, exit::Exit, out, session::swarm_homes};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
 /// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
@@ -134,7 +134,9 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (settings, mut data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        // Copies that a swarm worked in, with work in them that may be nowhere else.
+        data.extend(Some(swarm_homes(&paths.data, None)).filter(|homes| homes.symlink_metadata().is_ok()));
         Ok(Self { installation, settings, data, paths, update })
     }
 

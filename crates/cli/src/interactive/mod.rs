@@ -120,8 +120,8 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held } =
-        assemble(Request { args: &args, attended: true }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, held, swarm: _ } =
+        assemble(Request { args: &args, attended: true, priced: &[] }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);

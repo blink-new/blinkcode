@@ -30,7 +30,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Masker, Secret};
+use blinkcode_protocol::{Masker, Secret, Swarm};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
@@ -52,7 +52,7 @@ use trial::Trial;
 use walls::Walls;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
-const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
@@ -103,6 +103,8 @@ pub struct Request<'a> {
     pub args: &'a RunArgs,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// Models besides that of the session whose price has to be known before anything is paid.
+    pub priced: &'a [String],
 }
 
 pub struct Assembled {
@@ -117,11 +119,13 @@ pub struct Assembled {
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// The last swarm of the session, as it was before now.
+    pub swarm: Option<Swarm>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
-pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+pub async fn assemble(Request { args: cli, attended, priced }: Request<'_>) -> Result<Assembled, Failure> {
     let notes = Notes { attended, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
@@ -141,7 +145,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
-    if budget.is_some() && client.model(&model).prices.is_none() {
+    let has_price = |name: &str| client.model(name).prices.is_some();
+    let needs_price = budget.is_some() || !priced.is_empty();
+    if needs_price && !(has_price(&model) && priced.iter().all(|name| has_price(name))) {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
@@ -258,6 +264,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         tokens: cli.max_tokens,
     };
     let folder = cwd.clone();
+    let earlier_swarm = saved.resume.as_ref().and_then(|resume| resume.swarm.clone());
     let homes = swarm_homes(&config.paths().data, saved.scratch.as_ref());
     let worker =
         agents.model.clone().or_else(|| (provider.name == "blink").then(|| DEFAULT_MODEL.to_owned()));
@@ -298,12 +305,13 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         scratch: saved.scratch,
         config,
         held: waits,
+        swarm: earlier_swarm,
     })
 }
 
 /// Beside our data and not in it: the sandbox hides our data from every command, and the checks of
 /// a swarm run in its copies.
-fn swarm_homes(data: &Path, scratch: Option<&TempDir>) -> PathBuf {
+pub fn swarm_homes(data: &Path, scratch: Option<&TempDir>) -> PathBuf {
     let name = data.file_name().unwrap_or_default().to_string_lossy();
     scratch.map_or_else(
         || data.with_file_name(format!("{name}-swarms")),

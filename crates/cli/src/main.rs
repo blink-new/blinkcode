@@ -16,6 +16,7 @@ mod provider_key;
 mod secret_field;
 mod servers;
 mod session;
+mod swarm;
 mod uninstall;
 mod update;
 
@@ -61,6 +62,8 @@ enum Command {
     Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Split a large job between several agents, and get one checked result
+    Swarm(swarm::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -90,6 +93,7 @@ fn main() -> Exit {
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::Swarm(arguments)) => swarm::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

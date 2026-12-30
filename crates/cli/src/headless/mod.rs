@@ -71,7 +71,7 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, start, scratch, .. } =
-        session::assemble(Request { args: &args, attended: false }).await?;
+        session::assemble(Request { args: &args, attended: false, priced: &[] }).await?;
     let run = Run {
         _scratch: scratch,
         format: args.output_format,

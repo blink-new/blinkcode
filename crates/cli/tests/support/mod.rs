@@ -108,9 +108,13 @@ impl Stage {
 }
 
 pub async fn ended(child: tokio::process::Child) -> Ended {
-    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+    ended_within(child, Duration::from_secs(20)).await
+}
+
+pub async fn ended_within(child: tokio::process::Child, limit: Duration) -> Ended {
+    let output = tokio::time::timeout(limit, child.wait_with_output())
         .await
-        .expect("the program ends within 20 s")
+        .unwrap_or_else(|_| panic!("the program did not end within {limit:?}"))
         .unwrap();
     Ended {
         code: output.status.code(),

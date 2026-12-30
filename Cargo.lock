@@ -288,6 +288,7 @@ dependencies = [
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
+ "blinkcode-swarm",
  "blinkcode-testkit",
  "blinkcode-tools",
  "blinkcode-tui",
