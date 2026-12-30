@@ -29,7 +29,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 - **Linux** needs bubblewrap 0.5 or newer, Linux 5.3 or newer, user namespaces and a whole `/proc`. Ubuntu forbids those to programs without a profile; [allow-sandbox.sh](../scripts/dev/allow-sandbox.sh) has the three commands that allow them to bubblewrap.
 - **macOS** has everything. Inside another sandbox there can be no second one.
-- **Windows** has no sandbox yet, and this version runs no commands there.
+- **Windows** has no sandbox. Commands run there in the Bash of Git for Windows, after a question for each, and a job object ends everything they started. A command can't have a terminal there yet, and stopping gives it no time to clean up, because Windows has no way to ask.
 
 ## How it is built
 
