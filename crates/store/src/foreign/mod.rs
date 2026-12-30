@@ -5,6 +5,7 @@
 
 mod claude_code;
 mod codex;
+mod offer;
 mod opencode;
 mod story;
 
@@ -100,6 +101,8 @@ pub struct ForeignSummary {
     pub task: String,
     /// All prompts, oldest first.
     pub prompts: Vec<String>,
+    /// How often the model answered.
+    pub answers: usize,
     /// The other agent's to-do list, as it was at the end.
     pub steps: Vec<Todo>,
     pub edited: Vec<PathBuf>,
@@ -150,12 +153,12 @@ impl ForeignSummary {
             agent: from.agent.to_string(),
             stopped_at: self.stopped_at,
             stopped_because: match &self.stopped {
-                Stopped::UsageLimit => Some("usage limit".into()),
-                Stopped::Interrupted => Some("interrupted".into()),
-                Stopped::Error(error) => Some(error.clone()),
+                Stopped::UsageLimit => Some("at its usage limit".into()),
+                Stopped::Interrupted => Some("because you stopped it".into()),
+                Stopped::Error(error) => Some(format!("with an error: {error}")),
                 Stopped::Finished | Stopped::Unknown => None,
             },
-            still_open: self.still_open == Some(true),
+            still_open: self.still_open,
             task: self.task.clone(),
             steps: (!self.steps.is_empty()).then_some((done as u32, self.steps.len() as u32)),
             files_changed: self.edited.len() as u32,
@@ -223,8 +226,17 @@ impl Store {
     /// Turn a session of another agent into one of ours that can go on where it stopped, in
     /// the folder of `new`. The original is not touched. Bringing in the same one twice goes
     /// on with the first, unless it has grown.
-    pub fn import(&self, from: &ForeignSession, new: NewSession) -> Result<(SessionWriter, ImportReport)> {
-        let story = read(from)?;
+    ///
+    /// `hide` takes keys out of every text, because what the other agent read is about to be
+    /// saved and sent.
+    pub fn import(
+        &self,
+        from: &ForeignSession,
+        new: NewSession,
+        hide: &dyn Fn(&str) -> String,
+    ) -> Result<(SessionWriter, ImportReport)> {
+        let mut story = read(from)?;
+        story.hide(hide);
         let mut report = story.report();
         let imported = Imported { agent: from.agent.id().into(), id: from.id.clone(), used_at: from.used_at };
         if new.id.is_none()
@@ -233,7 +245,7 @@ impl Store {
             report.known_already = true;
             return Ok((self.resume(&known)?, report));
         }
-        let title = new.title.clone().or_else(|| Some(from.title.clone()));
+        let title = new.title.clone().or_else(|| Some(hide(&from.title)));
         let (paths, mut header) = self.place(NewSession { title, ..new })?;
         header.imported_from = Some(imported);
         let mut builder = Builder::new(paths, &header)?;

@@ -21,7 +21,7 @@ use blinkcode_account::{
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
+    Compaction, Limits, Opening, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
@@ -109,6 +109,9 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
+    /// Who answers, for what is worked out before a session goes on.
+    pub client: Client,
+    pub model: String,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
 }
@@ -214,7 +217,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(client.clone()),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models { client: client.clone(), settings: settings.models.clone() }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
@@ -242,7 +245,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             session_id: session_id.clone(),
             conversation: Some(session_id.clone()),
             cwd,
-            model,
+            model: model.clone(),
             effort,
             permission_mode: mode,
             system_prompt: prompt.text(),
@@ -268,6 +271,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
+        client,
+        model,
         held,
     })
 }
@@ -532,7 +537,9 @@ fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
+    let needs_opening = !Opening::is_in(&messages);
+    let Replay { todos, turn, agents, .. } = replay;
+    Ok(Resume { messages, todos, turn, spent, agents, needs_opening })
 }
 
 type Tools = Vec<Arc<dyn Tool>>;

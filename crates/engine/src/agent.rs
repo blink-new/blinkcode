@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_api::ModelError;
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
     ToolResult, ToolSpec, TurnOutcome, Usage,
@@ -52,6 +52,8 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    /// The conversation doesn't hold it yet.
+    pub opening_due: bool,
     /// What still has to be found out for it.
     pub opening_rest: Option<JoinHandle<Option<String>>>,
     pub conversation: Option<String>,
@@ -117,6 +119,7 @@ impl Agent {
             history: History::default(),
             system,
             opening,
+            opening_due: true,
             opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
@@ -151,6 +154,7 @@ impl Agent {
 
     /// Takes over an earlier conversation.
     pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
+        self.opening_due = messages.is_empty();
         for message in messages {
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
@@ -436,14 +440,9 @@ impl Agent {
     /// conversation smaller, each with its wishes.
     fn add_inputs(&mut self, inputs: Vec<Input>) -> Vec<Option<String>> {
         let mut compact = Vec::new();
-        let mut parts: Vec<Part> = Vec::new();
-        if self.history.is_empty()
-            && let Some(opening) = &self.opening
-        {
-            parts.push(Part::Text { text: opening.clone() });
-        }
-        let notes = std::mem::take(&mut self.notes);
-        parts.extend(notes.iter().map(|note| Part::Text { text: from_program(note) }));
+        let mut parts = self.before_the_words();
+        self.opening_due &= parts.is_empty();
+        self.notes.clear();
         for input in inputs {
             match input {
                 Input::Prompt(prompt) => {
@@ -464,6 +463,26 @@ impl Agent {
             self.add(Message { role: Role::User, parts });
         }
         compact
+    }
+
+    /// What the program puts in front of what arrived.
+    fn before_the_words(&self) -> Vec<Part> {
+        let opening = self.opening.iter().filter(|_| self.opening_due).cloned();
+        let notes = self.notes.iter().map(|note| from_program(note));
+        opening.chain(notes).map(|text| Part::Text { text }).collect()
+    }
+
+    /// The request that this prompt would send now. Nothing is sent, and nothing changes.
+    pub async fn would_send(&mut self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        self.get_ready(&CancellationToken::new()).await.ok()?;
+        self.take_over_tools();
+        let parts = self.before_the_words().into_iter().chain(prompt).collect();
+        let message = Message { role: Role::User, parts };
+        let info = self.info();
+        let input = self.context_tokens() + estimate_message(&message);
+        let mut request = self.request(&info, input);
+        request.messages.push(Arc::new(message));
+        Some(request)
     }
 
     fn add(&mut self, message: Message) {

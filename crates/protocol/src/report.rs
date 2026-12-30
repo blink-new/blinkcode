@@ -19,8 +19,9 @@ pub struct Takeover {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_because: Option<String>,
     /// The other program still has the session open, so two agents could edit the same files.
-    #[serde(default)]
-    pub still_open: bool,
+    /// Absent when there is no telling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still_open: Option<bool>,
     /// The person's own words.
     pub task: String,
     /// Steps of its to-do list: done, all.
@@ -35,6 +36,17 @@ pub struct Takeover {
     pub tokens: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+}
+
+/// The first request of a takeover, word for word as it would be sent. Keys are taken out of
+/// it, there as here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverText {
+    pub id: String,
+    pub host: String,
+    pub model: String,
+    pub tokens: u64,
+    pub text: String,
 }
 
 /// What `Command::Rewind` would do. Nothing has changed yet.

@@ -22,7 +22,7 @@ pub use event::{
 };
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
-pub use report::{Receipt, RewindPlan, Takeover};
+pub use report::{Receipt, RewindPlan, Takeover, TakeoverText};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
 pub use usage::{Cost, Usage};

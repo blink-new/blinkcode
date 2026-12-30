@@ -444,7 +444,8 @@ fn add_new_answer(story: &mut Story, at: u64, message: &Value) {
                 if let Some(error) = state.pointer("/error/message").and_then(Value::as_str) {
                     content.insert(0, ToolContent::Text { text: error.into() });
                 }
-                let is_error = status == Some("error");
+                let code = state.pointer("/metadata/exit").and_then(Value::as_i64);
+                let is_error = status == Some("error") || code.is_some_and(|code| code != 0);
                 results.push(Part::ToolResult(ToolResult { call_id: id.into(), content, is_error }));
             }
             _ => story.unknown(at, "OpenCode", part),

@@ -33,10 +33,6 @@ impl History {
         self.entries.push(Entry { message: Arc::new(message), tokens, number });
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// Whether a provider has read this history before, and so may have it cached.
     pub fn was_counted(&self) -> bool {
         self.counted.is_some()
