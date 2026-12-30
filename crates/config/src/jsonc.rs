@@ -59,6 +59,27 @@ impl Node {
         Self { kind, start: 0, end: 0, line: 0, source: usize::MAX }
     }
 
+    pub fn from_value(value: &Value) -> Self {
+        Self::new(match value {
+            Value::Null => Kind::Null,
+            Value::Bool(value) => Kind::Bool(*value),
+            Value::Number(value) => Kind::Number(value.clone()),
+            Value::String(value) => Kind::Text(value.clone()),
+            Value::Array(items) => Kind::List(items.iter().map(Self::from_value).collect()),
+            Value::Object(members) => Kind::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| Member {
+                        key: key.clone(),
+                        start: 0,
+                        line: 0,
+                        value: Self::from_value(value),
+                    })
+                    .collect(),
+            ),
+        })
+    }
+
     pub fn to_value(&self) -> Value {
         match &self.kind {
             Kind::Null => Value::Null,

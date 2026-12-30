@@ -140,9 +140,14 @@ pub struct Plugin {
     pub folder: PathBuf,
     /// A folder it may write to, kept when it is updated.
     pub data: PathBuf,
+    /// Where it was installed from.
+    pub source: String,
     /// What switched it on.
     pub origin: Origin,
     pub state: State,
+    /// Questions to ask the person, as the plugin's manifest has them. The answers go to
+    /// `pluginOptions` in the settings.
+    pub user_config: Option<Value>,
     /// Skills, agents and so on that it brings, with the tokens each costs at the start.
     pub parts: Vec<PluginPart>,
 }
