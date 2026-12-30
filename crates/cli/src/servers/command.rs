@@ -99,8 +99,8 @@ enum Command {
     },
     /// Be a server: give our tools for files and the web to another program, over stdin and stdout
     Serve {
-        /// What may happen without a question: default, acceptEdits, plan or bypass. What needs a yes
-        /// is refused, because nobody is there to ask
+        /// What may happen without a question: default, acceptEdits, plan or bypass. Your settings
+        /// don't count for this. What needs a yes is refused, because nobody is there to ask
         #[arg(long, value_parser = permission_mode, value_name = "MODE")]
         permission_mode: Option<PermissionMode>,
         /// More folders to read and change
