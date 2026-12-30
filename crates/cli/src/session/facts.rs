@@ -100,7 +100,7 @@ pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String>
 async fn latest_commits(cwd: &Path) -> Option<String> {
     // Checking signatures would start a program the repository names.
     let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
-    let subjects = run_git(cwd, &log).await?;
+    let subjects = run_git(cwd, &log, GIT_TIME).await?;
     let lines: Vec<String> = subjects
         .lines()
         .map(|line| format!("- {}", line.chars().take(SUBJECT).collect::<String>()))
