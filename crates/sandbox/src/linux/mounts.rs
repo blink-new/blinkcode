@@ -65,16 +65,18 @@ pub fn add(
     };
     let outside = sockets::outside(Path::new("/proc"))?;
     let sockets: Vec<_> = outside.into_iter().filter(|socket| is_open(socket)).collect();
-    let mut covered = BTreeSet::new();
+    // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those that
+    // are made there later.
+    let is_named = |folder: &Path| plan.rules.iter().any(|(path, _)| path == folder);
+    let folders: BTreeSet<_> = sockets.iter().filter_map(|socket| socket.parent()).collect();
+    let covered: BTreeSet<_> =
+        folders.into_iter().filter(|folder| !is_named(folder) && has_only(folder, &sockets)).collect();
+    for folder in &covered {
+        cover(options, folder, "0555");
+    }
     for socket in &sockets {
-        // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those
-        // that are made there later.
-        let is_named = |folder: &Path| plan.rules.iter().any(|(path, _)| path == folder);
-        let folder = socket.parent().filter(|folder| !is_named(folder) && has_only(folder, &sockets));
-        match folder {
-            Some(folder) if !covered.insert(folder) => {}
-            Some(folder) => cover(options, folder, "0555"),
-            None => options.add([OsStr::new("--ro-bind"), OsStr::new("/dev/null"), socket.as_os_str()]),
+        if !socket.parent().is_some_and(|folder| covered.contains(folder)) {
+            options.add([OsStr::new("--ro-bind"), OsStr::new("/dev/null"), socket.as_os_str()]);
         }
     }
     Ok(())
