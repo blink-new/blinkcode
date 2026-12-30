@@ -453,6 +453,8 @@ pub struct FakeFiles {
     pub agents: Mutex<Vec<Option<String>>>,
     /// The events from which changes were counted.
     pub counted_from: Mutex<Vec<u64>>,
+    /// Counting them ends only when somebody says so.
+    pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 struct FakeWatch {
@@ -480,6 +482,9 @@ impl Files for FakeFiles {
 
     fn changed_since(&self, event: u64) -> FileCount {
         self.counted_from.lock().unwrap().push(event);
+        if let Some(gate) = self.slow_count.lock().unwrap().take() {
+            gate.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
         FileCount { changed: self.changed.load(Ordering::SeqCst) as u64, ..FileCount::default() }
     }
 }

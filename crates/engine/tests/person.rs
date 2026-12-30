@@ -542,3 +542,32 @@ async fn idle_means_that_everything_sent_before_is_done() {
     session.send(Command::Shutdown).await;
     session.idle().await;
 }
+
+/// For a person the work is done when the answer is there. Going back then waits for the last
+/// moments of the turn, and in the middle of the work it is refused at once.
+#[tokio::test]
+async fn going_back_right_after_the_answer_is_not_refused() {
+    let gate = Arc::new(Notify::new());
+    let stage =
+        Stage::new([call(&[("a", "Bash", "{}")]), say("done")]).with(FakeTool::echo("Bash").waits_for(&gate));
+    let (end, waits) = std::sync::mpsc::channel();
+    *stage.files.slow_count.lock().unwrap() = Some(waits);
+    let session = stage.start();
+    let back = || Command::Rewind { to_event: 1, files: true, conversation: true, overwrite: Vec::new() };
+    let is_notice = |body: &EventBody| matches!(body, EventBody::Notice { .. });
+    let said = |event: Event| match event.body {
+        EventBody::Notice { text } => text,
+        other => panic!("{other:?}"),
+    };
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the command", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(back()).await;
+    assert_eq!(said(wait_for(&session, "a no", is_notice).await), "Stop the work first, then go back.");
+    gate.notify_one();
+    let is_answer = |body: &EventBody| matches!(body, EventBody::MessageAdded { message } if message.plain_text() == "done");
+    wait_for(&session, "the answer", is_answer).await;
+    session.send(back()).await;
+    end.send(()).unwrap();
+    // These files keep nothing, so they say no themselves: it got as far as asking them.
+    assert_eq!(said(wait_for(&session, "the files", is_notice).await), "There is no undo in this session.");
+}
