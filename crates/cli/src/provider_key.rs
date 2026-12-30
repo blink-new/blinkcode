@@ -5,12 +5,14 @@ use std::io::{self, IsTerminal, Read};
 use blinkcode_account::{Environment, ProviderKeyError, ProviderKeys, usual_variable};
 use blinkcode_config::Paths;
 use blinkcode_protocol::Secret;
+use url::Url;
 
 use crate::{
     account::{Failure, Here},
     exit::Exit,
     out,
     secret_field::{Input, SecretField},
+    session::other_provider,
 };
 
 const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
@@ -40,26 +42,40 @@ pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -
         out::error("Cancelled. Nothing was changed.");
         return Ok(Exit::Failed);
     };
-    let keys = keys(here);
-    if in_file {
-        keys.save_in_file(provider, &key)?;
-        out::line(&format!("Saved the key for {provider} in a file only you can read."));
+    let home = other_provider(&here.config, provider).and_then(|endpoint| endpoint.base_url.parse().ok());
+    keep(here, provider, &key, in_file, home.as_ref()).await?;
+    out::line(&if in_file {
+        format!("Saved the key for {provider} in a file only you can read.")
     } else {
-        match keys.save_in_keychain(provider, &key).await {
-            Ok(()) => out::line(&format!("Saved the key for {provider} in the system keychain.")),
-            Err(error @ (ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept)) => {
-                let words =
-                    format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
-                return Err(Failure::new(words, Exit::Failed));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
+        format!("Saved the key for {provider} in the system keychain.")
+    });
     let variable = usual_variable(provider);
     if here.environment.get(&variable).is_some() {
         out::note(&format!("{variable} is set and wins over the saved key."));
     }
     Ok(Exit::Done)
+}
+
+/// Saves a key for an address and says nothing when it worked.
+pub async fn keep(
+    here: &Here,
+    provider: &str,
+    key: &Secret,
+    in_file: bool,
+    home: Option<&Url>,
+) -> Result<(), Failure> {
+    let keys = keys(here);
+    if in_file {
+        return Ok(keys.save_in_file(provider, key, home)?);
+    }
+    keys.save_in_keychain(provider, key, home).await.map_err(|error| match error {
+        ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept => {
+            let words =
+                format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
+            Failure::new(words, Exit::Failed)
+        }
+        error => error.into(),
+    })
 }
 
 pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
@@ -72,13 +88,13 @@ pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     Ok(Exit::Done)
 }
 
-fn from_input() -> Result<Secret, Failure> {
+pub fn from_input() -> Result<Secret, Failure> {
     let mut text = String::new();
     io::stdin().take(64 * 1024).read_to_string(&mut text)?;
     one_word(&text).ok_or_else(|| Failure::new(NOT_A_KEY, Exit::Failed))
 }
 
-async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
+pub async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         let words =
             format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");

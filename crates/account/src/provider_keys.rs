@@ -71,8 +71,40 @@ pub enum ProviderKeyError {
     File { path: PathBuf, reason: String },
     #[error("That is a Blink key. It is never sent to {0}.")]
     BlinkKey(String),
+    #[error(
+        "The saved key for {provider} belongs to {saved_for}, and the address is another one now. To use it \
+         there too, save it again with `blinkcode connect {provider}`."
+    )]
+    OtherAddress { provider: String, saved_for: String },
     #[error("\"{0}\" can't be the name of a provider. Use letters, digits, - and _.")]
     Name(String),
+}
+
+/// How a key lies in the keychain or the file: with the address it may go to.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    key: String,
+    /// Scheme, host and port.
+    home: String,
+}
+
+impl Kept {
+    fn text(secret: &Secret, home: Option<&Url>) -> Secret {
+        let whole = home.and_then(|home| {
+            let kept = Kept { key: secret.expose().into(), home: home.origin().ascii_serialization() };
+            serde_json::to_string(&kept).ok()
+        });
+        whole.map_or_else(|| secret.clone(), Secret::new)
+    }
+
+    /// The key, unless it was saved for another address. One saved without any is a key alone.
+    fn key_for(text: Secret, provider: &str, home: &Url) -> Result<Secret, ProviderKeyError> {
+        let Ok(kept) = serde_json::from_str::<Self>(text.expose()) else { return Ok(text) };
+        if kept.home != home.origin().ascii_serialization() {
+            return Err(ProviderKeyError::OtherAddress { provider: provider.into(), saved_for: kept.home });
+        }
+        Ok(Secret::new(kept.key))
+    }
 }
 
 /// A key that is tied to the address it belongs to.
@@ -187,7 +219,8 @@ impl ProviderKeys {
                 (self.printed(provider, run, *seconds).await?, "command".to_owned())
             }
             ProviderKeySource::File => {
-                (self.in_file(provider)?.ok_or_else(|| missing(provider, &variable))?, "file".to_owned())
+                let kept = self.in_file(provider)?.ok_or_else(|| missing(provider, &variable))?;
+                (Kept::key_for(kept, provider, home)?, "file".to_owned())
             }
             ProviderKeySource::Auto | ProviderKeySource::Keychain => {
                 let first =
@@ -196,13 +229,15 @@ impl ProviderKeys {
                     Some(secret) => (secret, variable),
                     None => {
                         match self.in_keychain(provider).await {
-                            Ok(Some(secret)) => (secret, "keychain".to_owned()),
+                            Ok(Some(kept)) => (Kept::key_for(kept, provider, home)?, "keychain".to_owned()),
                             found => {
                                 let trouble = found.err();
                                 let (secret, name) = match (self.variable(&variable), self.in_file(provider)?)
                                 {
                                     (Some(secret), _) => (secret, variable),
-                                    (None, Some(secret)) => (secret, "file".to_owned()),
+                                    (None, Some(kept)) => {
+                                        (Kept::key_for(kept, provider, home)?, "file".to_owned())
+                                    }
                                     (None, None)
                                         if *source == ProviderKeySource::Keychain && trouble.is_some() =>
                                     {
@@ -235,9 +270,15 @@ impl ProviderKeys {
     }
 
     /// Saves a key in the system keychain and reads it back, because some keychains cut long ones.
-    pub async fn save_in_keychain(&self, provider: &str, secret: &Secret) -> Result<(), ProviderKeyError> {
+    /// It is then given out for `home` alone.
+    pub async fn save_in_keychain(
+        &self,
+        provider: &str,
+        secret: &Secret,
+        home: Option<&Url>,
+    ) -> Result<(), ProviderKeyError> {
         check_name(provider)?;
-        let (account, secret) = (provider.to_owned(), secret.clone());
+        let (account, secret) = (provider.to_owned(), Kept::text(secret, home));
         let kept = ask(&self.keychain, WRITE_PATIENCE, move |keychain| {
             keychain.write(&account, &secret)?;
             let same = keychain.read(&account)?.as_ref() == Some(&secret);
@@ -250,8 +291,14 @@ impl ProviderKeys {
     }
 
     /// Saves a key in the plain file, readable by this person only. Call it only after they chose it.
-    pub fn save_in_file(&self, provider: &str, secret: &Secret) -> Result<(), ProviderKeyError> {
+    pub fn save_in_file(
+        &self,
+        provider: &str,
+        secret: &Secret,
+        home: Option<&Url>,
+    ) -> Result<(), ProviderKeyError> {
         check_name(provider)?;
+        let secret = Kept::text(secret, home);
         self.change_file(|keys| {
             keys.insert(provider.into(), secret.expose().into()).as_deref() != Some(secret.expose())
         })

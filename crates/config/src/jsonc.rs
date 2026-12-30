@@ -157,6 +157,11 @@ pub(crate) fn join_double(first: &mut Node, second: Node) {
     }
 }
 
+/// JSON as people write it, with comments and commas too many. Of a broken text, what makes sense.
+pub fn read_json(text: &str) -> Option<Value> {
+    parse(text).root.map(|root| root.to_value())
+}
+
 pub(crate) fn parse(text: &str) -> Parsed {
     let mut reader = Reader { text, bytes: text.as_bytes(), at: 0, line: 1, out: Parsed::default() };
     if text.starts_with('\u{feff}') {

@@ -3,6 +3,7 @@
 
 mod account;
 mod auth;
+mod connect;
 mod debug_log;
 mod doctor;
 mod exit;
@@ -54,6 +55,8 @@ struct Arguments {
 enum Command {
     /// Sign in with your browser, or with a key
     Login(login::Arguments),
+    /// Use models of any provider: by name, by address, or from a curl example
+    Connect(Box<connect::Arguments>),
     /// Forget a sign-in on this computer
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
@@ -95,6 +98,7 @@ fn main() -> Exit {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
+        Some(Command::Connect(arguments)) => connect::run(*arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
         Some(Command::Usage(arguments)) => usage::run(&arguments),

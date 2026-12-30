@@ -53,7 +53,7 @@ pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
     render as render_instructions,
 };
-pub use jsonc::Edit;
+pub use jsonc::{Edit, read_json};
 pub use load_extensions::{Extensions, unknown_tools};
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};

@@ -467,7 +467,14 @@ async fn key_of(
     let (saved, _) = provider_key::saved(environment, config.paths());
     let key = match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
         Ok(key) => key,
-        Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
+        // A key that was saved for another address stays at home, and the person hears why.
+        Err(error)
+            if variables.is_empty()
+                && !matches!(
+                    error,
+                    ProviderKeyError::BlinkKey(_) | ProviderKeyError::OtherAddress { .. }
+                ) =>
+        {
             return none_needed();
         }
         Err(error) => return Err(Failure { exit: Exit::SignIn, message: error.to_string() }),
@@ -478,7 +485,8 @@ async fn key_of(
     Ok((Some(key.secret().clone()), key.source))
 }
 
-fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
+/// A provider other than Blink, with what the settings say about it.
+pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     use blinkcode_config::Protocol;
     use blinkcode_models::Format;
     let own = config.settings().providers.get(name);

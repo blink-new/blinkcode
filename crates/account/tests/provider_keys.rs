@@ -103,7 +103,7 @@ async fn the_keychain_keeps_and_forgets() {
     let (folder, keys) = keys(&[], Memory::default());
     let missing = keys.get("deepseek", &AUTO, &home()).await.unwrap_err().to_string();
     assert!(missing.contains("Set DEEPSEEK_API_KEY"), "{missing}");
-    keys.save_in_keychain("deepseek", &Secret::new("sk-two")).await.unwrap();
+    keys.save_in_keychain("deepseek", &Secret::new("sk-two"), None).await.unwrap();
     let key = keys.get("deepseek", &AUTO, &home()).await.unwrap();
     assert_eq!((key.secret().expose(), key.source.as_str(), &key.note), ("sk-two", "keychain", &None));
     assert!(!folder.path().join("own").exists(), "no file unless the person chose one");
@@ -112,6 +112,21 @@ async fn the_keychain_keeps_and_forgets() {
 }
 
 /// MODEL-295
+#[tokio::test]
+async fn a_saved_key_is_given_out_for_its_own_address_alone() {
+    let (_folder, keys) = keys(&[], Memory::default());
+    let secret = Secret::new("sk-two");
+    keys.save_in_keychain("acme", &secret, Some(&home())).await.unwrap();
+    keys.save_in_file("other", &secret, Some(&home())).unwrap();
+    for name in ["acme", "other"] {
+        assert_eq!(keys.get(name, &AUTO, &home()).await.unwrap().secret(), &secret);
+        let elsewhere = "https://elsewhere.example/v1".parse().unwrap();
+        let error = keys.get(name, &AUTO, &elsewhere).await.unwrap_err();
+        assert!(matches!(error, ProviderKeyError::OtherAddress { .. }), "{error}");
+        assert!(!error.to_string().contains("sk-two"));
+    }
+}
+
 #[tokio::test]
 async fn a_keychain_that_never_answers_holds_nobody_up() {
     let (_folder, keys) = keys(&[("OPENAI_API_KEY", "sk-env")], Hanging);
@@ -129,17 +144,17 @@ async fn a_keychain_that_never_answers_holds_nobody_up() {
 async fn a_key_the_keychain_cuts_is_not_kept() {
     let (_folder, keys) = keys(&[], Memory { longest: Some(2560), ..Memory::default() });
     let long = Secret::new("k".repeat(5000));
-    assert!(matches!(keys.save_in_keychain("openai", &long).await, Err(ProviderKeyError::NotKept)));
+    assert!(matches!(keys.save_in_keychain("openai", &long, None).await, Err(ProviderKeyError::NotKept)));
     assert!(keys.get("openai", &AUTO, &home()).await.is_err());
-    keys.save_in_file("openai", &long).unwrap();
+    keys.save_in_file("openai", &long, None).unwrap();
     assert_eq!(keys.get("openai", &AUTO, &home()).await.unwrap().secret(), &long);
 }
 
 #[tokio::test]
 async fn the_file_is_private_and_a_damaged_one_is_not_replaced() {
     let (folder, keys) = keys(&[], Memory::default());
-    keys.save_in_file("a", &Secret::new("one")).unwrap();
-    keys.save_in_file("b", &Secret::new("two")).unwrap();
+    keys.save_in_file("a", &Secret::new("one"), None).unwrap();
+    keys.save_in_file("b", &Secret::new("two"), None).unwrap();
     keys.forget("a").await.unwrap();
     assert_eq!(keys.get("b", &ProviderKeySource::File, &home()).await.unwrap().secret().expose(), "two");
     assert!(keys.get("a", &ProviderKeySource::File, &home()).await.is_err());
@@ -150,7 +165,7 @@ async fn the_file_is_private_and_a_damaged_one_is_not_replaced() {
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
     fs::write(&path, r#"{"b": sk-secret"#).unwrap();
-    let error = keys.save_in_file("c", &Secret::new("three")).unwrap_err().to_string();
+    let error = keys.save_in_file("c", &Secret::new("three"), None).unwrap_err().to_string();
     assert!(error.contains("keys.json") && !error.contains("sk-secret"), "{error}");
     assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"b": sk-secret"#);
 }
