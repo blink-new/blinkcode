@@ -163,6 +163,15 @@ impl Questions {
         self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
     }
 
+    /// The one that waits first, in one line, for somebody who looks at another session.
+    pub fn gist(&self) -> Option<String> {
+        Some(match self.waiting.front()? {
+            Pending::Permission(permission) => permission.title(400, 0).text.trim().to_owned(),
+            Pending::Ask(ask) => ask.gist(),
+            Pending::Plan(_) => "A plan waits for your yes".to_owned(),
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.waiting.len()
     }

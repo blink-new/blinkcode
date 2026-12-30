@@ -9,6 +9,7 @@ mod modes;
 mod notify;
 mod open;
 mod parser;
+mod sessions;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -32,6 +33,8 @@ pub use inbox::{Inbox, Message as Arrived, keep_end};
 use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
+pub use sessions::{Alone, Opened, Opener};
+use sessions::{Session, Sessions, Way};
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
@@ -66,13 +69,7 @@ pub struct Setup {
     pub inline: bool,
     /// The mouse belongs to the terminal.
     pub no_mouse: bool,
-    pub host: Arc<dyn Host>,
 }
-
-/// Nothing to ask.
-struct Nobody;
-
-impl Host for Nobody {}
 
 impl Setup {
     /// Read the environment.
@@ -101,16 +98,7 @@ impl Setup {
         // Old versions of the terminal in GNOME print the codes of a link.
         let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
         let links = !is_old && !old_vte && program != "Apple_Terminal";
-        Self {
-            term,
-            depth,
-            links,
-            log: None,
-            history: None,
-            inline: false,
-            no_mouse: false,
-            host: Arc::new(Nobody),
-        }
+        Self { term, depth, links, log: None, history: None, inline: false, no_mouse: false }
     }
 }
 
@@ -119,8 +107,6 @@ impl Setup {
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
-    /// The person wants to go on with that session, or to begin a new one.
-    Switched(Option<String>),
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -132,9 +118,10 @@ pub fn end_by(signal: i32) -> ! {
     system::end_by(signal)
 }
 
-/// Runs the screen until the person leaves. The terminal is as it was when this returns, and
-/// also after a panic or a signal.
-pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
+/// Runs the screen until the person leaves. `first` is the session it begins with, whose events come
+/// through `inbox`, and `opener` opens others. The terminal is as it was when this returns, and also
+/// after a panic or a signal.
+pub fn run(first: Opened, setup: &Setup, inbox: &Inbox, opener: &mut dyn Opener) -> io::Result<Ended> {
     if setup.term == "dumb" {
         return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen. --plain works in it"));
     }
@@ -164,25 +151,17 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
-        finder: Finder::new(Arc::clone(&setup.host), inbox),
-        host: Arc::clone(&setup.host),
-        shortcuts: String::new(),
+        stored_at: None,
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::default),
     };
-    window.read_history(&app);
-    window.read_shortcuts();
-    let (host, models) = (Arc::clone(&setup.host), inbox.clone());
-    thread::spawn(move || models.system(Message::Models(host.models())));
-    let result = window.run(&mut app, &mut send);
-    if let Some(inline) = window.inline.take() {
-        // Everything stays where it can be read, and the shell goes on below it.
-        window.writer.wait_until_free(Duration::from_millis(500));
-        let end = inline.end(&mut app, &window.screen, &window.theme, window.abilities);
-        let _ = system::write_all(&end);
-    }
+    let first = Session::new(first, None, inbox.clone());
+    window.begin(&first);
+    let mut sessions = Sessions::new(first);
+    let result = window.run(&mut sessions, opener);
+    window.end_inline(&mut sessions.front().app);
     window.writer.stop();
     system.close(inbox);
     result
@@ -226,11 +205,9 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
-    finder: Finder,
-    host: Arc<dyn Host>,
+    /// When the files were asked last about sessions, and `None` while nobody wants to know.
+    stored_at: Option<Instant>,
     history: Option<PathBuf>,
-    /// The file with the person's own keys, as it was read last.
-    shortcuts: String,
     title: String,
     /// Codes that aren't part of the picture. They go out in front of the next frame: written
     /// beside it they could land in the middle of one.
@@ -239,7 +216,15 @@ struct Window<'a> {
 }
 
 impl Window<'_> {
-    fn run(&mut self, app: &mut App, send: &mut dyn FnMut(Command)) -> io::Result<Ended> {
+    /// Everything a session needs that isn't there for its first frame.
+    fn begin(&self, session: &Session) {
+        self.read_history(session);
+        read_shortcuts(session);
+        let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+        thread::spawn(move || inbox.system(Message::Models(host.models())));
+    }
+
+    fn run(&mut self, sessions: &mut Sessions, opener: &mut dyn Opener) -> io::Result<Ended> {
         let started = Instant::now();
         if self.inline.is_some() {
             system::write_all(inline::QUESTION)?;
@@ -249,110 +234,212 @@ impl Window<'_> {
             system::write_all(modes::QUESTIONS)?;
         }
         loop {
-            self.wakes_at = app.wakes_at();
+            self.wakes_at = sessions.front().app.wakes_at();
             // With a frame to come anyway, what arrives until then is drawn with it.
             let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
-            let batch = self.inbox.take(self.wait(started), collects);
-            app.set_time(self.clock.now());
-            if let Some(ended) = self.handle(app, batch)? {
+            let batches = self.inbox.take_all(self.wait(started), collects);
+            let now = self.clock.now();
+            sessions.iter_mut().for_each(|session| session.app.set_time(now));
+            if let Some(ended) = self.handle(sessions, batches)? {
                 return Ok(ended);
             }
-            app.take_commands().into_iter().for_each(&mut *send);
-            for effect in app.take_effects() {
-                match effect {
-                    Effect::Quit => return Ok(Ended::Left),
-                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
-                    Effect::FindSessions { asked, query } => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
-                            let sessions = host.sessions(&query);
-                            inbox.system(Message::Sessions { asked, sessions });
-                        });
-                    }
-                    Effect::Suspend => self.suspend(app)?,
-                    Effect::Redraw => self.screen.forget(),
-                    Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
-                    Effect::Drop { text, paths } => self.read_dropped(text, paths),
-                    Effect::FindPaths { asked, folder, word } => {
-                        let inbox = self.inbox.clone();
-                        thread::spawn(move || {
-                            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-                            let folder = folder.unwrap_or_else(|| ".".into());
-                            let paths = own::paths(&folder, home.as_deref().map(Path::new), &word);
-                            inbox.system(Message::Paths { asked, paths });
-                        });
-                    }
-                    Effect::Remember { text, is_own } => self.remember(app, text, is_own),
-                    Effect::Copy { text, what } => self.copy(text, what),
-                    Effect::Open(address) => self.open(address),
-                    Effect::Save { key, value } => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
-                            let said = match host.save(key, &value) {
-                                Ok(()) => format!("{value}, from now on"),
-                                Err(why) => format!("{value}, for this session: {why}"),
-                            };
-                            inbox.system(Message::Said(said));
-                        });
-                    }
-                    Effect::Changes(since) => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
-                            let found = host.changes(&since);
-                            inbox.system(Message::Changes { since, found });
-                        });
-                    }
-                    Effect::SaveKey { key, action } => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
-                            let old = host.shortcuts();
-                            let new = shortcuts::with(&old, &key, action)
-                                .and_then(|text| host.save_shortcuts(&text).map(|()| text));
-                            inbox.system(match new {
-                                Ok(text) => {
-                                    Message::Shortcuts(text, Some(format!("{key} is {action} from now on")))
-                                }
-                                Err(why) => {
-                                    Message::Shortcuts(old, Some(format!("{key} was not kept: {why}")))
-                                }
-                            });
-                        });
-                    }
-                    Effect::TakeClipboard => {
-                        let inbox = self.inbox.clone();
-                        thread::spawn(move || {
-                            inbox.system(match clipboard::take() {
-                                clipboard::Taken::Picture(bytes) => {
-                                    let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
-                                    Message::Dropped { text: String::new(), files }
-                                }
-                                clipboard::Taken::Text(text) => Message::Pasted(text),
-                                clipboard::Taken::Nothing(why) => Message::Said(why),
-                            });
-                        });
-                    }
-                    Effect::Status => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || inbox.system(Message::Status(host.status())));
-                    }
-                    Effect::Trust(which) => {
-                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        // It reads and writes files, and may start what was off.
-                        thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
-                    }
-                    Effect::Edit(text) => self.edit(app, &text)?,
-                    Effect::Notify(text) => {
-                        let variable = |name: &str| std::env::var(name).unwrap_or_default();
-                        self.codes.extend(notify::notice(&text, &variable));
-                        self.is_dirty = true;
-                    }
+            for effect in sessions.front().app.take_effects() {
+                if self.moves(sessions, opener, &effect)? {
+                    continue;
+                }
+                if effect == Effect::Quit {
+                    opener.leaves(sessions.close_all());
+                    return Ok(Ended::Left);
+                }
+                self.act(sessions.front(), effect)?;
+            }
+            let front = sessions.front().number();
+            for session in sessions.iter_mut() {
+                session.app.take_commands().into_iter().for_each(&mut session.send);
+                // What it would have told the terminal is told by the one on the screen.
+                if session.number() != front {
+                    session.app.take_effects();
                 }
             }
+            self.look_around(sessions);
             if self.is_dirty && self.may_draw(started) {
+                let app = &mut sessions.front().app;
                 self.show_title(app);
                 self.draw(app);
             }
         }
+    }
+
+    /// From one session to another. False when it is about something else.
+    fn moves(
+        &mut self,
+        sessions: &mut Sessions,
+        opener: &mut dyn Opener,
+        effect: &Effect,
+    ) -> io::Result<bool> {
+        let before = sessions.front().number();
+        match effect {
+            Effect::Switch(id) => self.open(sessions, opener, id.clone(), Way::Settle),
+            Effect::Visit(id) => self.open(sessions, opener, Some(id.clone()), Way::Visit),
+            Effect::Go(number) => sessions.go(*number, Way::Visit),
+            Effect::GoToNext => sessions.go_to_next(),
+            Effect::GoBack => sessions.go_back(),
+            Effect::StopOther(number) => {
+                if let Some(session) = sessions.get(*number) {
+                    (session.send)(Command::Interrupt);
+                }
+            }
+            _ => return Ok(false),
+        }
+        self.is_dirty = true;
+        if !sessions.is_front(before) && self.inline.is_some() {
+            // What was said stays above, and the other one begins below it.
+            if let Some(left) = sessions.get(before) {
+                self.end_inline(&mut left.app);
+            }
+            self.inline = Some(Inline::default());
+            self.screen.forget();
+            system::write_all(inline::QUESTION)?;
+        }
+        Ok(true)
+    }
+
+    fn open(&mut self, sessions: &mut Sessions, opener: &mut dyn Opener, id: Option<String>, way: Way) {
+        if let Some(number) = id.as_deref().and_then(|id| sessions.with_id(id)) {
+            return sessions.go(number, way);
+        }
+        let inbox = self.inbox.beside();
+        let Some(opened) = opener.open(id.clone(), inbox.clone()) else {
+            return sessions.front().app.say("There is only one session here");
+        };
+        let mut session = Session::new(opened, id, inbox);
+        session.app.set_time(self.clock.now());
+        self.begin(&session);
+        sessions.add(session, way);
+    }
+
+    /// What the other sessions do, and what the files say about the rest.
+    fn look_around(&mut self, sessions: &mut Sessions) {
+        let (said, is_changed) = sessions.look_around();
+        self.is_dirty |= is_changed || !said.is_empty();
+        let front = sessions.front();
+        for words in said {
+            if front.app.is_away() {
+                self.codes.extend(notify::notice(&words, &variable));
+            }
+            front.app.say(&words);
+        }
+        let is_due = self.stored_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
+        if !front.app.is_listing() {
+            self.stored_at = None;
+        } else if is_due {
+            self.stored_at = Some(Instant::now());
+            let (host, inbox) = (Arc::clone(&front.host), front.inbox.clone());
+            thread::spawn(move || inbox.system(Message::Stored(host.stored())));
+        }
+    }
+
+    /// Everything stays where it can be read, and what comes next goes on below it.
+    fn end_inline(&mut self, app: &mut App) {
+        if let Some(inline) = self.inline.take() {
+            self.writer.wait_until_free(Duration::from_millis(500));
+            let end = inline.end(app, &self.screen, &self.theme, self.abilities);
+            let _ = system::write_all(&end);
+        }
+    }
+
+    /// Something for the session on the screen that only the outside can do.
+    fn act(&mut self, session: &mut Session, effect: Effect) -> io::Result<()> {
+        match effect {
+            Effect::FindSessions { asked, query } => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    let sessions = host.sessions(&query);
+                    inbox.system(Message::Sessions { asked, sessions });
+                });
+            }
+            Effect::Suspend => self.suspend(&mut session.app)?,
+            Effect::Redraw => self.screen.forget(),
+            Effect::FindFiles { asked, query } => session.finder.ask(asked, query),
+            Effect::Drop { text, paths } => read_dropped(&session.inbox, text, paths),
+            Effect::FindPaths { asked, folder, word } => {
+                let inbox = session.inbox.clone();
+                thread::spawn(move || {
+                    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+                    let folder = folder.unwrap_or_else(|| ".".into());
+                    let paths = own::paths(&folder, home.as_deref().map(Path::new), &word);
+                    inbox.system(Message::Paths { asked, paths });
+                });
+            }
+            Effect::Remember { text, is_own } => self.remember(&session.app, text, is_own),
+            Effect::Copy { text, what } => copy(&session.inbox, text, what),
+            Effect::Open(address) => open_address(&session.inbox, address),
+            Effect::Save { key, value } => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    let said = match host.save(key, &value) {
+                        Ok(()) => format!("{value}, from now on"),
+                        Err(why) => format!("{value}, for this session: {why}"),
+                    };
+                    inbox.system(Message::Said(said));
+                });
+            }
+            Effect::Changes(since) => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    let found = host.changes(&since);
+                    inbox.system(Message::Changes { since, found });
+                });
+            }
+            Effect::SaveKey { key, action } => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    let old = host.shortcuts();
+                    let new = shortcuts::with(&old, &key, action)
+                        .and_then(|text| host.save_shortcuts(&text).map(|()| text));
+                    inbox.system(match new {
+                        Ok(text) => Message::Shortcuts(text, Some(format!("{key} is {action} from now on"))),
+                        Err(why) => Message::Shortcuts(old, Some(format!("{key} was not kept: {why}"))),
+                    });
+                });
+            }
+            Effect::TakeClipboard => {
+                let inbox = session.inbox.clone();
+                thread::spawn(move || {
+                    inbox.system(match clipboard::take() {
+                        clipboard::Taken::Picture(bytes) => {
+                            let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                            Message::Dropped { text: String::new(), files }
+                        }
+                        clipboard::Taken::Text(text) => Message::Pasted(text),
+                        clipboard::Taken::Nothing(why) => Message::Said(why),
+                    });
+                });
+            }
+            Effect::Status => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || inbox.system(Message::Status(host.status())));
+            }
+            Effect::Trust(which) => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                // It reads and writes files, and may start what was off.
+                thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
+            }
+            Effect::Edit(text) => self.edit(&mut session.app, &text)?,
+            Effect::Notify(text) => {
+                self.codes.extend(notify::notice(&text, &variable));
+                self.is_dirty = true;
+            }
+            // They are done before it gets here.
+            Effect::Quit
+            | Effect::Switch(_)
+            | Effect::Visit(_)
+            | Effect::Go(_)
+            | Effect::GoToNext
+            | Effect::GoBack
+            | Effect::StopOther(_) => {}
+        }
+        Ok(())
     }
 
     /// How long nothing needs to happen, if nothing arrives.
@@ -374,123 +461,72 @@ impl Window<'_> {
             }
     }
 
-    fn handle(&mut self, app: &mut App, batch: Batch) -> io::Result<Option<Ended>> {
-        let Batch { bytes, system, mut events, closed, .. } = batch;
+    fn handle(&mut self, sessions: &mut Sessions, batches: Vec<Batch>) -> io::Result<Option<Ended>> {
+        let now = self.clock.now();
         // Time alone changes clocks and lets questions take answers.
-        self.is_dirty |= !events.is_empty() || self.wakes_at.is_some_and(|at| at <= self.clock.now());
-        for mut bytes in bytes {
-            if std::mem::take(&mut self.is_first_read) {
-                drop_early_enter(&mut bytes);
+        self.is_dirty |= self.wakes_at.is_some_and(|at| at <= now);
+        let mut events = Vec::new();
+        for (number, batch) in batches.into_iter().enumerate() {
+            for mut bytes in batch.bytes {
+                if std::mem::take(&mut self.is_first_read) {
+                    drop_early_enter(&mut bytes);
+                }
+                let reports = self.parser.feed(&bytes, now);
+                self.reports(sessions.front(), reports);
             }
-            let reports = self.parser.feed(&bytes, self.clock.now());
-            self.reports(app, reports);
-        }
-        let late = self.parser.tick(self.clock.now());
-        self.reports(app, late);
-        for message in system {
-            match message {
-                Message::Written => app.shown(),
-                Message::Resized => self.is_dirty = true,
-                Message::Continued => {
-                    self.screen.forget();
-                    self.refresh();
-                }
-                Message::Suspend => self.suspend(app)?,
-                Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
-                Message::Gone => return Ok(Some(Ended::Gone)),
-                Message::Found { asked, files, is_first } => {
-                    app.found(asked, files, is_first);
-                    self.is_dirty = true;
-                }
-                Message::Sessions { asked, sessions } => {
-                    app.found_sessions(asked, sessions);
-                    self.is_dirty = true;
-                }
-                Message::Paths { asked, paths } => {
-                    app.found_paths(asked, paths);
-                    self.is_dirty = true;
-                }
-                Message::History(earlier) => app.set_history(earlier),
-                Message::Models(models) => {
-                    app.set_models(models);
-                    self.is_dirty = true;
-                }
-                Message::Look(look) => {
-                    app.set_look(look);
-                    self.is_dirty = true;
-                }
-                Message::Preview { request_id, path, change } => {
-                    app.preview(request_id, &path, &change);
-                    self.is_dirty = true;
-                }
-                Message::Changes { since, found } => {
-                    app.show_changes(&since, found);
-                    self.is_dirty = true;
-                }
-                Message::Shortcuts(text, said) => {
-                    // Read again whenever the window comes to the front, and seldom different.
-                    if text != self.shortcuts {
-                        app.set_shortcuts(&text);
-                        self.shortcuts = text;
+            for message in batch.system {
+                match message {
+                    Message::Written => sessions.front().app.shown(),
+                    Message::Resized => self.is_dirty = true,
+                    Message::Continued => {
+                        self.screen.forget();
+                        self.refresh();
+                    }
+                    Message::Suspend => self.suspend(&mut sessions.front().app)?,
+                    Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
+                    Message::Gone => return Ok(Some(Ended::Gone)),
+                    Message::Codes(codes) => {
+                        self.codes.extend(codes);
                         self.is_dirty = true;
                     }
-                    if let Some(said) = said {
-                        app.say(&said);
-                        self.is_dirty = true;
+                    message => {
+                        // One that was closed has nothing to say any more.
+                        if let Some(session) = sessions.get(number) {
+                            tell(session, message);
+                            self.is_dirty = true;
+                        }
                     }
                 }
-                Message::Pasted(text) => {
-                    app.input(Input::Paste(text));
-                    self.is_dirty = true;
-                }
-                Message::Commands(commands) => app.set_commands(commands),
-                Message::StatusLine(text) => {
-                    app.set_status_line(&text);
-                    self.is_dirty = true;
-                }
-                Message::Status(more) => {
-                    app.show_status(&more);
-                    self.is_dirty = true;
-                }
-                Message::Held(held) => {
-                    app.hold(held);
-                    self.is_dirty = true;
-                }
-                Message::Trusted(result) => {
-                    app.trusted(result);
-                    self.is_dirty = true;
-                }
-                Message::Codes(codes) => {
-                    self.codes.extend(codes);
-                    self.is_dirty = true;
-                }
-                Message::Said(text) => {
-                    app.say(&text);
-                    self.is_dirty = true;
-                }
-                Message::Dropped { text, files } => {
-                    app.dropped(&text, files);
-                    self.is_dirty = true;
-                }
-                Message::Copied { what, how } => {
-                    app.copied(&what, &how);
-                    self.is_dirty = true;
-                }
+            }
+            if let Some(session) = sessions.get(number) {
+                session.is_over |= batch.closed;
+                // The one on the screen comes first.
+                let is_front = sessions.is_front(number);
+                self.is_dirty |= is_front && !batch.events.is_empty();
+                events.push((!is_front, number, batch.events));
             }
         }
+        let late = self.parser.tick(now);
+        self.reports(sessions.front(), late);
+        events.sort_by_key(|(is_hidden, ..)| *is_hidden);
         let begun = Instant::now();
-        while let Some(event) = events.pop_front() {
-            app.event(event);
-            if begun.elapsed() > SLICE {
-                self.inbox.give_back(events);
+        for (_, number, mut events) in events {
+            let Some(session) = sessions.get(number) else { continue };
+            while begun.elapsed() <= SLICE
+                && let Some(event) = events.pop_front()
+            {
+                session.app.event(event);
+            }
+            if !events.is_empty() {
+                session.inbox.give_back(events);
                 self.has_backlog = true;
-                return Ok(None);
             }
         }
-        Ok((closed && self.writer.is_free() && !self.is_dirty).then_some(Ended::Left))
+        let is_over = sessions.front().is_over && !self.has_backlog;
+        Ok((is_over && self.writer.is_free() && !self.is_dirty).then_some(Ended::Left))
     }
 
-    fn reports(&mut self, app: &mut App, reports: Vec<Report>) {
+    fn reports(&mut self, session: &mut Session, reports: Vec<Report>) {
         for report in reports {
             self.is_dirty = true;
             match report {
@@ -499,9 +535,9 @@ impl Window<'_> {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
                         self.refresh();
-                        self.read_shortcuts();
+                        read_shortcuts(session);
                     }
-                    app.input(input);
+                    session.app.input(input);
                 }
                 Report::Answer(answer) => self.answer(answer),
             }
@@ -544,15 +580,10 @@ impl Window<'_> {
         }
     }
 
-    fn read_shortcuts(&self) {
-        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-        thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
-    }
-
     /// The first frame doesn't wait for a file.
-    fn read_history(&self, app: &App) {
+    fn read_history(&self, session: &Session) {
         let Some(path) = self.history.clone() else { return };
-        let (folder, inbox) = (app.folder().to_owned(), self.inbox.clone());
+        let (folder, inbox) = (session.app.folder().to_owned(), session.inbox.clone());
         thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
     }
 
@@ -561,14 +592,6 @@ impl Window<'_> {
         let folder = app.folder().to_owned();
         // A full disk costs the history, not the work.
         thread::spawn(move || history::add(&path, &folder, &text, is_own));
-    }
-
-    fn read_dropped(&self, text: String, paths: Vec<String>) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let files = attach::read(&paths);
-            inbox.system(Message::Dropped { text, files });
-        });
     }
 
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
@@ -594,26 +617,6 @@ impl Window<'_> {
             self.codes.extend(notify::title(&title));
             self.title = title;
         }
-    }
-
-    fn open(&self, address: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let said = open::open(&address);
-            inbox.system(Message::Said(said));
-        });
-    }
-
-    fn copy(&self, text: String, what: String) {
-        let inbox = self.inbox.clone();
-        thread::spawn(move || {
-            let write = |bytes: &[u8]| {
-                inbox.system(Message::Codes(bytes.to_vec()));
-                Ok(())
-            };
-            let how = clipboard::copy(&text, write);
-            inbox.system(Message::Copied { what, how });
-        });
     }
 
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
@@ -664,6 +667,117 @@ impl Window<'_> {
             self.writer.write(frame);
         }
     }
+}
+
+/// Something for one session, wherever it stands.
+fn tell(session: &mut Session, message: Message) {
+    let app = &mut session.app;
+    match message {
+        Message::Named(id) => session.id = Some(id),
+        Message::Stored(stored) => app.set_stored(stored),
+        Message::Found { asked, files, is_first } => {
+            app.found(asked, files, is_first);
+        }
+        Message::Sessions { asked, sessions } => {
+            app.found_sessions(asked, sessions);
+        }
+        Message::Paths { asked, paths } => {
+            app.found_paths(asked, paths);
+        }
+        Message::History(earlier) => app.set_history(earlier),
+        Message::Models(models) => {
+            app.set_models(models);
+        }
+        Message::Look(look) => {
+            app.set_look(look);
+        }
+        Message::Preview { request_id, path, change } => {
+            app.preview(request_id, &path, &change);
+        }
+        Message::Changes { since, found } => {
+            app.show_changes(&since, found);
+        }
+        Message::Shortcuts(text, said) => {
+            // Read again whenever the window comes to the front, and seldom different.
+            if text != session.shortcuts {
+                app.set_shortcuts(&text);
+                session.shortcuts = text;
+            }
+            if let Some(said) = said {
+                app.say(&said);
+            }
+        }
+        Message::Pasted(text) => {
+            app.input(Input::Paste(text));
+        }
+        Message::Commands(commands) => app.set_commands(commands),
+        Message::StatusLine(text) => {
+            app.set_status_line(&text);
+        }
+        Message::Status(more) => {
+            app.show_status(&more);
+        }
+        Message::Held(held) => {
+            app.hold(held);
+        }
+        Message::Trusted(result) => {
+            app.trusted(result);
+        }
+        Message::Said(text) => {
+            app.say(&text);
+        }
+        Message::Dropped { text, files } => {
+            app.dropped(&text, files);
+        }
+        Message::Copied { what, how } => {
+            app.copied(&what, &how);
+        }
+        // They are for the window, and it has taken them.
+        Message::Written
+        | Message::Resized
+        | Message::Continued
+        | Message::Suspend
+        | Message::Signal(_)
+        | Message::Gone
+        | Message::Codes(_) => {}
+    }
+}
+
+fn variable(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
+fn read_shortcuts(session: &Session) {
+    let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+    thread::spawn(move || inbox.system(Message::Shortcuts(host.shortcuts(), None)));
+}
+
+fn read_dropped(inbox: &Inbox, text: String, paths: Vec<String>) {
+    let inbox = inbox.clone();
+    thread::spawn(move || {
+        let files = attach::read(&paths);
+        inbox.system(Message::Dropped { text, files });
+    });
+}
+
+fn open_address(inbox: &Inbox, address: String) {
+    let inbox = inbox.clone();
+    thread::spawn(move || {
+        let said = open::open(&address);
+        inbox.system(Message::Said(said));
+    });
+}
+
+fn copy(inbox: &Inbox, text: String, what: String) {
+    let inbox = inbox.clone();
+    thread::spawn(move || {
+        let write = |bytes: &[u8]| {
+            inbox.system(Message::Codes(bytes.to_vec()));
+            Ok(())
+        };
+        let how = clipboard::copy(&text, write);
+        inbox.system(Message::Copied { what, how });
+    });
 }
 
 /// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but not the

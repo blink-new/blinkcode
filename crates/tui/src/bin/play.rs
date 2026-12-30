@@ -11,15 +11,15 @@ use std::{
     io::Write,
     path::Path,
     process::ExitCode,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
-    Since, Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Opened, Opener, Options,
+    Screen, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -181,38 +181,57 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             feed.send(event);
         }
     });
-    let mut log = match &arguments.commands {
+    let log = match &arguments.commands {
         Some(path) => Some(File::create(path).map_err(|error| format!("{path}: {error}"))?),
         None => None,
     };
-    let panic = arguments.panic.clone();
     let mut setup = Setup::from_environment();
     setup.history = arguments.history.as_deref().map(Into::into);
-    setup.host = Arc::new(ThisFolder);
     setup.inline = arguments.inline;
-    let send = |command: Command| {
+    let log = Arc::new(Mutex::new(log));
+    let send = taker(&log, arguments.panic.clone());
+    let ended = if arguments.plain {
+        run_plain(&inbox, Vec::new(), send)
+    } else {
+        let first = Opened { app, host: Arc::new(ThisFolder), send: Box::new(send) };
+        run(first, &setup, &inbox, &mut Empty(log))
+    };
+    match ended.map_err(|error| error.to_string())? {
+        Ended::Left => Ok(ExitCode::SUCCESS),
+        Ended::Signal(signal) => end_by(signal),
+        Ended::Gone => Ok(ExitCode::from(1)),
+    }
+}
+
+type Log = Arc<Mutex<Option<File>>>;
+
+fn write(log: &Log, line: &str) {
+    if let Some(log) = &mut *log.lock().unwrap_or_else(PoisonError::into_inner) {
+        // A demo without its log is still a demo.
+        let _ = writeln!(log, "{line}");
+    }
+}
+
+fn taker(log: &Log, panic: Option<String>) -> impl FnMut(Command) + use<> {
+    let log = Arc::clone(log);
+    move |command: Command| {
         match panic.as_deref() {
             Some("drawing") => panic!("broken on purpose, on the drawing thread"),
             Some(_) => drop(thread::spawn(|| panic!("broken on purpose, on another thread"))),
             None => {}
         }
-        if let Some(log) = &mut log {
-            let line = serde_json::to_string(&command).unwrap_or_default();
-            // A demo without its log is still a demo.
-            let _ = writeln!(log, "{line}");
-        }
-    };
-    let ended =
-        if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
-    match ended.map_err(|error| error.to_string())? {
-        Ended::Left => Ok(ExitCode::SUCCESS),
-        Ended::Switched(session) => {
-            // Nothing is left to do when even this can't be written.
-            let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
-            Ok(ExitCode::SUCCESS)
-        }
-        Ended::Signal(signal) => end_by(signal),
-        Ended::Gone => Ok(ExitCode::from(1)),
+        write(&log, &serde_json::to_string(&command).unwrap_or_default());
+    }
+}
+
+/// Opens every session as an empty one, and writes down which one it should have been.
+struct Empty(Log);
+
+impl Opener for Empty {
+    fn open(&mut self, id: Option<String>, _: Inbox) -> Option<Opened> {
+        write(&self.0, &serde_json::json!({"type": "open", "id": id}).to_string());
+        let send = Box::new(taker(&self.0, None));
+        Some(Opened { app: App::new(Options::default()), host: Arc::new(ThisFolder), send })
     }
 }
 

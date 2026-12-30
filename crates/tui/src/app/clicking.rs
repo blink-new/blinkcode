@@ -34,10 +34,7 @@ impl App {
                     self.take_item(true);
                 }
             }
-            Hit::Agent(id) => {
-                self.agent_list = None;
-                self.show_agent(Some(id));
-            }
+            Hit::Who(who) => self.go_to(who),
             Hit::Agents => self.open_agents(),
             Hit::Key(key) => self.known_key(key),
             Hit::Undo => self.commands.push(Command::PlanRewind { to_event: None }),

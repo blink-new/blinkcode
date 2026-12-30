@@ -240,7 +240,10 @@ fn commands_during_a_turn_are_never_messages() {
         let after = person.press(Code::Enter);
         let sent = person.sent();
         assert_eq!(sent, Vec::from_iter(sends.clone()), "{line}");
-        assert!(sends.is_some() || after != before, "{line} says nothing:\n{after}");
+        // A new conversation opens beside the one that works.
+        let opens = person.app.take_effects().contains(&Effect::Switch(None));
+        assert_eq!(opens, line == "/clear");
+        assert!(sends.is_some() || opens || after != before, "{line} says nothing:\n{after}");
     }
 }
 

@@ -63,6 +63,11 @@ impl Ask {
         }
     }
 
+    /// In one line, for somebody who looks at another session.
+    pub fn gist(&self) -> String {
+        self.questions.first().map(|question| question.question.clone()).unwrap_or_default()
+    }
+
     fn is_form(&self) -> bool {
         self.questions.len() > 1
     }

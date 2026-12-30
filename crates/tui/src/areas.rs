@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::input::Key;
+use crate::{beside::Who, input::Key};
 
 /// Something on the screen that a click does something to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,9 +14,9 @@ pub enum Hit {
     Tab(usize),
     /// Row number `n` of the list over the prompt.
     Item(usize),
-    /// The agent with this id.
-    Agent(String),
-    /// All agents.
+    /// An agent, or another session.
+    Who(Who),
+    /// All agents and sessions.
     Agents,
     /// Take back the last turn, after a look at what that would do.
     Undo,

@@ -1,6 +1,7 @@
 //! The agents that work beside the main one, up to hundreds of them.
 
 use crate::{
+    beside::{Beside, Who},
     composer::Composer,
     format,
     meter::Meter,
@@ -10,12 +11,15 @@ use crate::{
     transcript::{Doing, Transcript},
 };
 
+/// How it stands with an agent or a session. In this order they are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     NeedsYou,
     Working,
     Failed,
     Done,
+    /// A session from another time.
+    Earlier,
 }
 
 impl Group {
@@ -25,6 +29,7 @@ impl Group {
             Self::Working => "Working",
             Self::Failed => "Failed",
             Self::Done => "Done",
+            Self::Earlier => "Earlier",
         }
     }
 
@@ -34,6 +39,7 @@ impl Group {
             Self::Working => ("▸", ACCENT),
             Self::Failed => ("✗", BAD),
             Self::Done => ("✓", GOOD),
+            Self::Earlier => ("·", SOFT),
         }
     }
 }
@@ -70,10 +76,10 @@ pub struct Agents {
 #[derive(Debug, Default)]
 pub struct AgentList {
     pub filter: Composer,
-    /// The mark is on an agent, not on a row: agents that come and go don't move it.
-    pub marked: Option<String>,
-    /// The agent whose stop has to be confirmed.
-    pub stopping: Option<String>,
+    /// The mark is on an agent or a session, not on a row: those that come and go don't move it.
+    pub marked: Option<Who>,
+    /// Whose stop has to be confirmed.
+    pub stopping: Option<Who>,
 }
 
 impl Agents {
@@ -125,47 +131,73 @@ impl Agents {
         }
     }
 
-    /// The agents that fit the filter: who needs the person first, then by when they started.
-    fn listed(&self, list: &AgentList, waiting: &[String], now: u64) -> Vec<(Group, &Agent)> {
+    /// Those that fit the filter: who needs the person first, then by when they started.
+    fn listed<'a>(&'a self, list: &AgentList, others: &Others<'a>, now: u64) -> Vec<(Group, Listed<'a>)> {
         let wanted = search::query(&list.filter.full_text());
-        let fits = |agent: &&Agent| {
-            let silence = agent.silence(waiting, now).unwrap_or_default();
-            let texts = [&agent.name, &agent.task, &agent.model, &silence];
-            wanted.is_empty() || texts.iter().any(|text| search::contains(text, &wanted))
+        let fits =
+            |texts: &[&str]| wanted.is_empty() || texts.iter().any(|text| search::contains(text, &wanted));
+        let agent_fits = |agent: &&Agent| {
+            let silence = agent.silence(others.waiting, now).unwrap_or_default();
+            fits(&[&agent.name, &agent.task, &agent.model, &silence])
         };
-        let mut listed: Vec<_> =
-            self.all.iter().filter(fits).map(|agent| (Self::group(agent, waiting), agent)).collect();
+        let sessions = others.beside.iter().filter(|beside| fits(&beside.texts()));
+        let agents = self.all.iter().filter(agent_fits);
+        let mut listed: Vec<_> = sessions
+            .map(|beside| (beside.state, Listed::Session(beside)))
+            .chain(agents.map(|agent| (Self::group(agent, others.waiting), Listed::Agent(agent))))
+            .collect();
         listed.sort_by_key(|(group, _)| *group);
         listed
     }
 
-    /// Move the mark by rows, or put it on the first agent when it has none.
-    pub fn step(&self, list: &mut AgentList, waiting: &[String], by: isize, now: u64) {
-        let listed = self.listed(list, waiting, now);
-        let at = list.marked.as_ref().and_then(|id| listed.iter().position(|(_, agent)| agent.id == *id));
-        let at = at.map_or(0, |at| at.saturating_add_signed(by).min(listed.len().saturating_sub(1)));
-        list.marked = listed.get(at).map(|(_, agent)| agent.id.clone());
+    /// Move the mark by rows, or put it on the first one when it has none.
+    pub fn step(&self, list: &mut AgentList, others: &Others<'_>, by: isize, now: u64) {
+        let mut all: Vec<Who> = self.listed(list, others, now).iter().map(|(_, row)| row.who()).collect();
+        all.push(Who::New);
+        let at = list.marked.as_ref().and_then(|who| all.iter().position(|other| other == who));
+        let at = at.map_or(0, |at| at.saturating_add_signed(by).min(all.len() - 1));
+        list.marked = Some(all.swap_remove(at));
     }
 
-    pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
-        let listed = self.listed(list, waiting, now);
-        let count =
-            |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
-        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
+    pub fn rows(&self, list: &AgentList, others: &Others<'_>, width: usize, height: usize, now: u64) -> Rows {
+        let listed = self.listed(list, others, now);
+        let groups = || {
+            let agents = self.all.iter().map(|agent| Self::group(agent, others.waiting));
+            agents.chain(others.beside.iter().map(|beside| beside.state))
+        };
+        let sessions = others.beside.iter().filter(|beside| beside.state != Group::Earlier).count();
+        let agents = format::plural(self.all.len(), "agent", "agents");
+        let mut title = match (self.all.len(), sessions) {
+            (0, 0) => Line::new("No other agents or sessions are at work", TEXT.bold()),
+            (0, _) => Line::default(),
+            _ => Line::new(&agents, TEXT.bold()),
+        };
+        if sessions > 0 {
+            let gap = if title.is_empty() { "" } else { "   " };
+            title.push(
+                &format!("{gap}{}", format::plural(sessions, "other session", "other sessions")),
+                TEXT.bold(),
+            );
+        }
         for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
-            let count = count(group);
+            let count = groups().filter(|other| *other == group).count();
             if count > 0 {
                 let name = group.name().to_lowercase();
                 let name = if count > 1 { name.replace("needs", "need") } else { name };
-                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
+                let words = format!("   {count} {name}");
+                // Half a number is a wrong number.
+                if title.width() + words.len() <= width {
+                    title.push(&words, if group == Group::NeedsYou { WARN } else { SOFT });
+                }
             }
         }
         let mut rows = vec![title, Line::default()];
-        // A row, the agent on it, and its mark.
-        type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
-        let mut body: Vec<Row<'_>> = Vec::new();
+        // A row, who is on it, and the mark of how it stands.
+        type Row = (Line, Option<Who>, Option<(&'static str, Style)>);
+        let mut body: Vec<Row> = Vec::new();
         let mut last = None;
-        for (group, agent) in &listed {
+        let name = if others.beside.is_empty() { NAME } else { NAME_WITH_SESSIONS }.min(width / 3);
+        for (group, row) in &listed {
             if last != Some(*group) {
                 if last.is_some() {
                     body.push((Line::default(), None, None));
@@ -173,41 +205,73 @@ impl Agents {
                 body.push((Line::new(group.name(), SOFT), None, None));
                 last = Some(*group);
             }
-            body.push((agent.line(waiting, width, now), Some(agent), Some(group.mark())));
+            let line = match row {
+                Listed::Agent(agent) => agent.line(others.waiting, name, width, now),
+                Listed::Session(beside) => beside.row(name, width, now),
+            };
+            body.push((line, Some(row.who()), Some(group.mark())));
         }
-        if listed.is_empty() {
-            body.push((Line::new("No agent fits", SOFT), None, None));
+        if listed.is_empty() && !list.filter.is_empty() {
+            body.push((Line::new("Nobody fits", SOFT), None, None));
         }
-        let marked = body
-            .iter()
-            .position(|(_, agent, _)| agent.is_some_and(|agent| Some(&agent.id) == list.marked.as_ref()));
+        if !body.is_empty() {
+            body.push((Line::default(), None, None));
+        }
+        body.push((Line::new("New session", TEXT), Some(Who::New), Some(("+", SOFT))));
+        let marked = body.iter().position(|(_, who, _)| who.is_some() && *who == list.marked);
         let room = height.saturating_sub(rows.len()).max(1);
         // The mark stays in the middle third, so that what comes next can be seen.
         let last_start = body.len().saturating_sub(room);
         let skipped = marked.map_or(0, |at| at.saturating_sub(room / 2)).min(last_start);
         let above = rows.len();
-        let (mut marks, mut agents) = (Vec::new(), Vec::new());
-        for (at, (line, agent, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
+        let (mut marks, mut places) = (Vec::new(), Vec::new());
+        for (at, (line, who, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
             if let Some(mark) = mark {
                 marks.push((above + at - skipped, mark));
             }
-            if let Some(agent) = agent {
-                agents.push((above + at - skipped, agent.id.clone()));
+            if let Some(who) = who {
+                places.push((above + at - skipped, who));
             }
             rows.push(line);
         }
-        Rows { rows, marks, agents, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
+        Rows { rows, marks, places, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
+    }
+}
+
+/// The name of an agent, with the space behind it.
+const NAME: usize = 18;
+/// Sessions are called by their first prompt, which is longer.
+const NAME_WITH_SESSIONS: usize = 30;
+
+/// Who else belongs into the list.
+pub struct Others<'a> {
+    /// The agents that wait for an answer.
+    pub waiting: &'a [String],
+    pub beside: &'a [Beside],
+}
+
+enum Listed<'a> {
+    Agent(&'a Agent),
+    Session(&'a Beside),
+}
+
+impl Listed<'_> {
+    fn who(&self) -> Who {
+        match self {
+            Self::Agent(agent) => Who::Agent(agent.id.clone()),
+            Self::Session(beside) => beside.who.clone(),
+        }
     }
 }
 
 #[derive(Debug, Default)]
 pub struct Rows {
     pub rows: Vec<Line>,
-    /// The state of the agent on a row.
+    /// How it stands with who is on a row.
     pub marks: Vec<(usize, (&'static str, Style))>,
     pub marked: Option<usize>,
-    /// The agent on a row.
-    pub agents: Vec<(usize, String)>,
+    /// Who is on a row.
+    pub places: Vec<(usize, Who)>,
 }
 
 impl Agent {
@@ -237,22 +301,21 @@ impl Agent {
     }
 
     /// Name, what it does or did, how long, what it cost.
-    fn line(&self, waiting: &[String], width: usize, now: u64) -> Line {
-        const NAME: usize = 18;
+    fn line(&self, waiting: &[String], column: usize, width: usize, now: u64) -> Line {
         let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {
             format!("{:>8}{:>9}", format::elapsed(took), format::dollars(self.meter.dollars))
         };
-        let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
+        let name = if width < 40 { width.saturating_sub(right.len()) } else { column.saturating_sub(2) };
         let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
         if width < 40 {
             line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
             line.push(&right, SOFT);
             return line;
         }
-        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
+        line.push(&" ".repeat(column.saturating_sub(line.width()).max(1)), TEXT);
         let silence = self.silence(waiting, now);
         let style = if silence.is_some() { WARN } else { SOFT };
         let what = match (&self.ended, silence) {
@@ -289,24 +352,32 @@ mod tests {
         agents
     }
 
+    fn waits(waiting: &[String]) -> Others<'_> {
+        Others { waiting, beside: &[] }
+    }
+
+    fn nobody() -> Others<'static> {
+        waits(&[])
+    }
+
     /// TUI-321, TUI-322
     #[test]
     fn the_mark_stays_on_its_agent() {
         let mut agents = agents(5);
         let mut list = AgentList::default();
-        agents.step(&mut list, &[], 0, 0);
-        agents.step(&mut list, &[], 1, 0);
-        assert_eq!(list.marked.as_deref(), Some("a2"));
+        agents.step(&mut list, &nobody(), 0, 0);
+        agents.step(&mut list, &nobody(), 1, 0);
+        assert_eq!(list.marked, Some(Who::Agent("a2".into())));
         agents.add(Agent::new("new".into(), "new".into(), "m".into(), "t".into(), 5));
         let waiting = ["new".to_owned()];
-        assert_eq!(list.marked.as_deref(), Some("a2"));
-        let rows = agents.rows(&list, &waiting, 80, 20, 60_000);
+        assert_eq!(list.marked, Some(Who::Agent("a2".into())));
+        let rows = agents.rows(&list, &waits(&waiting), 80, 20, 60_000);
         assert!(rows.rows[3].text.starts_with("new"), "who needs the person comes first");
         assert!(rows.rows[rows.marked.unwrap()].text.starts_with("agent 2"));
         list.filter.type_text("zzz");
-        agents.step(&mut list, &waiting, 1, 0);
-        assert_eq!(list.marked, None);
-        assert_eq!(agents.rows(&list, &waiting, 80, 20, 0).rows.len(), 3);
+        agents.step(&mut list, &waits(&waiting), 1, 0);
+        assert_eq!(list.marked, Some(Who::New));
+        assert_eq!(agents.rows(&list, &waits(&waiting), 80, 20, 0).rows.len(), 5);
     }
 
     #[test]
@@ -314,14 +385,14 @@ mod tests {
         let agents = agents(200);
         for (width, height) in [(100, 40), (40, 10), (20, 5)] {
             let mut list = AgentList::default();
-            agents.step(&mut list, &[], 0, 0);
+            agents.step(&mut list, &nobody(), 0, 0);
             for _ in 0..199 {
-                let rows = agents.rows(&list, &[], width, height, 60_000);
+                let rows = agents.rows(&list, &nobody(), width, height, 60_000);
                 assert!(rows.rows.len() <= height && rows.marked.is_some());
                 assert!(rows.rows.iter().skip(1).all(|row| row.width() <= width), "{width}x{height}");
-                agents.step(&mut list, &[], 1, 0);
+                agents.step(&mut list, &nobody(), 1, 0);
             }
-            assert_eq!(list.marked.as_deref(), Some("a198"));
+            assert_eq!(list.marked, Some(Who::Agent("a198".into())));
         }
     }
 }

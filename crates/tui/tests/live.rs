@@ -204,10 +204,10 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
-/// CC-005: found by its words, opened with Enter; the screen of the old one closes first.
+/// CC-005: found by its words, opened with Enter; the old one, which is finished, closes.
 #[test]
 fn an_earlier_session_is_found_and_opened() {
-    let mut played = play("first-start", &[], light());
+    let played = play("first-start", &[], light());
     let terminal = &played.terminal;
     terminal.wait_for("Ask for anything").unwrap();
     terminal.type_text("/resume").unwrap();
@@ -218,9 +218,9 @@ fn an_earlier_session_is_found_and_opened() {
     terminal.type_text("order list").unwrap();
     terminal.wait_for("› Why is the order list slow?").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("switched to 0198e7b1").unwrap();
-    assert_eq!(played.commands(1)[0], serde_json::json!({"type": "shutdown"}));
-    assert_eq!(played.terminal.wait_for_exit().unwrap(), 0);
+    let commands = played.commands(2);
+    assert_eq!(commands[0], serde_json::json!({"type": "open", "id": "0198e7b1"}));
+    assert_eq!(commands[1], serde_json::json!({"type": "shutdown"}));
 }
 
 /// CC-178, CC-179, CC-1406: chosen from a list, filtered by a few letters, or typed whole.

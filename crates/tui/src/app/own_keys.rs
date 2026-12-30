@@ -82,6 +82,7 @@ impl App {
             ));
         }
         self.remember(&text);
+        self.settles_here();
         self.draft.take();
         self.menu = None;
         self.transcript.go_to_end();

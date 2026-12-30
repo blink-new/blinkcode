@@ -12,7 +12,7 @@ expression: "press(&mut app, Code::Char('t'), true)"
     Done
   ✓ users             Moved it                                             2s    $0.00
 
-
+  + New session
 
 
 

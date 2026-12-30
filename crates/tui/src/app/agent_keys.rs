@@ -5,52 +5,95 @@ use crate::areas::Hit;
 
 impl App {
     pub(super) fn open_agents(&mut self) {
-        if self.agents.is_empty() {
-            return self.say("No other agents have worked here");
-        }
-        let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
-        self.agents.step(&mut list, &self.questions.agents(), 0, self.now);
-        self.agent_list = Some(list);
+        let marked = self.shown_agent.clone().map(Who::Agent);
+        self.agent_list = Some(AgentList { marked, ..AgentList::default() });
+        self.move_in_list(0);
+    }
+
+    fn move_in_list(&mut self, by: isize) {
+        let (waiting, beside) = (self.questions.agents(), self.others());
+        let Some(list) = &mut self.agent_list else { return };
+        self.agents.step(list, &Others { waiting: &waiting, beside: &beside }, by, self.now);
     }
 
     pub(super) fn agents_key(&mut self, key: Key) {
-        let waiting = self.questions.agents();
         let Some(list) = &mut self.agent_list else { return };
         let stopping = list.stopping.take();
         match key.code {
             // First the filter goes, then the list.
             Code::Escape if !list.filter.is_empty() => {
                 list.filter.clear();
-                self.agents.step(list, &waiting, 0, self.now);
+                self.move_in_list(0);
             }
             Code::Escape => self.agent_list = None,
-            Code::Up => self.agents.step(list, &waiting, -1, self.now),
-            Code::Down => self.agents.step(list, &waiting, 1, self.now),
-            Code::PageUp => self.agents.step(list, &waiting, -10, self.now),
-            Code::PageDown => self.agents.step(list, &waiting, 10, self.now),
+            Code::Up => self.move_in_list(-1),
+            Code::Down => self.move_in_list(1),
+            Code::PageUp => self.move_in_list(-10),
+            Code::PageDown => self.move_in_list(10),
             Code::Enter => {
-                if let Some(id) = list.marked.clone() {
-                    self.agent_list = None;
-                    self.show_agent(Some(id));
+                if let Some(who) = list.marked.clone() {
+                    self.go_to(who);
                 }
             }
             Code::Char('x') if key.ctrl => {
-                let Some(id) = list.marked.clone() else { return };
-                let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
-                    return self.say("It has already ended");
-                };
-                if stopping.as_ref() == Some(&id) {
-                    self.commands.push(Command::AgentStop { agent_id: id });
-                } else {
-                    let name = agent.name.clone();
-                    list.stopping = Some(id);
-                    self.say(&format!("ctrl+x again stops {name}. What it did stays"));
+                if let Some(who) = list.marked.clone() {
+                    self.stop_in_list(&who, stopping.as_ref() == Some(&who));
                 }
             }
             _ => {
                 list.filter.key(key);
-                self.agents.step(list, &waiting, 0, self.now);
+                self.move_in_list(0);
             }
+        }
+    }
+
+    /// Enter and a click on a row of the list.
+    pub(super) fn go_to(&mut self, who: Who) {
+        self.agent_list = None;
+        match who {
+            Who::Agent(id) => self.show_agent(Some(id)),
+            Who::Here(place) => self.effects.push(Effect::Go(place)),
+            Who::Stored(id) => {
+                let is_elsewhere = self
+                    .stored
+                    .iter()
+                    .any(|beside| beside.who == Who::Stored(id.clone()) && beside.is_elsewhere);
+                if is_elsewhere {
+                    return self.say("Another window has it open. Go on there, or close it first");
+                }
+                self.effects.push(Effect::Visit(id));
+            }
+            Who::New => self.effects.push(Effect::Switch(None)),
+        }
+    }
+
+    /// The first time it says what would happen, and the second time it does it.
+    fn stop_in_list(&mut self, who: &Who, is_sure: bool) {
+        let (name, is_at_work) = match who {
+            Who::Agent(id) => {
+                let Some(agent) = self.agents.get(id) else { return };
+                (agent.name.clone(), agent.ended.is_none())
+            }
+            Who::Here(_) => {
+                let Some(beside) = self.beside.iter().find(|beside| beside.who == *who) else { return };
+                (beside.title.clone(), matches!(beside.state, Group::Working | Group::NeedsYou))
+            }
+            Who::Stored(_) | Who::New => return self.say("Nothing of it runs here"),
+        };
+        if !is_at_work {
+            return self.say("It has already ended");
+        }
+        if !is_sure {
+            if let Some(list) = &mut self.agent_list {
+                list.stopping = Some(who.clone());
+            }
+            let name = text::shorten(&text::exact(&name), 40).into_owned();
+            return self.say(&format!("ctrl+x again stops {name}. What it did stays"));
+        }
+        match who {
+            Who::Agent(id) => self.commands.push(Command::AgentStop { agent_id: id.clone() }),
+            Who::Here(place) => self.effects.push(Effect::StopOther(*place)),
+            Who::Stored(_) | Who::New => {}
         }
     }
 
@@ -78,17 +121,18 @@ impl App {
     }
 
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, height: usize) {
-        let waiting = self.questions.agents();
+        let (waiting, beside) = (self.questions.agents(), self.others());
         let Some(list) = &self.agent_list else { return };
-        let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
+        let others = Others { waiting: &waiting, beside: &beside };
+        let rows = self.agents.rows(list, &others, place.width, height.saturating_sub(1), self.now);
         for (at, line) in rows.rows.iter().enumerate() {
             screen.put_line(place.left, 1 + at, place.right, line);
         }
         for (at, (mark, style)) in rows.marks {
             screen.put(place.mark, 1 + at, place.left, mark, style);
         }
-        for (at, id) in rows.agents {
-            screen.areas.push(Area::new(1 + at, place.mark..place.right, Hit::Agent(id)));
+        for (at, who) in rows.places {
+            screen.areas.push(Area::new(1 + at, place.mark..place.right, Hit::Who(who)));
         }
         if let Some(at) = rows.marked {
             screen.highlight(place.mark, 1 + at, place.right, Paper::Selected);

@@ -5,7 +5,7 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,6 +15,7 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
+    beside::Beside,
     changes::Since,
     commands::{Choice, CustomCommand},
     history::Earlier,
@@ -40,6 +41,9 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    /// The name of the session in the files.
+    Named(String),
+    Stored(Vec<Beside>),
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,
@@ -95,48 +99,79 @@ pub struct Batch {
     pub events: VecDeque<Event>,
     /// Lines from a person who doesn't use the full screen.
     pub lines: Vec<String>,
-    /// The engine will send nothing more.
+    /// The engine will send nothing more. Said once.
     pub closed: bool,
     /// Whoever waits here will look at the events at a time of their own.
     collects: bool,
 }
 
-#[derive(Default)]
+/// What waits for each session, in the order in which they were opened.
 struct Shared {
-    batch: Mutex<Batch>,
+    batches: Mutex<Vec<Batch>>,
     changed: Condvar,
 }
 
-/// The way in for events. Clones lead to the same screen.
-#[derive(Clone, Default)]
-pub struct Inbox(Arc<Shared>);
+/// The way in for events of one session. Clones lead to the same one, and all sessions of a
+/// window wake the same screen.
+#[derive(Clone)]
+pub struct Inbox {
+    shared: Arc<Shared>,
+    session: usize,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        let shared = Shared { batches: Mutex::new(vec![Batch::default()]), changed: Condvar::new() };
+        Self { shared: Arc::new(shared), session: 0 }
+    }
+}
 
 impl Inbox {
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// For one more session in the same window.
+    pub(super) fn beside(&self) -> Self {
+        let mut batches = self.shared.batches.lock().unwrap_or_else(PoisonError::into_inner);
+        let collects = batches[0].collects;
+        batches.push(Batch { collects, ..Batch::default() });
+        Self { shared: Arc::clone(&self.shared), session: batches.len() - 1 }
+    }
+
+    /// Its place among the sessions of the window.
+    pub(super) fn number(&self) -> usize {
+        self.session
+    }
+
     /// Hand an event to the screen. Never waits.
     pub fn send(&self, event: Event) {
-        let mut batch = self.lock();
-        if let Some(last) = batch.events.back_mut()
-            && last.agent_id == event.agent_id
-            && join(&mut last.body, &event.body)
-        {
-            (last.seq, last.at) = (event.seq, event.at);
-        } else {
-            batch.events.push_back(event);
-        }
+        let collects = self.with(|batch| {
+            if let Some(last) = batch.events.back_mut()
+                && last.agent_id == event.agent_id
+                && join(&mut last.body, &event.body)
+            {
+                (last.seq, last.at) = (event.seq, event.at);
+            } else {
+                batch.events.push_back(event);
+            }
+            batch.collects
+        });
         // While text streams in, being woken for each word would cost more than drawing them.
-        if !batch.collects {
-            self.0.changed.notify_one();
+        if !collects {
+            self.shared.changed.notify_one();
         }
     }
 
     /// Nothing more will come: the screen may close.
     pub fn close(&self) {
-        self.lock().closed = true;
-        self.0.changed.notify_one();
+        self.with(|batch| batch.closed = true);
+        self.shared.changed.notify_one();
+    }
+
+    /// The session has this name in the files.
+    pub fn named(&self, id: String) {
+        self.system(Message::Named(id));
     }
 
     /// The settings have been read.
@@ -171,8 +206,8 @@ impl Inbox {
     }
 
     pub fn line(&self, line: String) {
-        self.lock().lines.push(line);
-        self.0.changed.notify_one();
+        self.with(|batch| batch.lines.push(line));
+        self.shared.changed.notify_one();
     }
 
     /// The input has ended, and with it the program.
@@ -186,44 +221,45 @@ impl Inbox {
     }
 
     pub(super) fn bytes(&self, bytes: &[u8]) {
-        self.lock().bytes.push(bytes.to_vec());
-        self.0.changed.notify_one();
+        self.with(|batch| batch.bytes.push(bytes.to_vec()));
+        self.shared.changed.notify_one();
     }
 
     pub(super) fn system(&self, message: Message) {
-        self.lock().system.push(message);
-        self.0.changed.notify_one();
+        self.with(|batch| batch.system.push(message));
+        self.shared.changed.notify_one();
     }
 
-    /// Everything that has arrived, at the latest after `wait`. With `collects`, events alone
-    /// are no reason to come back earlier; keys and signals always are.
+    /// The same as [`Self::take_all`] for a window with one session.
     pub(super) fn take(&self, wait: Option<Duration>, collects: bool) -> Batch {
+        self.take_all(wait, collects).swap_remove(self.session)
+    }
+
+    /// Everything that has arrived for each session, at the latest after `wait`. With `collects`,
+    /// events alone are no reason to come back earlier; keys and signals always are.
+    pub(super) fn take_all(&self, wait: Option<Duration>, collects: bool) -> Vec<Batch> {
         let deadline = wait.map(|wait| Instant::now() + wait);
-        let take = |batch: &mut Batch| {
-            let closed = batch.closed;
-            std::mem::replace(batch, Batch { closed, ..Batch::default() })
-        };
-        let mut batch = self.lock();
+        let mut batches = self.shared.batches.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if !batch.is_empty(collects) || (batch.closed && deadline.is_some()) {
-                return take(&mut batch);
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if left == Some(Duration::ZERO) || batches.iter().any(|batch| !batch.is_empty(collects)) {
+                return batches.iter_mut().map(std::mem::take).collect();
             }
-            batch.collects = collects;
-            batch = match deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())) {
-                None => self.0.changed.wait(batch).unwrap_or_else(PoisonError::into_inner),
-                Some(Duration::ZERO) => return take(&mut batch),
-                Some(left) => {
-                    self.0.changed.wait_timeout(batch, left).unwrap_or_else(PoisonError::into_inner).0
-                }
+            batches.iter_mut().for_each(|batch| batch.collects = collects);
+            let changed = &self.shared.changed;
+            batches = match left {
+                None => changed.wait(batches).unwrap_or_else(PoisonError::into_inner),
+                Some(left) => changed.wait_timeout(batches, left).unwrap_or_else(PoisonError::into_inner).0,
             };
         }
     }
 
     /// Put events back that there was no time for.
     pub(super) fn give_back(&self, mut events: VecDeque<Event>) {
-        let mut batch = self.lock();
-        events.append(&mut batch.events);
-        batch.events = events;
+        self.with(|batch| {
+            events.append(&mut batch.events);
+            batch.events = events;
+        });
     }
 
     /// Wait until the terminal has answered its last question, throwing away what comes before.
@@ -243,15 +279,16 @@ impl Inbox {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Batch> {
-        self.0.batch.lock().unwrap_or_else(PoisonError::into_inner)
+    fn with<T>(&self, change: impl FnOnce(&mut Batch) -> T) -> T {
+        let mut batches = self.shared.batches.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut batches[self.session])
     }
 }
 
 impl Batch {
     fn is_empty(&self, collects: bool) -> bool {
         let no_events = collects || self.events.is_empty();
-        self.bytes.is_empty() && self.system.is_empty() && no_events && self.lines.is_empty()
+        self.bytes.is_empty() && self.system.is_empty() && no_events && self.lines.is_empty() && !self.closed
     }
 }
 
@@ -318,6 +355,22 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["a".repeat(1_000), "b".into(), "c".into()]);
+    }
+
+    /// Sessions of one window wake the same screen, and nothing of one gets to another.
+    #[test]
+    fn each_session_has_its_own_events() {
+        let first = Inbox::new();
+        let second = first.beside();
+        let late = second.clone();
+        let sends = std::thread::spawn(move || late.send(delta(1, None, "b")));
+        let batches = first.take_all(Some(Duration::from_secs(60)), false);
+        sends.join().unwrap();
+        let counts: Vec<_> = batches.iter().map(|batch| batch.events.len()).collect();
+        assert_eq!((counts, second.number()), (vec![0, 1], 1));
+        second.close();
+        assert!(first.take_all(None, true)[1].closed, "an end is a reason to come back");
+        assert!(!first.take_all(Some(Duration::ZERO), false)[1].closed, "and is said once");
     }
 
     /// TUI-072

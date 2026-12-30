@@ -184,7 +184,14 @@ impl App {
         } else {
             self.leaving_until = self.now + LEAVE_MS;
             let agents = self.agents.running();
+            let beside = self.beside.iter().filter(|beside| beside.state <= Group::Working).count();
             let what = match (self.turn.is_some(), agents) {
+                _ if beside > 0 => {
+                    format!(
+                        "stops {} too, and leaves",
+                        format::plural(beside, "other session", "other sessions")
+                    )
+                }
                 (true, 0) => "stops the work and leaves".to_owned(),
                 (true, _) => format!(
                     "stops the work, also of {}, and leaves",
@@ -270,6 +277,7 @@ impl App {
             // Its place is kept for the next look.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
+            Code::Escape if self.is_on_a_visit() => self.go_back(),
             // What the line above the prompt shows is what stops.
             Code::Escape if self.own.iter().any(|own| !own.is_stopping) => self.stop_own(),
             // From an agent the way back is to the main conversation, not to stop its work.
@@ -286,6 +294,7 @@ impl App {
                 self.transcript.page(&keys_page(&self.shortcuts))
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
+            Code::Char('n') if key.ctrl => self.effects.push(Effect::GoToNext),
             Code::Char('s') if key.ctrl => self.put_aside(),
             Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
             Code::Char('p') if key.ctrl => self.type_command("/"),
@@ -471,6 +480,7 @@ impl App {
 
     /// A model that gets a picture it can't read refuses it, and every later message with it.
     pub(super) fn send_parts(&mut self, mut parts: Vec<Part>) {
+        self.settles_here();
         if self.is_model_blind() {
             parts.retain(|part| !matches!(part, Part::Image { .. }));
         }
@@ -507,6 +517,7 @@ impl App {
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
+        self.settles_here();
         let text = self.draft.full_text();
         self.remember(&text);
         self.queue.push(std::mem::take(&mut self.draft));
@@ -571,13 +582,7 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(_) if self.turn.is_some() || !self.own.is_empty() => {
-                self.say("It is still working. Esc stops it, and then you can go");
-            }
-            Asked::Switch(session) => {
-                self.commands.push(Command::Shutdown);
-                self.effects.push(Effect::Switch(session));
-            }
+            Asked::Switch(session) => self.effects.push(Effect::Switch(session)),
             Asked::Theme(name) => {
                 self.look.theme.clone_from(&name);
                 self.effects.push(Effect::Save { key: "screen.theme", value: name });
@@ -1186,7 +1191,8 @@ const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
     ("shift+enter, ctrl+j, \\ and enter", "New line"),
     ("tab", "While it works: send this after it is done. Up takes it back"),
-    ("ctrl+t", "The agents: open one, answer it, stop it"),
+    ("ctrl+t", "Agents and other sessions: open one, answer it, stop it"),
+    ("ctrl+n", "Go to the next session that needs you or is done. esc goes back"),
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
     ("ctrl+c", "Stop, then clear the prompt, then leave"),

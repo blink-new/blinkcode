@@ -113,14 +113,21 @@ impl App {
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
         let model_width = left.width() - text::width(mode) - 3;
         let (mut effort_name, mut agents_at) = (String::new(), None);
-        for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
+        let (sessions, sessions_style) = self.sessions_in_short().unwrap_or_default();
+        let mut sessions_at = None;
+        let parts = [("", effort, SOFT, 0), ("   ", agents, TEXT, 1), ("   ", sessions, sessions_style, 2)];
+        for (gap, words, style, which) in parts {
             if words.is_empty() || left.width() + gap.len() + words.len() > most {
                 continue;
             }
             left.push(gap, TEXT);
             let from = left.width();
             left.push(&words, style);
-            if gap.is_empty() { effort_name = words } else { agents_at = Some(from..left.width()) }
+            match which {
+                0 => effort_name = words,
+                1 => agents_at = Some(from..left.width()),
+                _ => sessions_at = Some(from..left.width()),
+            }
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = meter.line(room);
@@ -132,7 +139,7 @@ impl App {
             (!effort_name.is_empty())
                 .then(|| (model.end + 1..model.end + effort_name.len(), Hit::List("/effort "))),
         );
-        parts.extend(agents_at.map(|cols| (cols, Hit::Agents)));
+        parts.extend(agents_at.into_iter().chain(sessions_at).map(|cols| (cols, Hit::Agents)));
         // An agent has its own model, and nothing of it can be changed from here.
         for (cols, hit) in parts.into_iter().filter(|(_, hit)| agent.is_none() || *hit == Hit::Agents) {
             screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));
@@ -343,6 +350,7 @@ impl App {
         let hint = match agent {
             Some(_) => "esc goes back",
             None if self.transcript.is_scrolled() => "esc to the newest",
+            None if self.is_on_a_visit() => "esc goes back",
             None => "esc to stop",
         };
         let hint_at = place.right.saturating_sub(hint.len());

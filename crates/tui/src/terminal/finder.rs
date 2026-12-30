@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, trust::Trusted};
+use crate::{app::RESULTS, beside::Beside, changes::Since, commands::Choice, fuzzy, trust::Trusted};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -28,6 +28,12 @@ pub trait Host: Send + Sync {
 
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// Sessions from the files, as they stand now, for the list of all of them. Asked again every
+    /// second while the list is on the screen.
+    fn stored(&self) -> Vec<Beside> {
         Vec::new()
     }
 

@@ -17,16 +17,19 @@ mod keys;
 mod own_keys;
 mod reading;
 mod selecting;
+mod standing;
 
 pub use keys::RESULTS;
 use reading::Reading;
+use standing::needs_somebody;
 
 use crate::{
-    agents::{Agent, AgentList, Agents},
+    agents::{Agent, AgentList, Agents, Group, Others},
     ansi,
     areas::Area,
     ask::Ask,
     attach::{self, Dropped},
+    beside::{Beside, Who},
     changes::{self, Since},
     commands::{self, CustomCommand},
     composer::Composer,
@@ -214,6 +217,17 @@ pub struct App {
     completing: Option<own_keys::Completing>,
     /// Where commands run now, once one of them went elsewhere.
     command_folder: Option<PathBuf>,
+    /// The other sessions: those of this window, and while the list is open those from the files.
+    beside: Vec<Beside>,
+    stored: Vec<Beside>,
+    /// The ids of all sessions that are open in this window.
+    open_here: Vec<String>,
+    /// What this session is called: a name, or its first prompt.
+    called: Option<String>,
+    /// When the last turn ended, and whether it went wrong.
+    rests: (u64, bool),
+    /// Somebody came here from another session to have a look, and Esc leads back.
+    is_visited: bool,
 }
 
 /// What only the terminal can do.
@@ -231,8 +245,18 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
-    /// Close this session and open that one, or a new one.
+    /// Open that session, or a new one. This one stays open while anything in it is unfinished.
     Switch(Option<String>),
+    /// Open that one for a look. Esc leads back here.
+    Visit(String),
+    /// Show another session of this window.
+    Go(usize),
+    /// Show the next one that needs somebody, or has ended since somebody looked.
+    GoToNext,
+    /// Back to where somebody came from.
+    GoBack,
+    /// Stop the work of a session of this window that isn't on the screen.
+    StopOther(usize),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
         text: String,
@@ -389,6 +413,12 @@ impl App {
             own_count: 0,
             completing: None,
             command_folder: None,
+            beside: Vec::new(),
+            stored: Vec::new(),
+            open_here: Vec::new(),
+            called: None,
+            rests: (0, false),
+            is_visited: false,
         }
     }
 
@@ -560,7 +590,14 @@ impl App {
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
-            EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
+            EventBody::MessageAdded { message } => {
+                self.transcript_of(None).message(&message, now);
+                if self.called.is_none() {
+                    let first = self.transcript_of(None).prompts().last();
+                    self.called =
+                        first.map(|(_, words)| words.trim().lines().next().unwrap_or("").to_owned());
+                }
+            }
             EventBody::PromptsReturned { prompts } => {
                 for text in prompts.iter().flatten().filter_map(|part| match part {
                     Part::Text { text } => Some(text),
@@ -651,6 +688,7 @@ impl App {
         self.notify_about_turn(outcome, ms);
         self.turn = None;
         let now = self.now;
+        self.rests = (now, matches!(outcome, TurnOutcome::Failed));
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
@@ -696,7 +734,7 @@ impl App {
     /// For the title of the window: what it is about, and whether somebody is needed.
     pub fn title(&self) -> String {
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
-        let state = if !self.questions.is_empty() {
+        let state = if !self.questions.is_empty() || self.beside.iter().any(needs_somebody) {
             "needs you: "
         } else if self.turn.is_some() || self.agents.running() > 0 {
             "working: "
@@ -889,7 +927,7 @@ impl App {
             times.push(after(self.now + 1_000 - self.now.saturating_sub(own.since) % 1_000));
         }
         times.push(self.selecting_wakes_at());
-        if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
+        if self.agent_list.is_some() || (self.shown_agent.is_some() && self.agents.running() > 0) {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
         if self.is_searching() {

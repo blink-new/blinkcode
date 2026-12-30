@@ -65,6 +65,17 @@ pub fn about(amount: f64) -> String {
     if amount < 0.01 { "less than a cent".to_owned() } else { format!("about ${amount:.2}") }
 }
 
+/// How long ago something was: `just now`, `5m ago`, `3h ago`, `2d ago`.
+pub fn ago(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => format!("{minutes}m ago"),
+        60..1_440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1_440),
+    }
+}
+
 /// How long something has been going on: `8s`, `1m 05s`, `2h 10m`.
 pub fn elapsed(ms: u64) -> String {
     let seconds = ms / 1_000;

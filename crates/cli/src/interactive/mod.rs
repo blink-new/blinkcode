@@ -20,12 +20,16 @@ use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{
-    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
+    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Opened, Opener, Options, Setup, end_by,
+    run_plain,
 };
 use clap::Args;
 use folder::Folder;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use trust::Waiting;
 
 use crate::{
@@ -56,7 +60,7 @@ pub struct ScreenArgs {
     pub no_motion: bool,
 }
 
-pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
+pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
     if !std::io::stdout().is_terminal() {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
         return Exit::Usage;
@@ -78,24 +82,59 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     };
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
-    let mut waits = piped.filter(|text| !text.trim().is_empty());
-    loop {
-        match one_session(&args, screen, &wanted, waits.take()) {
-            Next::Leave(exit) => return exit,
-            Next::Session(session) => {
-                args.resume = session;
-                (args.prompt, args.session_id, args.name) = (None, None, None);
-                (args.continue_last, args.fork_session) = (false, false);
+    let waits = piped.filter(|text| !text.trim().is_empty());
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            out::error(&format!("The program could not start its threads: {error}"));
+            return Exit::Failed;
+        }
+    };
+    let mut setup = Setup::from_environment();
+    if let Ok(paths) = Paths::from_env()
+        && !args.no_session_persistence
+    {
+        setup.history = Some(paths.data.join("history.jsonl"));
+        setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
+    }
+    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
+    let is_plain = screen.plain || setup.term == "dumb";
+    let forbidden = wanted.forbidden.clone();
+    let mut window = Window {
+        runtime: runtime.handle().clone(),
+        args,
+        still: screen.no_motion,
+        wanted,
+        tasks: Vec::new(),
+        open: Vec::new(),
+    };
+    let inbox = Inbox::new();
+    let mut first = window.begin(window.args.clone(), inbox.clone());
+    if let Some(text) = waits {
+        first.app.input(Input::Paste(text));
+    }
+    // What sends to a session goes with the screen, which is how it learns that nobody is there.
+    let ended = if is_plain {
+        run_plain(&inbox, forbidden, first.send)
+    } else {
+        blinkcode_tui::run(first, &setup, &inbox, &mut window)
+    };
+    let (exit, again) = runtime.block_on(window.end());
+    runtime.shutdown_background();
+    match ended {
+        Ok(Ended::Left) => {
+            for id in again {
+                out::note(&format!("To go on: blinkcode --resume {id}"));
             }
+            exit
+        }
+        Ok(Ended::Gone) => Exit::Failed,
+        Ok(Ended::Signal(signal)) => end_by(signal),
+        Err(error) => {
+            out::error(&format!("The screen can't open: {error}."));
+            Exit::Failed
         }
     }
-}
-
-/// What comes after a session.
-enum Next {
-    Leave(Exit),
-    /// That one, or a new one.
-    Session(Option<String>),
 }
 
 /// What the settings say about the screen, read once.
@@ -107,38 +146,86 @@ struct Wanted {
     forbidden: Vec<PermissionMode>,
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Option<String>) -> Next {
-    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let inbox = Inbox::new();
-    let waiting = Waiting::default();
-    let folder = Folder::new(here, waiting.clone());
-    let mut app = App::new(Options {
-        folder: folder.name(),
-        branch: folder.branch(),
-        budget_usd: args.max_budget_usd,
-        still: screen.no_motion,
-        can_undo: true,
-        forbidden_modes: wanted.forbidden.clone(),
-        mode_comes: true,
-        ..Options::default()
-    });
-    app.set_look(wanted.look.clone());
-    if let Some(text) = waits {
-        app.input(Input::Paste(text));
+/// The sessions of this window.
+struct Window {
+    runtime: tokio::runtime::Handle,
+    /// As the program was started.
+    args: RunArgs,
+    still: bool,
+    wanted: Wanted,
+    /// Every session that was opened, in this order.
+    tasks: Vec<JoinHandle<Over>>,
+    /// The ids of those that were open when the person left, the one on the screen first.
+    open: Vec<String>,
+}
+
+impl Opener for Window {
+    fn open(&mut self, id: Option<String>, inbox: Inbox) -> Option<Opened> {
+        let mut args = self.args.clone();
+        args.resume = id;
+        (args.prompt, args.session_id, args.name) = (None, None, None);
+        (args.continue_last, args.fork_session) = (false, false);
+        Some(self.begin(args, inbox))
     }
-    let mut setup = Setup::from_environment();
-    if let Ok(paths) = Paths::from_env()
-        && !args.no_session_persistence
-    {
-        setup.history = Some(paths.data.join("history.jsonl"));
-        setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
+
+    fn leaves(&mut self, open: Vec<String>) {
+        self.open = open;
     }
-    setup.host = Arc::new(folder);
-    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
-    let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
-    let plain = screen.plain || setup.term == "dumb";
-    let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+}
+
+impl Window {
+    /// Shows an empty session at once, and puts the real one together behind it.
+    fn begin(&mut self, args: RunArgs, inbox: Inbox) -> Opened {
+        let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let waiting = Waiting::default();
+        let folder = Folder::new(here, waiting.clone());
+        let mut app = App::new(Options {
+            folder: folder.name(),
+            branch: folder.branch(),
+            budget_usd: args.max_budget_usd,
+            still: self.still,
+            can_undo: true,
+            forbidden_modes: self.wanted.forbidden.clone(),
+            mode_comes: true,
+            ..Options::default()
+        });
+        app.set_look(self.wanted.look.clone());
+        let (commands, received) = mpsc::channel(COMMAND_QUEUE);
+        if let Some(text) = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty()) {
+            // The channel is new, so there is room.
+            let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
+        }
+        self.tasks.push(self.runtime.spawn(relay(start(args, waiting), inbox, received)));
+        let send = move |command: Command| {
+            // Full means that nothing has been taken for a long time, and the screen shows that.
+            let _ = commands.try_send(command);
+        };
+        Opened { app, host: Arc::new(folder), send: Box::new(send) }
+    }
+
+    /// Waits a moment for all of them. Gives what went wrong, and the ids to come back to.
+    async fn end(self) -> (Exit, Vec<String>) {
+        let tasks = self.tasks;
+        let all = async {
+            let mut over = Vec::new();
+            for task in tasks {
+                over.extend(task.await.ok());
+            }
+            over
+        };
+        let Ok(over) = tokio::time::timeout(GOODBYE, all).await else {
+            out::note("Something was still running and has been stopped.");
+            return (Exit::Done, Vec::new());
+        };
+        let exit = over.iter().map(|over| over.exit).find(|exit| *exit != Exit::Done).unwrap_or(Exit::Done);
+        let mut again: Vec<String> = over.into_iter().filter_map(|over| over.again).collect();
+        // Those that were closed on the way are finished, and nobody asked about them.
+        if !self.open.is_empty() {
+            again.retain(|id| self.open.contains(id));
+            again.sort_by_key(|id| self.open.iter().position(|open| open == id));
+        }
+        (exit, again)
+    }
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -190,60 +277,6 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     Ok(Started { session, id, before, held, commands, facts, config, _scratch: scratch })
 }
 
-/// Shows the session that `start` puts together, until the person leaves. In plain lines when
-/// `plain` is there, with the modes that are not allowed.
-fn show(
-    app: App,
-    setup: &Setup,
-    inbox: &Inbox,
-    plain: Option<Vec<PermissionMode>>,
-    first: Option<String>,
-    start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
-) -> Next {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            out::error(&format!("The program could not start its threads: {error}"));
-            return Next::Leave(Exit::Failed);
-        }
-    };
-    let (commands, received) = mpsc::channel(COMMAND_QUEUE);
-    if let Some(text) = first {
-        // The channel is new, so there is room.
-        let _ = commands.try_send(Command::Prompt { parts: vec![Part::Text { text }] });
-    }
-    let session = runtime.spawn(relay(start, inbox.clone(), received));
-
-    let send = move |command: Command| {
-        // Full means that nothing has been taken for a long time, and the screen shows that.
-        let _ = commands.try_send(command);
-    };
-    // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = match plain {
-        Some(forbidden) => run_plain(inbox, forbidden, send),
-        None => blinkcode_tui::run(app, setup, inbox, send),
-    };
-    let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
-    if over.is_err() {
-        out::note("Something was still running and has been stopped.");
-    }
-    runtime.shutdown_background();
-    let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
-    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
-        out::note(&format!("To go on: blinkcode --resume {id}"));
-    }
-    Next::Leave(match ended {
-        Ok(Ended::Switched(session)) => return Next::Session(session),
-        Ok(Ended::Left) => exit,
-        Ok(Ended::Gone) => Exit::Failed,
-        Ok(Ended::Signal(signal)) => end_by(signal),
-        Err(error) => {
-            out::error(&format!("The screen can't open: {error}."));
-            Exit::Failed
-        }
-    })
-}
-
 /// How a session ended.
 struct Over {
     exit: Exit,
@@ -275,6 +308,9 @@ async fn relay(
         }
     };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
+    if let Some(id) = &id {
+        inbox.named(id.clone());
+    }
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
     inbox.commands(own);
