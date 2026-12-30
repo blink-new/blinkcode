@@ -9,7 +9,7 @@ use std::{
 use blinkcode_protocol::{Event, EventBody};
 use serde_json::Value;
 
-use super::{Header, Paths, line};
+use super::{Header, Paths, line, pack};
 use crate::{Result, StoreError, fsio};
 
 /// The session appears when it is finished, and not at all when something fails before.
@@ -19,7 +19,7 @@ pub(crate) struct Builder {
     log: BufWriter<File>,
     pack: File,
     pack_end: u64,
-    seen: line::Seen,
+    seen: pack::Seen,
     last_seq: u64,
     last_at: u64,
     finished: bool,
@@ -36,7 +36,7 @@ impl Builder {
         serde_json::to_writer(&mut log, header).map_err(|e| failed()(e.into()))?;
         log.write_all(b"\n").map_err(failed())?;
         let pack = fsio::private_file().write(true).create_new(true).open(paths.pack()).map_err(failed())?;
-        let seen = line::Seen::new();
+        let seen = pack::Seen::default();
         Ok(Self { paths, temporary, log, pack, pack_end: 0, seen, last_seq: 0, last_at: 0, finished: false })
     }
 

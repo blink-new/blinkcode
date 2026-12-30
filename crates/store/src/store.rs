@@ -267,10 +267,14 @@ impl Store {
         Ok(())
     }
 
-    /// Remove what is past its time. Run it in the background after the first frame.
+    /// Remove what is past its time. Run it in the background after the first frame. Does
+    /// nothing when the clock has jumped since the last time.
     pub fn clean(&self, rules: &CleanRules) -> Result<CleanReport> {
         let mut report = CleanReport::default();
         let now = fsio::now_ms();
+        if !rules.dry_run && self.clock_jumped(now) {
+            return Ok(report);
+        }
         for project in project::folders(&self.sessions()) {
             let dir = self.sessions().join(project.as_str());
             for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -305,6 +309,18 @@ impl Store {
         report.erased.sort();
         report.deleted.sort();
         Ok(report)
+    }
+
+    /// Whether more time seems to have passed since the last cleaning than is believable, or
+    /// less than none. A clock that is wrong by a year must not delete anything. After a long
+    /// holiday this only puts it off until the next time.
+    fn clock_jumped(&self, now: u64) -> bool {
+        const BELIEVABLE: u64 = 14 * 24 * 60 * 60 * 1000;
+        let path = self.sessions().join(".cleaned");
+        let last = fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u64>().ok());
+        // Not being able to write it down is no reason not to clean.
+        let _ = fsio::replace(&path, now.to_string().as_bytes());
+        last.is_some_and(|last| now < last || now - last > BELIEVABLE)
     }
 
     /// Whether a file is what a crash left of a session that is gone.

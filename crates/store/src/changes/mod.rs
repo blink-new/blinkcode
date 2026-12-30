@@ -323,6 +323,7 @@ pub enum UncoveredReason {
     NoSpace,
     NotReady,
     Forgotten,
+    OnlyOnline,
 }
 
 impl std::fmt::Display for UncoveredReason {
@@ -338,6 +339,7 @@ impl std::fmt::Display for UncoveredReason {
             Self::NoSpace => "no space left for undo",
             Self::NotReady => "the project was not saved yet",
             Self::Forgotten => "older changes were cleaned up",
+            Self::OnlyOnline => "its content is only online",
         })
     }
 }

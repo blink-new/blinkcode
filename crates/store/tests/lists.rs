@@ -437,6 +437,34 @@ fn cleaning_keeps_what_is_wanted() {
     assert!(matches!(store.resume(&old), Err(StoreError::Deleted(_))));
     assert_eq!(titles(store, &ListQuery::default()), ["kept"]);
     store.resume(&kept).unwrap();
+
+    // AGENT-487: the clock is wrong by a year, in either direction.
+    store.delete(&kept).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let year = 365 * 86_400_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let rules = CleanRules { keep_deleted: Duration::ZERO, ..CleanRules::default() };
+    for last in [now - year, now + year] {
+        fs::write(sessions.join(".cleaned"), last.to_string()).unwrap();
+        assert_eq!(store.clean(&rules).unwrap(), Default::default());
+        assert!(store.read(&kept).is_ok());
+    }
+    assert!(store.clean(&rules).unwrap().erased.contains(&kept), "and the next time it is clean again");
+}
+
+/// STATE-054: a project whose name is not Unicode is listed and searched like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_with_an_odd_name_is_found() {
+    use std::os::unix::ffi::OsStrExt;
+    let place = Place::new();
+    let odd = place.dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff"));
+    fs::create_dir(&odd).unwrap();
+    talk(&place, &odd, &["a question about it"]);
+    place.store.refresh_index().unwrap();
+    assert_eq!(found(&place.store, "question"), ["a question about it"]);
+    let project = place.store.project(&odd).unwrap().id;
+    assert!(place.store.latest(&project).unwrap().is_some());
 }
 
 /// STATE-176: files a fork still names stay as long as the fork.

@@ -166,10 +166,11 @@ impl SessionReader {
         if !self.ordered {
             self.drop_repeats();
         }
+        let mut broken = std::mem::take(&mut self.recovery.broken);
+        // What was half a line at the end was read again now, and may be whole.
+        broken.retain(|line| line.offset < self.end);
         self.end = scan.end;
         self.open_end = scan.open_end;
-        let mut broken = std::mem::take(&mut self.recovery.broken);
-        broken.retain(|line| line.offset < self.end);
         broken.extend(scan.broken);
         self.recovery = log::recovery(&self.entries, broken);
     }

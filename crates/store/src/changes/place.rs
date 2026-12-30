@@ -72,6 +72,28 @@ pub(crate) fn kind_of(meta: &fs::Metadata) -> Kind {
     }
 }
 
+/// Whether the content is only on a server (iCloud, OneDrive). Reading it would fetch it.
+pub(crate) fn is_only_online(meta: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        const DATALESS: u32 = 0x4000_0000;
+        std::os::macos::fs::MetadataExt::st_flags(meta) & DATALESS != 0
+    }
+    #[cfg(windows)]
+    {
+        const OFFLINE: u32 = 0x1000;
+        const RECALL_ON_OPEN: u32 = 0x4_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        let attributes = std::os::windows::fs::MetadataExt::file_attributes(meta);
+        attributes & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 pub(crate) fn stat_of(meta: &fs::Metadata) -> Stat {
     let nanos = |time: io::Result<SystemTime>| {
         let since = time.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
