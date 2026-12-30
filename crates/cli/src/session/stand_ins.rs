@@ -30,7 +30,7 @@ impl StandIns {
             if main == "blink" && !elsewhere {
                 // The same account, so the same connections, and nothing is said twice.
                 let named = client.full_name(named);
-                match config.policy().model(main, &named) {
+                match config.policy().model(main, client.name_there(&named)) {
                     Ok(()) => found.clients.push((client.clone(), named)),
                     Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
                 }
@@ -38,7 +38,8 @@ impl StandIns {
             }
             let usable = async {
                 let provider = connect(cli, config, named, notes).await?;
-                config.policy().model(&provider.name, &provider.model).map_err(usage)?;
+                let there = provider.client.name_there(&provider.model);
+                config.policy().model(&provider.name, there).map_err(usage)?;
                 Ok::<_, Failure>(provider)
             };
             match usable.await {

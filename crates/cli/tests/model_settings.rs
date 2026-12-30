@@ -303,6 +303,36 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// A name of one's own is no way around the company's rules: they are about what is really asked.
+#[tokio::test]
+async fn the_company_decides_about_the_model_behind_a_name() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(
+        company.join("managed.json"),
+        json!({"policy": {"allowedModels": ["good/*"]}}).to_string(),
+    )
+    .unwrap();
+    settings(
+        &stage,
+        &json!({"models": {"good/one": {"nameAtProvider": "bad/one"}, "mine": {"nameAtProvider": "good/two"}}}),
+    );
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(&[&["-p", "go"], args].concat());
+        command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+        stage.end(command, None).await
+    };
+    let refused = run(&["--model", "good/one"]).await;
+    assert_ne!(refused.code, Some(0));
+    assert!(refused.stderr.contains("bad/one"), "{}", refused.stderr);
+    assert!(asked(&stage).is_empty());
+    let ended = run(&["--model", "mine", "--fallback-model", "good/one"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("good/one can't stand in"), "{}", ended.stderr);
+    assert_eq!(asked(&stage)[0].body["model"], "good/two");
+}
+
 /// F-0398: a model with a million tokens is kept at the size somebody chose, and the summary
 /// comes there.
 #[tokio::test]
