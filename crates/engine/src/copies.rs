@@ -322,7 +322,7 @@ mod tests {
         assert!(is_no(&read(&root.join("secrets/key"))));
         assert!(is_no(&folders.say(Access::Write { paths: vec![root.join("migrations/1.sql")] })));
         assert!(is_no(&run("cat secrets/key")));
-        assert!(is_no(&run(&format!("cat {}/secrets/key", root.display()))));
+        assert!(is_no(&run(&format!("cat {}", root.join("secrets").join("key").display()))));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("../secrets", root.join("app/harmless")).unwrap();
