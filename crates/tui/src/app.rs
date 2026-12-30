@@ -136,7 +136,7 @@ impl App {
                     self.meter.window = context_window;
                 }
             }
-            EventBody::PermissionRequested { request_id, call, access, reason, suggested_rule } => {
+            EventBody::PermissionRequested { request_id, call, access, reason, suggested_rule, .. } => {
                 let agent = event.agent_id;
                 self.questions.ask(Permission {
                     request_id,
