@@ -72,7 +72,7 @@ async fn settings_of_a_model_are_for_that_model_alone() {
     assert_eq!(body["reasoning"]["effort"], "high");
 }
 
-/// CC-755: a short name is the newest one that was tested, and the screen has the full name.
+/// F-0360: a short name is the newest one that was tested, and `/status` has the full name.
 #[tokio::test(flavor = "multi_thread")]
 async fn short_names_reach_the_newest_tested_model() {
     let full = [
@@ -98,6 +98,8 @@ async fn short_names_reach_the_newest_tested_model() {
                 screen.lines().any(|line| line.contains(&format!("Asks first   {shown}")))
             })
             .unwrap();
+        say(&terminal, "/status");
+        terminal.wait_for(full).unwrap();
     }
     say(&terminal, "go");
     terminal.wait_for("Hi.").unwrap();
