@@ -9,17 +9,27 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 blinkcode-account.workspace = true
+blinkcode-api.workspace = true
 blinkcode-config.workspace = true
+blinkcode-engine.workspace = true
+blinkcode-models.workspace = true
 blinkcode-net.workspace = true
+blinkcode-protocol.workspace = true
+blinkcode-store.workspace = true
+blinkcode-tools = { path = "../tools" }
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
 crossterm = "0.29"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tz-fat"] }
+jsonschema = { version = "0.68", default-features = false }
+serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 blinkcode-testkit.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -9,13 +9,13 @@ pub fn line(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
-/// Something beside the result.
-pub fn note(text: &str) {
-    let _ = writeln!(io::stderr(), "{text}");
-}
-
 /// A failure, in one or two sentences: what happened, and what to do.
 pub fn error(text: &str) {
     // Nobody reads it any more when this fails.
     let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Something worth knowing while the work goes on.
+pub fn note(text: &str) {
+    error(text);
 }
