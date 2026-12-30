@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 
 import aiohttp
@@ -14,7 +15,7 @@ from aiohttp import web
 from blinkcode_bench import prices, wire
 from blinkcode_bench.model_server import ModelServer
 from blinkcode_bench.prices import Model, Provider, Tokens
-from blinkcode_bench.proxy import Proxy, Purse, read_log
+from blinkcode_bench.proxy import Proxy, Purse, Served, read_log
 from blinkcode_bench.script import Scene
 from blinkcode_bench.wire import Answer
 
@@ -426,6 +427,74 @@ def test_the_whole_scene_of_a_harness_passes_through(through, tmp_path):
             await server.stop()
 
     assert asyncio.run(main()) == "Hi."
+
+
+def test_two_models_each_with_its_own_key_effort_and_price(tmp_path):
+    """A trial uses the models it was admitted with. No provider ever sees the key of the other one, and
+    no answer shows one to the harness."""
+
+    async def leaks(request, body):
+        both = {"error": {"message": f"{request.headers['authorization']}, not {KEY} or other-key"}}
+        return web.json_response(both, status=400) if body.get("user") else await real_answer(request, body)
+
+    async def main():
+        upstreams, models = [Upstream(leaks), Upstream(leaks)], []
+        runners = []
+        for number, upstream in enumerate(upstreams):
+            app = web.Application()
+            app.router.add_post("/{path:.*}", upstream.handle)
+            runner = web.AppRunner(app)
+            await runner.setup()
+            await web.TCPSite(runner, "127.0.0.1", 0).start()
+            runners.append(runner)
+            model = a_model(f"http://127.0.0.1:{runner.addresses[0][1]}", output=10.0 * (number + 1))
+            models.append(dataclasses.replace(model, name=f"model-{number}", upstream_model=f"up-{number}"))
+        first, other = models
+        proxy = Proxy(
+            first, "high", KEY, 9.0, tmp_path / "calls.jsonl", more=[Served(other, "low", "other-key")]
+        )
+        await proxy.start()
+        url = f"http://127.0.0.1:{proxy.port}"
+        try:
+            both = proxy.admit("t1", "swarm", 1.0, [other.name, first.name])
+            alone = proxy.admit("t2", "alone", 1.0)
+            for name in (first.name, other.name):
+                assert (await post(url, both, {**ASK, "model": name}))[0] == 200
+            status, said = await post(url, alone, {**ASK, "model": other.name})
+            assert status == 400 and f"Only {first.name} may" in said
+            _, said = await post(url, both, {**ASK, "model": other.name, "user": "x"})
+            assert KEY not in said and "other-key" not in said and "***" in said
+            headers = {"authorization": f"Bearer {both}"}
+            async with aiohttp.ClientSession(headers=headers) as http, http.get(url + "/models") as reply:
+                listed = [one["id"] for one in (await reply.json())["data"]]
+            assert listed == [other.name, first.name]
+        finally:
+            await proxy.stop()
+            for runner in runners:
+                await runner.cleanup()
+        keys = [[request.headers["authorization"] for request, _ in upstream.seen] for upstream in upstreams]
+        assert set(keys[0]) == {f"Bearer {KEY}"} and set(keys[1]) == {"Bearer other-key"}
+        assert [body["reasoning_effort"] for _, body in upstreams[1].seen] == ["low", "low"]
+        written = lines(proxy)
+        costs = {line["model"]: line["cost_usd"] for line in written if line["status"] == 200}
+        used = {line["model"]: line for line in written if line["status"] == 200}[other.name]
+        count = Tokens(used["input_tokens"], used["cached_tokens"], used["output_tokens"])
+        assert costs[other.name] == other.dollars(count) != first.dollars(count)
+        assert {line["effort"] for line in written if line["model"] == other.name} == {"low"}
+
+    asyncio.run(main())
+
+
+def test_two_models_that_can_not_be_told_apart_are_refused(tmp_path):
+    model = a_model("http://nowhere")
+    twin = dataclasses.replace(model, name="another-name")
+    with pytest.raises(ValueError, match="share a name"):
+        Proxy(model, "high", KEY, 1.0, tmp_path / "log.jsonl", more=[Served(twin, "high", KEY)])
+    with pytest.raises(ValueError, match="takes the efforts"):
+        Served(model, "enormous", KEY)
+    with pytest.raises(ValueError, match="is empty"):
+        Served(model, "high", "")
+    assert KEY not in repr(Served(model, "high", KEY))
 
 
 def test_the_purse_counts_promises():

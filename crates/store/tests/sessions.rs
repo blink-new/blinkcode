@@ -296,6 +296,25 @@ fn a_compaction_is_replayed_as_it_was_done() {
     assert_eq!((now().0, now().1.len()), (None, 6));
 }
 
+/// AGENT-259: the to-do list is the one of that moment.
+#[test]
+fn the_list_goes_back_with_the_conversation() {
+    use blinkcode_protocol::{Todo, TodoStatus};
+    let place = Place::new();
+    let session = place.start();
+    let list = |status| vec![Todo { text: "test it".into(), status }];
+    add(&session, user("one"));
+    add(&session, EventBody::TodosChanged { todos: list(TodoStatus::Pending) });
+    let two = add(&session, user("two"));
+    add(&session, EventBody::TodosChanged { todos: list(TodoStatus::Done) });
+    let now = || session.reader().unwrap().replay(None).unwrap().todos;
+    assert_eq!(now(), list(TodoStatus::Done));
+    let undo = add(&session, EventBody::Rewound { to_event: two, files: vec![], conversation: true });
+    assert_eq!(now(), list(TodoStatus::Pending));
+    add(&session, EventBody::Rewound { to_event: undo, files: vec![], conversation: true });
+    assert_eq!(now(), list(TodoStatus::Done));
+}
+
 /// STATE-003, STATE-055, STATE-056, STATE-058, OC-052: undo, redo, and undo again.
 #[test]
 fn the_conversation_goes_back_and_forward() {
@@ -372,7 +391,7 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
 
-/// CX-203, STATE-007, STATE-156, STATE-160: one writer, any number of readers.
+/// CX-203, STATE-007, STATE-156, STATE-160, MODEL-322: one writer, any number of readers.
 #[test]
 fn a_second_program_can_read_and_fork_but_not_write() {
     let place = Place::new();
@@ -620,6 +639,75 @@ fn a_session_outlives_its_project_folder() {
     assert_eq!(session.reader().unwrap().len(), 2);
     assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
     assert!(place.store.create(new_in(&place.project)).is_err());
+}
+
+/// AGENT-427: a picture is stored once, however often it comes, also after a resume.
+#[test]
+fn a_picture_is_stored_once() {
+    let place = Place::new();
+    let session = place.start();
+    let picture = || Part::Image { media_type: "image/png".into(), data: noise(1 << 20, 12) };
+    let message =
+        || EventBody::MessageAdded { message: Message { role: Role::User, parts: vec![picture()] } };
+    add(&session, message());
+    let size = |session: &blinkcode_store::SessionWriter| {
+        fs::metadata(file_of(&place, session).with_extension("big")).unwrap().len()
+    };
+    let once = size(&session);
+    add(&session, message());
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    add(&session, message());
+    let fork = place.store.fork(&id, ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = fork.append(None, message()).unwrap();
+    assert_eq!((size(&session), size(&fork)), (once, once));
+    let messages = fork.reader().unwrap().replay(None).unwrap().messages;
+    assert!(messages.len() == 4 && messages.iter().all(|m| m.parts == [picture()]));
+}
+
+/// STATE-006: what streams by is not written, and neither is anything while nothing happens.
+#[test]
+fn live_pieces_cost_no_disk() {
+    let place = Place::new();
+    let session = place.start();
+    session.sync().unwrap();
+    let path = file_of(&place, &session);
+    let before = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
+    for i in 0..100_000 {
+        let text = format!("piece {i}");
+        assert_eq!(session.append(None, EventBody::TextDelta { text }).unwrap().event.seq, 1);
+    }
+    assert_eq!((fs::read(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap()), before);
+}
+
+/// STATE-047, STATE-191: a reader beside a busy writer sees whole events, in order.
+#[test]
+fn reading_while_somebody_writes_sees_only_whole_events() {
+    let place = Place::new();
+    let session = place.start();
+    let mut reader = place.store.read(session.id()).unwrap();
+    let count = 3000;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0..count {
+                add(
+                    &session,
+                    if i % 100 == 0 { user(&noise(20_000, i)) } else { user(&format!("message {i}")) },
+                );
+            }
+        });
+        let mut seen = reader.len();
+        while seen < count as usize + 1 {
+            reader.refresh().unwrap();
+            for record in reader.records(seen..reader.len()).unwrap() {
+                seen += 1;
+                assert_eq!(record.seq, seen as u64);
+                assert!(reader.whole(&record).unwrap().known().is_some());
+            }
+        }
+    });
+    assert!(reader.recovery().broken.is_empty() && reader.recovery().missing.is_empty());
 }
 
 /// CC-058, CC-749, STATE-046.
