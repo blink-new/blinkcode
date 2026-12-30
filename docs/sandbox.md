@@ -8,7 +8,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 |---|---|
 | **Write** | In the folders the caller names, usually the project, added folders and `/tmp`, and in a temporary folder of its own (`$TMPDIR`), which goes when the session ends |
 | **Read** | Everything the person can read, except keys, logins, browsers, mail, what people typed into shells and our own sessions: [the list](../crates/sandbox/src/private.rs) and what the settings add |
-| **Connect** | To servers it started itself, on `localhost` and on Unix sockets |
+| **Connect** | To servers that commands of the same session started, on `localhost`, and to its own Unix sockets. With the network allowed also to the hosts of the policy, through our proxy |
 | **See** | The person's variables without those that look like keys, and on Linux only its own processes |
 
 **Places that make other programs run something stay as they are**, also inside the project: `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, and in `.git` everything that holds or leads to settings and hooks: `config`, `config.worktree`, `commondir`, `hooks`, `modules` and `worktrees`. They can be read. They can't be changed, moved away, or made where there are none. So `git init` in the project, `git worktree add` and commits in a submodule ask to run outside. Start-up files such as `.zshrc` and `~/.config/fish` are protected in the same way when they lie in a writable folder.
@@ -20,6 +20,8 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
 
 **A worktree** keeps its commits in another folder. `repository_of` finds it, for the caller to add to what may be written.
+
+**The network** is closed until the caller allows it for a command, and then open only for the hosts in `NetworkPolicy`: a domain stands for everything below it, and a refusal beats a permission. The one way out is a proxy in our own process. It looks up the name itself, refuses addresses of this computer, of private networks and of clouds' own services, and connects to exactly the address it checked. Programs find it through `http_proxy` and its relatives; one that ignores them reaches nothing. A host that was refused is in `take_refused_hosts`, to ask the person about, and `set_network_policy` counts at once, for commands that run already too.
 
 **Grants** open one point: `docker` its socket, which takes most of the sandbox away, and `keychain-git` the SSH agent, so that a command can sign commits with a key it can't read.
 
@@ -33,12 +35,12 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 ## How it is built
 
-**Linux.** The command gets namespaces of its own for processes, network, users and shared memory. The whole disk is mounted read-only, then what is writable over it, then what is protected or hidden over that. `/dev`, `/proc` and `/run` are new. The filter refuses new namespaces and other parts of the kernel that a build doesn't need, and ends a program that talks to the kernel as a 32-bit one.
+**Linux.** The command gets namespaces of its own for processes, users and shared memory, and one for the network that it shares with the other commands of the session. There are two of those: in the one for commands that may use the network, the proxy listens on `localhost`, on a socket made in there and served from outside. The whole disk is mounted read-only, then what is writable over it, then what is protected or hidden over that. `/dev`, `/proc` and `/run` are new. The filter refuses new namespaces and other parts of the kernel that a build doesn't need, and ends a program that talks to the kernel as a 32-bit one.
 
 - A read-only mount doesn't stop a program from talking to a Unix socket. So `/run` is replaced, and every other socket that a program outside listens on is covered when the command starts.
 - A place that doesn't exist can't be covered. An empty folder stands there while a command runs, which Git doesn't see, or in `.git` a file that says nothing. The last command that needs it takes it away, and the next start what a killed run left behind. The lock on it is held by the sandbox itself, so it lasts as long as anything runs in there.
 
-**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts.
+**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts. The port of our proxy is open again for a command that may use the network.
 
 ## What it doesn't cover
 
@@ -56,7 +58,13 @@ What can be reached or seen:
 - **On macOS, the arguments and variables of the person's other programs.** The system gives them to every program of the same user, and no policy covers that call. Programs of the system itself are left out.
 - **On Linux, a protected file that is replaced from outside** while a command runs, as `git config` does, loses its protection for that command.
 
+- **What an allowed host does.** The policy sees the name of a host, not what is sent there. A server that several names share, as with large networks for content, can be reached under one and asked for another.
+
 What works differently:
+
+- **Only HTTP and HTTPS go through the proxy**, and what else speaks to it. SSH, and with it `git push` to an address like `git@…`, runs outside, and so do databases elsewhere.
+- **A new crate** has to be fetched outside: Cargo has one folder for all projects, and a command that could write there could change what other projects build. Go, npm, pip and uv fetch into their own cache.
+- **On macOS, Go and other programs that let the system check a certificate** can't connect to HTTPS, because the service that does it would open a way around the proxy.
 
 - **On macOS, `ps` and `top`** don't start, because they run as root. **Java** reaches its own servers on `localhost` only with `-Djava.net.preferIPv4Stack=true`. A program that starts a session of its own is confined, but isn't ended with its command.
 - **Signing with GPG** needs to run outside.

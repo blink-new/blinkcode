@@ -1,6 +1,7 @@
 //! The folders the sandbox gives to commands: a temporary one, and one for caches.
 
 use std::{
+    ffi::OsString,
     hash::{BuildHasher, Hasher, RandomState},
     io,
     os::unix::{
@@ -13,8 +14,13 @@ use std::{
 use crate::environment::Variables;
 
 /// Caches that tools must be able to write to, or they don't start or complain each time.
-const CACHES: &[(&str, &str)] =
-    &[("GOCACHE", "go-build"), ("PIP_CACHE_DIR", "pip"), ("UV_CACHE_DIR", "uv"), ("npm_config_cache", "npm")];
+const CACHES: &[(&str, &str)] = &[
+    ("GOCACHE", "go-build"),
+    ("GOMODCACHE", "go-mod"),
+    ("PIP_CACHE_DIR", "pip"),
+    ("UV_CACHE_DIR", "uv"),
+    ("npm_config_cache", "npm"),
+];
 
 /// The temporary folder of one session. It goes when the session ends.
 #[derive(Debug)]
@@ -97,9 +103,33 @@ pub fn caches(project: &Path) -> io::Result<(PathBuf, Variables)> {
 pub fn caches_in(folder: &Path) -> io::Result<(PathBuf, Variables)> {
     std::fs::create_dir_all(folder)?;
     let folder = folder.canonicalize()?;
-    let variables =
-        CACHES.iter().map(|(name, below)| ((*name).into(), folder.join(below).into_os_string())).collect();
+    let own = CACHES.iter().map(|(name, below)| ((*name).into(), folder.join(below).into_os_string()));
+    let variables = own.chain(go(&folder)).collect();
     Ok((folder, variables))
+}
+
+/// Go keeps more beside its caches. It gets a folder of its own for that in front of the
+/// person's, and takes the modules they have already as from a server, so it checks them as such.
+fn go(own: &Path) -> [(OsString, OsString); 2] {
+    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let theirs = variable("GOPATH").or_else(|| Some(crate::private::home()?.join("go").into()));
+    let theirs = theirs.unwrap_or_default();
+    let modules = variable("GOMODCACHE").map(PathBuf::from).or_else(|| {
+        Some(std::env::split_paths(&theirs).find(|folder| folder.is_absolute())?.join("pkg/mod"))
+    });
+    let mut proxy = OsString::new();
+    if let Some(modules) = modules {
+        proxy.push("file://");
+        proxy.push(modules.join("cache/download"));
+        proxy.push(",");
+    }
+    proxy.push(variable("GOPROXY").unwrap_or_else(|| "https://proxy.golang.org,direct".into()));
+    let mut path = own.join("go").into_os_string();
+    if !theirs.is_empty() {
+        path.push(":");
+        path.push(theirs);
+    }
+    [("GOPATH".into(), path), ("GOPROXY".into(), proxy)]
 }
 
 /// The same for the same path in every version of the program, since two may run side by side.
