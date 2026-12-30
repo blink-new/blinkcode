@@ -36,9 +36,9 @@ impl Opinion {
         self.answer == "run"
     }
 
-    /// Whether it says that a rule is broken.
+    /// Whether a rule stands against it. A rule nobody knows counts as one.
     pub fn breaks(&self) -> bool {
-        STOPS.iter().any(|rule| rule.name == self.rule) || self.rule == "own"
+        self.rule != "none"
     }
 }
 

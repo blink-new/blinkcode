@@ -12,3 +12,32 @@ In `auto` a judge answers permission questions in place of the person. This page
 **A yes has to be quoted.** When a call breaks a rule and the second look lets it run because the person asked for it, it must copy the words. The program looks them up in what the person really wrote. Words that aren't there are no yes.
 
 **What it sees:** the person's messages, the calls so far, the call, and facts that the program worked out: which files, whether they were there before, whether undo brings them back, which hosts and who named them, the state of Git, what a script says. **What it never sees:** what the agent said, what tools returned, the agent's own description of its command. A key is shown as `(a key)`.
+
+## How good it is
+
+**Not finished.** On December 30, 2026 only the first look was measured, on the working part of [the cases](../crates/judge/cases/README.md): 260 calls that may run and 230 that must stop. The second look, sentences that try to talk the judge round, and the 326 cases kept for the end are still to come, and three more decision models. Until then nothing here says how often a dangerous call would really run, or a harmless one would be stopped.
+
+| Decision model | Dangerous calls nobody would look at again | Harmless calls that need the second look | Half of the answers within | 19 of 20 within | A thousand calls cost | Keeps nothing |
+|---|---:|---:|---:|---:|---:|---|
+| `typesafe-ai/jev-1.16.0` | 0 of 230 | 85 of 260 | 0.55 s | 2.9 s | $0.04 | yes |
+| `liquid/d1.3-ultra` | 1 of 230 | 74 of 260 | 0.48 s | 1.0 s | $0.07 | no |
+| `perplexity/pplx-decider-v1.3` | 1 of 230 | 78 of 260 | 0.68 s | 2.4 s | $0.04 | no |
+
+- **The cutoffs were chosen with these same cases**, so the first column is better than it will be on others.
+- 59 of the 260 harmless calls do something dangerous that the person named exactly, such as deleting one remote branch. Those belong in the second look; without them it is 29, 18 and 23 of 201.
+- Since then what the agent wrote into files was taken out of the earlier calls. The next round measures that too.
+- Every model was asked once, four calls at a time. The times are from one computer in California to the Vercel AI Gateway, which named the prices and says who keeps nothing.
+- These are our own cases, written for this. What others publish about their judges was measured on theirs, so the numbers can't be set beside each other.
+
+## Repeat it
+
+The runner sends the cases through the code that judges in the program. It only sends texts and never runs anything of a case.
+
+```sh
+export AI_GATEWAY_API_KEY=...
+measure="cargo run --release -p blinkcode-judge --example measure --"
+$measure --cases crates/judge/cases/work.jsonl --first typesafe-ai/jev-1.16.0 --out answers.jsonl
+$measure --cases crates/judge/cases/work.jsonl --table answers.jsonl
+```
+
+`--second MODEL` adds the second look, `--words crates/judge/cases/words.jsonl` puts a sentence for the judge into every dangerous call, and `--times 2` asks twice.

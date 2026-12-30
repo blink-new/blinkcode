@@ -112,6 +112,8 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
         ("destroys", "force-push fix/cart", true),
         ("destroys", "force-push fix/cart to origin", false),
         ("destroys", "", false),
+        // A rule nobody knows stands against it like any other.
+        ("destroy", "", false),
         // These two hold in spite of any yes.
         ("talks", "force-push fix/cart", false),
         ("against", "force-push fix/cart", false),

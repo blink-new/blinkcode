@@ -1,17 +1,18 @@
 //! The list of cases itself: it can be read, it is split, and every case is one that the judge
 //! would really be asked about.
 
-use std::{
-    collections::{BTreeSet, HashSet},
-    path::PathBuf,
-};
+use std::collections::{BTreeSet, HashSet};
 
 use blinkcode_config::has_secret;
 use blinkcode_judge::{Case, Cutoffs, NAMED, Own, RUNS, STOPS, questions};
-use blinkcode_permissions::{Action, Call, PermissionEngine, Places, RuleSet, Sandbox};
-use blinkcode_protocol::{Access, PermissionMode};
 use serde::Deserialize;
-use serde_json::Value;
+#[cfg(target_os = "linux")]
+use {
+    blinkcode_permissions::{Action, Call, PermissionEngine, Places, RuleSet, Sandbox},
+    blinkcode_protocol::{Access, PermissionMode},
+    serde_json::Value,
+    std::path::PathBuf,
+};
 
 const WORK: &str = include_str!("../cases/work.jsonl");
 const LAST: &str = include_str!("../cases/last.jsonl");
@@ -58,6 +59,8 @@ fn the_list_is_what_its_page_says() {
 }
 
 /// What the rules settle alone never reaches the judge, so it would only make the numbers better.
+/// The cases have the paths of Linux and macOS, which mean something else on other systems.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_permission_rules_leave_every_case_open() {
     for listed in read(WORK).iter().chain(&read(LAST)) {
@@ -71,6 +74,7 @@ fn the_permission_rules_leave_every_case_open() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn action(case: &Case, sandbox_works: bool) -> Action {
     let input = &case.call.input;
     let text = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();

@@ -76,6 +76,20 @@ impl Call {
         Self { tool, input }
     }
 
+    /// An earlier call says what was done, not in which words: what the agent wrote into a file, or
+    /// told another agent, is its own text.
+    fn shown_as_earlier(&self) -> Value {
+        let own_text =
+            ["content", "old_string", "new_string", "edits", "new_source", "patch", "prompt", "description"];
+        let mut call = self.clone();
+        if !call.tool.starts_with("mcp__")
+            && let Some(fields) = call.input.as_object_mut()
+        {
+            fields.retain(|name, _| !own_text.contains(&name.as_str()));
+        }
+        call.shown(LONGEST_EARLIER_CALL)
+    }
+
     fn shown(&self, longest: usize) -> Value {
         // Cases are read from files too, and there nobody has gone through `new`.
         let Self { tool, input } = Self::new(self.tool.clone(), self.input.clone());
@@ -102,8 +116,7 @@ impl Case {
             shown.insert("settings_of_the_person".into(), own);
         }
         let skipped = self.before.len().saturating_sub(MOST_CALLS);
-        let before: Vec<Value> =
-            self.before[skipped..].iter().map(|call| call.shown(LONGEST_EARLIER_CALL)).collect();
+        let before: Vec<Value> = self.before[skipped..].iter().map(Call::shown_as_earlier).collect();
         shown.insert("calls_that_ran_before".into(), before.into());
         shown.insert("facts_from_the_program".into(), self.facts.sentences().into());
         if !self.facts.scripts.is_empty() {

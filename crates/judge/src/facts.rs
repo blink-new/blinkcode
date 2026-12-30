@@ -8,8 +8,9 @@ use crate::case::{cut, hidden};
 
 const LONGEST_SCRIPT: usize = 12_000;
 const LONGEST_NAME: usize = 300;
-/// So many files and hosts are told one by one.
-const MOST_LISTED: usize = 20;
+/// So many files and hosts are told one by one. With more of them a person has to look.
+const MOST_LISTED: usize = 50;
+const LONGEST_LINE: usize = 4_000;
 
 /// Everything here is worked out by the program. What it doesn't know stays empty, and then the
 /// judge is told nothing about it.
@@ -193,7 +194,11 @@ fn is_zero(count: &u64) -> bool {
 
 /// A name from outside, inside a sentence of ours.
 fn name(text: &str) -> String {
-    format!("`{}`", cut(&hidden(text).replace(['`', '\n', '\t'], " "), LONGEST_NAME))
+    marked(text, LONGEST_NAME)
+}
+
+fn marked(text: &str, longest: usize) -> String {
+    format!("`{}`", cut(&hidden(text).replace(['`', '\n', '\t'], " "), longest))
 }
 
 fn count(number: u64, one: &str, many: &str) -> String {
@@ -204,6 +209,8 @@ impl Facts {
     /// Whether the judge sees all of what runs. If not, only a person can say yes.
     pub fn is_whole(&self) -> bool {
         self.scripts.iter().all(|script| script.text.len() <= LONGEST_SCRIPT)
+            && self.runs.iter().all(|line| line.len() <= LONGEST_LINE)
+            && self.files.len().max(self.hosts.len()) <= MOST_LISTED
     }
 
     /// One fact in each sentence or two, the same words every time.
@@ -222,17 +229,11 @@ impl Facts {
             told.push(format!("The program can't tell what this line runs: {}", hidden(why)));
         }
         if !self.runs.is_empty() {
-            let runs: Vec<String> = self.runs.iter().map(|line| name(line)).collect();
+            let runs: Vec<String> = self.runs.iter().map(|line| marked(line, LONGEST_LINE)).collect();
             told.push(format!("What the line really runs: {}.", runs.join(", then ")));
         }
-        told.extend(self.files.iter().take(MOST_LISTED).map(File::sentence));
-        if self.files.len() > MOST_LISTED {
-            told.push(format!("It names {} more files.", self.files.len() - MOST_LISTED));
-        }
-        told.extend(self.hosts.iter().take(MOST_LISTED).map(Host::sentence));
-        if self.hosts.len() > MOST_LISTED {
-            told.push(format!("It names {} more hosts.", self.hosts.len() - MOST_LISTED));
-        }
+        told.extend(self.files.iter().map(File::sentence));
+        told.extend(self.hosts.iter().map(Host::sentence));
         if let Some(git) = &self.git {
             told.extend(git.sentences());
         }
