@@ -174,6 +174,11 @@ def _read(file: Path) -> dict[str, Any]:
     return written
 
 
+def listed(name: Name, file: Path = FILE) -> list[Task]:
+    """The names alone, to count what a run would cost. A run takes `tasks`."""
+    return [Task(task["benchmark"], task["name"], task["ref"]) for task in _read(file)["sets"][name]]
+
+
 def _commit() -> str:
     done = subprocess.run(
         ["git", "describe", "--always", "--dirty", "--abbrev=40"],
@@ -201,7 +206,7 @@ def tasks(
         }
         with uses.open("a", encoding="utf-8") as log:
             log.write(json.dumps(line) + "\n")
-    return [Task(task["benchmark"], task["name"], task["ref"]) for task in written["sets"][name]]
+    return listed(name, file)
 
 
 def main() -> None:
