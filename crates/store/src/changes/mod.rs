@@ -20,6 +20,7 @@ use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
 use self::core::Core;
+pub(crate) use self::place::open_file;
 pub use self::text::{Encoding, LineEnd, TextFormat};
 use crate::{Result, SessionWriter};
 
@@ -322,6 +323,7 @@ pub enum UncoveredReason {
     NoSpace,
     NotReady,
     Forgotten,
+    OnlyOnline,
 }
 
 impl std::fmt::Display for UncoveredReason {
@@ -337,6 +339,7 @@ impl std::fmt::Display for UncoveredReason {
             Self::NoSpace => "no space left for undo",
             Self::NotReady => "the project was not saved yet",
             Self::Forgotten => "older changes were cleaned up",
+            Self::OnlyOnline => "its content is only online",
         })
     }
 }

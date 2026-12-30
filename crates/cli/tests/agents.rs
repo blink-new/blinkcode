@@ -89,8 +89,8 @@ async fn the_person_goes_on_while_an_agent_works() {
     talk.until("turn_finished").await;
     talk.say(&said("What is two and two?")).await;
     talk.until("turn_finished").await;
-    // The agent asks when it gets to it, before this or after.
-    assert!(stage.asked().iter().any(|asked| last_text(asked).contains("two and two")));
+    // The request of the agent may come before or after this one.
+    assert!(stage.asked().iter().any(|request| last_text(request).contains("two and two")));
     gate.wait().await;
     talk.until("agent_finished").await;
     talk.until("turn_finished").await;

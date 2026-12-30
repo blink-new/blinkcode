@@ -57,7 +57,7 @@ pub use jsonc::Edit;
 pub use load_extensions::{Extensions, unknown_tools};
 pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
-pub use origin::{Level, Origin, Problem, Severity};
+pub use origin::{Level, Levels, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
 pub use plugins::{Download, Fetched, MarketplaceInfo, Offer, PluginError, Plugins};
 pub use policy::{
