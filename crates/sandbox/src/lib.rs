@@ -19,6 +19,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod hello;
+#[cfg(unix)]
 mod neighbours;
 #[cfg(unix)]
 mod plan;
@@ -34,6 +36,8 @@ mod repository;
 mod running;
 #[cfg(unix)]
 mod spawn;
+#[cfg(unix)]
+mod upstream;
 
 pub use grant::Grant;
 pub use network::NetworkPolicy;
