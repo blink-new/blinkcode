@@ -25,6 +25,7 @@ STRIPE_KEY=sk_live_… blinkcode -p "list our Stripe plans" --secret-env STRIPE_
 ## What doesn't
 
 - **A command that gets a secret can pass it on.** It can send it to a host it can reach, or write it to a file in a form we don't know: reversed, encrypted, one letter in each line. Say yes only to commands you understand.
+- **Undo keeps the old contents of files** that commands and edits change, in our own folder, which no command can read. A value that a command has written into a file of the project gets there with it.
 - **A yes is for the words of a command, and not for what they start.** `./deploy.sh` can be changed by the agent after your yes.
 - **Outside of the sandbox**, programs of the same person can read the variables of a command that runs, and the arguments of every program are visible to everybody on the computer. So a command should take its secret from the variable (`curl -H @-`, `--password-stdin`) and not put it into its arguments.
 - **The environment we were started with** can be read by a command outside of the sandbox, on Linux in `/proc`, although we have taken the variable out of it for everything we start.

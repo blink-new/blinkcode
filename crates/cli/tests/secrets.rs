@@ -42,8 +42,22 @@ async fn play(stage: &Stage, args: &[&str], calls: &[(&str, Value)]) -> (Ended, 
     (ended, results(stage))
 }
 
-/// Every form of the value that somebody could turn back, and what holds it.
+/// Every form of the value that somebody could turn back, and what holds it. Long texts of a session
+/// and old contents of files are saved compressed, so whatever is packed in there is unpacked.
 fn traces(name: &str, bytes: &[u8]) -> Vec<String> {
+    let mut found = traces_in(name, bytes);
+    let packs = bytes.windows(4).enumerate().filter(|(_, four)| *four == [0x28, 0xb5, 0x2f, 0xfd]);
+    for (at, _) in packs {
+        let mut text = Vec::new();
+        let reader = zstd::stream::read::Decoder::with_buffer(&bytes[at..]).unwrap();
+        // What comes out before something else begins counts too.
+        let _ = std::io::Read::read_to_end(&mut reader.single_frame(), &mut text);
+        found.extend(traces_in(&format!("{name}, packed at {at}"), &text));
+    }
+    found
+}
+
+fn traces_in(name: &str, bytes: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(bytes);
     [VALUE, &VALUE[..12], &VALUE[12..], &BASE64[..16], &BASE64[16..], HEX]
         .into_iter()
@@ -66,6 +80,16 @@ fn traces_below(folder: &Path) -> Vec<String> {
         }
     }
     found
+}
+
+/// The search below has to find what is there.
+#[test]
+fn a_trace_is_found_in_what_is_packed() {
+    let long = format!("{} {VALUE} {}", "a".repeat(9_000), "b".repeat(9_000));
+    let packed =
+        [b"head".to_vec(), zstd::bulk::compress(long.as_bytes(), 1).unwrap(), b"tail".to_vec()].concat();
+    assert_eq!(traces("a file", &packed).len(), 3);
+    assert!(traces("a file", b"nothing").is_empty());
 }
 
 /// F-0692. The command has it, and whatever way it prints it, nothing else does: no request, no
