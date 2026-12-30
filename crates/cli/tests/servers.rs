@@ -300,6 +300,23 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     };
     let of_old = if let Keychain::None = keychain { ("tokens", "kept") } else { ("kept", "tokens") };
     assert_eq!((left(of_old.0), left(of_old.1)), (1, 0), "only the key of `old` is left");
+
+    // A copy, because the program removes itself. What it leaves behind has no key any more.
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let program = home.join(format!("programs/blinkcode{}", std::env::consts::EXE_SUFFIX));
+    std::fs::create_dir(program.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_blinkcode"), &program).unwrap();
+    let like = keychain.command(stage, &["uninstall", "--yes", "--all"]);
+    let mut uninstall = Command::new(&program);
+    uninstall.args(like.as_std().get_args()).current_dir(stage.project.path()).env_clear();
+    uninstall.envs(like.as_std().get_envs().filter_map(|(name, value)| Some((name, value?))));
+    let removed = uninstall.output().await.unwrap();
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+    assert!(files_with(&[home, project], &KEYS).is_empty());
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, text).unwrap();
+    let ended = stage.end(keychain.command(stage, &["mcp", "get", "old"]), None).await;
+    assert!(ended.stdout.contains("its key is not on this computer"), "{}{}", ended.stdout, ended.stderr);
 }
 
 /// A file that others get holds no key, and the refusal shows what to type instead.
