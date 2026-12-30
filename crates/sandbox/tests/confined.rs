@@ -285,6 +285,36 @@ async fn a_place_that_is_named_is_open_alone() {
     assert!(made(".git/hooks/pre-commit") && !made(".git/hooks/pre-push"));
 }
 
+/// Between the yes and the command another one can have made a link of the place.
+#[tokio::test]
+async fn a_yes_opens_nothing_through_a_link() {
+    let mut ground = Ground::new();
+    let (project, outside) = (ground.project.clone(), ground.outside.clone());
+    std::fs::create_dir(project.join(".vscode")).unwrap();
+    for (place, target) in [(".vscode/tasks.json", "file"), ("out", "")] {
+        ground.writable = vec![project.clone(), project.join(place)];
+        let target = outside.join(target);
+        std::os::unix::fs::symlink(&target, project.join(place)).unwrap();
+        for named in
+            [project.join(place), project.join(place).join("new"), project.join("none/..").join(place)]
+        {
+            ground.writable = vec![project.clone(), named];
+            let why = ground.runner_refuses(&format!("echo new > {place}/new || echo new > {place}")).await;
+            assert!(why.contains("is a symbolic link to"), "{why}");
+        }
+        std::fs::remove_file(project.join(place)).unwrap();
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+    // Nor do dots lead anywhere else than they say.
+    ground.without("git init -q .").await.ok();
+    ground.writable = vec![project.clone(), project.join(".claude/x/../../.git/commondir")];
+    for command in ["echo x > .git/commondir", "mkdir -p .claude/x; echo x > .claude/x/../../.git/commondir"]
+    {
+        assert_ne!(ground.inside(command).await.code, 0, "{command}");
+        assert!(!project.join(".git/commondir").exists());
+    }
+}
+
 /// Nothing that wasn't written stays behind.
 #[tokio::test]
 async fn an_open_place_that_nobody_used_is_not_made() {
@@ -509,13 +539,49 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
         assert!(!changed() && own.join("skills/x/run.sh").exists());
     }
 
-    // Who works in that folder can change the rest of it.
+    // Who works in that folder can change the rest of it, except what brings hooks. One yes opens
+    // one of those.
     (ground.project, ground.writable) = (own.clone(), vec![own.clone()]);
+    for file in ["skills/x/SKILL.md", "agents/x.md", "commands/x.md", "output-styles/x.md", "AGENTS.md"] {
+        let file = own.join(file);
+        let command = format!("mkdir -p {} && echo new > {}", quoted(file.parent().unwrap()), quoted(&file));
+        ground.only_without(&command, || file.exists(), || std::fs::remove_file(&file).unwrap()).await;
+        ground.writable = vec![own.clone(), file.clone()];
+        assert_eq!(ground.inside(&command).await.code, 0, "after a yes: {}", file.display());
+        std::fs::remove_file(&file).unwrap();
+        ground.writable = vec![own.clone()];
+    }
     assert_eq!(ground.inside("echo new > notes && cat notes").await.ok(), "new\n");
     ground.only_without(&change, changed, || drop(write(&settings, "old"))).await;
     std::fs::remove_file(&settings).unwrap();
     ground.only_without(&change, changed, || std::fs::remove_file(&settings).unwrap()).await;
     assert!(!settings.exists(), "nothing stays behind of what kept it away");
+}
+
+/// We read the skills that all agents share, with their hooks. Often they lie in a project of
+/// their own.
+#[tokio::test]
+async fn skills_of_the_person_are_protected_where_somebody_works_on_them() {
+    let mut ground = Ground::new();
+    let (home, project) = (ground.home.clone(), ground.project.clone());
+    ground.write("skills/x/SKILL.md", "old");
+    std::fs::create_dir(home.join(".agents")).unwrap();
+    std::os::unix::fs::symlink(project.join("skills"), home.join(".agents/skills")).unwrap();
+    write(&home.join(".claude/skills/x/SKILL.md"), "old");
+    for (place, writable) in [
+        (project.join("skills/x/SKILL.md"), project.clone()),
+        (home.join(".claude/skills/x/SKILL.md"), home.join(".claude")),
+        (home.join(".claude/skills/x/SKILL.md"), home.clone()),
+        (home.join(".claude/skills/x/SKILL.md"), ground.root.clone()),
+    ] {
+        (ground.project, ground.writable) = (writable.clone(), vec![writable]);
+        let command = format!("echo new > {}", quoted(&place));
+        let changed = || std::fs::read_to_string(&place).unwrap() != "old";
+        ground.only_without(&command, changed, || drop(write(&place, "old"))).await;
+        ground.writable.push(place.clone());
+        assert_eq!(ground.inside(&command).await.code, 0, "after a yes: {:?}", ground.writable);
+        write(&place, "old");
+    }
 }
 
 /// Without a keychain the keys of other providers are in one file, and `mcp add` can put a token

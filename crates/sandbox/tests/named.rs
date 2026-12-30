@@ -171,6 +171,24 @@ async fn read_only_holds_where_a_link_leads() {
     assert!(project.join("link").is_symlink());
 }
 
+/// Between the settings and the command another one can have made a link of them.
+#[tokio::test]
+async fn nothing_that_is_named_opens_through_a_link() {
+    let mut ground = Ground::new();
+    let (home, link) = (ground.home.clone(), ground.project.join("link"));
+    write(&home.join(".aws/config"), "SECRET");
+    let _listener = UnixListener::bind(home.join("socket")).unwrap();
+    for (target, is_socket) in [(home.join(".aws/config"), false), (home.join("socket"), true)] {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let named = if is_socket { &mut ground.unix_sockets } else { &mut ground.readable };
+        named.push(link.clone());
+        let why = ground.runner_refuses("cat link").await;
+        assert!(why.contains("is a symbolic link to"), "{why}");
+        (ground.unix_sockets, ground.readable) = (vec![], vec![]);
+        std::fs::remove_file(&link).unwrap();
+    }
+}
+
 /// Whoever may use one can't use the one beside it.
 #[tokio::test]
 async fn a_socket_that_is_named_can_be_used() {

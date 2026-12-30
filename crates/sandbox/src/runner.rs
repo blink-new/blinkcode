@@ -119,7 +119,7 @@ mod unix {
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
         pub at_home: &'a [(PathBuf, &'static str)],
-        pub kept: &'a [PathBuf],
+        pub kept: &'a [plan::Kept],
         /// Sockets of programs outside that the person opened.
         pub sockets: &'a [PathBuf],
         /// The terminal of the command, if it has one.
@@ -219,14 +219,19 @@ mod unix {
                 variables.push(("SSH_AUTH_SOCK".into(), agent.clone().into_os_string()));
                 sockets.push(agent);
             }
+            // What the person named, and nothing that a command has made of it since.
+            let allowed: Vec<_> = writable.iter().map(|root| real(root)).collect();
+            let settle = |paths: &[PathBuf]| -> Result<Vec<_>, String> {
+                paths.iter().map(|path| plan::settled(path, &allowed)).collect()
+            };
             // One that isn't there may still come, and on macOS it is open then. Naming a file or a
             // folder opens nothing.
             let is_socket =
                 |path: &PathBuf| path.metadata().map_or(true, |about| about.file_type().is_socket());
-            sockets.extend(unix_sockets.iter().map(|socket| real(socket)).filter(is_socket));
+            sockets.extend(settle(unix_sockets)?.into_iter().filter(is_socket));
             let (at_home, kept) = (plan::at_home(), private::kept());
             let mut hidden = private::private_places();
-            let opened = private::open(&mut hidden, readable, unreadable);
+            let opened = private::open(&mut hidden, &settle(readable)?, unreadable);
             hidden.extend_from_slice(unreadable);
             // No session can look into the folder of another.
             hidden.push(temporary.shared.clone());
