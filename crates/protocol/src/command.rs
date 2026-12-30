@@ -13,6 +13,8 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// Don't wait any longer to send a failed call again.
+    RetryNow,
     Permission {
         request_id: String,
         decision: Decision,

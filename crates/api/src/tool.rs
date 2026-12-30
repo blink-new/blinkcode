@@ -5,15 +5,22 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use crate::{CommandRunner, Confinement, FileJournal};
+use crate::{CommandRunner, Confinement, FileJournal, SessionHost};
 
 /// Something the model can do.
 ///
-/// The engine calls `access` first, asks the permission engine about the answer, and only
-/// then calls `run`. Arguments were already checked against `spec().input_schema`.
+/// The engine calls `prepare`, then `access`, asks the permission engine about the answer, and
+/// only then calls `run`. All of them see the same arguments, which are also what the person
+/// was shown.
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> &ToolSpec;
+
+    /// Check the arguments and repair what has only one possible meaning, such as a number
+    /// written as text or a known other name. An error should name every argument.
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        Ok(input)
+    }
 
     /// Everything this call will touch. Whatever is missing here is refused in `run`.
     fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError>;
@@ -33,6 +40,7 @@ pub trait Tool: Send + Sync {
 pub struct ToolContext {
     pub call_id: String,
     pub agent_id: Option<String>,
+    /// The project folder, or the agent's worktree. It never changes during a session.
     pub cwd: PathBuf,
     /// Set when the person interrupts. A tool stops, cleans up and says what it had done.
     pub cancel: CancellationToken,
@@ -42,6 +50,7 @@ pub struct ToolContext {
     /// What the permission engine allowed this call to touch.
     pub confinement: Confinement,
     pub files: Arc<dyn FileJournal>,
+    pub session: Arc<dyn SessionHost>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
