@@ -47,7 +47,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: scripts/dev/allow-sandbox.sh
       - if: runner.os == 'macOS'
-        run: python3 -m pip install --quiet --break-system-packages pytest
+        run: brew install --quiet go && python3 -m pip install --quiet --break-system-packages pytest
       - run: cargo nextest run --workspace --locked --no-fail-fast
       - if: runner.os == 'macOS'
         run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture

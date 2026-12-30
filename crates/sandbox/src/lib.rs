@@ -23,6 +23,8 @@ mod plan;
 #[cfg(unix)]
 mod private;
 #[cfg(unix)]
+mod proxy;
+#[cfg(unix)]
 mod repository;
 #[cfg(unix)]
 mod running;

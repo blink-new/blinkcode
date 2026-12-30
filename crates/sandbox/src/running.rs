@@ -30,6 +30,8 @@ const CHUNKS_WAITING: usize = 16;
 /// The system ends a killed process within this time, unless it is stuck in a driver or on a
 /// disk that doesn't answer.
 const LONGEST_DEATH: Duration = Duration::from_secs(1);
+/// Dropping can't take that long, because it holds up a thread. It takes a millisecond or two.
+const LONGEST_DROP: Duration = Duration::from_millis(200);
 
 /// Our ends of what a command reads and prints.
 pub struct Ends {
@@ -252,8 +254,14 @@ impl RunningCommand for Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if !self.ends.detached.load(Ordering::Acquire) {
-            self.kill();
+        if self.ends.detached.load(Ordering::Acquire) {
+            return;
+        }
+        self.kill();
+        // Whoever dropped it may want the port or the file it had.
+        let end = std::time::Instant::now() + LONGEST_DROP;
+        while self.is_alive() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 }

@@ -12,9 +12,12 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use tokio::net::TcpListener;
+
 use crate::{
     Grant,
     plan::{Plan, Rule, Wanted, real},
+    proxy::{Policy as Hosts, Proxy},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -24,32 +27,50 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const POLICY: &str = include_str!("policy.sbpl");
 const DOCKER: &str = "/var/run/docker.sock";
 
-/// The process groups of the commands that run in this session. They may talk to each other's
-/// servers.
-#[derive(Debug, Default, Clone)]
-pub struct Session(Arc<Mutex<BTreeSet<i32>>>);
+/// What the commands of a session share.
+#[derive(Debug, Default)]
+pub struct Session {
+    groups: Groups,
+    proxy: tokio::sync::OnceCell<(u16, Proxy)>,
+}
 
-impl Session {
-    fn groups(&self) -> std::sync::MutexGuard<'_, BTreeSet<i32>> {
+/// The process groups of the commands that run. They may talk to each other's servers.
+#[derive(Debug, Default, Clone)]
+struct Groups(Arc<Mutex<BTreeSet<i32>>>);
+
+impl Groups {
+    fn get(&self) -> std::sync::MutexGuard<'_, BTreeSet<i32>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+impl Session {
+    async fn proxy(&self, policy: &Hosts) -> Result<u16, String> {
+        let start = async || {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            Ok::<_, io::Error>((port, Proxy::start(listener, policy.clone())))
+        };
+        let started = self.proxy.get_or_try_init(start).await;
+        started.map(|(port, _)| *port).map_err(|error| format!("there is no way to the network: {error}"))
+    }
+}
+
 pub struct Setup {
-    session: Session,
+    groups: Groups,
 }
 
 /// Seatbelt holds for a process and all it starts, for good. There is nothing to watch.
 pub struct Walls {
-    session: Session,
+    groups: Groups,
     group: i32,
 }
 
 impl Setup {
     pub async fn enter(&mut self, first: Option<i32>) -> io::Result<Option<Walls>> {
         Ok(first.map(|group| {
-            self.session.groups().insert(group);
-            Walls { session: self.session.clone(), group }
+            self.groups.get().insert(group);
+            Walls { groups: self.groups.clone(), group }
         }))
     }
 }
@@ -68,11 +89,11 @@ impl Walls {
 
 impl Drop for Walls {
     fn drop(&mut self) {
-        self.session.groups().remove(&self.group);
+        self.groups.get().remove(&self.group);
     }
 }
 
-pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), String> {
     if confined.grants.contains(&Grant::Gpu) {
         return Err(
             "the grant for the graphics card works only on Linux so far. Take it out of the settings".into(),
@@ -95,7 +116,13 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         let _ =
             writeln!(policy.rules, "(allow file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))");
     }
-    policy.servers(confined.session)?;
+    policy.servers(&confined.session.groups)?;
+    if let Some(hosts) = confined.network {
+        // The one port of ours that is open again.
+        let port = confined.session.proxy(hosts).await?;
+        let _ = writeln!(policy.rules, "(allow network-outbound (remote tcp \"localhost:{port}\"))");
+        confined.reach_through(port);
+    }
     // Two commands to the disk that change a file which is only open for reading.
     policy.rules.push_str("(deny system-fcntl (fcntl-command 80 110))\n");
 
@@ -107,10 +134,11 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         program: SANDBOX_EXEC.into(),
         args,
         environment: confined.environment.clone(),
+        folder: confined.cwd.to_owned(),
         keep: vec![],
         terminal: confined.terminal.map(|_| STATUS + 1),
     };
-    Ok((launch, Setup { session: confined.session.clone() }))
+    Ok((launch, Setup { groups: confined.session.groups.clone() }))
 }
 
 #[derive(Default)]
@@ -177,8 +205,8 @@ impl Policy {
 
     /// Without a network of its own a command would reach every server on this computer:
     /// databases, a proxy, other people's tests. Those that listen now are closed to it.
-    fn servers(&mut self, session: &Session) -> Result<(), String> {
-        let groups = session.groups().clone();
+    fn servers(&mut self, groups: &Groups) -> Result<(), String> {
+        let groups = groups.get().clone();
         let ports = servers::ports_of_others(&groups)
             .map_err(|error| format!("the servers on this computer can't be listed: {error}"))?;
         let Some(ports) = ports else {

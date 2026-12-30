@@ -24,14 +24,9 @@ impl Space {
     }
 
     pub fn is_alive(&self) -> bool {
-        !self.ends_within(0)
-    }
-
-    /// Waits at most so many milliseconds for the end.
-    pub fn ends_within(&self, milliseconds: i32) -> bool {
         let mut poll = libc::pollfd { fd: self.first.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one entry, which outlives the call.
-        unsafe { libc::poll(&raw mut poll, 1, milliseconds) > 0 }
+        unsafe { libc::poll(&raw mut poll, 1, 0) == 0 }
     }
 
     pub fn kill(&self) {

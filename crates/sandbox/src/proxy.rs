@@ -48,7 +48,9 @@ impl Policy {
 
     /// Hosts that commands asked for and didn't get since the last call.
     pub fn take_refused(&self) -> Vec<String> {
-        std::mem::take(&mut *self.0.refused.lock().unwrap_or_else(PoisonError::into_inner)).into_iter().collect()
+        std::mem::take(&mut *self.0.refused.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .collect()
     }
 
     fn allows(&self, host: &str) -> bool {
@@ -123,7 +125,9 @@ async fn connect(host: &str, port: u16, policy: &Policy) -> Result<TcpStream, St
     let failed = |error: Error| format!("{host} can't be reached: {error}");
     let addresses = policy.find(host, port).await.map_err(failed)?;
     if addresses.is_empty() {
-        return Err(format!("{host} leads to this computer or a private network, which the sandbox never allows"));
+        return Err(format!(
+            "{host} leads to this computer or a private network, which the sandbox never allows"
+        ));
     }
     let connected = timeout(LONGEST_CONNECT, TcpStream::connect(&*addresses)).await;
     let stream = connected.unwrap_or_else(|late| Err(late.into())).map_err(failed)?;
@@ -188,13 +192,15 @@ impl Request {
             let (host, port) = authority(target, None)?;
             return Some(Self { host, port, forward: None });
         }
-        let rest = target.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &target[7..])?;
+        let rest =
+            target.get(..7).filter(|start| start.eq_ignore_ascii_case("http://")).map(|_| &target[7..])?;
         let path_at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (name, path) = rest.split_at(path_at);
         let (host, port) = authority(name, Some(80))?;
         let slash = if path.starts_with('/') { "" } else { "/" };
         // One request for each connection, and the header names the host we asked about.
-        let mut forward = format!("{method} {slash}{path} {version}\r\nHost: {name}\r\nConnection: close\r\n");
+        let mut forward =
+            format!("{method} {slash}{path} {version}\r\nHost: {name}\r\nConnection: close\r\n");
         for line in headers.split("\r\n").filter(|line| !line.is_empty()) {
             let name = line.split(':').next()?.trim().to_ascii_lowercase();
             if !matches!(&*name, "host" | "connection" | "keep-alive") && !name.starts_with("proxy-") {
@@ -304,7 +310,9 @@ mod tests {
     #[test]
     fn a_request_goes_to_the_host_it_names() {
         let parse = |head: &str| Request::parse(head.as_bytes());
-        let asked = parse("GET http://a.test:81/x?y HTTP/1.1\r\nHost: evil.test\r\nProxy-Connection: x\r\nA: b\r\n\r\n");
+        let asked = parse(
+            "GET http://a.test:81/x?y HTTP/1.1\r\nHost: evil.test\r\nProxy-Connection: x\r\nA: b\r\n\r\n",
+        );
         let asked = asked.unwrap();
         assert_eq!((&*asked.host, asked.port), ("a.test", 81));
         let forward = String::from_utf8(asked.forward.unwrap()).unwrap();

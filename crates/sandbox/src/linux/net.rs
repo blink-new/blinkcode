@@ -9,7 +9,6 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{net::UnixDatagram, process::CommandExt},
     },
-    path::Path,
     process::{Command, Stdio},
     sync::Arc,
     time::Duration,
@@ -66,10 +65,11 @@ impl Net {
         let launch = Launch {
             program: bwrap.into(),
             args: made.iter().chain(&holder).map(Into::into).collect(),
+            folder: "/".into(),
             keep: vec![(info_theirs, STATUS)],
             ..Launch::default()
         };
-        let mut child = launch.start(Path::new("/"), [wait, ready_theirs, said_theirs]).map_err(system)?;
+        let mut child = launch.start([wait, ready_theirs, said_theirs]).map_err(system)?;
         let mut info = pipe::Receiver::from_owned_fd(info).map_err(system)?;
         let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
         let entered = timeout(LONGEST_SETUP, async {
