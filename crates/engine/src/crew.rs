@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -156,6 +157,8 @@ impl Member {
         true
     }
 }
+
+type Words = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
 
 /// What came of an agent's work.
 struct Report {
@@ -325,11 +328,38 @@ impl AgentHost {
     }
 
     fn make_agent(self: &Arc<Self>, request: &AgentRequest) -> Result<String, String> {
-        let crew = &self.shared.crew;
-        if self.depth >= crew.limits.depth {
+        if self.depth >= self.shared.crew.limits.depth {
             return Err(self.too_deep());
         }
-        let kind = crew.definition(request.agent.as_deref())?;
+        self.make_of_kind(self.shared.crew.definition(request.agent.as_deref())?, request)
+    }
+
+    /// Lets an agent of a kind of our own do something, and gives its words. An error says why
+    /// it did not come to an end. Boxed, because a turn that waits for the turn of another
+    /// agent would otherwise contain itself.
+    pub(crate) fn run_kind(self: &Arc<Self>, kind: AgentDefinition, request: AgentRequest) -> Words {
+        let host = Arc::clone(self);
+        Box::pin(async move {
+            let id = host.make_of_kind(&kind, &request)?;
+            let turn = lock(&host.turn).clone();
+            let report = host.run_member(&id, Some(turn)).await;
+            host.tell_finished(&id, &report);
+            let words = lock(&host.shared.crew.members)
+                .get(&id)
+                .and_then(|member| Some(member.resting.as_ref()?.history.last_answer()));
+            match words {
+                Some(words) if report.ok => Ok(words),
+                _ => Err(report.text),
+            }
+        })
+    }
+
+    fn make_of_kind(
+        self: &Arc<Self>,
+        kind: &AgentDefinition,
+        request: &AgentRequest,
+    ) -> Result<String, String> {
+        let crew = &self.shared.crew;
         let task = format!("{}\n{}\n{:?}", kind.name, request.prompt.trim(), request.model);
         if let Some(id) = self.same_task(&task) {
             return Err(format!("Agent {id} is already doing exactly this. Wait for its report."));
@@ -608,19 +638,7 @@ impl AgentHost {
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.
     fn fit_report(&self, id: &str, words: &str) -> String {
-        let harmless = [
-            "program-note",
-            "earlier-work",
-            "agent-report",
-            "environment",
-            "instructions",
-            "system-reminder",
-        ]
-        .iter()
-        .fold(words.to_owned(), |text, mark| {
-            text.replace(&format!("<{mark}"), &format!("‹{mark}"))
-                .replace(&format!("</{mark}"), &format!("‹/{mark}"))
-        });
+        let harmless = defang(words);
         let count = harmless.chars().count();
         if count <= LONGEST_REPORT {
             return harmless;
@@ -668,6 +686,25 @@ impl AgentHost {
             self.woken.notified().await;
         }
     }
+}
+
+/// Takes the meaning out of our own marks in a text that others wrote.
+pub(crate) fn defang(text: &str) -> String {
+    let marks = [
+        "program-note",
+        "earlier-work",
+        "agent-report",
+        "environment",
+        "instructions",
+        "system-reminder",
+        "task",
+        "change",
+        "skill",
+    ];
+    marks.iter().fold(text.to_owned(), |text, mark| {
+        text.replace(&format!("<{mark}"), &format!("‹{mark}"))
+            .replace(&format!("</{mark}"), &format!("‹/{mark}"))
+    })
 }
 
 async fn stopped(stop: &CancellationToken, turn: Option<&CancellationToken>) {

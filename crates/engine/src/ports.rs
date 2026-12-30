@@ -83,6 +83,12 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// The same as a diff, for a reader who has not seen the files. Very long ones are cut, with
+    /// the names of what is left out.
+    fn diff_since(&self, _event: u64) -> String {
+        String::new()
+    }
+
     /// What going back to just before an event would do. Without one it is the last prompt.
     fn plan_rewind(&self, _to_event: Option<u64>) -> Result<RewindPlan, String> {
         Err("There is no undo in this session.".into())

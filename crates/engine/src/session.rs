@@ -19,8 +19,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, RewindWish, Spent,
-    WentBack,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
+    RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::HookSet,
@@ -68,6 +68,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Let an agent that hasn't seen the work check every change once. `None` is no.
+    pub review: Option<ReviewOptions>,
 }
 
 /// Agents this session may start.
@@ -127,6 +129,7 @@ impl Session {
             hooks,
             evidence: Evidence::default(),
             plan: Mutex::default(),
+            review: options.review,
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,

@@ -11,7 +11,7 @@ use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, report::Review,
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -80,6 +80,9 @@ pub(crate) struct Agent {
     is_planning: bool,
     /// Whether a turn has run since the program started.
     has_begun: bool,
+    /// Where this turn began, and what a reviewer said about it at which moment.
+    began: Option<Mark>,
+    review: Option<(Review, u64)>,
 }
 
 /// Why a turn ends before the model is done.
@@ -106,6 +109,7 @@ struct Tries {
     pushed: bool,
     /// Told that a claim has no proof.
     doubted: bool,
+    reviewed: bool,
     /// How often in a row a hook did not let the turn end.
     held: u32,
 }
@@ -141,6 +145,8 @@ impl Agent {
             notes: Vec::new(),
             is_planning: false,
             has_begun: false,
+            began: None,
+            review: None,
         }
     }
 
@@ -199,6 +205,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
+        (self.began, self.review) = (Some(mark), None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -247,7 +254,16 @@ impl Agent {
         let files = Arc::clone(&shared.parts.files);
         let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
         let answer = self.history.last_answer();
-        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), reading);
+        let review = self.review.clone().map(|(review, at)| {
+            // What was found was not left as it was. Whether that was right, the checks tell.
+            let repaired = !review.passed && shared.evidence.changed_after(at);
+            if repaired {
+                Review { passed: true, summary: format!("{} It was changed after that.", review.summary) }
+            } else {
+                review
+            }
+        });
+        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -280,6 +296,7 @@ impl Agent {
                 Step::Again => {}
                 // Words that arrived during the last answer are read now, not lost.
                 Step::Done if self.host.has_work() => {}
+                Step::Done if self.review_the_change(&mut tries, cancel).await? => {}
                 Step::Done => {
                     if !self.hooks_hold_the_turn(&mut tries, cancel).await? {
                         return Ok(TurnOutcome::Done);
@@ -376,6 +393,48 @@ impl Agent {
             allowed.extend(said.context.into_iter().map(|text| Input::Note(from_hook(text))));
         }
         Ok(allowed)
+    }
+
+    /// Lets somebody who hasn't seen the work compare it with the task, once in a turn. True
+    /// when there is something to look at.
+    async fn review_the_change(
+        &mut self,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Stop> {
+        let shared = Arc::clone(&self.host.shared);
+        let (Some(options), Some(began)) = (&shared.review, self.began) else { return Ok(false) };
+        let has_calls_left = self.limits.turns.is_none_or(|most| tries.calls < most);
+        let is_ours = self.host.id.is_none() && !tries.reviewed && has_calls_left;
+        if !is_ours || !shared.evidence.changed_after(began.now) {
+            return Ok(false);
+        }
+        tries.reviewed = true;
+        let files = Arc::clone(&shared.parts.files);
+        let change = tokio::task::spawn_blocking(move || files.diff_since(began.event)).await;
+        let change = change.unwrap_or_default();
+        if change.is_empty() {
+            return Ok(false);
+        }
+        let task = self.words.last().cloned().unwrap_or_default();
+        let reviewed = self.host.review(&task, &change, options).await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        match reviewed {
+            Ok(reviewed) => {
+                self.review = Some((reviewed.review, shared.evidence.now()));
+                let has_more = reviewed.note.is_some();
+                self.notes.extend(reviewed.note);
+                Ok(has_more)
+            }
+            Err(why) => {
+                let text =
+                    format!("The review did not come to an end, so nobody else looked at this change. {why}");
+                self.host.emit(EventBody::Notice { text });
+                Ok(false)
+            }
+        }
     }
 
     /// `/name and more` starts a skill or a command of the person's own. Anything else that

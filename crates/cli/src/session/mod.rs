@@ -22,7 +22,8 @@ use blinkcode_account::{
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
+    Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
+    SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
@@ -181,6 +182,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         .filter(|_| cli.effort.is_none())
         .or(settings.effort)
         .or(client.profile(&model).effort.default);
+    let review_by_profile = client.profile(&model).review;
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
     let start = json!({
         "type": "init",
@@ -218,6 +220,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         at_percent: settings.compaction.at_percent,
         instructions: settings.compaction.instructions.clone(),
     };
+    let review = settings.review.auto.unwrap_or(review_by_profile);
+    let review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
     let limits = Limits {
         turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
         usd: budget,
@@ -249,6 +253,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             resume: saved.resume,
             hooks,
             agents,
+            review,
         },
     );
     Ok(Assembled {

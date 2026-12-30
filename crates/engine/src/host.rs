@@ -23,7 +23,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, SkillText, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -43,6 +43,8 @@ pub(crate) struct Shared {
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
     pub evidence: Evidence,
+    /// How changes are reviewed. `None` when they are not.
+    pub review: Option<ReviewOptions>,
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
