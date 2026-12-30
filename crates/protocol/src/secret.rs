@@ -81,6 +81,8 @@ struct Known {
     /// Every four bytes in a row of the forms that are hidden in parts too, sorted.
     grams: Vec<u32>,
     shortest_part: usize,
+    /// There is a value that a command may print, and not only keys of ours.
+    of_commands: bool,
 }
 
 impl Default for Known {
@@ -97,7 +99,7 @@ impl Drop for Known {
 
 impl Known {
     fn hiding_parts_of(shortest_part: usize) -> Self {
-        Self { whole: Vec::new(), grams: Vec::new(), shortest_part }
+        Self { whole: Vec::new(), grams: Vec::new(), shortest_part, of_commands: false }
     }
 
     fn add(&mut self, forms: Vec<Secret>, in_parts: bool) {
@@ -177,6 +179,7 @@ impl Masker {
     /// a password that is seen.
     pub fn of_command<'a>(known: impl IntoIterator<Item = &'a Secret>) -> Self {
         let mut all = Known::hiding_parts_of(SHORTEST_KNOWN);
+        all.of_commands = true;
         for secret in known {
             let Forms { like_text, in_code } = Forms::of(secret.expose());
             let mut forms = [like_text, in_code].concat();
@@ -207,9 +210,16 @@ impl Masker {
         }
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
         let new = Arc::make_mut(&mut known);
+        new.of_commands = true;
         // Parts of it may be ordinary words, as in `postgres://user:password@localhost`.
         new.add(like_text, false);
         new.add(in_code, true);
+    }
+
+    /// Whether it knows a value that was given to a command. Until then the output of commands
+    /// needs no search before it is saved.
+    pub fn knows_of_commands(&self) -> bool {
+        self.now().of_commands
     }
 
     fn now(&self) -> Arc<Known> {

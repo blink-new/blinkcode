@@ -1,4 +1,4 @@
-use blinkcode_protocol::{Access, PermissionMode, Question, Secret, Todo, ToolSpec};
+use blinkcode_protocol::{Access, Masker, PermissionMode, Question, Secret, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -46,6 +46,11 @@ pub trait SessionHost: Send + Sync {
     /// there are none.
     fn take_secrets(&self, _call_id: &str) -> Vec<(String, Secret)> {
         Vec::new()
+    }
+
+    /// Hides the secrets of this session, also those that are still to come.
+    fn masker(&self) -> Masker {
+        Masker::default()
     }
 
     /// The mode that holds now. It can change while the session runs.

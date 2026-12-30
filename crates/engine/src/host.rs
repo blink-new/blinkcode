@@ -478,6 +478,10 @@ impl SessionHost for AgentHost {
         self.shared.secrets.request(self, wish).await
     }
 
+    fn masker(&self) -> Masker {
+        self.shared.masker.clone()
+    }
+
     fn take_secrets(&self, call_id: &str) -> Vec<(String, Secret)> {
         self.shared.secrets.take(call_id)
     }
