@@ -24,11 +24,30 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Find 2,000 skills, after the first frame | 60 ms (same) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
+| Start 50 MCP servers that never answer | 10 ms ([load.rs](../crates/mcp/tests/load.rs)) |
+| Take in what changed on MCP servers with 2,000 tools | 5 ms (same) |
 | Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
+
+## The whole program, beside others
+
+Measured from outside by [the speed benchmark](benchmarks.md#speed), with the same scripted model for everybody. The goal is to be ahead of the best of the others on every row, so a limit moves when they get faster.
+
+| What | Goal | Best of the others, December 30, 2026 |
+|---|---|---|
+| Start until the prompt takes a key | 30 ms | 45 ms, Codex |
+| Memory after start | 40 MB | 111 MB, Pi |
+| Memory after 24 tool calls | 50 MB | 116 MB, Pi |
+| CPU while 1,000 tokens a second stream in | 5% of one core | 7%, Claude Code |
+| From a word sent to the word on the screen | 7 ms | 8 ms, Pi |
+| From a tool call to the next request, `cat` included | 10 ms | 12 ms, Pi |
+| Tokens sent before the first word of the person | 2,500, tools included | 1,176, Pi; 4,586, OpenCode |
+| Download | 15 MB | 27 MB, Pi, without Node.js |
+
+Tokens are the one row where the smallest number isn't the goal: fewer only counts when the model solves as many tasks with them.
 
 ## The screen
 
