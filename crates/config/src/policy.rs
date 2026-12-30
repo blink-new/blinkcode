@@ -109,7 +109,7 @@ pub struct PolicySource {
 
 /// Why something is refused. Written for the person, and names the source.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{what} is not allowed by your company ({source_name})")]
+#[error("{what} is refused by {source_name}")]
 pub struct Refused {
     pub what: String,
     pub source_name: String,
@@ -229,7 +229,7 @@ impl Policies {
 
     fn check(&self, what: String, fine: impl Fn(&Policy) -> bool) -> Result<(), Refused> {
         match self.sources.iter().find(|source| !fine(&source.policy)) {
-            Some(source) => Err(Refused { what, source_name: source.name.clone() }),
+            Some(source) => Err(Refused { what, source_name: format!("your company, {}", source.name) }),
             None => Ok(()),
         }
     }
@@ -350,7 +350,7 @@ mod tests {
         assert!(policies.model("deepseek", "v4").is_ok());
         assert!(policies.model("deepseek", "v2-old").is_err());
         let refused = policies.model("kimi", "k3").unwrap_err();
-        assert_eq!(refused.to_string(), "the model k3 is not allowed by your company (managed.json)");
+        assert_eq!(refused.to_string(), "the model k3 is refused by your company, managed.json");
         assert!(policies.sandbox_required());
     }
 

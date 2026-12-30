@@ -358,6 +358,17 @@ fn off_for_me_is_off() {
     assert_eq!(config.switch(Kind::McpServer, "a").unwrap().0, Switch::On);
 }
 
+/// What I switched on in my own settings is not off because of the other tool's file.
+#[test]
+fn my_own_file_decides_before_the_other_tools() {
+    let world = World::new();
+    world.write("home/.claude/settings.json", r#"{"enabledPlugins": {"p@m": false}}"#);
+    world
+        .user(r#"{"enabled": {"plugins": {"p@m": true}}}"#)
+        .project(r#"{"enabled": {"plugins": {"p@m": true}}}"#);
+    assert_eq!(world.trusted().switch(Kind::Plugin, "p@m").unwrap().0, Switch::On);
+}
+
 /// AGENT-397: all off, then one on.
 #[test]
 fn all_off_and_one_on() {

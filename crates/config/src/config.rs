@@ -327,7 +327,7 @@ impl Config {
                 Level::Project => {
                     project.get_or_insert(found);
                 }
-                Level::User if project.is_some() && switch != Switch::Off => {}
+                Level::User if project.is_some() && switch != Switch::Off => return project,
                 _ => return Some(found),
             }
         }
