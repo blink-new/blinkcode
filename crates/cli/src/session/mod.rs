@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod live;
+mod notes;
 mod parts;
 
 use std::{
@@ -44,12 +45,14 @@ use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 pub use live::Live;
 use live::LivePermissions;
+use notes::Notes as NotesTool;
 use parts::{Log, Models};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+const LATER: [&str; 7] =
+    [notes::NAME, "NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// What these need is not part of the engine yet, so they are not offered.
@@ -146,13 +149,14 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
+    let live = Live::new(config.clone());
     let has_skills = !found.skill_list(0).0.is_empty();
     let mut search = provider.search;
     // Another service answers when the first one is at its limit, or without a Blink account.
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
-    let tools = blinkcode_tools::builtin(ToolOptions {
+    let mut tools = blinkcode_tools::builtin(ToolOptions {
         edit_form: match client.profile(&model).edit {
             blinkcode_models::EditForm::Replace => EditForm::Replace,
             blinkcode_models::EditForm::Patch => EditForm::Patch,
@@ -161,6 +165,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         search,
         ..ToolOptions::new(&outputs)
     });
+    if settings.memory.enabled != Some(false) {
+        tools.push(Arc::new(NotesTool::new(Arc::clone(&live))));
+    }
     let (tools, later_tools) = choose_tools(cli, &config, tools, attended, has_skills, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
@@ -173,6 +180,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
+    for text in instructions.problems() {
+        notes.add(text);
+    }
     let facts = opening.text();
     // Two of a hundred tokens for the list, however many skills there are.
     let room = client.model(&model).window().0 / 50 * 4;
@@ -222,7 +232,6 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             ignored.join(", ")
         ));
     }
-    let live = Live::new(config.clone());
     let permissions = LivePermissions {
         live: Arc::clone(&live),
         usual: Arc::new(CarefulPermissions { roots: roots.clone(), cautious: false }),
