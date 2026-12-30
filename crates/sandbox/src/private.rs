@@ -64,6 +64,7 @@ const HOME: &[&str] = &[
     ".wrangler",
     // Our own sign-in and sessions, and the sign-in of other agents.
     ".config/blink",
+    ".config/blinkcode/provider-keys.json",
     ".local/share/blinkcode",
     ".claude.json",
     ".claude/.credentials.json",
@@ -146,7 +147,9 @@ pub fn private_places() -> Vec<PathBuf> {
     if let Some(cargo) = folder("CARGO_HOME") {
         all.extend(["credentials", "credentials.toml"].map(|file| cargo.join(file)));
     }
-    all.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
+    if let Some(own) = folder("BLINKCODE_HOME") {
+        all.extend(["data", "provider-keys.json"].map(|place| own.join(place)));
+    }
     // Readable only by root, which is what we are in many containers.
     // SAFETY: only asks for a number.
     if unsafe { libc::getuid() } == 0 {
@@ -176,6 +179,16 @@ pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     all
 }
 
+/// The folders of our own that the sandbox relies on: with its locks, and with the settings. The
+/// scripts of skills lie there too, so commands can read them.
+pub(crate) fn kept() -> Vec<PathBuf> {
+    let config = homes().into_iter().map(|home| home.join(".config")).chain(folder("XDG_CONFIG_HOME"));
+    let mut all: Vec<_> = config.map(|config| config.join("blinkcode")).collect();
+    all.extend(folder("BLINKCODE_HOME"));
+    all.push(crate::folders::cache());
+    all
+}
+
 /// The socket of the agent that holds the person's SSH keys.
 pub(crate) fn ssh_agent() -> Option<PathBuf> {
     folder("SSH_AUTH_SOCK").and_then(|socket| socket.canonicalize().ok())
@@ -195,7 +208,7 @@ const MOVED_BY: &[&str] = &[
     "PGPASSFILE",
 ];
 
-fn folder(variable: &str) -> Option<PathBuf> {
+pub(crate) fn folder(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|folder| is_usable(folder))
 }
 

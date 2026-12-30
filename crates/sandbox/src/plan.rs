@@ -3,8 +3,11 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
+    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
+
+use crate::private;
 
 /// In order of strength: of two rules for the same place the later one counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,7 +38,6 @@ const PROTECTED_AT_HOME: &[&str] = &[
     ".zshrc",
     ".gitconfig",
     ".config/autostart",
-    ".config/blinkcode",
     ".config/fish",
     ".config/git",
     ".config/systemd",
@@ -43,6 +45,24 @@ const PROTECTED_AT_HOME: &[&str] = &[
     #[cfg(target_os = "macos")]
     "Library/LaunchAgents",
 ];
+
+/// Each of those with the folder it lies in, also where a variable has moved some of them.
+pub fn at_home() -> Vec<(PathBuf, &'static str)> {
+    let homes = private::homes();
+    let mut all: Vec<_> =
+        homes.iter().flat_map(|home| PROTECTED_AT_HOME.iter().map(|place| (home.clone(), *place))).collect();
+    // Zsh looks for its own files in another folder than the home folder when it is told to.
+    for (variable, usual, name) in
+        [("XDG_CONFIG_HOME", ".config/", ""), ("XDG_DATA_HOME", ".local/share/", ""), ("ZDOTDIR", "", ".z")]
+    {
+        if let Some(folder) = private::folder(variable) {
+            let places = PROTECTED_AT_HOME.iter().filter_map(|place| place.strip_prefix(usual));
+            let places = places.filter(|place| place.starts_with(name));
+            all.extend(places.map(|place| (folder.clone(), place)));
+        }
+    }
+    all
+}
 
 /// What stands in the place of something that doesn't exist, where a system needs that to keep it
 /// from being made. It means nothing to the programs that look there, inside or outside.
@@ -57,12 +77,25 @@ pub enum Filler {
 /// Git reads these in the folder of a repository and runs what the settings in them say, or
 /// follows them to the settings of another folder. A missing one is as good as what is given
 /// here: a repository whose common part is in itself, and no settings.
-const GIT: &[(&str, Filler)] = &[
-    ("config", Filler::File("")),
-    ("config.worktree", Filler::File("")),
-    ("commondir", Filler::File(".\n")),
-    ("hooks", Filler::Folder),
+const GIT: &[(&str, Filler, Yes)] = &[
+    ("config", Filler::File(""), Yes::Opens),
+    ("config.worktree", Filler::File(""), Yes::ChangesNothing),
+    ("commondir", Filler::File(".\n"), Yes::ChangesNothing),
+    ("hooks", Filler::Folder, Yes::Opens),
 ];
+
+/// Our own settings, in the folder for them. Who changes them changes what may run.
+const SETTINGS: &str = "settings.json";
+/// As good as none.
+const NO_SETTINGS: &str = "{}\n";
+
+/// Whether the caller can open a protected place by naming it. What decides where Git finds its
+/// settings can't be opened: who changes that needs no other place any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Yes {
+    Opens,
+    ChangesNothing,
+}
 
 #[derive(Debug, Default)]
 pub struct Plan {
@@ -70,6 +103,12 @@ pub struct Plan {
     pub rules: Vec<(PathBuf, Rule)>,
     /// Protected places that don't exist. The command must not make them.
     pub missing: Vec<(PathBuf, Filler)>,
+    /// Places in those, or in protected ones that exist, which the caller opened and which don't
+    /// exist yet. The command may make these.
+    pub opened: Vec<(PathBuf, Filler)>,
+    /// The folders around them that don't exist yet either, the outer before the inner. The
+    /// command may make them, and nothing else in them.
+    pub around: Vec<PathBuf>,
 }
 
 pub struct Wanted<'a> {
@@ -80,8 +119,10 @@ pub struct Wanted<'a> {
     pub shown: &'a [PathBuf],
     /// Writable, and nobody's project.
     pub ours: &'a [PathBuf],
-    pub homes: &'a [PathBuf],
-    /// Folders of ours with what the sandbox relies on. They are protected as wholes.
+    /// What [`at_home`] gives.
+    pub at_home: &'a [(PathBuf, &'static str)],
+    /// Folders of ours with what the sandbox relies on. They are protected as wholes, and naming
+    /// one opens nothing.
     pub kept: &'a [PathBuf],
     /// Whether something is only ours, put there to keep a missing place from being made.
     pub is_placeholder: &'a dyn Fn(&Path) -> bool,
@@ -94,24 +135,35 @@ impl Plan {
         let absolute = |path: &PathBuf| real_among(&known, &wanted.cwd.join(path));
         let cwd = real(wanted.cwd);
         // What isn't there can't be written to. The command says so itself when it tries.
-        let roots: Vec<_> = wanted.writable.iter().map(absolute).filter(|root| root.exists()).collect();
+        let named: Vec<_> = wanted.writable.iter().map(|path| (absolute(path), kind(path))).collect();
+        let roots: Vec<_> = named.iter().map(|(path, _)| path.clone()).filter(|root| root.exists()).collect();
         plan.rules.extend(roots.iter().map(|root| (root.clone(), Rule::Writable)));
         plan.rules.extend(wanted.ours.iter().map(|folder| (real(folder), Rule::Writable)));
         plan.rules.extend(wanted.shown.iter().map(|place| (absolute(place), Rule::ReadOnly)));
         plan.rules.extend(wanted.hidden.iter().map(|place| (absolute(place), Rule::Hidden)));
         plan.sort();
 
-        let mut guard = Guard { wanted, asked: &plan, found: Self::default(), strict: true };
+        let mut guard = Guard {
+            wanted,
+            asked: &plan,
+            named: &named,
+            found: Self::default(),
+            closed: vec![],
+            strict: true,
+        };
         for root in roots.iter().filter(|root| root.is_dir()) {
             // The temporary folder isn't a project, unless the work happens right there.
             guard.strict = !is_temporary(root) || *root == cwd;
             guard.project(root)?;
         }
         guard.strict = true;
-        guard.homes(&roots)?;
-        let found = guard.found;
+        guard.homes(&roots, &cwd)?;
+        let Guard { found, closed, .. } = guard;
+        plan.rules.retain(|(path, rule)| *rule != Rule::Writable || !closed.contains(path));
         plan.rules.extend(found.rules);
         plan.missing = found.missing;
+        plan.opened = found.opened;
+        plan.around = found.around;
         plan.sort();
         plan.pin();
         Ok(plan)
@@ -135,6 +187,10 @@ impl Plan {
         });
         self.missing.sort();
         self.missing.dedup();
+        self.opened.sort();
+        self.opened.dedup();
+        self.around.sort();
+        self.around.dedup();
     }
 
     /// Every folder around a protected or a hidden place stays where it is. Somewhere else, the
@@ -163,7 +219,11 @@ struct Guard<'a> {
     /// What the caller wants. Only that can open a hidden folder: something protected in it
     /// stays hidden, however exact its path is.
     asked: &'a Plan,
+    /// What the caller wants to be writable, and what to make of each that doesn't exist.
+    named: &'a [(PathBuf, Filler)],
     found: Plan,
+    /// Named places whose rule doesn't count: they stay closed, or are open without it.
+    closed: Vec<PathBuf>,
     /// Whether a place that is missing or a link matters here.
     strict: bool,
 }
@@ -171,7 +231,7 @@ struct Guard<'a> {
 impl Guard<'_> {
     fn project(&mut self, root: &Path) -> Result<(), String> {
         for place in PROTECTED {
-            self.place(root, Path::new(place), Filler::Folder)?;
+            self.place(root, Path::new(place), Filler::Folder, Yes::Opens)?;
         }
         let git = root.join(".git");
         if git.is_dir() && !git.is_symlink() && !(self.wanted.is_placeholder)(&git) {
@@ -179,7 +239,7 @@ impl Guard<'_> {
         } else {
             // Without a repository there is nothing to protect in it, so there can't be one. In
             // a worktree it is a file that says where the repository is.
-            self.place(root, Path::new(".git"), Filler::Folder)?;
+            self.place(root, Path::new(".git"), Filler::Folder, Yes::ChangesNothing)?;
         }
         if let Some((_, entry)) = crate::repository::entry_of(root)
             && self.asked.rule(&entry) == Some(Rule::Writable)
@@ -187,7 +247,7 @@ impl Guard<'_> {
             // The part of the repository that belongs to this worktree.
             self.found.rules.push((entry.clone(), Rule::Writable));
             self.each(&entry, GIT)?;
-            self.place(&entry, Path::new("gitdir"), Filler::File(""))?;
+            self.place(&entry, Path::new("gitdir"), Filler::File(""), Yes::ChangesNothing)?;
         }
         if is_git_folder(root) { self.git(root) } else { Ok(()) }
     }
@@ -197,49 +257,117 @@ impl Guard<'_> {
         // Each submodule and each worktree has settings of its own, and commands for this
         // project have no business there.
         for others in ["modules", "worktrees"] {
-            if folder.join(others).exists() {
-                self.place(folder, Path::new(others), Filler::Folder)?;
+            let place = folder.join(others);
+            if place.exists() {
+                self.place(folder, Path::new(others), Filler::Folder, Yes::ChangesNothing)?;
+            } else {
+                self.close(&place);
             }
         }
         Ok(())
     }
 
-    /// Each place that lies in a writable folder. A folder that is itself such a place was
-    /// opened on purpose.
-    fn homes(&mut self, roots: &[PathBuf]) -> Result<(), String> {
+    /// Each place that lies in a writable folder.
+    fn homes(&mut self, roots: &[PathBuf], cwd: &Path) -> Result<(), String> {
         let known = RefCell::default();
-        let mut places = self.wanted.kept.to_vec();
-        for home in self.wanted.homes {
+        let mut places = Vec::new();
+        for (folder, place) in self.wanted.at_home {
             // By its name, and where that leads.
-            places.extend(PROTECTED_AT_HOME.iter().map(|place| real_among(&known, home).join(place)));
-            places.extend(PROTECTED_AT_HOME.iter().map(|place| home.join(place)));
+            places.extend([real_among(&known, folder).join(place), folder.join(place)]);
         }
         places.extend(places.clone().iter().map(|place| real_among(&known, place)));
         places.sort();
         places.dedup();
-        for path in places {
-            let inside = roots.iter().filter_map(|root| Some((root, path.strip_prefix(root).ok()?)));
-            let Some((root, rest)) = inside.max_by_key(|(root, _)| root.components().count()) else {
-                continue;
-            };
-            if !rest.as_os_str().is_empty() {
-                self.place(root, rest, Filler::Folder)?;
+        for place in places {
+            // A folder that is itself such a place was opened on purpose.
+            self.inside(roots, &place, Filler::Folder, Yes::Opens)?;
+        }
+        for folder in self.wanted.kept {
+            let folder = real_among(&known, folder);
+            if cwd.starts_with(&folder) {
+                // Someone works in it, or in a project below. That has to stay possible.
+                self.inside(roots, &folder.join(SETTINGS), Filler::File(NO_SETTINGS), Yes::ChangesNothing)?;
+            } else {
+                self.close(&folder);
+                self.inside(roots, &folder, Filler::Folder, Yes::ChangesNothing)?;
             }
         }
         Ok(())
     }
 
-    fn each(&mut self, base: &Path, places: &[(&str, Filler)]) -> Result<(), String> {
-        places.iter().try_for_each(|(place, filler)| self.place(base, Path::new(place), *filler))
+    /// Protects a place if it lies in a writable folder.
+    fn inside(&mut self, roots: &[PathBuf], path: &Path, filler: Filler, yes: Yes) -> Result<(), String> {
+        let inside = roots.iter().filter_map(|root| Some((root, path.strip_prefix(root).ok()?)));
+        let inside = inside.filter(|(_, rest)| !rest.as_os_str().is_empty());
+        match inside.max_by_key(|(root, _)| root.components().count()) {
+            Some((root, rest)) => self.place(root, rest, filler, yes),
+            None => Ok(()),
+        }
+    }
+
+    fn each(&mut self, base: &Path, places: &[(&str, Filler, Yes)]) -> Result<(), String> {
+        places.iter().try_for_each(|(place, filler, yes)| self.place(base, Path::new(place), *filler, *yes))
+    }
+
+    fn close(&mut self, place: &Path) {
+        let inside = self.named.iter().filter(|(named, _)| named.starts_with(place));
+        self.closed.extend(inside.map(|(named, _)| named.clone()));
+    }
+
+    /// Lets the caller open this place, or some in it. `true` when nothing is left to protect.
+    fn open(&mut self, place: &Path, yes: Yes) -> bool {
+        if yes == Yes::ChangesNothing {
+            self.close(place);
+            return false;
+        }
+        let mut is_open = false;
+        for (named, filler) in self.named.iter().filter(|(named, _)| named.starts_with(place)) {
+            // Hidden wins, also when what was named is the more exact path.
+            if self.is_hidden(named) {
+                self.closed.push(named.clone());
+            } else if named == place {
+                is_open = true;
+                // In a writable folder it needs no rule of its own. On Linux that would be a mount,
+                // and a program that replaces the file, as Git does, can't replace a mount.
+                if place.parent().is_some_and(|folder| self.rule(folder) == Some(Rule::Writable)) {
+                    self.closed.push(named.clone());
+                }
+            } else if self.is_missing(named) {
+                self.found.opened.push((named.clone(), *filler));
+                let around = named.ancestors().skip(1).take_while(|folder| self.is_missing(folder));
+                let around: Vec<_> = around.map(Path::to_owned).collect();
+                self.found.around.extend(around);
+            }
+        }
+        is_open
+    }
+
+    /// What counts for a place without the ones that stay closed.
+    fn rule(&self, place: &Path) -> Option<Rule> {
+        let counts = |(path, rule): &&(PathBuf, Rule)| {
+            place.starts_with(path) && (*rule != Rule::Writable || !self.closed.contains(path))
+        };
+        self.asked.rules.iter().rev().find(counts).map(|(_, rule)| *rule)
+    }
+
+    fn is_hidden(&self, path: &Path) -> bool {
+        self.wanted.hidden.iter().any(|hidden| path.starts_with(real(&self.wanted.cwd.join(hidden))))
+    }
+
+    fn is_missing(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_err() || (self.wanted.is_placeholder)(path)
     }
 
     /// Walks to the place without following links, since a link inside a writable folder can be
     /// replaced by something else.
-    fn place(&mut self, base: &Path, place: &Path, filler: Filler) -> Result<(), String> {
+    fn place(&mut self, base: &Path, place: &Path, filler: Filler, yes: Yes) -> Result<(), String> {
+        if self.open(&base.join(place), yes) {
+            return Ok(());
+        }
         let mut path = base.to_owned();
         for part in place {
             path.push(part);
-            if self.asked.rule(&path) == Some(Rule::Hidden) {
+            if self.rule(&path) == Some(Rule::Hidden) {
                 return Ok(());
             }
             let is_last = path == base.join(place);
@@ -270,7 +398,7 @@ impl Guard<'_> {
         // Seatbelt goes by names, so there a link can be kept as it is. A mount can't cover one.
         if cfg!(target_os = "macos") {
             let target = real(&path);
-            if self.asked.rule(&target) != Some(Rule::Hidden) {
+            if self.rule(&target) != Some(Rule::Hidden) {
                 self.found.rules.push((target, Rule::ReadOnly));
             }
             self.found.rules.push((path, Rule::ReadOnly));
@@ -283,6 +411,11 @@ impl Guard<'_> {
         }
         Ok(())
     }
+}
+
+/// What a place is to be that doesn't exist yet: a folder when it is written as one, `skills/`.
+fn kind(path: &Path) -> Filler {
+    if path.as_os_str().as_bytes().ends_with(b"/") { Filler::Folder } else { Filler::File("") }
 }
 
 fn is_git_folder(folder: &Path) -> bool {
@@ -341,7 +474,7 @@ mod tests {
             hidden: &at(hidden),
             shown: &[],
             ours: &[],
-            homes: &[],
+            at_home: &[],
             kept: &[],
             is_placeholder: &|_| false,
         })
@@ -371,7 +504,7 @@ mod tests {
             hidden: &[root.join("d")],
             shown: &[],
             ours: &[],
-            homes: &[],
+            at_home: &[],
             kept: &[],
             is_placeholder: &|_| false,
         });

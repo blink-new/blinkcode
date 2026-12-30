@@ -98,7 +98,7 @@ mod unix {
     use crate::{
         environment::{environment, shell},
         folders::{self, Temporary},
-        plan::real,
+        plan::{self, real},
         private,
         running::{Ends, Running},
         spawn::{self, Launch, STATUS},
@@ -119,7 +119,8 @@ mod unix {
         pub hidden: &'a [PathBuf],
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
-        pub homes: &'a [PathBuf],
+        pub at_home: &'a [(PathBuf, &'static str)],
+        pub kept: &'a [PathBuf],
         /// Sockets of programs outside that the person opened.
         pub sockets: &'a [PathBuf],
         /// The terminal of the command, if it has one.
@@ -212,7 +213,7 @@ mod unix {
                 variables.push(("SSH_AUTH_SOCK".into(), agent.clone().into_os_string()));
                 sockets.push(agent);
             }
-            let homes: Vec<_> = private::homes().into_iter().collect();
+            let (at_home, kept) = (plan::at_home(), private::kept());
             let mut hidden = private::private_places();
             hidden.extend_from_slice(unreadable);
             // No session can look into the folder of another.
@@ -233,7 +234,8 @@ mod unix {
                     hidden: &hidden,
                     shown: &shown,
                     ours: &ours,
-                    homes: &homes,
+                    at_home: &at_home,
+                    kept: &kept,
                     sockets: &sockets,
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
