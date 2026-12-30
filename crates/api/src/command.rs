@@ -52,6 +52,8 @@ pub trait RunningCommand: Send {
     fn is_alive(&mut self) -> bool {
         true
     }
+    /// Let go of it without ending it, for a server that must outlive the program.
+    fn detach(self: Box<Self>);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
