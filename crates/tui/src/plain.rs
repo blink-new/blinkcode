@@ -367,7 +367,7 @@ pub fn run_plain(inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<End
         for message in batch.system {
             match message {
                 Arrived::Held(held) if !held.things.is_empty() => plain.say(trust::notice(&held)),
-                Arrived::WithoutSandbox => plain.say("Commands run without a sandbox here."),
+                Arrived::WithoutSandbox => plain.say("There is no sandbox here."),
                 _ => {}
             }
         }
