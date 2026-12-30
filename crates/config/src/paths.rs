@@ -1,0 +1,125 @@
+//! Where everything is.
+
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+/// The folders outside the project. Tests make their own; the program uses [`Paths::from_env`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    /// The person's settings, instructions, skills and so on.
+    pub config: PathBuf,
+    /// Sessions, notes, plugins and what the person trusts.
+    pub data: PathBuf,
+    /// For `~`, and for the `.claude` and `.agents` folders of other tools.
+    pub home: Option<PathBuf>,
+    /// The company's files, first the one of the system. More folders can only add rules.
+    pub company: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("There is no home folder: HOME is not set. Set BLINKCODE_HOME to a folder this user can write to.")]
+pub struct NoHome;
+
+impl Paths {
+    /// `BLINKCODE_HOME` moves settings and data together. `BLINKCODE_POLICY` names one more
+    /// folder with company rules; the system's own can't be switched off this way.
+    pub fn from_env() -> Result<Self, NoHome> {
+        Self::from_vars(|name| env::var_os(name).map(PathBuf::from))
+    }
+
+    fn from_vars(var: impl Fn(&str) -> Option<PathBuf>) -> Result<Self, NoHome> {
+        // A relative path here would mean another folder in every project.
+        let var = |name: &str| var(name).filter(|path| path.is_absolute());
+        let home =
+            var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| home.parent().is_some());
+        let mut company = vec![system_folder()];
+        company.extend(var("BLINKCODE_POLICY"));
+        let (config, data) = if let Some(own) = var("BLINKCODE_HOME") {
+            (own.clone(), own.join("data"))
+        } else {
+            let (config, data) = if cfg!(windows) {
+                ("APPDATA", "LOCALAPPDATA")
+            } else {
+                ("XDG_CONFIG_HOME", "XDG_DATA_HOME")
+            };
+            let place = |name: &str, usual: &str| {
+                var(name)
+                    .or_else(|| home.as_ref().map(|home| home.join(usual)))
+                    .map(|folder| folder.join("blinkcode"))
+            };
+            let usual = if cfg!(windows) {
+                ("AppData/Roaming", "AppData/Local")
+            } else {
+                (".config", ".local/share")
+            };
+            (place(config, usual.0).ok_or(NoHome)?, place(data, usual.1).ok_or(NoHome)?)
+        };
+        Ok(Self { config, data, home, company })
+    }
+
+    pub fn user_settings(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    pub(crate) fn trust(&self) -> PathBuf {
+        self.data.join("trust.json")
+    }
+
+    /// `~/x` with the home folder in place of `~`. Anything else is taken from `base`.
+    pub fn resolve(&self, base: &Path, text: &str) -> PathBuf {
+        let rest = text.strip_prefix("~/").or_else(|| text.strip_prefix(r"~\").filter(|_| cfg!(windows)));
+        match (&self.home, rest) {
+            (Some(home), Some(rest)) => home.join(rest),
+            (Some(home), None) if text == "~" => home.clone(),
+            _ => base.join(text),
+        }
+    }
+}
+
+fn system_folder() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(r"C:\Program Files\Blinkcode")
+    } else if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/Blinkcode")
+    } else {
+        PathBuf::from("/etc/blinkcode")
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn paths(vars: &[(&str, &str)]) -> Result<Paths, NoHome> {
+        Paths::from_vars(|name| {
+            vars.iter().find(|(key, _)| *key == name).map(|(_, value)| PathBuf::from(value))
+        })
+    }
+
+    #[test]
+    fn the_usual_places() {
+        let usual = paths(&[("HOME", "/h")]).unwrap();
+        assert_eq!(usual.config, Path::new("/h/.config/blinkcode"));
+        assert_eq!(usual.data, Path::new("/h/.local/share/blinkcode"));
+        let moved =
+            paths(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/c"), ("XDG_DATA_HOME", "relative")]).unwrap();
+        assert_eq!(moved.config, Path::new("/c/blinkcode"));
+        assert_eq!(moved.data, Path::new("/h/.local/share/blinkcode"));
+        assert_eq!(paths(&[("BLINKCODE_HOME", "/b")]).unwrap().data, Path::new("/b/data"));
+    }
+
+    /// A user without a home gets a clear message, and nothing is written to `/`.
+    #[test]
+    fn no_home_is_said() {
+        assert_eq!(paths(&[]), Err(NoHome));
+        assert_eq!(paths(&[("HOME", "/")]), Err(NoHome));
+    }
+
+    #[test]
+    fn a_policy_folder_is_only_ever_added() {
+        let paths = paths(&[("HOME", "/h"), ("BLINKCODE_POLICY", "/p")]).unwrap();
+        assert_eq!(paths.company, [system_folder(), PathBuf::from("/p")]);
+    }
+}
