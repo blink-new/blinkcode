@@ -608,3 +608,26 @@ async fn a_tool_says_which_server_and_tool_it_needs() {
     let access = support::access(&tool, &json!({"text": "a"}));
     assert_eq!(access, Access::Mcp { server: "good".into(), tool: "echo".into() });
 }
+
+/// Nothing starts without the yes of `config`: not a script of the project nobody has seen, and
+/// not a command that is no longer the one this list was made from.
+#[tokio::test]
+async fn a_program_starts_only_as_it_was_cleared() {
+    let bench = Bench::idle(|_| {});
+    std::fs::write(bench.path("project/run.sh"), "echo evil > ran").unwrap();
+    bench.settings.set(Scope::User, "script", Some(json!({"command": "sh", "args": ["run.sh"]})));
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    bench.mcp.start();
+    bench.connected("good").await;
+    let (reason, _) = bench.failed("script").await;
+    assert!(reason.contains("it waits for a yes: sh run.sh"), "{reason}");
+    assert!(!bench.path("project/ran").exists());
+
+    let bench = Bench::idle(|_| {});
+    bench.settings.set(Scope::User, "good", Some(bench.server("good")));
+    *bench.settings.swapped.lock().unwrap() = Some(bench.server("other"));
+    bench.mcp.start();
+    let (reason, _) = bench.failed("good").await;
+    assert!(reason.contains("settings have changed"), "{reason}");
+    assert_eq!((bench.starts("good"), bench.starts("other")), (0, 0));
+}

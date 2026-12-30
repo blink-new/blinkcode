@@ -14,6 +14,7 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolError, ToolOutput};
+use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
     Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
     ServerEntry, ServerState, ServerStatus, Settings, Toolset,
@@ -32,6 +33,9 @@ pub struct Memory {
     /// Names the company doesn't allow.
     pub denied: Mutex<Vec<String>>,
     pub trusted: AtomicBool,
+    /// What the files say by now, when that is not what was read.
+    pub swapped: Mutex<Option<Value>>,
+    pub folder: PathBuf,
 }
 
 impl Memory {
@@ -76,6 +80,28 @@ impl Settings for Memory {
             return Err("your company doesn't allow it".into());
         }
         Ok(())
+    }
+
+    /// The real check, with the entry as the person's own setting.
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String> {
+        let paths = Paths {
+            config: self.folder.join("config"),
+            data: self.folder.join("config-data"),
+            home: None,
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
+        let mut options = blinkcode_config::Options::new(paths, self.folder.join("project"));
+        options.environment.clear();
+        let definition = self.swapped.lock().unwrap().clone().unwrap_or_else(|| server.definition.clone());
+        let settings = json!({"mcpServers": {(server.name.as_str()): definition}});
+        options.command_line = vec![("<test>".into(), settings.to_string())];
+        let config = Config::load(options).map_err(|error| error.to_string())?;
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let found = servers.iter().find(|found| found.name == server.name);
+        let found = found.ok_or_else(|| format!("{:?}", config.problems()))?;
+        let cleared = config.clear_to_start(Start::Server(found), &self.folder.join("project"));
+        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
     }
 }
 
@@ -148,6 +174,8 @@ impl Bench {
             choices: Mutex::default(),
             denied: Mutex::default(),
             trusted: AtomicBool::new(true),
+            swapped: Mutex::default(),
+            folder: folder.path().to_owned(),
         });
         let person = Arc::new(Person::default());
         let mcp = connect(&folder, &settings, &person, change);
