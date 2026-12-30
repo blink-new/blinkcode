@@ -2,14 +2,13 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
 use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
-use blinkcode_protocol::Masker;
 
 use super::{BLINK, Notes, connect};
 use crate::{exit::Exit, headless::args::RunArgs};
@@ -53,7 +52,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
     // What is said about a key is for a session, not for a list.
-    let notes = Notes { has_screen: true, kept: Mutex::default(), masker: Masker::default() };
+    let notes = Notes::new(true);
     let client = match connect(cli, config, &prefix, &notes).await {
         Ok(connected) => connected.client,
         Err(failure) if failure.exit == Exit::SignIn => return None,

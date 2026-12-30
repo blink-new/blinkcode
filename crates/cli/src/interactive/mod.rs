@@ -144,15 +144,15 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled {
-        session, session_id, start, notes, scratch, providers, switch, effort, config, held, ..
-    } = assemble(Request { args: &args, attended: true, has_screen: true }).await?;
+    let Assembled { session, session_id, start, notes, scratch, config, held, handles } =
+        assemble(Request { args: &args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
-    let effort = RealEffort::new(providers, start["model"].as_str().unwrap_or_default(), effort);
+    let effort =
+        RealEffort::new(handles.providers, start["model"].as_str().unwrap_or_default(), handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -169,7 +169,17 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, effort, switch, facts, config, _scratch: scratch })
+    Ok(Started {
+        session,
+        id,
+        before,
+        held,
+        effort,
+        switch: handles.switch,
+        facts,
+        config,
+        _scratch: scratch,
+    })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.

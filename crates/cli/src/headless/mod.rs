@@ -99,7 +99,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch, switch, .. } =
+    let Assembled { session, session_id, start, scratch, handles, .. } =
         session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
     let run = Run {
         _scratch: scratch,
@@ -116,7 +116,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         keep_running: false,
         session_id,
         start,
-        switch,
+        switch: handles.switch,
     };
     Ok((session, input, run))
 }

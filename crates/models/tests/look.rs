@@ -36,6 +36,11 @@ type Answers = Vec<(&'static str, u16, String)>;
 impl Host {
     /// `wants` is a header line in small letters without which nothing is said.
     async fn start(answers: Answers, wants: Option<&'static str>) -> Self {
+        Self::start_as(answers, wants, false).await
+    }
+
+    /// With an open list, only the forms want the header.
+    async fn start_as(answers: Answers, wants: Option<&'static str>, has_open_list: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -51,7 +56,9 @@ impl Host {
                 let headers = head.to_lowercase();
                 let found = answers.iter().find(|(known, ..)| *known == place);
                 let (status, body) = match found {
-                    _ if wants.is_some_and(|line| !headers.contains(line)) => {
+                    _ if !(has_open_list && place.starts_with("GET"))
+                        && wants.is_some_and(|line| !headers.contains(line)) =>
+                    {
                         (401, json!({"error": {"message": format!("bad key {KEY}")}}).to_string())
                     }
                     Some((_, status, body)) => (*status, body.clone()),
@@ -158,6 +165,22 @@ async fn a_wrong_key_and_a_missing_one_are_told_apart() {
     let missing = host.look("/v1", false, None).await.unwrap_err();
     assert_eq!((&wrong.kind, &missing.kind), (&Kind::WrongKey, &Kind::NeedsKey));
     assert!(!wrong.message.contains(KEY) && wrong.message.contains("doesn't take this key"), "{wrong}");
+}
+
+/// A list for everybody, and forms that want a key: it is the key, and not the address.
+#[tokio::test]
+async fn a_list_for_everybody_says_nothing_about_the_key() {
+    let answers = || vec![("GET /v1/models", 200, list()), ("POST /v1/chat/completions", 400, missing())];
+    for typed in ["", "/v1"] {
+        let host = Host::start_as(answers(), Some("bearer another"), true).await;
+        let wrong = host.look(typed, true, None).await.unwrap_err();
+        assert!(wrong.kind == Kind::WrongKey && wrong.message.contains("doesn't take this key"), "{wrong}");
+        assert_eq!(host.look(typed, false, None).await.unwrap_err().kind, Kind::NeedsKey);
+        // The right header for the key is found at the forms then.
+        let host = Host::start_as(answers(), Some("x-api-key: sk-test"), true).await;
+        let seen = host.look(typed, true, None).await.unwrap();
+        assert_eq!((seen.endpoint.key_header.as_deref(), seen.models.len()), (Some("x-api-key"), 1));
+    }
 }
 
 /// A gateway that fails with JSON for every address it doesn't know. The key is what's wrong, and

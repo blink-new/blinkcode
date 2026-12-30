@@ -1,6 +1,6 @@
 //! Another provider in the middle of a session.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use blinkcode_config::Config;
 use blinkcode_models::Providers;
@@ -39,7 +39,7 @@ impl Switch {
         if !is_known || provider == self.providers.first() {
             return Ok(command);
         }
-        let notes = Notes { has_screen: true, kept: Mutex::default(), masker: self.masker.clone() };
+        let notes = Notes { masker: self.masker.clone(), ..Notes::new(true) };
         let connected = connect(&self.cli, &config, named, &notes).await;
         let new = connected.map_err(|failure| stays(&failure.message))?;
         let there = new.client.name_there(&new.model);

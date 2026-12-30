@@ -226,6 +226,9 @@ pub struct Endpoint {
     pub urls: BTreeMap<Format, String>,
     /// Whole address of the model list, or empty when there is none.
     pub models_url: Option<String>,
+    /// Tells about a key, free of charge. For providers that show their list of models to everybody,
+    /// so that reading it says nothing about the key.
+    pub key_url: Option<String>,
     pub key: Key,
     /// How long a key a program printed is used before it is asked again. Absent, five minutes.
     pub key_seconds: Option<u64>,
@@ -292,6 +295,7 @@ impl Default for Endpoint {
             formats: vec![Format::Chat],
             urls: BTreeMap::new(),
             models_url: None,
+            key_url: None,
             key: Key::None,
             key_seconds: None,
             key_header: None,
@@ -350,6 +354,7 @@ impl Endpoint {
         self.base_url = base_url.into();
         self.urls.clear();
         self.models_url = None;
+        self.key_url = None;
         self.generation_url = None;
         self
     }
@@ -606,6 +611,7 @@ mod tests {
             all.extend(moved.formats.iter().map(|format| moved.url(*format)));
             all.extend(moved.list_url());
             all.extend(moved.generation_url.clone());
+            all.extend(moved.key_url.clone());
             assert!(all.iter().all(|url| url.starts_with("https://gateway.corp/v1")), "{all:?}");
         }
     }
