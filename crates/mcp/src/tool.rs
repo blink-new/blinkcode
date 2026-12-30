@@ -72,6 +72,9 @@ pub(crate) fn failed(server: &str, error: CallError) -> ToolError {
             "the MCP server {server:?} was told to stop; it may have partly run"
         )),
         CallError::Refused(reason) => ToolError::Failed(reason),
+        CallError::SignIn(_) => ToolError::Failed(format!(
+            "nothing was run: the MCP server {server:?} needs a sign-in. The user can do it in `/mcp`"
+        )),
         CallError::Broken(reason) => ToolError::Failed(format!(
             "the MCP server {server:?} gave no usable answer: {reason}. The call may have run, so look before you \
              send it again"

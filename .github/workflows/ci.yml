@@ -47,6 +47,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture
+      # Undo once more on a disk that can share space between files, as on many Linux machines.
+      - run: |
+          sudo apt-get install -y -qq xfsprogs
+          truncate -s 6G "$RUNNER_TEMP/clones.img"
+          mkfs.xfs -q -m reflink=1 "$RUNNER_TEMP/clones.img"
+          sudo mkdir /mnt/clones
+          sudo mount -o loop "$RUNNER_TEMP/clones.img" /mnt/clones
+          sudo chmod 1777 /mnt/clones
+      - run: |
+          cargo nextest run -p blinkcode-store --locked --cargo-profile limits -E 'binary(undo)'
+          cargo nextest run -p blinkcode-store --locked --cargo-profile limits --run-ignored only -E 'test(a_project_of_50_000)' --no-capture
+        env:
+          TMPDIR: /mnt/clones
+          BLINKCODE_TEST_CLONES: 1
 
   # The release build aborts on a panic, so what happens then can only be tested in it.
   release:
