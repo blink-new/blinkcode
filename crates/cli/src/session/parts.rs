@@ -8,6 +8,8 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Event, EventBody};
 use blinkcode_store::SessionWriter;
 
+use crate::debug_log;
+
 /// What the provider, the model's profile and the person say about each model.
 pub struct Models {
     pub client: Client,
@@ -45,11 +47,13 @@ pub struct Log(pub SessionWriter);
 
 impl SessionLog for Log {
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event {
-        match self.0.append(agent_id, body.clone()) {
+        let event = match self.0.append(agent_id, body.clone()) {
             Ok(appended) => appended.event,
             // This session takes nothing more. `unsaved` says so before the next paid call.
             Err(_) => Event { seq: self.0.last_seq(), at: 0, agent_id: agent_id.map(str::to_owned), body },
-        }
+        };
+        debug_log::event(&event);
+        event
     }
 
     fn unsaved(&self) -> Option<String> {

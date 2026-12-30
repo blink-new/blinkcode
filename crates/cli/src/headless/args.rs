@@ -136,6 +136,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Attach a file, or a folder's list of names
+    #[arg(short = 'f', long = "file", value_name = "FILE")]
+    pub file: Vec<PathBuf>,
+
+    /// Attach a picture
+    #[arg(short = 'i', long = "image", value_name = "FILE")]
+    pub image: Vec<PathBuf>,
+
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]
@@ -148,6 +156,14 @@ pub struct RunArgs {
     /// The saved sign-in to use
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
+
+    /// Write down what the program does. For some parts only: --debug=model,hooks or --debug=!model
+    #[arg(long, value_parser = crate::debug_log::wanted, value_name = "PARTS", num_args = 0..=1, require_equals = true, default_missing_value = "all")]
+    pub debug: Option<crate::debug_log::Wanted>,
+
+    /// The same, into this file
+    #[arg(long, value_name = "FILE")]
+    pub debug_file: Option<PathBuf>,
 
     /// Say on stderr what happens
     #[arg(long)]
