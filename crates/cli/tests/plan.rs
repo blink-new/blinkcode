@@ -95,6 +95,8 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     terminal.wait_for("Nothing was approved").unwrap();
     turn_ends(&terminal);
     assert!(terminal.screen().contains("Plans only"), "{}", terminal.screen());
+    // A small window has no room to say that it works, and leaving waits for the end of that.
+    terminal.resize(40, 100).unwrap();
     say(&terminal, "in two steps please");
     terminal.wait_for("What else?").unwrap();
     assert_eq!(leave(terminal), 0);
