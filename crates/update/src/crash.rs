@@ -2,7 +2,7 @@
 //! start by its name, take the next update, and go back.
 #![allow(clippy::unwrap_used)]
 
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use blinkcode_net::{Net, Settings};
 use url::Url;
@@ -11,7 +11,7 @@ use crate::{Releases, Rules, Updater, Version};
 
 #[path = "../tests/common/mod.rs"]
 mod common;
-use common::{Place, version};
+use common::{Place, Running, version};
 
 /// Every moment an update on this system goes through, in order.
 #[cfg(unix)]
@@ -37,10 +37,9 @@ async fn victim() {
 /// Runs the victim while the program runs, as it does when it updates itself: Windows then needs
 /// two steps. With a moment the victim must die there; without one it must succeed.
 fn change(place: &Place, current: &str, to: Option<&str>, moment: Option<&str>) {
-    let mut running = start_waiting(place);
+    let running = Running::start(&place.program());
     change_at_rest(place, current, to, moment);
-    drop(running.stdin.take());
-    running.wait().unwrap();
+    assert_eq!(running.end(), format!("blinkcode {current}"), "it runs on as it was");
 }
 
 /// The same while no program runs.
@@ -56,11 +55,6 @@ fn change_at_rest(place: &Place, current: &str, to: Option<&str>, moment: Option
     let words = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.success(), moment.is_none(), "{current} to {to:?} at {moment:?}: {words}");
     assert!(moment.is_none() || !words.contains("panicked"), "it must die, not fail: {words}");
-}
-
-fn start_waiting(place: &Place) -> Child {
-    let mut command = Command::new(place.program());
-    command.arg("wait").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
 }
 
 /// Types the name into each shell of this system and gives the version that answers.
