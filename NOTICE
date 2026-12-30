@@ -1,0 +1,14 @@
+Blink Code
+Copyright 2026 Blink
+
+Parts of this program are adapted from other open-source projects.
+
+OpenAI Codex, https://github.com/openai/codex, commit cfbdbdcc4a6308425c91e70d30fca332f1bdd530
+Copyright 2025 OpenAI
+Licensed under the Apache License, Version 2.0 (see LICENSE)
+
+  crates/sandbox/src/macos/policy.sbpl    from codex-rs/sandboxing/src/seatbelt_base_policy.sbpl,
+                                          seatbelt_preferences_policy.sbpl and seatbelt.rs. Changed:
+                                          other system facts, services and socket rules.
+  crates/sandbox/src/linux/seccomp.rs     from codex-rs/linux-sandbox/src/seccomp.rs. Changed: another
+                                          list of calls, and written without a library.
