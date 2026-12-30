@@ -5,8 +5,10 @@
 1. The provider or the machine failed: no score. It is tried again, at most twice, and always shown.
    The provider failed if the last call the proxy saw ended in an error of the provider. An error the
    harness got over changes nothing. The task's result plays no part in this, so nobody gains a second try.
+   The machine failed if the harness was never started, or if the grader could give no grade.
 2. The harness failed or ran out of time: 0, whatever the grader says.
 3. Otherwise the task's own grader decides: 1 for the full reward, else 0.
+4. If the machine breaks in every try after the harness was started, the harness may be what breaks it: 0.
 """
 
 from __future__ import annotations
@@ -34,15 +36,20 @@ COUNTED: frozenset[str] = frozenset({"solved", "failed", "harness_failed", "time
 #: Failures of others, tried again.
 AGAIN: frozenset[str] = frozenset({"provider_failed", "machine_failed"})
 ATTEMPTS = 3
+#: So many failures of the provider in a row are an outage. Going on would use up everybody's attempts.
+OUTAGE = 10
 
-#: Harbor's names for a harness that ended badly by itself. Memory is one of them: every arm has the same.
-#: Any other name is trouble of the machine, or of Harbor, and never counts against a harness.
+#: Harbor's names for a harness that used up the memory, which is the same for every arm. Harbor doesn't
+#: grade such a trial.
+MEMORY_ERRORS: frozenset[str] = frozenset({"SandboxLikelyOutOfMemoryError", "MemoryLimitExceededError"})
+#: Its names for a harness that ended badly in another way. Any name that is in neither list is trouble of
+#: the machine, or of Harbor, and never counts against a harness.
 HARNESS_ERRORS: frozenset[str] = frozenset(
     """NonZeroAgentExitCodeError ApiError ApiRateLimitError ApiUsageLimitError ApiInternalServerError
     ApiOverloadedError ApiConnectionClosedError ApiResponseStalledError OutputTokenExceededError
     ContextWindowExceededError UnknownApiError ApiProviderResourceNotFoundError AgentSafetyRefusalError
     AgentAuthenticationError ModelNotFoundError AgentVersionTooOldError UnsupportedModelParametersError
-    NetworkConnectionError SandboxLikelyOutOfMemoryError MemoryLimitExceededError""".split()
+    NetworkConnectionError""".split()
 )
 
 
@@ -69,8 +76,11 @@ def plan(chosen: Sequence[Arm], tasks: Sequence[Task], repeats: int) -> list[Pla
 
 def judge(finished: Finished | None, calls: Sequence[dict[str, Any]]) -> tuple[Outcome, str]:
     """The rule at the top of this file. Returns the outcome and why."""
-    if any(call.get("stopped") == "run_limit" for call in calls):
+    stops = {call.get("stopped") for call in calls}
+    if "run_limit" in stops:
         return "stopped", "the spending limit of the run was reached"
+    if "provider_refused" in stops:
+        return "stopped", "the provider refused our key"
     if calls and "provider_error" in calls[-1]:
         return "provider_failed", calls[-1]["provider_error"]
     if finished is None:
@@ -78,14 +88,16 @@ def judge(finished: Finished | None, calls: Sequence[dict[str, Any]]) -> tuple[O
     trouble = f"{finished.exception}: {finished.message}" if finished.exception else ""
     if not finished.agent_ran:
         return "machine_failed", trouble or "the harness was never started"
+    if finished.exception in MEMORY_ERRORS:
+        return "harness_failed", trouble
+    if finished.reward is None:
+        return "machine_failed", trouble or "the grader gave no grade"
     if finished.exception == "AgentTimeoutError":
         return "timed_out", trouble
     if finished.exception in HARNESS_ERRORS:
         return "harness_failed", trouble
     if finished.exception:
         return "machine_failed", trouble
-    if finished.reward is None:
-        return "machine_failed", "the grader gave no grade"
     return ("solved" if finished.reward >= 1 else "failed"), f"reward {finished.reward:g}"
 
 
@@ -144,12 +156,15 @@ class Bench:
     effort: str
     trial_limit: float
     environment: str = "docker"
+    #: Seconds before a trial that failed through others is tried again.
+    pause: float = 60
     #: How a job is run. Only the tests put something else here.
     start: Start = harbor_job.run
 
     def __post_init__(self) -> None:
         self.ledger = Ledger(self.folder / "trials.jsonl")
         self.halted: str | None = None
+        self._provider_failures = 0
 
     async def run(self, planned: Iterable[Planned], at_once: int, hours: float) -> None:
         """Works through the plan in order. Stops beginning new trials at a limit."""
@@ -162,6 +177,8 @@ class Bench:
                     if time.monotonic() > until:
                         self.halted = f"the {hours:g} hours are over"
                         return
+                    if self.ledger.ended.get(trial.key, [{}])[-1].get("outcome") in AGAIN:
+                        await asyncio.sleep(self.pause)
                     await self._attempt(trial, attempt)
 
         async with asyncio.TaskGroup() as group:
@@ -199,8 +216,18 @@ class Bench:
     def _end(self, trial: Planned, attempt: int, finished: Finished | None) -> None:
         calls = self.proxy.calls(self._name(trial, attempt))
         outcome, why = judge(finished, calls)
+        if outcome == "machine_failed" and finished and finished.agent_ran:
+            before = self.ledger.ended.get(trial.key, [])
+            broken = sum(
+                line["outcome"] == "machine_failed" and line.get("agent_ran", False) for line in before
+            )
+            if broken + 1 >= ATTEMPTS:
+                outcome, why = "harness_failed", f"the machine broke in each of {ATTEMPTS} tries: {why}"
+        self._provider_failures = self._provider_failures + 1 if outcome == "provider_failed" else 0
         if outcome == "stopped":
             self.halted = why
+        elif self._provider_failures >= OUTAGE:
+            self.halted = f"the provider failed {OUTAGE} trials in a row, last with: {why}"
         found = dataclasses.asdict(finished) if finished else {}
         found.pop("trajectory", None)
         self.ledger.write(

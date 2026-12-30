@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import secrets
 import sys
 from pathlib import Path
 from typing import Any
@@ -57,23 +58,47 @@ async def fetch(task: sets.Task, folder: Path) -> Path:
 
 
 def scene(task: Path, solve: bool) -> Scene:
-    """Recognised by the first words of the task."""
+    """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
+    look = "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
     if not solve:
-        return Scene(when=words, commands=("true",), say="Done.")
+        return Scene(when=words, commands=(look,), say="Done.")
     solution = (task / "solution" / "solve.sh").read_text()
     write = f"cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
-    return Scene(when=words, commands=(write,), say="Done.")
+    return Scene(when=words, commands=(look, write), say="Done.")
 
 
-async def prove(arms: list[harbor_job.Arm], names: list[str], out: Path, solve: bool) -> list[dict[str, Any]]:
+def holding(folder: Path, secret: str) -> list[Path]:
+    """The files in which a secret can be read."""
+    return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
+
+
+def invalid_trajectories(folder: Path) -> list[str]:
+    """What Harbor's own validator says about the trajectories the adapters wrote."""
+    from harbor.utils.trajectory_validator import TrajectoryValidator
+
+    problems = []
+    for file in folder.glob("jobs/*/*/agent/trajectory.json"):
+        validator = TrajectoryValidator()
+        if not validator.validate(file):
+            problems.append(f"{file}: {validator.get_errors()}")
+        if "HOME=" not in file.read_text():
+            problems.append(
+                f"{file} doesn't show what the harness was given, so nothing is known about leaks"
+            )
+    return problems
+
+
+async def prove(
+    arms: list[harbor_job.Arm], names: list[str], out: Path, solve: bool, key: str
+) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
     chosen = [listed[name] for name in names]
     folders = await asyncio.gather(*(fetch(task, out / "tasks") for task in chosen))
     server = ModelServer([scene(folder, solve) for folder in folders], out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
-    proxy = Proxy(model, "high", "no-key", limit=5.0, log=out / "calls.jsonl")
+    proxy = Proxy(model, "high", key, limit=5.0, log=out / "calls.jsonl")
     await proxy.start(DOCKER_HOST)
     bench = trials.Bench(
         folder=out,
@@ -82,6 +107,7 @@ async def prove(arms: list[harbor_job.Arm], names: list[str], out: Path, solve: 
         model=MODEL,
         effort="high",
         trial_limit=1.0,
+        pause=5,
     )
     try:
         await bench.run(trials.plan(arms, chosen, 1), at_once=4, hours=0.5)
@@ -104,7 +130,9 @@ def main() -> None:
     harbor_job.harbor()
     wanted = "failed" if options.do_nothing else "solved"
     chosen = [known[key] for key in options.arms]
-    found = asyncio.run(prove(chosen, options.tasks, options.out.resolve(), not options.do_nothing))
+    out = options.out.resolve()
+    key = f"sk-{secrets.token_hex(24)}"
+    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key))
     for line in found:
         shown = (
             "arm",
@@ -118,7 +146,12 @@ def main() -> None:
             "trial_seconds",
         )
         print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
-    good = [line for line in found if line["outcome"] == wanted]
+    if leaks := holding(out, key):
+        sys.exit(f"The key of the provider can be read in {leaks[0]}")
+    if problems := invalid_trajectories(out):
+        sys.exit("\n".join(problems))
+    good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
+    # A machine that failed is tried again, and only the last word on a trial counts.
     if len(good) != len(chosen) * len(options.tasks):
         sys.exit(f"{len(good)} of {len(chosen) * len(options.tasks)} trials were {wanted}")
 

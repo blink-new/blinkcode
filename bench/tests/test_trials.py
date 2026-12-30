@@ -32,10 +32,12 @@ def finished(reward=1.0, exception=None, ran=True) -> Finished:
         # A harness that crashes or runs out of time gets 0, even if the grader would have been kind.
         (finished(1.0, "NonZeroAgentExitCodeError"), [OK], "harness_failed"),
         (finished(1.0, "AgentTimeoutError"), [OK], "timed_out"),
-        (finished(None, "AgentTimeoutError"), [OK], "timed_out"),
+        # The container was gone, so the end of the harness says nothing about the harness.
+        (finished(None, "NonZeroAgentExitCodeError"), [OK], "machine_failed"),
+        (finished(None, "AgentTimeoutError"), [OK], "machine_failed"),
         # A harness that crashes before its first call doesn't get another try for it.
         (finished(0.0, "NonZeroAgentExitCodeError"), [], "harness_failed"),
-        (finished(0.0, "SandboxLikelyOutOfMemoryError"), [OK], "harness_failed"),
+        (finished(None, "SandboxLikelyOutOfMemoryError"), [OK], "harness_failed"),
         # What the harness prints about its provider doesn't count; what the proxy saw does.
         (finished(0.0, "ApiInternalServerError"), [OK], "harness_failed"),
         (finished(0.0, "ApiInternalServerError"), [OK, BROKEN], "provider_failed"),
@@ -51,6 +53,7 @@ def finished(reward=1.0, exception=None, ran=True) -> Finished:
         (finished(None, "SomethingNobodyKnows"), [OK], "machine_failed"),
         # The limit of the run ends a trial without a verdict.
         (finished(0.0), [OK, {**OK, "stopped": "run_limit"}], "stopped"),
+        (finished(0.0), [{**OK, "stopped": "provider_refused", "provider_error": "401"}], "stopped"),
         # A trial that used up its own share is judged like any other.
         (finished(0.0), [OK, {**OK, "stopped": "trial_limit"}], "failed"),
     ],
@@ -65,8 +68,7 @@ def test_harbor_knows_no_other_name_for_a_failed_harness():
     def names(kind):
         return {kind.__name__}.union(*(names(child) for child in kind.__subclasses__()))
 
-    memory = {"SandboxLikelyOutOfMemoryError", "MemoryLimitExceededError"}
-    assert names(base.NonZeroAgentExitCodeError) == trials.HARNESS_ERRORS - memory
+    assert names(base.NonZeroAgentExitCodeError) == trials.HARNESS_ERRORS
 
 
 ARMS = [Arm(key=key, label=key, agent=key, version="1", format="chat") for key in ("a", "b", "c")]
@@ -105,7 +107,7 @@ class Scripted:
 def a_bench(folder: Path, start) -> trials.Bench:
     model = prices.model("deepseek-v4.1-flash-1214")
     proxy = Proxy(model, "high", "key", 1.0, folder / "calls.jsonl")
-    return trials.Bench(folder, proxy, "http://proxy", model.name, "high", 1.0, start=start)
+    return trials.Bench(folder, proxy, "http://proxy", model.name, "high", 1.0, pause=0, start=start)
 
 
 def work(bench: trials.Bench, arms=ARMS, repeats=1, hours=1.0) -> None:
@@ -157,6 +159,35 @@ def test_failures_of_others_are_tried_three_times_and_all_stay_in_the_book(tmp_p
     assert found == {"machine_failed": 3, "harness_failed": 3}
     scores = [line["score"] for lines in bench.ledger.ended.values() for line in lines]
     assert sorted(scores, key=str) == [0, 0, 0, None, None, None]
+
+
+def test_a_harness_that_wrecks_its_container_every_time_gets_a_zero(tmp_path):
+    bench = a_bench(tmp_path, Scripted(lambda name: finished(None, "NonZeroAgentExitCodeError")))
+    asyncio.run(bench.run(trials.plan(ARMS[:1], TASKS[:1], 1), at_once=1, hours=1))
+    [lines] = bench.ledger.ended.values()
+    assert [line["outcome"] for line in lines] == ["machine_failed", "machine_failed", "harness_failed"]
+    assert lines[-1]["score"] == 0
+
+
+def test_a_container_that_broke_once_costs_nobody_anything(tmp_path):
+    first = Scripted(lambda name: finished(None if name.endswith("--1") else 1.0))
+    bench = a_bench(tmp_path, first)
+    asyncio.run(bench.run(trials.plan(ARMS[:1], TASKS[:1], 1), at_once=1, hours=1))
+    [lines] = bench.ledger.ended.values()
+    assert [line["score"] for line in lines] == [None, 1]
+
+
+def test_an_outage_stops_the_run_before_it_uses_up_every_attempt(tmp_path):
+    bench = a_bench(tmp_path, None)
+
+    async def outage(job, home, token):
+        bench.proxy._write(bench.proxy.trials[token], "chat", 503, provider_error="503")
+        return finished(0.0)
+
+    bench.start = outage
+    asyncio.run(bench.run(trials.plan(ARMS, TASKS, 5), at_once=1, hours=1))
+    assert "10 trials in a row" in bench.halted
+    assert sum(len(lines) for lines in bench.ledger.ended.values()) == trials.OUTAGE
 
 
 def test_nothing_new_begins_after_the_hours_are_over(tmp_path):
