@@ -3,8 +3,8 @@
 
 use std::{
     collections::BTreeMap,
-    io::{BufRead, Write},
-    path::PathBuf,
+    io::{BufRead, Read, Write},
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -240,8 +240,32 @@ fn attached(args: &RunArgs) -> Result<Option<String>, Failure> {
     if let Some(missing) = files.iter().find(|file| !file.exists()) {
         return Err(Failure::usage(format!("There is no file {} to attach.", missing.display())));
     }
+    for file in &files {
+        let is_picture = args.image.contains(file);
+        check(file, is_picture).map_err(|why| Failure::usage(format!("{} {why}", file.display())))?;
+    }
     let names: Vec<String> = files.iter().map(|file| format!("@\"{}\"", file.display())).collect();
     Ok((!names.is_empty()).then(|| format!("Attached: {}", names.join(" "))))
+}
+
+/// Whether a model can read this file. Asked before anything is paid.
+fn check(file: &Path, as_picture: bool) -> Result<(), String> {
+    if file.is_dir() && !as_picture {
+        return Ok(());
+    }
+    let mut start = Vec::new();
+    let read = std::fs::File::open(file).and_then(|file| file.take(8_192).read_to_end(&mut start));
+    read.map_err(|error| format!("can't be read: {error}"))?;
+    let is = |magic: &[u8]| start.starts_with(magic);
+    let is_picture = is(b"\x89PNG") || is(b"\xff\xd8\xff") || is(b"GIF8") || is(b"BM") || is(b"RIFF");
+    let is_text = !start.contains(&0) || is(b"\xff\xfe") || is(b"\xfe\xff");
+    match as_picture {
+        true if !is_picture => Err("is no picture. Attach it with -f.".into()),
+        false if !is_picture && !is_text && !is(b"%PDF-") => {
+            Err("is neither text nor a picture, so a model can't read it.".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// `/compact` makes room, and what stands behind it says what matters.
