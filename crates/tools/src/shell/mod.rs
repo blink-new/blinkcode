@@ -357,7 +357,8 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
     let place = if cfg!(windows) { "$(pwd -W 2>/dev/null || pwd)" } else { "$PWD" };
     let mut lines = String::new();
     if !terminal {
-        lines.push_str("exec </dev/null\n");
+        // With one pipe for both, errors stay between the lines they belong to.
+        lines.push_str("exec </dev/null 2>&1\n");
     }
     if let Some(path) = writes_to {
         lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
