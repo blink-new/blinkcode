@@ -9,13 +9,20 @@ from test_analysis import ARMS, LABELS, made_up
 
 from blinkcode_bench import report, solved
 
+#: Runs of one design on several models have different prices.
+PRICES = {
+    f"m{number}": {"input": number / 10, "cached_input": 0.003, "output": 1.2} for number in range(1, 5)
+}
+
 
 def a_run(folder, name, design, rows, which="held_out"):
     run = folder / name
     run.mkdir(parents=True)
     described = {
         "set": which,
+        "commit": "c0ffee",
         "model": design.models[0],
+        "prices": PRICES[design.models[0]],
         "effort": "high",
         "repeats": design.repeats,
         "arms": {
@@ -56,6 +63,20 @@ def test_a_run_shows_every_count_and_only_allowed_words(tmp_path):
     assert "The task's container is the only sandbox." in text and "OpenCode 1.0: `--opencode-yolo`" in text
     assert "Blink Code 1.0 solves more tasks than Claude Code 1.0 (" in text
     assert "with m1 on 144 tasks we did not tune on (2026-12-30)" in text
+
+
+def test_every_number_names_its_commit_model_prices_and_logs(tmp_path):
+    """F-0666: what somebody needs to repeat a number, or to check it, stands beside it."""
+    design, rows = made_up(28, repeats=1, models=("m1", "m2"))
+    for model in design.models:
+        alone = dataclasses.replace(design, models=(model,))
+        a_run(tmp_path, f"final-{model}", alone, [row for row in rows if row["model"] == model])
+    text = solved.document(tmp_path)
+    assert "m1 at effort high and m2 at effort high" in text
+    assert "m1 $0.1 in, $0.003 from the cache, $1.2 out; m2 $0.2 in" in text
+    for model in design.models:
+        folder = f"../bench/results/runs/final-{model}"
+        assert f"({folder}/trials.jsonl), [settings]({folder}/run.json), made with commit `c0ffee`." in text
 
 
 def test_an_unfinished_run_shows_no_number(tmp_path):

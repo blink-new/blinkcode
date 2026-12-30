@@ -61,6 +61,10 @@ def _points(interval: Interval) -> str:
     return f"{interval.estimate * 100:+.1f} ({interval.low * 100:+.1f} to {interval.high * 100:+.1f})"
 
 
+def _prices(prices: Mapping[str, float]) -> str:
+    return f"${prices['input']:g} in, ${prices['cached_input']:g} from the cache, ${prices['output']:g} out"
+
+
 def _row(cells: Sequence[str]) -> str:
     return f"| {' | '.join(cells)} |"
 
@@ -123,6 +127,7 @@ def section(folders: Sequence[Path]) -> list[str]:
     except analysis.Incomplete as reason:
         return [*title, f"**Not finished:** {reason}. A run with missing trials shows no result.", ""]
     models = " and ".join(f"{run['model']} at effort {run['effort']}" for run in described)
+    prices = "; ".join(f"{run['model']} {_prices(run['prices'])}" for run in described)
     benchmarks = sorted({benchmark for benchmark, _ in design.tasks})
     head = ["", "Solved", *benchmarks, "solved", "failed", "looked up", "harness failed", "out of time"]
     head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial"]
@@ -134,6 +139,8 @@ def section(folders: Sequence[Path]) -> list[str]:
         "The task's container is the only sandbox. Without a person to ask, the harnesses ran like this: "
         + "; ".join(f"{labels[key]}: {arm['unattended']}" for key, arm in first["arms"].items())
         + ".",
+        "",
+        f"Dollars for a million tokens: {prices}.",
         "",
     ]
     if found.comparisons:
@@ -149,9 +156,12 @@ def section(folders: Sequence[Path]) -> list[str]:
             for arm in design.arms
         ]
         lines += _table(head, rates)
-    for folder in folders:
+    for run, folder in zip(described, folders, strict=True):
         source = f"../bench/results/runs/{folder.name}"
-        lines.append(f"Every trial: [`{folder.name}`]({source}/trials.jsonl), [settings]({source}/run.json).")
+        lines.append(
+            f"Every trial: [`{folder.name}`]({source}/trials.jsonl), [settings]({source}/run.json), "
+            f"made with commit `{run['commit']}`."
+        )
     return [*lines, ""]
 
 
@@ -160,7 +170,9 @@ def newest(results: Path) -> list[list[Path]]:
     runs = [(json.loads(file.read_text()), file.parent) for file in sorted(results.glob("*/run.json"))]
 
     def design(run: dict[str, Any]) -> dict[str, Any]:
-        return {name: value for name, value in run.items() if name not in ("model", "effort")}
+        return {
+            name: value for name, value in run.items() if name not in ("model", "effort", "prices", "commit")
+        }
 
     chosen = []
     for name in _SETS:

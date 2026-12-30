@@ -172,7 +172,7 @@ def test_the_real_key_goes_to_the_provider_and_nowhere_else(through):
 
 
 def test_an_error_that_repeats_the_key_is_masked(through):
-    """MODEL-052, one step earlier: the harness never gets to see the key at all."""
+    """The harness never gets to see the key, not even in what a provider says about it."""
 
     async def angry(request, _):
         return web.json_response({"error": {"message": f"Incorrect API key provided: {KEY}"}}, status=401)

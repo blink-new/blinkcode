@@ -27,11 +27,14 @@ from .prices import Model
 from .proxy import Proxy, read_log
 
 
-def describe(options: argparse.Namespace, arms: Sequence[Arm], tasks: Sequence[sets.Task]) -> dict[str, Any]:
+def describe(
+    options: argparse.Namespace, model: Model, arms: Sequence[Arm], tasks: Sequence[sets.Task]
+) -> dict[str, Any]:
     """Everything that makes two runs the same run."""
     return {
         "set": options.set,
         "model": options.model,
+        "prices": {name: getattr(model, name) for name in ("input", "cached_input", "output")},
         "effort": options.effort,
         "repeats": options.repeats,
         "environment": options.environment,
@@ -43,11 +46,15 @@ def describe(options: argparse.Namespace, arms: Sequence[Arm], tasks: Sequence[s
 
 
 def settle(folder: Path, described: dict[str, Any]) -> None:
-    """The design is written down before the first trial, and a folder never holds two designs."""
+    """The design is written down before the first trial, and a folder never holds two designs.
+
+    The commit is the one the run began with. Going on after a later commit is the same run: what counts,
+    the hash of each program among it, is compared.
+    """
     file = folder / "run.json"
     if not file.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        file.write_text(json.dumps(described, indent=1) + "\n")
+        file.write_text(json.dumps({"commit": sets.commit(), **described}, indent=1) + "\n")
         return
     written = json.loads(file.read_text())
     if changed := sorted(key for key in described if described[key] != written.get(key)):
@@ -157,7 +164,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
         return
     harbor_job.harbor()
     ready = {arm.key: arm for arm in source.with_program(arms, options.blinkcode)}
-    settle(options.out, describe(options, list(ready.values()), tasks))
+    settle(options.out, describe(options, model, list(ready.values()), tasks))
     waiting = [dataclasses.replace(trial, arm=ready[trial.arm.key]) for trial in waiting]
     halted = asyncio.run(run(options, model, waiting))
     ledger = trials.Ledger(options.out / "trials.jsonl")
