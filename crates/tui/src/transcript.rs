@@ -3,13 +3,14 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use blinkcode_protocol::{Access, Message, Part, Role, ToolCall, ToolContent, ToolResult};
+use blinkcode_protocol::{Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult};
 use serde_json::Value;
 
 use crate::{
     diff::Diff,
     format,
     markdown::Document,
+    receipt,
     style::{ACCENT, BAD, SOFT, Style, TEXT},
     text::{self, Line, wrap},
 };
@@ -46,6 +47,7 @@ enum Body {
     Thinking { text: String, since: u64, took: Option<u64> },
     Tool(Box<Tool>),
     Note { text: String, style: Style },
+    Receipt { receipt: Box<Receipt>, ms: u64 },
 }
 
 #[derive(Debug)]
@@ -108,6 +110,11 @@ impl Transcript {
 
     pub fn note(&mut self, text: &str, style: Style) {
         self.push(Body::Note { text: text.to_owned(), style });
+        self.live_from = self.items.len();
+    }
+
+    pub fn receipt(&mut self, receipt: Receipt, ms: u64) {
+        self.push(Body::Receipt { receipt: Box::new(receipt), ms });
         self.live_from = self.items.len();
     }
 
@@ -367,6 +374,7 @@ impl Body {
                 out.push(ledger(verb, SOFT, &gist, SOFT.italic(), &result, width));
             }
             Self::Tool(tool) => tool.rows(width, out),
+            Self::Receipt { receipt, ms } => receipt::rows(receipt, *ms, width, out),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
                     wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
@@ -381,7 +389,14 @@ impl Body {
 }
 
 /// One row of the ledger.
-fn ledger(verb: &str, verb_style: Style, object: &str, style: Style, result: &Line, width: usize) -> Line {
+pub fn ledger(
+    verb: &str,
+    verb_style: Style,
+    object: &str,
+    style: Style,
+    result: &Line,
+    width: usize,
+) -> Line {
     let mut line = Line::new(&text::shorten(verb, VERBS - 1), verb_style);
     line.push(&" ".repeat(VERBS.saturating_sub(line.width())), TEXT);
     let room = width.saturating_sub(VERBS + result.width() + 2);
@@ -498,7 +513,7 @@ fn output_rows(output: &str, width: usize, limit: usize, say_more: bool, out: &m
     }
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     let text = text::exact(text.trim());
     match text.split_once('\n') {
         Some((first, _)) => format!("{} …", first.trim_end().trim_end_matches('\\').trim_end()),

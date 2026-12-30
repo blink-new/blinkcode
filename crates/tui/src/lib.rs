@@ -5,6 +5,7 @@
 //! clock, so every screen can be tested as text.
 
 mod app;
+mod choices;
 mod code;
 mod diff;
 mod format;
@@ -13,11 +14,14 @@ mod markdown;
 mod meter;
 pub mod picture;
 mod question;
+mod receipt;
 mod screen;
 mod style;
+mod takeover;
 mod text;
 mod theme;
 mod transcript;
+mod undo;
 
 pub use app::{App, Options};
 pub use input::{Code, Input, Key};

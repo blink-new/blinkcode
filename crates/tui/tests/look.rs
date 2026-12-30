@@ -1,5 +1,7 @@
 //! The three screens that set the look, as text.
 
+#![allow(clippy::unwrap_used, reason = "a test that can't read its session should fail")]
+
 use std::fs;
 
 use blinkcode_protocol::Event;
@@ -32,10 +34,25 @@ fn permission_question() {
     insta::assert_snapshot!(screen("permission", 110, 44));
 }
 
+#[test]
+fn takeover_offer() {
+    insta::assert_snapshot!(screen("takeover", 80, 24));
+}
+
+#[test]
+fn undo_plan() {
+    insta::assert_snapshot!(screen("undo", 80, 32));
+}
+
+#[test]
+fn receipt_of_a_turn() {
+    insta::assert_snapshot!(screen("receipt", 80, 34));
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {
-    for session in ["first-start", "working-turn", "permission"] {
+    for session in ["first-start", "working-turn", "permission", "takeover", "undo", "receipt"] {
         for (cols, rows) in [(80, 24), (60, 16), (40, 12), (20, 10), (5, 3), (1, 1), (200, 1), (1, 200)] {
             let text = screen(session, cols, rows);
             assert!(text.lines().count() <= rows, "{session} at {cols}x{rows}\n{text}");

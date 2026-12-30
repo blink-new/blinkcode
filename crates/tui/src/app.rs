@@ -2,7 +2,8 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Event, EventBody, Part, PermissionMode, event::TurnOutcome, model::Effort,
+    Command, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
+    event::TurnOutcome,
 };
 use serde::Deserialize;
 
@@ -13,8 +14,10 @@ use crate::{
     question::{self, Permission, Questions},
     screen::Screen,
     style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
+    takeover,
     text::{self, Line, wrap},
     transcript::{Doing, Transcript, VERBS},
+    undo,
 };
 
 /// Text wider than this is tiring to read.
@@ -69,6 +72,21 @@ pub struct App {
     draft: String,
     commands: Vec<Command>,
     tokens_this_turn: u64,
+    receipt: Option<Receipt>,
+    panel: Option<Panel>,
+}
+
+/// A screen that asks for a decision, in the place of the prompt or above it.
+struct Panel {
+    what: What,
+    selected: usize,
+    /// When it was drawn, or the last key that belonged to something else.
+    quiet_since: Option<u64>,
+}
+
+enum What {
+    Takeover(Takeover),
+    Undo(RewindPlan),
 }
 
 impl App {
@@ -88,6 +106,8 @@ impl App {
             draft: String::new(),
             commands: Vec::new(),
             tokens_this_turn: 0,
+            receipt: None,
+            panel: None,
         }
     }
 
@@ -119,6 +139,8 @@ impl App {
                     rule: suggested_rule,
                 });
             }
+            EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
+            EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::PermissionResolved { request_id, .. } => self.questions.withdraw(&request_id),
             EventBody::AgentStarted { .. } => self.agents_running += 1,
             EventBody::AgentFinished { .. } => self.agents_running = self.agents_running.saturating_sub(1),
@@ -145,6 +167,7 @@ impl App {
                 self.tokens_this_turn = 0;
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
+            EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript.message(&message, now),
             EventBody::TextDelta { text } => self.transcript.text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript.reasoning_delta(&text, now),
@@ -181,6 +204,9 @@ impl App {
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.turn = None;
         let took = format::took(ms);
+        if let Some(receipt) = self.receipt.take() {
+            self.transcript.receipt(receipt, ms);
+        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => self.transcript.note(&format!("Stopped after {took}"), WARN),
@@ -193,6 +219,9 @@ impl App {
     /// The last frame is on the terminal: from now on a question can be answered.
     pub fn shown(&mut self) {
         self.questions.drawn(self.now);
+        if let Some(panel) = &mut self.panel {
+            panel.quiet_since.get_or_insert(self.now);
+        }
     }
 
     /// What to send to the engine since the last call.
@@ -202,6 +231,7 @@ impl App {
 
     pub fn input(&mut self, input: Input) {
         match input {
+            Input::Key(key) if self.questions.is_empty() && self.panel.is_some() => self.panel_key(key),
             Input::Key(key) if self.questions.is_empty() => self.prompt_key(key),
             Input::Key(key) => self.question_key(key),
             Input::Paste(text) => {
@@ -209,6 +239,62 @@ impl App {
                 self.draft.push_str(&text);
             }
             Input::Focus(_) => self.questions.key_pressed(self.now),
+        }
+    }
+
+    fn open(&mut self, what: What) {
+        self.panel = Some(Panel { what, selected: 0, quiet_since: None });
+    }
+
+    fn panel_is_armed(&self) -> bool {
+        self.panel
+            .as_ref()
+            .and_then(|panel| panel.quiet_since)
+            .is_some_and(|since| self.now.saturating_sub(since) >= question::QUIET_MS)
+    }
+
+    /// Keys of a panel. Whoever goes on typing wants the prompt, so letters go there.
+    fn panel_key(&mut self, key: Key) {
+        let counts = self.panel_is_armed() && !key.repeat && !key.burst && self.draft.is_empty();
+        let Some(panel) = &mut self.panel else { return };
+        let count = match &panel.what {
+            What::Takeover(_) => 3,
+            What::Undo(plan) => undo::choices(plan).len(),
+        };
+        match key.code {
+            Code::Up => panel.selected = panel.selected.saturating_sub(1),
+            Code::Down => panel.selected = (panel.selected + 1).min(count - 1),
+            Code::Enter if counts => self.take_panel(None),
+            Code::Escape if counts => self.take_panel(Some(count - 1)),
+            Code::Char(digit @ '1'..='9') if counts && (digit as usize - '1' as usize) < count => {
+                self.take_panel(Some(digit as usize - '1' as usize));
+            }
+            _ => {
+                panel.quiet_since = panel.quiet_since.map(|_| self.now);
+                self.prompt_key(key);
+            }
+        }
+    }
+
+    fn take_panel(&mut self, choice: Option<usize>) {
+        let Some(Panel { what, selected, .. }) = self.panel.take() else { return };
+        match (what, choice.unwrap_or(selected)) {
+            (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
+            // The full view of what would be sent comes with the transcript of the other agent.
+            (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
+            (What::Takeover(_), _) => {}
+            (What::Undo(plan), choice) => {
+                let has_conflicts = !plan.conflicts.is_empty();
+                let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };
+                if choice < 2 || !overwrite.is_empty() {
+                    self.commands.push(Command::Rewind {
+                        to_event: plan.to_event,
+                        files: true,
+                        conversation: choice != 1,
+                        overwrite,
+                    });
+                }
+            }
         }
     }
 
@@ -268,6 +354,9 @@ impl App {
     pub fn settle_for_picture(&mut self, screen: &mut Screen) {
         self.draw(screen);
         self.questions.drawn(self.now.saturating_sub(question::QUIET_MS));
+        if let Some(panel) = &mut self.panel {
+            panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
+        }
         self.draw(screen);
     }
 
@@ -280,10 +369,14 @@ impl App {
         }
         let mut bottom = screen.rows();
         bottom = self.draw_meter(screen, &place, bottom);
-        bottom = if self.questions.is_empty() {
-            self.draw_prompt(screen, &place, bottom)
-        } else {
-            self.draw_question(screen, &place, bottom)
+        bottom = match &self.panel {
+            _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
+            Some(Panel { what: What::Undo(plan), selected, .. }) => {
+                let height = bottom.saturating_sub(3);
+                let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
+            _ => self.draw_prompt(screen, &place, bottom),
         };
         bottom = self.draw_rule(screen, &place, bottom);
         bottom = self.draw_now(screen, &place, bottom);
@@ -324,14 +417,18 @@ impl App {
             screen.put_line(place.left, top + at, place.right, line);
         }
         if self.draft.is_empty() {
-            let hint = if self.turn.is_some() {
+            let hint = if self.panel.is_some() {
+                "Or ask for something else"
+            } else if self.turn.is_some() {
                 "Say more while it works"
             } else {
                 "Ask for anything, / for commands, ? for help"
             };
             screen.put(place.left, top, place.right, hint, SOFT);
         }
-        screen.put(place.mark, top, place.left, "›", ACCENT);
+        // Only the place that has the keyboard carries the accent.
+        let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
+        screen.put(place.mark, top, place.left, "›", if has_keyboard { ACCENT } else { FAINT });
         let last = rows.last().map_or(0, Line::width);
         screen.cursor = Some(((place.left + last).min(screen.cols() - 1), top + count - 1));
         top
@@ -369,7 +466,10 @@ impl App {
     /// sends something, and only then.
     fn draw_now(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
-        let Some(turn) = &self.turn else { return row };
+        let Some(turn) = &self.turn else {
+            // A row less than while it works: nothing is said here when nothing goes on.
+            return row;
+        };
         let asks = !self.questions.is_empty();
         let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { self.doing(turn) };
         let alive = asks || self.options.still || self.now.saturating_sub(turn.heard) < BEAT_MS;
@@ -407,6 +507,14 @@ impl App {
 
     fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
         let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
+        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
+            let armed = self.panel_is_armed() && self.draft.is_empty();
+            let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
+            let top = height.saturating_sub(rows.len());
+            screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);
+            draw_rows(screen, place, height + 1, (rows, mark));
+            return;
+        }
         if self.transcript.is_empty() {
             return self.draw_welcome(screen, place, height);
         }
@@ -465,6 +573,19 @@ impl App {
         }
         screen.put(place.mark, top, place.left, "▍", ACCENT);
     }
+}
+
+/// Draw rows that end one row above `bottom`, with the mark beside one of them.
+fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (Vec<Line>, usize)) -> usize {
+    let top = bottom.saturating_sub(rows.len() + 1);
+    let skipped = (rows.len() + 1).saturating_sub(bottom);
+    for (at, line) in rows.iter().skip(skipped).enumerate() {
+        screen.put_line(place.left, top + at, place.right, line);
+    }
+    if let Some(mark) = mark.checked_sub(skipped) {
+        screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+    }
+    top
 }
 
 /// The columns everything keeps to: marks, then one left edge and one right edge for all.

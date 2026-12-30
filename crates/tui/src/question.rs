@@ -11,6 +11,7 @@ use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
+    choices,
     code::{self, Language, Open},
     diff::{Change, Diff, Hunk},
     style::{ACCENT, Paper, SOFT, Style, TEXT, WARN},
@@ -198,45 +199,23 @@ impl Questions {
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
-        let labels = if self.confirming {
-            let rule = question.rule.as_deref().unwrap_or("");
-            vec![format!("Yes, always allow {} in this project", text::exact(rule)), "Back".to_owned()]
+        let rule = text::exact(question.rule.as_deref().unwrap_or("")).into_owned();
+        let labels: Vec<choices::Choice> = if self.confirming {
+            vec![
+                choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
+                choices::Choice::new("Back", "esc"),
+            ]
         } else {
             let label = |choice: &Choice| match choice {
-                Choice::Yes => "Yes, this once".to_owned(),
+                Choice::Yes => choices::Choice::new("Yes, this once", ""),
                 Choice::Always => {
-                    let rule = text::exact(question.rule.as_deref().unwrap_or("")).into_owned();
-                    format!("Yes, and don't ask again for {}", in_words(&rule))
+                    choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
                 }
-                Choice::No => "No".to_owned(),
+                Choice::No => choices::Choice::new("No", "esc"),
             };
             self.choices().iter().map(label).collect()
         };
-        let last = labels.len() - 1;
-        let mut rows = Vec::new();
-        for (index, label) in labels.iter().enumerate() {
-            let is_marked = index == self.selected;
-            let style = match (armed, is_marked) {
-                (true, true) => TEXT.bold(),
-                (true, false) => TEXT,
-                (false, _) => SOFT,
-            };
-            // Keys are named where they act.
-            let hint = match index {
-                _ if !armed => "",
-                _ if is_marked => "enter",
-                _ if index == last => "esc",
-                _ => "",
-            };
-            let mut line = Line::new(&format!("{}  ", index + 1), SOFT);
-            line.push(&text::shorten(label, width.saturating_sub(3 + hint.len() + 1)), style);
-            if !hint.is_empty() {
-                line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), TEXT);
-                line.push(hint, SOFT);
-            }
-            rows.push(line);
-        }
-        rows
+        choices::rows(&labels, self.selected, armed, width)
     }
 }
 
