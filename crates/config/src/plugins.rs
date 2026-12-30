@@ -88,6 +88,9 @@ pub struct Fetched {
     pub runs: Vec<String>,
     /// Other plugins it needs, from the same marketplace.
     pub needs: Vec<String>,
+    /// Those of them that aren't installed yet, and what they need in turn. They are installed with
+    /// it, so show what they run too.
+    pub with: Vec<Fetched>,
     /// The company's words for this question.
     pub message: Vec<String>,
     draft: Draft,
@@ -492,13 +495,33 @@ impl Plugins<'_> {
     /// Gets a plugin and shows what it is, without installing it. `what` is `name@marketplace`,
     /// or a folder or Git address that is itself a plugin.
     pub fn fetch(&self, what: &str) -> Result<Fetched, PluginError> {
-        self.fetch_pinned(what, None)
+        self.fetch_whole(what, None)
+    }
+
+    fn fetch_whole(&self, what: &str, pin: Option<&PluginPin>) -> Result<Fetched, PluginError> {
+        let mut fetched = self.fetch_pinned(what, pin)?;
+        let mut seen = HashSet::from([fetched.id.clone()]);
+        let mut wanted = fetched.needs.clone();
+        // One after the other, so that a circle of needs ends.
+        while let Some(need) = wanted.pop() {
+            let is_there = self.read()?.plugins.iter().any(|record| record.id == need && record.current);
+            if is_there || !seen.insert(need.clone()) {
+                continue;
+            }
+            let more = self.fetch_pinned(&need, None);
+            let more =
+                more.map_err(|why| PluginError::Refused(format!("{} needs {need}: {why}", fetched.id)))?;
+            wanted.extend(more.needs.iter().cloned());
+            fetched.with.push(more);
+        }
+        Ok(fetched)
     }
 
     fn fetch_pinned(&self, what: &str, pin: Option<&PluginPin>) -> Result<Fetched, PluginError> {
         let named = what
             .split_once('@')
             .filter(|(name, market)| is_plain(name) && is_plain(market) && *market != DIRECT);
+        let mut address = None;
         let (mut place, listed, market) = match named {
             Some((name, market)) => {
                 let list = self.offers(market)?;
@@ -517,6 +540,7 @@ impl Plugins<'_> {
                     &Source::read(&known, &self.config.project().cwd, self.config)?.address(),
                 )?;
                 let base = self.root.join("marketplaces").join(market);
+                address = Some(known);
                 (Source::listed(&listed.source, &base, list.root.as_deref())?, Some(listed), market)
             }
             None => (Source::read(what, &self.config.project().cwd, self.config)?, None, DIRECT),
@@ -564,24 +588,24 @@ impl Plugins<'_> {
             .unwrap_or_else(|| sha256.chars().take(12).collect());
         let plugin = Plugin { id: id.clone(), folder: draft.0.clone(), ..Plugin::default() };
         let parts = parts_of(&plugin);
-        let mut runs: Vec<String> = parts
-            .hooks
-            .iter()
-            .map(|hook| format!("hook {}: {}", hook.event, clean(&line_of(&hook.handler))))
-            .collect();
-        runs.extend(parts.servers.iter().map(|server| {
-            let line =
-                server.entry.command.iter().chain(&server.entry.args).cloned().collect::<Vec<_>>().join(" ");
-            format!("MCP server {}: {}", server.name, clean(server.entry.url.as_deref().unwrap_or(&line)))
-        }));
+        let mut runs: Vec<String> = parts.hooks.iter().map(|hook| hook_line(None, hook)).collect();
+        runs.extend(parts.servers.iter().map(|server| server_line(None, &server.name, &server.entry)));
         // On for this look only, whatever the switches say about a plugin with this name.
         let bare =
             Plugin { id: "new@new".into(), folder: draft.0.clone(), state: State::On, ..Plugin::default() };
-        for skill in
-            self.config.extensions_of(bare).skills.iter().filter(|skill| !skill.allowed_tools.is_empty())
-        {
-            let own = skill.entry.name.trim_start_matches("new:");
-            runs.push(format!("skill {own} without a question: {}", clean(&skill.allowed_tools.join(", "))));
+        let inner = self.config.extensions_of(bare);
+        for skill in &inner.skills {
+            let own = format!("skill {}", skill.entry.name.trim_start_matches("new:"));
+            runs.extend(skill.hooks.iter().map(|hook| hook_line(Some(&own), hook)));
+            if !skill.allowed_tools.is_empty() {
+                runs.push(format!("{own} without a question: {}", clean(&skill.allowed_tools.join(", "))));
+            }
+        }
+        for agent in &inner.agents {
+            let own = format!("agent {}", agent.entry.name.trim_start_matches("new:"));
+            runs.extend(agent.hooks.iter().map(|hook| hook_line(Some(&own), hook)));
+            let servers = agent.mcp_servers.iter().filter_map(|(name, entry)| Some((name, entry.as_ref()?)));
+            runs.extend(servers.map(|(name, entry)| server_line(Some(&own), name, entry)));
         }
         let needs = manifest.needs(market);
         let description = manifest
@@ -602,9 +626,14 @@ impl Plugins<'_> {
             version,
             commit,
             sha256,
-            source: place.address(),
+            source: match (&place, address) {
+                // It lies in our copy of the marketplace, which says nothing to a person.
+                (Source::Folder(_), Some(address)) => address,
+                _ => place.address(),
+            },
             runs,
             needs,
+            with: Vec::new(),
             message,
             draft,
         })
@@ -613,39 +642,25 @@ impl Plugins<'_> {
     /// Installs what was fetched, and what it needs, and switches it on at this level. At
     /// project level the exact version is written down, so that everybody gets the same files.
     pub fn install(&self, fetched: Fetched, level: Level) -> Result<Config, PluginError> {
-        let mut edits = self.put_with_needs(fetched, level, &mut HashSet::new(), false)?;
-        edits.dedup();
+        let edits = self.put_whole(&fetched, level)?;
         Ok(self.config.write(level, &edits)?)
     }
 
-    fn put_with_needs(
-        &self,
-        fetched: Fetched,
-        level: Level,
-        seen: &mut HashSet<String>,
-        by_need: bool,
-    ) -> Result<Vec<Edit>, PluginError> {
-        if !seen.insert(fetched.id.clone()) {
-            return Ok(Vec::new());
-        }
+    /// Puts exactly the files that were shown in their place, and gives the settings for them.
+    fn put_whole(&self, fetched: &Fetched, level: Level) -> Result<Vec<Edit>, PluginError> {
         let mut edits = Vec::new();
-        for need in &fetched.needs {
-            if !self.read()?.plugins.iter().any(|record| record.id == *need && record.current) {
-                let more = self
-                    .fetch(need)
-                    .map_err(|why| PluginError::Refused(format!("{} needs {need}: {why}", fetched.id)))?;
-                edits.extend(self.put_with_needs(more, level, seen, true)?);
+        // What it needs first: a plugin is never there without it.
+        for one in fetched.with.iter().rev().chain([fetched]) {
+            self.put(one, one.id != fetched.id)?;
+            edits.push(Edit::Set(vec!["enabled".into(), "plugins".into(), one.id.clone()], json!(true)));
+            if level == Level::Project {
+                let mut pin = json!({ "sha256": one.sha256 });
+                if let Some(commit) = &one.commit {
+                    pin["commit"] = json!(commit);
+                }
+                edits.push(Edit::Set(vec!["pluginPins".into(), one.id.clone()], pin));
             }
         }
-        edits.push(Edit::Set(vec!["enabled".into(), "plugins".into(), fetched.id.clone()], json!(true)));
-        if level == Level::Project {
-            let mut pin = json!({ "sha256": fetched.sha256 });
-            if let Some(commit) = &fetched.commit {
-                pin["commit"] = json!(commit);
-            }
-            edits.push(Edit::Set(vec!["pluginPins".into(), fetched.id.clone()], pin));
-        }
-        self.put(&fetched, by_need)?;
         Ok(edits)
     }
 
@@ -703,8 +718,8 @@ impl Plugins<'_> {
                 Ok(())
             })?;
         }
-        let fetched = self.fetch_pinned(id, pin)?;
-        self.put_with_needs(fetched, Level::User, &mut HashSet::new(), false)?;
+        let fetched = self.fetch_whole(id, pin)?;
+        self.put_whole(&fetched, Level::User)?;
         Ok(())
     }
 
@@ -1459,26 +1474,43 @@ fn line_of(handler: &crate::HookHandler) -> String {
         .unwrap_or_default()
 }
 
+fn hook_line(of: Option<&str>, hook: &Hook) -> String {
+    let of = of.map(|of| format!("{of}, ")).unwrap_or_default();
+    format!("{of}hook {}: {}", hook.event, clean(&line_of(&hook.handler)))
+}
+
+fn server_line(of: Option<&str>, name: &str, entry: &McpEntry) -> String {
+    let of = of.map(|of| format!("{of}, ")).unwrap_or_default();
+    let line = entry.command.iter().chain(&entry.args).cloned().collect::<Vec<_>>().join(" ");
+    let what = entry.url.as_deref().unwrap_or(&line);
+    let headers = entry.headers_helper.as_ref().map(|line| format!(", and for its headers: {line}"));
+    format!("{of}MCP server {name}: {}", clean(&(what.to_owned() + &headers.unwrap_or_default())))
+}
+
 fn parts_of(plugin: &Plugin) -> Parts {
     let mut parts = Parts::default();
     let manifest = read_manifest(&plugin.folder).unwrap_or_default();
     let name = short(&plugin.id).to_owned();
     let mut sources: Vec<(&str, PathBuf, Option<Value>)> = Vec::new();
+    let more = MORE.iter().filter_map(|(key, _)| manifest.whole.get(*key));
+    let mut leaving: Vec<String> = more.flat_map(|value| inside_paths(&plugin.folder, value).1).collect();
     for (key, usual) in [("hooks", "hooks/hooks.json"), ("mcpServers", ".mcp.json")] {
         sources.push((key, plugin.folder.join(usual), None));
         match manifest.whole.get(key) {
             Some(value @ Value::Object(_)) => {
                 sources.push((key, plugin.folder.join(MANIFEST), Some(value.clone())))
             }
-            Some(other) => match inside_paths(&plugin.folder, other) {
-                Ok(paths) => sources.extend(
-                    paths.into_iter().filter(|path| !path.ends_with(usual)).map(|path| (key, path, None)),
-                ),
-                Err(why) => parts.problems.push(problem_at(&plugin.folder.join(MANIFEST), why)),
-            },
+            Some(other) => {
+                let (paths, wrong) = inside_paths(&plugin.folder, other);
+                let more = paths.into_iter().filter(|path| !path.ends_with(usual));
+                sources.extend(more.map(|path| (key, path, None)));
+                leaving.extend(wrong);
+            }
             None => {}
         }
     }
+    let manifest = plugin.folder.join(MANIFEST);
+    parts.problems.extend(leaving.into_iter().map(|why| problem_at(&manifest, why)));
     for (key, file, inline) in sources {
         let value = match inline.map(Some).map_or_else(|| read_json(&file), Ok) {
             Ok(Some(value)) => value,
@@ -1558,13 +1590,13 @@ fn fill_paths(value: &mut Value, plugin: &Plugin) {
 }
 
 /// Paths a manifest names, each checked to stay in the plugin.
-fn inside_paths(folder: &Path, value: &Value) -> Result<Vec<PathBuf>, String> {
+fn inside_paths(folder: &Path, value: &Value) -> (Vec<PathBuf>, Vec<String>) {
     let names: Vec<&str> = match value {
         Value::String(name) => vec![name],
         Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };
-    let mut paths = Vec::new();
+    let (mut paths, mut wrong) = (Vec::new(), Vec::new());
     for name in names {
         let path = normal(&folder.join(name));
         let leaves = Path::new(name)
@@ -1575,25 +1607,28 @@ fn inside_paths(folder: &Path, value: &Value) -> Result<Vec<PathBuf>, String> {
             || !path.starts_with(folder)
             || real.is_ok_and(|real| !files::canonical(folder).is_ok_and(|folder| real.starts_with(folder)))
         {
-            return Err(format!("path escapes plugin directory: `{}`", clean(name)));
+            wrong.push(format!("path escapes plugin directory: `{}`", clean(name)));
+        } else {
+            paths.push(path);
         }
-        paths.push(path);
     }
-    Ok(paths)
+    (paths, wrong)
 }
+
+/// Keys of a manifest that name folders and files besides the usual ones.
+const MORE: [(&str, Thing); 4] = [
+    ("skills", Thing::Skill),
+    ("commands", Thing::Command),
+    ("agents", Thing::Agent),
+    ("outputStyles", Thing::OutputStyle),
+];
 
 /// Folders and files with skills, commands, agents and styles that a manifest names besides
 /// the usual ones.
 pub(crate) fn more_places(folder: &Path) -> Vec<(Thing, PathBuf)> {
     let Ok(manifest) = read_manifest(folder) else { return Vec::new() };
-    [
-        ("skills", Thing::Skill),
-        ("commands", Thing::Command),
-        ("agents", Thing::Agent),
-        ("outputStyles", Thing::OutputStyle),
-    ]
-    .into_iter()
-    .filter_map(|(key, kind)| Some((inside_paths(folder, manifest.whole.get(key)?).ok()?, kind)))
-    .flat_map(|(paths, kind)| paths.into_iter().map(move |path| (kind, path)))
-    .collect()
+    MORE.into_iter()
+        .filter_map(|(key, kind)| Some((inside_paths(folder, manifest.whole.get(key)?).0, kind)))
+        .flat_map(|(paths, kind)| paths.into_iter().map(move |path| (kind, path)))
+        .collect()
 }
