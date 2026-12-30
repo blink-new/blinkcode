@@ -2,10 +2,11 @@
 
 | Row | Implementation | Proof |
 |---|---|---|
-| CC-438, CC-440–445 | `RuleSet` parses allow, ask, deny and managed rules in the documented order. | `rules::precedence_and_invalid_rules_never_widen` |
-| CX-156–157 | Public Claude-style rules are parsed and an explicit rule can be suggested. | `rules::prefix_rules_are_boundary_safe` |
+| CC-438, CC-440–445 | `RuleSet` parses allow, ask, deny and managed rules in the documented order. | `rules::tests::deny_precedes_ask_and_allow` |
+| CC-581, CC-594, CX-156–157 | Public Claude-style rules accept bare tools, server-wide MCP rules, spelling diagnostics and safe suggestions. | `rules::tests::bare_tool_rules_match_every_use`, `tests::malformed_rule_never_widens_access` |
 | OC-081–085 | Deny wins, asks remain asks, and a compound shell command is checked command by command. | `shell::compound_commands_are_not_one_approval` |
-| AG-059–060 | Auto mode allows confined inspected commands, asks for destructive or opaque commands, and rules are effect-specific. | `shell::auto_mode_keeps_destructive_commands_interactive` |
+| AG-059–060 | Auto mode allows confined inspected and unknown programs, asks for destructive or dynamic commands, and rules are effect-specific. | `tests::auto_allows_confined_unknown_programs`, `tests::adversarial_shell_commands_fail_closed` |
+| Config safety | `Config::cautious()` forces a question for every non-denied call and config rule origins stay attached. | `tests::config_cautious_forces_questions` |
 
 The shell grammar is `tree-sitter-bash` 0.25.1, an MIT-licensed maintained grammar. It parses
 POSIX shell and Bash syntax into a tree, including pipelines, substitutions and redirects. Its

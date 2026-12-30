@@ -13,6 +13,8 @@ pub struct CommandFacts {
     pub writes: bool,
     pub network: bool,
     pub unknown: bool,
+    /// Expansion or an opaque wrapper changes what will execute at run time.
+    pub dynamic: bool,
     pub destructive: bool,
     pub paths: Vec<PathBuf>,
 }
@@ -20,6 +22,9 @@ pub struct CommandFacts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellAnalysis {
     pub commands: Vec<CommandFacts>,
+    /// True when the grammar could not safely represent the input.
+    pub unparsed: bool,
+    pub dynamic: bool,
     pub syntax_error: bool,
     pub unknown: bool,
     pub reads: bool,
@@ -37,6 +42,8 @@ impl ShellAnalysis {
             writes: self.writes,
             network: self.network,
             unknown: self.unknown,
+            unparsed: self.unparsed,
+            dynamic: self.dynamic,
             destructive: self.destructive,
             paths: self.paths.clone(),
         }
@@ -54,6 +61,8 @@ impl ShellParser {
         if source.trim().is_empty() {
             return ShellAnalysis {
                 commands: Vec::new(),
+                unparsed: true,
+                dynamic: false,
                 syntax_error: false,
                 unknown: true,
                 reads: false,
@@ -86,6 +95,8 @@ impl ShellParser {
         if commands.is_empty() {
             return ShellAnalysis {
                 commands,
+                unparsed: syntax_error,
+                dynamic: false,
                 syntax_error,
                 unknown: true,
                 reads: false,
@@ -97,6 +108,8 @@ impl ShellParser {
         }
         let mut analysis = ShellAnalysis {
             commands,
+            unparsed: syntax_error,
+            dynamic: false,
             syntax_error,
             unknown: syntax_error,
             reads: false,
@@ -107,6 +120,7 @@ impl ShellParser {
         };
         for command in &analysis.commands {
             analysis.unknown |= command.unknown;
+            analysis.dynamic |= command.dynamic;
             analysis.reads |= command.read_only || !command.paths.is_empty();
             analysis.writes |= command.writes;
             analysis.network |= command.network;
@@ -128,9 +142,12 @@ fn opaque_analysis(source: &str) -> ShellAnalysis {
             writes: false,
             network: false,
             unknown: true,
+            dynamic: true,
             destructive: false,
             paths: Vec::new(),
         }],
+        unparsed: true,
+        dynamic: true,
         syntax_error: true,
         unknown: true,
         reads: false,
@@ -166,11 +183,13 @@ fn facts_for_command(text: &str) -> CommandFacts {
         writes: false,
         network: false,
         unknown: false,
+        dynamic: false,
         destructive: false,
         paths: Vec::new(),
     };
     if assignments.iter().any(|(key, _)| loader_variable(key)) {
         facts.unknown = true;
+        facts.dynamic = true;
     }
     if executable.is_empty() {
         facts.unknown = true;
@@ -186,6 +205,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
         || trimmed.contains(">( ")
     {
         facts.unknown = true;
+        facts.dynamic = true;
     }
 
     match name.as_str() {
@@ -195,6 +215,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
             // An interpreter can run arbitrary code. Even a seemingly harmless -c string
             // is an opaque boundary because aliases, startup files and encoding can change it.
             facts.unknown = true;
+            facts.dynamic = true;
             facts.network =
                 lower.contains("curl") || lower.contains("wget") || lower.contains("invoke-webrequest");
             facts.writes = lower.contains("rm ")
@@ -207,6 +228,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
         }
         "sudo" | "doas" | "su" | "xargs" | "timeout" | "gtimeout" | "nohup" | "setsid" | "daemonize" => {
             facts.unknown = true;
+            facts.dynamic = true;
         }
         "find" => {
             facts.read_only = true;
@@ -256,6 +278,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
         | "gcloud" | "az" => {
             facts.network = true;
             facts.unknown = true;
+            facts.dynamic = true;
             facts.destructive = lower.contains("delete")
                 || lower.contains("destroy")
                 || lower.contains("terminate")
@@ -268,10 +291,12 @@ fn facts_for_command(text: &str) -> CommandFacts {
         "env" => {
             facts.read_only = args.is_empty();
             facts.unknown = !args.is_empty();
+            facts.dynamic = !args.is_empty();
         }
         "command" => {
             facts.read_only = args.first().is_some_and(|a| a == "-v" || a == "-V" || a == "--help");
             facts.unknown = !facts.read_only;
+            facts.dynamic = !facts.read_only;
         }
         "cd" | "pushd" | "popd" => facts.read_only = true,
         "source" | "." | "eval" | "exec" | "export" | "set" | "unset" | "alias" | "unalias" | "trap"
@@ -279,11 +304,37 @@ fn facts_for_command(text: &str) -> CommandFacts {
         _ => facts.unknown = true,
     }
 
+    if matches!(
+        name.as_str(),
+        "write-output"
+            | "get-content"
+            | "remove-item"
+            | "invoke-webrequest"
+            | "set-content"
+            | "get-childitem"
+            | "start-process"
+    ) || trimmed.contains("--%")
+    {
+        facts.unknown = true;
+        facts.dynamic = true;
+    }
+
     if redirection_writes(trimmed) {
         facts.writes = true;
         facts.read_only = false;
     }
     facts.paths = path_candidates(&tokens, &name);
+    if name == "sort" {
+        for (index, arg) in args.iter().enumerate() {
+            if let Some(path) = arg.strip_prefix("--output=") {
+                facts.paths.push(PathBuf::from(path));
+            } else if arg == "-o"
+                && let Some(path) = args.get(index + 1)
+            {
+                facts.paths.push(PathBuf::from(path));
+            }
+        }
+    }
     if facts.writes && args.iter().any(|arg| arg == "--force" || arg == "-f") {
         facts.destructive = true;
     }
@@ -297,6 +348,17 @@ fn facts_for_command(text: &str) -> CommandFacts {
         facts.destructive = true;
     }
     if name == "git"
+        && (lower.contains("worktree prune")
+            || lower.contains("git gc")
+            || lower.contains("filter-branch")
+            || lower.contains("filter-repo")
+            || lower.contains("update-ref")
+            || lower.contains("reflog expire"))
+    {
+        facts.destructive = true;
+        facts.dynamic = true;
+    }
+    if name == "git"
         && (lower.contains("branch -d")
             || lower.contains("branch --delete")
             || lower.contains("commit --amend")
@@ -306,14 +368,35 @@ fn facts_for_command(text: &str) -> CommandFacts {
         facts.destructive = true;
     }
     if lower.contains("terraform destroy")
+        || lower.contains("terraform apply -destroy")
         || lower.contains("drop database")
         || lower.contains("dropdb")
         || lower.contains("docker system prune")
     {
         facts.destructive = true;
     }
+    if matches!(
+        name.as_str(),
+        "chattr"
+            | "mount"
+            | "umount"
+            | "systemctl"
+            | "launchctl"
+            | "kill"
+            | "pkill"
+            | "reboot"
+            | "shutdown"
+            | "poweroff"
+    ) {
+        facts.writes = true;
+        facts.destructive = true;
+        facts.dynamic = true;
+    }
     if facts.read_only && facts.writes {
         facts.read_only = false;
+    }
+    if facts.destructive {
+        facts.dynamic = true;
     }
     facts
 }
@@ -327,11 +410,13 @@ fn git_facts(args: &[String], facts: &mut CommandFacts) {
         }
         if arg == "-C" || arg == "--git-dir" || arg == "--work-tree" || arg == "-c" || arg == "--config-env" {
             facts.unknown = true;
+            facts.dynamic = true;
             index += 2;
             continue;
         }
         if arg.starts_with("--exec-path") || arg.starts_with("--upload-pack") || arg.starts_with("--config") {
             facts.unknown = true;
+            facts.dynamic = true;
         }
         if !arg.starts_with('-') {
             match arg.as_str() {
@@ -340,9 +425,17 @@ fn git_facts(args: &[String], facts: &mut CommandFacts) {
                 "config" if args.iter().any(|a| a == "--get" || a == "--list" || a == "--show-origin") => {
                     facts.read_only = true
                 }
+                "config" => {
+                    facts.unknown = true;
+                    facts.dynamic = true;
+                    facts.writes = true;
+                }
                 "push" | "pull" | "fetch" | "add" | "commit" | "checkout" | "switch" | "merge" | "rebase"
                 | "reset" | "clean" | "clone" | "init" => facts.writes = true,
-                _ => facts.unknown = true,
+                _ => {
+                    facts.unknown = true;
+                    facts.dynamic = true;
+                }
             }
             break;
         }
@@ -350,10 +443,12 @@ fn git_facts(args: &[String], facts: &mut CommandFacts) {
     }
     if args.iter().any(|a| a == "--ext-diff" || a == "--textconv") {
         facts.unknown = true;
+        facts.dynamic = true;
         facts.read_only = false;
     }
     if args.iter().any(|a| a == "-c" || a.starts_with("--config")) {
         facts.unknown = true;
+        facts.dynamic = true;
         facts.read_only = false;
     }
 }

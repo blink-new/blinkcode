@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 blinkcode-account = { path = "crates/account" }
 blinkcode-api = { path = "crates/api" }
+blinkcode-config = { path = "crates/config" }
 blinkcode-engine = { path = "crates/engine" }
 blinkcode-models = { path = "crates/models" }
 blinkcode-net = { path = "crates/net" }

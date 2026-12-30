@@ -340,10 +340,12 @@ dependencies = [
 name = "blinkcode-permissions"
 version = "0.1.0"
 dependencies = [
+ "blinkcode-config",
  "blinkcode-protocol",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.27",
  "tree-sitter",
  "tree-sitter-bash",

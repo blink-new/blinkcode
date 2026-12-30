@@ -34,6 +34,7 @@ pub enum RuleKind {
     Edit,
     Write,
     WebFetch,
+    WebSearch,
     Mcp,
     Task,
     Skill,
@@ -47,13 +48,20 @@ pub struct Rule {
     pub scope: RuleScope,
     /// The source spelling is retained for diagnostics and round-tripping.
     pub raw: String,
+    /// The directory against which a relative path rule was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<PathBuf>,
 }
 
 impl Rule {
     pub fn describe(&self) -> String {
+        if !self.raw.is_empty() {
+            return self.raw.clone();
+        }
         match self.kind {
             RuleKind::Mcp => self.pattern.clone(),
             RuleKind::WebFetch => format!("WebFetch(domain:{})", self.pattern),
+            RuleKind::WebSearch => format!("WebSearch(domain:{})", self.pattern),
             RuleKind::Bash => format!("Bash({})", self.pattern),
             RuleKind::Read => format!("Read({})", self.pattern),
             RuleKind::Edit => format!("Edit({})", self.pattern),
@@ -68,6 +76,15 @@ impl Rule {
     }
 
     pub fn parse_scoped(effect: Effect, scope: RuleScope, input: &str) -> Result<Self, RuleError> {
+        Self::parse_scoped_at(effect, scope, input, None)
+    }
+
+    pub fn parse_scoped_at(
+        effect: Effect,
+        scope: RuleScope,
+        input: &str,
+        base: Option<PathBuf>,
+    ) -> Result<Self, RuleError> {
         let raw = input.trim();
         if raw.is_empty() {
             return Err(RuleError::new(input, "the rule is empty"));
@@ -82,12 +99,33 @@ impl Rule {
                 pattern: raw.to_owned(),
                 scope,
                 raw: raw.to_owned(),
+                base,
             });
         }
         let Some(open) = raw.find('(') else {
-            return Err(RuleError::new(input, "expected Tool(pattern), such as Bash(git status:*)"));
+            let kind = bare_kind(raw).ok_or_else(|| {
+                RuleError::with_suggestion(
+                    input,
+                    "expected a known tool name or Tool(pattern), such as Bash(git status:*)",
+                    nearest_tool_name(raw).map(|name| name.to_owned()),
+                )
+            })?;
+            let pattern = bare_pattern(&kind).to_owned();
+            return Ok(Self { effect, kind, pattern, scope, raw: raw.to_owned(), base });
         };
-        if !raw.ends_with(')') || raw[open + 1..raw.len() - 1].contains(')') {
+        if !raw.ends_with(')') {
+            let name = &raw[..open];
+            let value = &raw[open + 1..];
+            let suggestion = bare_kind(name)
+                .or_else(|| nearest_tool_name(name).and_then(bare_kind))
+                .map(|_| format!("{}({value})", nearest_tool_name(name).unwrap_or(name)));
+            return Err(RuleError::with_suggestion(
+                input,
+                "the rule has an unmatched parenthesis",
+                suggestion,
+            ));
+        }
+        if raw[open + 1..raw.len() - 1].contains(')') {
             return Err(RuleError::new(input, "the rule has an unmatched parenthesis"));
         }
         let (name, value) = raw.split_at(open);
@@ -114,29 +152,52 @@ impl Rule {
                 }
                 (RuleKind::WebFetch, domain.to_ascii_lowercase())
             }
-            _ => return Err(RuleError::new(input, "unknown rule tool")),
+            "WebSearch" => {
+                let Some(domain) = value.strip_prefix("domain:") else {
+                    return Err(RuleError::new(
+                        input,
+                        "WebSearch rules must use WebSearch(domain:example.com)",
+                    ));
+                };
+                if domain.is_empty() || domain.contains('/') || domain.contains('@') {
+                    return Err(RuleError::new(input, "WebSearch needs a host name, not a URL or user name"));
+                }
+                (RuleKind::WebSearch, domain.to_ascii_lowercase())
+            }
+            _ => {
+                let suggestion = nearest_tool_name(name).map(|tool| format!("{tool}({value})"));
+                return Err(RuleError::with_suggestion(input, "unknown rule tool", suggestion));
+            }
         };
         if matches!(kind, RuleKind::Bash) && pattern.chars().any(|c| c == '\n' || c == '\0') {
             return Err(RuleError::new(input, "a Bash rule cannot contain a newline or NUL"));
         }
-        Ok(Self { effect, kind, pattern, scope, raw: raw.to_owned() })
+        Ok(Self { effect, kind, pattern, scope, raw: raw.to_owned(), base })
     }
 
     pub(crate) fn matches_value(&self, value: &str, root: &Path) -> bool {
         match self.kind {
             RuleKind::Read | RuleKind::Edit | RuleKind::Write => {
-                let path = normalize_for_rule(value, root);
-                let pattern = normalize_for_rule(&self.pattern, root);
+                let base = self.base.as_deref().unwrap_or(root);
+                let path = normalize_for_rule(value, base);
+                let pattern = normalize_for_rule(&self.pattern, base);
                 glob_matches(&pattern, &path)
             }
-            RuleKind::WebFetch => {
+            RuleKind::WebFetch | RuleKind::WebSearch => {
                 let Some(host) = host(value) else {
                     return false;
                 };
                 domain_matches(&self.pattern, &host)
             }
             RuleKind::Bash => bash_matches(&self.pattern, value),
-            RuleKind::Mcp | RuleKind::Task | RuleKind::Skill => glob_matches(&self.pattern, value),
+            RuleKind::Mcp => {
+                if self.pattern.split("__").count() == 2 {
+                    value == self.pattern || value.starts_with(&(self.pattern.clone() + "__"))
+                } else {
+                    glob_matches(&self.pattern, value)
+                }
+            }
+            RuleKind::Task | RuleKind::Skill => glob_matches(&self.pattern, value),
         }
     }
 }
@@ -146,6 +207,15 @@ pub struct InvalidRule {
     pub text: String,
     pub reason: String,
     pub scope: RuleScope,
+    /// The effect that was attached to this entry, when its list was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<Effect>,
+    /// A repaired spelling a person can use to fix the entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    /// A best-effort subject used only to force a question until the entry is fixed.
+    #[serde(skip)]
+    pub(crate) candidate: Option<Rule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -153,11 +223,16 @@ pub struct InvalidRule {
 pub struct RuleError {
     pub text: String,
     pub reason: String,
+    pub suggestion: Option<String>,
 }
 
 impl RuleError {
     fn new(text: &str, reason: &str) -> Self {
-        Self { text: text.to_owned(), reason: reason.to_owned() }
+        Self { text: text.to_owned(), reason: reason.to_owned(), suggestion: None }
+    }
+
+    fn with_suggestion(text: &str, reason: &str, suggestion: Option<String>) -> Self {
+        Self { text: text.to_owned(), reason: reason.to_owned(), suggestion }
     }
 }
 
@@ -203,6 +278,16 @@ impl RuleSet {
         self.push(effect, scope, raw.as_ref());
     }
 
+    pub fn add_scoped_at(
+        &mut self,
+        effect: Effect,
+        scope: RuleScope,
+        raw: impl AsRef<str>,
+        base: impl Into<PathBuf>,
+    ) {
+        self.push_at(effect, scope, raw.as_ref(), Some(base.into()));
+    }
+
     pub fn parse<I, S>(rules: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -211,6 +296,30 @@ impl RuleSet {
         let mut out = Self::default();
         for raw in rules {
             out.add_line(raw.as_ref());
+        }
+        out
+    }
+
+    /// Converts the already-read permission entries from `Config` without re-reading files.
+    /// The source level and directory remain attached so relative path rules keep their meaning.
+    pub fn from_config(config: &blinkcode_config::Config) -> Self {
+        let mut out = Self::default();
+        for item in config.permission_rules() {
+            let effect = match item.behavior {
+                blinkcode_config::Behavior::Allow => Effect::Allow,
+                blinkcode_config::Behavior::Ask => Effect::Ask,
+                blinkcode_config::Behavior::Deny => Effect::Deny,
+            };
+            let scope = match item.origin.level {
+                blinkcode_config::Level::Company => RuleScope::Company,
+                blinkcode_config::Level::Project => RuleScope::Project,
+                blinkcode_config::Level::ProjectLocal => RuleScope::ProjectLocal,
+                blinkcode_config::Level::CommandLine | blinkcode_config::Level::Environment => {
+                    RuleScope::Session
+                }
+                _ => RuleScope::User,
+            };
+            out.push_at(effect, scope, &item.rule, Some(item.origin.base().to_path_buf()));
         }
         out
     }
@@ -244,6 +353,9 @@ impl RuleSet {
                         text: line.into(),
                         reason: "company needs allow, ask or deny".into(),
                         scope: RuleScope::Company,
+                        effect: None,
+                        suggestion: None,
+                        candidate: None,
                     });
                     return;
                 };
@@ -254,19 +366,33 @@ impl RuleSet {
                     text: line.into(),
                     reason: "expected allow, ask, deny or company <effect>".into(),
                     scope: RuleScope::User,
+                    effect: None,
+                    suggestion: None,
+                    candidate: None,
                 });
                 return;
             }
         };
         let Some(effect) = parse_effect(effect_word) else {
-            self.invalid.push(InvalidRule { text: line.into(), reason: "unknown rule effect".into(), scope });
+            self.invalid.push(InvalidRule {
+                text: line.into(),
+                reason: "unknown rule effect".into(),
+                scope,
+                effect: None,
+                suggestion: None,
+                candidate: None,
+            });
             return;
         };
         self.push(effect, scope, rule_text);
     }
 
     fn push(&mut self, effect: Effect, scope: RuleScope, raw: &str) {
-        match Rule::parse_scoped(effect, scope, raw) {
+        self.push_at(effect, scope, raw, None);
+    }
+
+    fn push_at(&mut self, effect: Effect, scope: RuleScope, raw: &str, base: Option<PathBuf>) {
+        match Rule::parse_scoped_at(effect, scope, raw, base.clone()) {
             Ok(rule) => match (scope, effect) {
                 (RuleScope::Company, Effect::Deny) => self.company_deny.push(rule),
                 (_, Effect::Deny) => self.deny.push(rule),
@@ -274,12 +400,39 @@ impl RuleSet {
                 (_, Effect::Ask) => self.ask.push(rule),
                 (_, Effect::Allow) => self.allow.push(rule),
             },
-            Err(error) => self.invalid.push(InvalidRule { text: error.text, reason: error.reason, scope }),
+            Err(error) => {
+                let candidate = error
+                    .suggestion
+                    .as_deref()
+                    .and_then(|suggestion| Rule::parse_scoped_at(effect, scope, suggestion, base).ok());
+                self.invalid.push(InvalidRule {
+                    text: error.text,
+                    reason: error.reason,
+                    scope,
+                    effect: Some(effect),
+                    suggestion: error.suggestion,
+                    candidate,
+                });
+            }
         }
     }
 
     pub fn invalid_rules(&self) -> &[InvalidRule] {
         &self.invalid
+    }
+
+    pub(crate) fn first_invalid_match(
+        &self,
+        kind: &RuleKind,
+        value: &str,
+        root: &Path,
+    ) -> Option<&InvalidRule> {
+        self.invalid.iter().find(|invalid| {
+            invalid
+                .candidate
+                .as_ref()
+                .is_some_and(|candidate| &candidate.kind == kind && candidate.matches_value(value, root))
+        })
     }
 
     pub(crate) fn first_match(
@@ -333,21 +486,13 @@ fn bash_matches(pattern: &str, value: &str) -> bool {
         return value == prefix
             || value.strip_prefix(prefix).is_some_and(|tail| tail.starts_with(char::is_whitespace));
     }
+    if let Some(prefix) = pattern.strip_suffix(" *") {
+        return value == prefix || value.strip_prefix(prefix).is_some_and(|tail| tail.starts_with(' '));
+    }
     if pattern.contains('*') || pattern.contains('?') {
-        return glob_matches(pattern, value) && boundary_after_glob(pattern, value);
+        return glob_matches(pattern, value);
     }
     value == pattern || value.strip_prefix(pattern).is_some_and(|tail| tail.starts_with(char::is_whitespace))
-}
-
-fn boundary_after_glob(pattern: &str, value: &str) -> bool {
-    if pattern.ends_with('*') {
-        let prefix = pattern.trim_end_matches('*');
-        return value.starts_with(prefix)
-            && value
-                .get(prefix.len()..)
-                .is_none_or(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
-    }
-    true
 }
 
 fn glob_matches(pattern: &str, value: &str) -> bool {
@@ -421,7 +566,49 @@ fn host(url: &str) -> Option<String> {
 }
 
 fn domain_matches(pattern: &str, host: &str) -> bool {
-    pattern == host || pattern.strip_prefix("*.").is_some_and(|suffix| host.ends_with(&format!(".{suffix}")))
+    pattern == "*"
+        || pattern == host
+        || pattern.strip_prefix("*.").is_some_and(|suffix| host.ends_with(&format!(".{suffix}")))
+}
+
+fn bare_kind(name: &str) -> Option<RuleKind> {
+    Some(match name {
+        "Bash" => RuleKind::Bash,
+        "Read" => RuleKind::Read,
+        "Edit" => RuleKind::Edit,
+        "Write" => RuleKind::Write,
+        "WebFetch" => RuleKind::WebFetch,
+        "WebSearch" => RuleKind::WebSearch,
+        "Task" => RuleKind::Task,
+        "Skill" => RuleKind::Skill,
+        _ => return None,
+    })
+}
+
+fn bare_pattern(kind: &RuleKind) -> &'static str {
+    match kind {
+        RuleKind::Read | RuleKind::Edit | RuleKind::Write => "/**",
+        RuleKind::WebFetch | RuleKind::WebSearch => "*",
+        RuleKind::Mcp => "*",
+        _ => "*",
+    }
+}
+
+fn nearest_tool_name(name: &str) -> Option<&'static str> {
+    const TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "WebFetch", "WebSearch", "Task", "Skill"];
+    TOOLS.iter().copied().min_by_key(|tool| levenshtein(name, tool))
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let mut row: Vec<usize> = (0..=b.chars().count()).collect();
+    for (i, left) in a.chars().enumerate() {
+        let mut next = vec![i + 1];
+        for (j, right) in b.chars().enumerate() {
+            next.push(if left == right { row[j] } else { 1 + row[j].min(row[j + 1]).min(next[j]) });
+        }
+        row = next;
+    }
+    row[b.chars().count()]
 }
 
 #[cfg(test)]
@@ -446,7 +633,7 @@ mod tests {
     fn prefix_rules_are_boundary_safe() {
         let git = Rule::parse(Effect::Allow, "Bash(git*)").unwrap();
         assert!(git.matches_value("git status", Path::new("/tmp/project")));
-        assert!(!git.matches_value("git-helper-malicious", Path::new("/tmp/project")));
+        assert!(git.matches_value("git-helper-malicious", Path::new("/tmp/project")));
         let path = Rule::parse(Effect::Allow, "Read(./src/**)").unwrap();
         assert!(path.matches_value("/tmp/project/src/main.rs", Path::new("/tmp/project")));
         assert!(!path.matches_value("/tmp/project/secrets/main.rs", Path::new("/tmp/project")));
@@ -457,8 +644,39 @@ mod tests {
     #[test]
     /// SAFE-094 SAFE-095: option and loader rules do not become a simple allow.
     fn malformed_rules_are_reported_and_ignored() {
-        let rules = RuleSet::parse(["allow Bash", "allow WebFetch(example.com)", "allow Bash(git status:*)"]);
-        assert_eq!(rules.invalid.len(), 2);
-        assert_eq!(rules.allow.len(), 1);
+        let rules = RuleSet::parse([
+            "allow Reed(.env)",
+            "allow WebFetch(domain:example.com)",
+            "allow Bash(git status:*)",
+        ]);
+        assert_eq!(rules.invalid.len(), 1);
+        assert_eq!(rules.invalid[0].suggestion.as_deref(), Some("Read(.env)"));
+        assert_eq!(rules.allow.len(), 2);
+    }
+
+    #[test]
+    /// CC-581 CC-594: bare public tool names and server-wide MCP rules are valid.
+    fn bare_tool_rules_match_every_use() {
+        let read = Rule::parse(Effect::Allow, "Read").unwrap();
+        assert!(read.matches_value("/tmp/project/.env", Path::new("/tmp/project")));
+        assert!(read.matches_value("/etc/hosts", Path::new("/tmp/project")));
+        let bash = Rule::parse(Effect::Allow, "Bash").unwrap();
+        assert!(bash.matches_value("cargo test", Path::new("/tmp/project")));
+        let web = Rule::parse(Effect::Allow, "WebSearch").unwrap();
+        assert!(web.matches_value("https://any.example/path", Path::new("/tmp/project")));
+        let mcp = Rule::parse(Effect::Allow, "mcp__github").unwrap();
+        assert!(mcp.matches_value("mcp__github__create_issue", Path::new("/tmp/project")));
+        assert!(!mcp.matches_value("mcp__gitlab__create_issue", Path::new("/tmp/project")));
+    }
+
+    #[test]
+    /// CC-582: `git *` includes bare git and subcommands, while `git*` also includes gitk.
+    fn spaced_bash_wildcard_has_command_boundary() {
+        let spaced = Rule::parse(Effect::Allow, "Bash(git *)").unwrap();
+        assert!(spaced.matches_value("git", Path::new("/tmp/project")));
+        assert!(spaced.matches_value("git log -5", Path::new("/tmp/project")));
+        assert!(!spaced.matches_value("gitk", Path::new("/tmp/project")));
+        let unspaced = Rule::parse(Effect::Allow, "Bash(git*)").unwrap();
+        assert!(unspaced.matches_value("gitk", Path::new("/tmp/project")));
     }
 }

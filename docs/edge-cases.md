@@ -12,6 +12,7 @@ not inspectable.
 | SAFE-086–098 | Rule precedence, wildcard boundaries, confusables, option injection and operators. |
 | SAFE-102–104, 115, 141 | Safe previews, size hashing, bidi/newline controls, filename data and environment redaction. |
 | SAFE-147, 156, 161, 164–166, 204, 212–213 | Protected host paths and fail-closed decisions surfaced to sandbox integration. |
+| AG-060, CC-581 | Malformed rules report a nearest correction and force a question, while bare tool and MCP-server rules remain valid. |
 
 Prompt lifecycle rows SAFE-081–085, SAFE-105–113 and all terminal/load rows require the engine's
 request IDs and the sandbox's process supervisor. They are intentionally not claimed by this
