@@ -16,6 +16,8 @@ use crate::debug_log;
 pub struct Models {
     pub providers: Providers,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Somebody said for all models how full the context gets, which counts more than a profile.
+    pub has_own_share: bool,
     /// What the company allows.
     pub config: Arc<Config>,
 }
@@ -65,7 +67,9 @@ impl ModelCatalog for Models {
                 cached_input: prices.base.cache_read.unwrap_or(prices.base.input),
                 output: prices.base.output,
             }),
-            compact_at: own.and_then(|own| own.compact_at).or(profile.compact_at),
+            compact_at: own
+                .and_then(|own| own.compact_at)
+                .or(profile.compact_at.filter(|_| !self.has_own_share)),
         }
     }
 }

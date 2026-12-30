@@ -81,6 +81,10 @@ Servers that speak the same protocol differ in small things. The built-in provid
 
 With `endsWithoutReason` an answer that was cut off can't be told from a whole one.
 
+## When room is made
+
+A conversation is summarised when it fills 90% of the window. Models whose cached tokens are dear, or whose maker advises it, get an earlier limit from their profile: 400,000 tokens for Kimi, GLM, Claude and GPT, and 786,432 for DeepSeek. `compactAt` for a model and `compaction.atPercent` for all count more.
+
 ## What each family gets
 
 Each family has a profile, a data file in `crates/models/src/profiles/` that names its sources. This is what a request through Blink has for one model of each:

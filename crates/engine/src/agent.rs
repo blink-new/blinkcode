@@ -4,7 +4,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, atomic::Ordering},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use blinkcode_api::ModelError;
@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// How often an answer without a word or a call is asked for again.
-const EMPTY_AGAIN: u32 = 2;
+const EMPTY_AGAIN: u32 = 4;
 /// How often an answer that ran into the output limit is continued.
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
@@ -682,7 +682,7 @@ impl Agent {
                         Next::Wait(delay) => {
                             self.host.emit(EventBody::Retrying {
                                 attempt: failures.count.max(1),
-                                max_attempts: shared.retry.attempts,
+                                max_attempts: failures.most(&shared.retry),
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
                             });
@@ -802,7 +802,7 @@ impl Agent {
             }),
             FinishReason::Length if answer.has_text() => self.go_on_after_limit(&answer, tries),
             _ if !answer.cut_calls.is_empty() => self.go_on_after_limit(&answer, tries),
-            _ if !answer.has_text() => self.ask_again_after_nothing(&answer, tries),
+            _ if !answer.has_text() => self.ask_again_after_nothing(&answer, tries, cancel).await,
             _ => self.check_last_words(&answer.message.plain_text(), tries),
         }
     }
@@ -864,14 +864,19 @@ impl Agent {
         Step::Again
     }
 
-    fn ask_again_after_nothing(&mut self, answer: &Answer, tries: &mut Tries) -> Step {
+    async fn ask_again_after_nothing(
+        &mut self,
+        answer: &Answer,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Step {
         tries.empty += 1;
         let limit = answer.finish == FinishReason::Length;
         if tries.empty > EMPTY_AGAIN {
             let message = if limit {
                 "The model used its whole output limit for thinking and never answered. Try a lower effort."
             } else {
-                "The model gave no answer, three times in a row."
+                "The model gave no answer, five times in a row."
             };
             return Step::Stop(Stop::Failed {
                 kind: ErrorKind::EmptyAnswer,
@@ -879,18 +884,25 @@ impl Agent {
                 url: None,
             });
         }
+        // Thinking that used up its room is no overload, and waiting doesn't help it.
+        let thought = limit || answer.has_reasoning();
+        let delay = if thought { Duration::ZERO } else { self.host.shared.retry.after_nothing(tries.empty) };
         self.host.emit(EventBody::Retrying {
             attempt: tries.empty,
             max_attempts: EMPTY_AGAIN,
-            delay_ms: 0,
+            delay_ms: delay.as_millis() as u64,
             reason: "The model gave no answer.".into(),
         });
-        if limit || answer.has_reasoning() {
+        if thought {
             self.notes.push(
                 "You thought, but gave no answer and made no call. Think less, then act or answer.".into(),
             );
         } else if tries.empty == EMPTY_AGAIN {
             self.notes.push("Your last answer was empty. Go on with the task, or say what you found.".into());
+        }
+        let shared = Arc::clone(&self.host.shared);
+        if !wait(delay, &shared.retry_now, cancel).await {
+            return Step::Stop(Stop::Interrupted);
         }
         Step::Again
     }

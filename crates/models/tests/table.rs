@@ -3,7 +3,7 @@
 use blinkcode_models::{Catalog, EditForm, Endpoint, Format, Profile, Temperature};
 
 const PAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/models.md");
-const HEAD: &str = "| Family | Tried with | Protocol | Edits with | Your temperature | Effort | Longest answer | Words of its own |";
+const HEAD: &str = "| Family | Tried with | Protocol | Edits with | Your temperature | Effort | Longest answer | Makes room at | Words of its own |";
 /// One of each family, the newest of the gateway's list where it has one.
 const MODELS: [&str; 10] = [
     "deepseek/deepseek-v4.1-flash-1214",
@@ -38,9 +38,10 @@ fn row(model: &str) -> String {
         (wanted, most) => wanted.or(most),
     };
     let longest = longest.map_or("up to the provider".to_owned(), with_commas);
+    let room = profile.compact_at.map_or("90% of its window".to_owned(), with_commas);
     let words = profile.prompt.as_deref().unwrap_or("none");
     format!(
-        "| {} | `{model}` | {form} | `{edit}` | {temperature} | {efforts} | {longest} | {words} |",
+        "| {} | `{model}` | {form} | `{edit}` | {temperature} | {efforts} | {longest} | {room} | {words} |",
         profile.family
     )
 }

@@ -218,13 +218,17 @@ impl Place {
     ) -> ModelError {
         // Inside an answer that began well the status is 200, and the real one is in the body.
         let status = status.filter(|status| *status >= 400).or(said.status);
-        let kind = kind(status, &said);
+        let mut kind = kind(status, &said);
+        // Who names a time is waited for or not by that time.
+        if kind == Kind::RateLimited && retry_after.is_none() && is_for_long(&said.message.to_lowercase()) {
+            kind = Kind::DayLimit;
+        }
         let message = self.compose(&said, status, request_id, kind);
         match kind {
             Kind::SignIn => ModelError::SignIn { message },
             Kind::Payment => ModelError::Payment { url: first_link(&message), message },
             // Only an owner can raise it, so a link to buy would mislead.
-            Kind::Limit => ModelError::Payment { message, url: None },
+            Kind::Limit | Kind::DayLimit => ModelError::Payment { message, url: None },
             Kind::RateLimited => ModelError::RateLimited { message, retry_after },
             Kind::TooLong => ModelError::ContextTooLong { message },
             Kind::Refused => ModelError::Refused { message },
@@ -239,7 +243,9 @@ impl Place {
             text = match kind {
                 Kind::SignIn => format!("{} does not accept the key.", self.provider),
                 Kind::Payment | Kind::Limit => format!("{} wants a payment first.", self.provider),
-                Kind::RateLimited => format!("{} has too many requests from you right now.", self.provider),
+                Kind::DayLimit | Kind::RateLimited => {
+                    format!("{} has too many requests from you right now.", self.provider)
+                }
                 Kind::Unavailable => format!("{} is not available right now.", self.provider),
                 _ => format!("{} refused the request without a reason.", self.provider),
             };
@@ -269,6 +275,9 @@ impl Place {
                 return Some(format!("Add money at {}, or use another model.", self.provider));
             }
             Kind::Limit => "Only an owner of the workspace can raise this limit.",
+            Kind::DayLimit => {
+                "Waiting a little doesn't help. Go on with another model, or once the limit is over."
+            }
             Kind::RateLimited => "Wait a little, or use another model.",
             Kind::TooLong => "Make room with /compact, or begin a new session.",
             Kind::Refused if is("content_policy_blocked") || is("content_policy_violation") => {
@@ -338,6 +347,8 @@ enum Kind {
     SignIn,
     Payment,
     Limit,
+    /// For the rest of the day, the week or the month. Waiting a little can't cure it.
+    DayLimit,
     RateLimited,
     TooLong,
     Refused,
@@ -420,6 +431,14 @@ fn kind(status: Option<u16>, said: &Said) -> Kind {
         Some(408 | 409 | 425 | 500..) | None => Kind::Unavailable,
         Some(_) => Kind::BadRequest,
     }
+}
+
+/// Whether a limit counts by the day or longer, as makers say it.
+fn is_for_long(message: &str) -> bool {
+    !message.contains("try again in")
+        && ["per day", "daily", "(rpd)", "(tpd)", "for today", "per week", "weekly", "per month", "monthly"]
+            .iter()
+            .any(|words| message.contains(words))
 }
 
 /// How makers say that a prompt is too long. The test has the whole sentences.
@@ -548,6 +567,30 @@ mod tests {
             ModelError::BadRequest { .. } => "bad request",
             ModelError::Unavailable { .. } => "unavailable",
             ModelError::Offline { .. } => "offline",
+        }
+    }
+
+    /// A limit for the day can't be waited for, and the person hears so at once. One with a time in it
+    /// can, whatever it counts.
+    #[test]
+    fn a_limit_for_the_day_is_told_from_a_busy_minute() {
+        let limited = |message: &str, retry_after: Option<Duration>| {
+            let body = json!({"error": {"message": message, "code": "rate_limit_exceeded"}}).to_string();
+            place().refused(&Refusal {
+                status: Some(429),
+                retry_after,
+                body: body.into(),
+                ..Refusal::default()
+            })
+        };
+        for message in ["Limit of 50 requests per day reached.", "Your weekly quota is used up."] {
+            let error = limited(message, None);
+            assert!(name(&error) == "payment" && error.to_string().contains("Waiting a little"), "{error}");
+            assert_eq!(name(&limited(message, Some(Duration::from_secs(5)))), "rate");
+        }
+        for message in ["Too many requests per minute.", "10,000 requests per day. Please try again in 8.6s."]
+        {
+            assert_eq!(name(&limited(message, None)), "rate", "{message}");
         }
     }
 

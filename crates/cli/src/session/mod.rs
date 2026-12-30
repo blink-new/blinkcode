@@ -237,7 +237,12 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         providers: providers.clone(),
         masker: masker.clone(),
     };
-    let catalog = Models { providers: providers.clone(), settings: settings.models.clone(), config: shared };
+    let catalog = Models {
+        providers: providers.clone(),
+        settings: settings.models.clone(),
+        has_own_share: settings.compaction.at_percent.is_some(),
+        config: shared,
+    };
     let parts = Parts {
         model: Arc::new(Fallback::new(providers.clone(), stand_ins.clients)),
         catalog: Arc::new(catalog),
@@ -282,7 +287,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             limits,
             compaction,
             attended,
-            retry: RetryPolicy::default(),
+            retry: RetryPolicy::with_a_person(attended),
             masker,
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,

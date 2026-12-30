@@ -15,6 +15,7 @@
   "parallel_tool_calls": true,
   "edit": "replace",
   "output_tokens": 64000,
+  "compact_at": 400000,
   "system_midway": true,
   "review": false,
   "tool_call_marks": ["<invoke name=", "<function_calls>"],
