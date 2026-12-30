@@ -11,7 +11,9 @@ repository = "https://github.com/blink-new/blinkcode"
 publish = false
 
 [workspace.dependencies]
+blinkcode-account = { path = "crates/account" }
 blinkcode-api = { path = "crates/api" }
+blinkcode-models = { path = "crates/models" }
 blinkcode-net = { path = "crates/net" }
 blinkcode-protocol = { path = "crates/protocol" }
 blinkcode-store = { path = "crates/store" }
@@ -24,9 +26,11 @@ reqwest = { version = "0.13.6", default-features = false, features = ["http2", "
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process", "fs", "signal"] }
 tokio-util = "0.7"
+url = "2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
