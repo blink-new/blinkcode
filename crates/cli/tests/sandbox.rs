@@ -363,7 +363,9 @@ async fn a_remembered_sandbox_that_is_gone_is_noticed() {
             .filter(|line| line["type"] == "permission_mode_changed")
             .map(|line| &line["mode"])
             .collect();
-        let says_why = ended.stderr.contains("You are asked about edits too from now on");
+        let says_why = lines.iter().any(|line| {
+            line["type"] == "notice" && line["text"].as_str().unwrap().contains("asked about edits too")
+        });
         seen.push((lines[0]["permission_mode"].as_str().unwrap().to_owned(), json!(changed), says_why));
         let made = stage.project.path().join("made");
         assert_eq!(std::fs::remove_file(made).is_ok(), seen.len() == 2, "no command runs without walls");
