@@ -1,5 +1,6 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use crate::files::Formatters;
 use blinkcode_api::ToolError;
 use blinkcode_lsp::Servers;
 use blinkcode_net::{Net, Settings};
@@ -27,6 +28,8 @@ pub struct ToolOptions {
     /// Report the errors an edit makes, as the language servers on this machine see them. They
     /// run code of the project: leave it out until the person trusts that.
     pub language_servers: Option<Arc<Servers>>,
+    /// Lay files out after an edit, with the formatter of the project or one the person names.
+    pub formatters: Option<Arc<Formatters>>,
     pub net: Net,
     /// Let `WebFetch` open addresses of this machine and of the network around it.
     pub local_pages: bool,
@@ -45,6 +48,7 @@ impl ToolOptions {
             keep_running: false,
             image_side: 1568,
             language_servers: None,
+            formatters: None,
             net: Net::new(Settings::from_env()),
             local_pages: false,
             search: Vec::new(),

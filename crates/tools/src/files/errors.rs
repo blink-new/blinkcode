@@ -12,17 +12,21 @@ pub struct Changed {
     /// Absent for a new file.
     pub before: Option<String>,
     pub after: String,
+    /// It has a new name, and `before` says nothing about it.
+    pub is_moved: bool,
 }
 
 /// A large patch is looked at in part: each file costs a wait.
 const MOST_FILES: usize = 5;
 
-/// Add the errors that were not there before, when that is switched on.
+/// Lay the files out and add the errors that were not there before, where that is switched on.
 pub async fn after(
     shared: &Shared,
     context: &ToolContext,
     (mut output, changed): (ToolOutput, impl IntoIterator<Item = Changed>),
 ) -> ToolOutput {
+    let mut changed: Vec<Changed> = changed.into_iter().collect();
+    super::format::after(shared, context, &mut output, &mut changed).await;
     let Some(servers) = &shared.options.language_servers else { return output };
     let mut found = Vec::new();
     for file in changed.into_iter().take(MOST_FILES) {

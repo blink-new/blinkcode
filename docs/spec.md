@@ -146,6 +146,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
 - **Web search** goes through the Blink account. With a key in `TAVILY_API_KEY` or `BRAVE_API_KEY` that service answers when Blink's is at its limit, or when no Blink account is used. A Blink key is never sent to another service.
 - After an edit the model gets a short diff and, in a folder the person trusts, the new errors a language server finds. Only servers the person has installed are used, and they are confined like commands.
+- **An edit is laid out before the model reads it again**, in a folder the person trusts: with `gofmt`, `rustfmt` in a Cargo project, and `ruff`, `black`, `prettier` or `biome` where the project has settings for them. `formatters` in the person's settings names another by the ending of the file, or switches one off. A file that wasn't laid out before stays as it is, because a change of one line should not touch all others. Nothing is ever downloaded.
 
 ## Permissions
 

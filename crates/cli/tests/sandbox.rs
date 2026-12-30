@@ -531,6 +531,54 @@ async fn an_edit_brings_back_the_errors_it_makes() {
     }
 }
 
+/// F-0543: the real `gofmt`, and one the person names. A file that wasn't laid out before stays as
+/// it is, and so does everything in a folder nobody trusts.
+#[tokio::test]
+async fn an_edit_is_laid_out_by_the_formatter() {
+    let stage = stage().await;
+    let laid_out = "package a\n\nfunc a() {\n\tprintln(1)\n}\n";
+    let edit = |file: &str| {
+        let new = "println(1)\n  println( 2 )";
+        ("Edit", json!({"file_path": file, "old_string": "println(1)", "new_string": new}))
+    };
+    let calls = [
+        edit("a.go"),
+        ("Read", json!({"file_path": "a.go"})),
+        ("Write", json!({"file_path": "new.go", "content": "package a\nfunc  b( ) { }\n"})),
+        edit("untidy.go"),
+        edit("a.txt"),
+        ("Write", json!({"file_path": "a.list", "content": "b\na\n"})),
+    ];
+    let named = r#"{"formatters": {"list": "sort"}}"#;
+    let trusted = [GO, &["--trust", "--settings", named]].concat();
+    for (args, is_trusted) in [(&trusted[..], true), (GO, false)] {
+        for file in ["a.go", "a.txt"] {
+            stage.write(file, laid_out);
+        }
+        stage.write("untidy.go", "package a\nfunc a() {println(1)}\n");
+        let _ = std::fs::remove_file(stage.project.path().join("new.go"));
+        let _ = std::fs::remove_file(stage.project.path().join("a.list"));
+        let got = call_with(&stage, args, &calls).await;
+        let as_written = laid_out.replace("println(1)", "println(1)\n  println( 2 )");
+        assert_eq!(stage.read("a.txt"), as_written, "no formatter knows this ending");
+        assert_eq!(stage.read("untidy.go"), "package a\nfunc a() {println(1)\n  println( 2 )}\n");
+        if is_trusted {
+            assert_eq!(stage.read("a.go"), laid_out.replace("println(1)", "println(1)\n\tprintln(2)"));
+            assert!(
+                got[0].contains("gofmt then changed it:") && got[0].contains("+\tprintln(2)"),
+                "{}",
+                got[0]
+            );
+            assert!(got[1].contains("\tprintln(2)"), "{}", got[1]);
+            assert_eq!(stage.read("new.go"), "package a\n\nfunc b() {}\n");
+            assert_eq!(stage.read("a.list"), "a\nb\n");
+        } else {
+            assert_eq!(stage.read("a.go"), as_written);
+            assert_eq!(stage.read("a.list"), "b\na\n");
+        }
+    }
+}
+
 /// The program in a terminal, with the home and the project of the stage.
 fn open(stage: &Stage, args: &[&str]) -> Terminal {
     let given = stage.command(&[]);

@@ -160,6 +160,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         net: provider.net,
         search,
         language_servers: walls.language_servers(&config),
+        formatters: walls.formatters(&config),
         ..ToolOptions::new(walls.outputs())
     });
     let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);

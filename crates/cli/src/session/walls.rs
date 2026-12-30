@@ -10,7 +10,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::Config;
 use blinkcode_protocol::PermissionMode;
 use blinkcode_sandbox::SandboxRunner;
-use blinkcode_tools::lsp::Servers;
+use blinkcode_tools::{Formatters, lsp::Servers};
 
 /// Where a command is to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,8 +105,18 @@ impl Walls {
 
     /// They run code of the project, so only in one the person trusts, and confined like commands.
     pub fn language_servers(&self, config: &Config) -> Option<Arc<Servers>> {
+        self.of_project(config).map(|confinement| Arc::new(Servers::new(confinement)))
+    }
+
+    /// They read the settings of the project, and some run what stands there. The same holds.
+    pub fn formatters(&self, config: &Config) -> Option<Arc<Formatters>> {
+        let named = &config.settings().formatters;
+        self.of_project(config).map(|confinement| Arc::new(Formatters::new(confinement, named.clone())))
+    }
+
+    fn of_project(&self, config: &Config) -> Option<Confinement> {
         let confinement = self.confinement(PermissionMode::Default, &Hold::sandbox(), &[]).ok()?;
-        config.trust().trusted.then(|| Arc::new(Servers::new(confinement)))
+        config.trust().trusted.then_some(confinement)
     }
 
     /// `refused_files` are those a rule keeps from being read.

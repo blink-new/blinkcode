@@ -24,6 +24,7 @@ use blinkcode_api::Tool;
 pub use blinkcode_lsp as lsp;
 use tool::Shared;
 
+pub use files::Formatters;
 pub use options::{EditForm, SearchHit, SearchProvider, SearchQuery, ToolOptions};
 pub use web::{BlinkSearch, searches_of_this_person};
 
