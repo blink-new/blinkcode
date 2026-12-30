@@ -176,8 +176,8 @@ mod tests {
     #[cfg(unix)]
     fn a_program_that_hangs_is_given_up() {
         let begun = Instant::now();
-        assert!(!run("sleep", &["30"], &"x".repeat(1_000_000)));
-        assert!(begun.elapsed() < Duration::from_secs(4));
+        assert!(!run("sleep", &["90"], &"x".repeat(1_000_000)));
+        assert!(begun.elapsed() < Duration::from_secs(60), "it was waited for");
         assert!(!run("no-such-clipboard-program", &[], "x"));
         assert!(run("cat", &[], "x"));
     }

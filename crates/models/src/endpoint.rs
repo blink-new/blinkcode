@@ -230,6 +230,16 @@ impl Endpoint {
         }
     }
 
+    /// The same provider at another address, such as a company's gateway in front of it. The
+    /// addresses the preset knows by heart go too, or requests would still go to the maker.
+    pub fn moved_to(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self.urls.clear();
+        self.models_url = None;
+        self.generation_url = None;
+        self
+    }
+
     pub fn with_key(mut self, key: Secret) -> Self {
         self.key = Key::Value(key);
         self
@@ -454,6 +464,19 @@ mod tests {
         };
         assert_eq!(at(None), "http://127.0.0.1:11434/v1/chat/completions");
         assert_eq!(at(Some("10.0.0.5:11434")), "http://10.0.0.5:11434/v1/chat/completions");
+    }
+
+    /// MODEL-300: nothing goes to the maker's own address any more, the key least of all.
+    #[test]
+    fn a_provider_that_moved_has_no_old_address() {
+        for preset in Endpoint::presets() {
+            let moved = preset.clone().moved_to("https://gateway.corp/v1");
+            let mut all: Vec<String> = moved.addresses().map(str::to_owned).collect();
+            all.extend(moved.formats.iter().map(|format| moved.url(*format)));
+            all.extend(moved.list_url());
+            all.extend(moved.generation_url.clone());
+            assert!(all.iter().all(|url| url.starts_with("https://gateway.corp/v1")), "{all:?}");
+        }
     }
 
     #[test]
