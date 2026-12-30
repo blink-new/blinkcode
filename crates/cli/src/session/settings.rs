@@ -1,0 +1,116 @@
+//! The settings of a session: the files, with what the command line says on top, and everything
+//! they and the folder bring.
+
+use std::path::PathBuf;
+
+use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
+use serde_json::{Value, json};
+
+use super::{Failure, Notes, usage};
+use crate::headless::args::{Extra, RunArgs, split_rules};
+
+/// The text of an option that takes JSON or the name of a file with it.
+fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> {
+    if given.trim_start().starts_with('{') {
+        return Ok((format!("<{option}>"), given.to_owned()));
+    }
+    let text = std::fs::read_to_string(given)
+        .map_err(|error| usage(format!("{option}: the file {given} can't be read: {error}")))?;
+    Ok((given.to_owned(), text))
+}
+
+/// The command line counts as the strongest settings, so that one place decides what holds.
+pub fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
+    let mut options = Options::new(paths, cwd);
+    options.levels = cli.setting_sources.unwrap_or_default();
+    for given in &cli.settings {
+        let (name, text) = file_or_json("--settings", given)?;
+        options.command_line.push((name, text));
+    }
+    for folder in &cli.add_dir {
+        if !folder.is_dir() {
+            return Err(usage(format!("--add-dir: there is no folder {}.", folder.display())));
+        }
+    }
+    for given in &cli.mcp_config {
+        let (name, text) = file_or_json("--mcp-config", given)?;
+        let given: Value = serde_json::from_str(&text).map_err(|error| usage(format!("{name}: {error}")))?;
+        // Both `{"mcpServers": {...}}` and the servers alone.
+        let servers = given.get("mcpServers").cloned().unwrap_or(given);
+        options.command_line.push((name, json!({ "mcpServers": servers }).to_string()));
+    }
+    let mut denied = split_rules(&cli.disallowed_tools);
+    denied.extend(cli.without.iter().filter_map(|extra| match extra {
+        Extra::WebSearch => Some("WebSearch".to_owned()),
+        Extra::Agents => Some("Task".to_owned()),
+        Extra::Notes => None,
+    }));
+    let mut own = json!({"permissions": {
+        "allow": split_rules(&cli.allowed_tools),
+        "deny": denied,
+        "additionalDirectories": cli.add_dir,
+    }});
+    if cli.bare || cli.without.contains(&Extra::Notes) {
+        own["memory"] = json!({"enabled": false});
+    }
+    if !cli.fallback_model.is_empty() {
+        own["fallbackModels"] = json!(cli.fallback_model);
+    }
+    if let Some(effort) = cli.effort {
+        own["effort"] = json!(effort);
+    }
+    let mut budget = serde_json::Map::new();
+    if let Some(usd) = cli.max_budget_usd {
+        budget.insert("sessionUsd".into(), json!(usd));
+    }
+    if let Some(turns) = cli.max_turns {
+        budget.insert("turnSteps".into(), json!(turns));
+    }
+    own["budget"] = Value::Object(budget);
+    options.command_line.push(("<command line>".into(), own.to_string()));
+    let config = Config::load(options).map_err(usage)?;
+    for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
+        notes.add(format!("{}: {}", problem.origin, problem.message));
+    }
+    Ok(config)
+}
+
+/// The settings and everything they and the folder bring.
+pub struct Loaded {
+    pub config: Config,
+    pub found: Extensions,
+    pub instructions: Instructions,
+}
+
+pub fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Failure> {
+    if cli.bare {
+        // Every file is refused, so none is read.
+        let instructions = Instructions::load(&config, &|_| true);
+        return Ok(Loaded { config, found: Extensions::default(), instructions });
+    }
+    let read = |config: Config| {
+        let found = config.find_extensions(&[]);
+        // Until rules can be asked, no file is refused here; imports of keys and logins are
+        // refused by the reader itself.
+        let instructions = Instructions::load(&config, &|_| false);
+        Loaded { config, found, instructions }
+    };
+    let loaded = read(config);
+    let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
+    if cli.trust {
+        return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
+    }
+    // With a person there, the screen asks.
+    let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();
+    if !notes.has_screen && !waiting.is_empty() {
+        let mut names: Vec<String> =
+            waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
+        names.truncate(5);
+        let more = if waiting.len() > 5 { format!(" and {} more", waiting.len() - 5) } else { String::new() };
+        notes.add(format!(
+            "This folder isn't trusted, so what it brings is left out: {}{more}. With --trust it counts for this run.",
+            names.join(", ")
+        ));
+    }
+    Ok(loaded)
+}
