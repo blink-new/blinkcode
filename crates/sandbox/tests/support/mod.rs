@@ -106,6 +106,14 @@ impl Ground {
         self.runner.start(self.request(command, confinement)).await.unwrap()
     }
 
+    /// Why this isn't even started.
+    pub async fn runner_refuses(&self, command: &str) -> String {
+        match self.runner.start(self.request(command, self.sandbox())).await {
+            Ok(_) => panic!("it was started: {command}"),
+            Err(why) => why.to_string(),
+        }
+    }
+
     pub async fn inside(&self, command: &str) -> Done {
         finish(self.start(command, self.sandbox()).await).await
     }

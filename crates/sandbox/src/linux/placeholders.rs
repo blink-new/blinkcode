@@ -141,8 +141,11 @@ impl Turn {
                 // It stays when somebody has written to it or put something in it, and is theirs
                 // from then on.
                 match place.symlink_metadata() {
+                    // The date alone proves nothing: others give it to their files as well.
                     Ok(about)
-                        if about.is_file() && about.modified().is_ok_and(|time| time == untouched()) =>
+                        if about.is_file()
+                            && about.modified().is_ok_and(|time| time == untouched())
+                            && std::fs::read(&place).is_ok_and(|text| Filler::is_text(&text)) =>
                     {
                         let _ = std::fs::remove_file(&place);
                     }
@@ -166,7 +169,8 @@ fn make(place: &Path, filler: Filler) -> io::Result<()> {
     }
 }
 
-/// The date of a file that nobody has written to since we made it. No other has it by chance.
+/// The date of a file that nobody has written to since we made it. Every file of a Nix store has
+/// it too.
 fn untouched() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1)
 }
@@ -267,5 +271,22 @@ mod tests {
         let places = ["gone/.git", "file/.git"].map(|name| (folder.path().join(name), Filler::Folder));
         let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
         assert!(held.places.is_empty());
+    }
+
+    /// `cp -p` of a file from a Nix store brings the date that ours have.
+    #[test]
+    fn a_file_with_something_in_it_stays_whatever_its_date() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join("tasks.json"));
+        let held = Placeholders::turn(&locks).unwrap().hold(&[(place.clone(), Filler::File(""))]).unwrap();
+        std::fs::write(&place, "work").unwrap();
+        File::options()
+            .write(true)
+            .open(&place)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&place).ok().as_deref(), Some("work"));
     }
 }
