@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_protocol::EventBody;
-use blinkcode_store::{ChangeLimits, OnConflict, RewindScope};
+use blinkcode_store::{ChangeLimits, IndexState, ListQuery, OnConflict, RewindScope, SearchQuery, Store};
 use common::*;
 
 /// The quickest of a few, which is the one other programs disturbed least.
@@ -204,4 +204,120 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
     within("restore 50,000 files", took, Duration::from_secs(if clones { 2 } else { 6 }));
     let last = root.join("part19/pkg999/src/f49.rs");
     assert!(fs::read_to_string(last).unwrap().starts_with("999 49 "));
+}
+
+/// STATE-027, STATE-177: 50,000 saved sessions.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn fifty_thousand_sessions_are_listed_and_searched_at_once() {
+    let place = Place::new();
+    let words = noise(1 << 20, 11);
+    let start = Instant::now();
+    // As the program writes them, but without waiting for the disk 50,000 times.
+    let model = place.start();
+    let line = |body: EventBody, seq: u64| {
+        let event = blinkcode_protocol::Event { seq, at: 1_798_000_000_000 + seq, agent_id: None, body };
+        serde_json::to_string(&event).unwrap()
+    };
+    let sessions = place.store.data().join("sessions");
+    for project in 0..100u64 {
+        let folder = sessions.join(format!("project-{project:08}"));
+        fs::create_dir_all(&folder).unwrap();
+        for i in 0..500u64 {
+            let id = format!("s{project:03}x{i:04}");
+            let mut text = format!(
+                "{{\"blinkcode_session\":1,\"id\":\"{id}\",\"created_at\":{}}}\n",
+                1_798_000_000_000 + i
+            );
+            for turn in 0..5 {
+                let from =
+                    ((project * 7919 + i * 104_729 + turn * 1009) % (words.len() as u64 - 700)) as usize;
+                text += &line(
+                    user(&format!("please fix part {i} of {}", &words[from..from + 100])),
+                    turn * 2 + 1,
+                );
+                text.push('\n');
+                text += &line(
+                    assistant(&format!("The answer is common. {}", &words[from + 100..from + 700])),
+                    turn * 2 + 2,
+                );
+                text.push('\n');
+            }
+            fs::write(folder.join(format!("{id}.jsonl")), text).unwrap();
+        }
+    }
+    drop(model);
+    println!("made in {:?}", start.elapsed());
+    let project = blinkcode_store::ProjectId::from_folder_name("project-00000042");
+    let here = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+    let all = ListQuery::default();
+    let fresh = || Store::open(place.store.data()).unwrap();
+
+    // The very first list, when nothing was made yet. It must not wait for the index.
+    let store = fresh();
+    let begin = Instant::now();
+    assert_eq!(store.list(&here).unwrap().sessions.len(), 50);
+    within("first page of a project without an index", begin.elapsed(), Duration::from_millis(200));
+    let begin = Instant::now();
+    while store.index_state() != IndexState::Ready {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("index made in the background in {:?}", begin.elapsed());
+    let size = fs::metadata(sessions.join("index-v1.sqlite")).unwrap().len();
+    println!("index: {} MB", size >> 20);
+
+    let page = best(5, || assert_eq!(fresh().list(&here).unwrap().sessions.len(), 50));
+    within("first page of a project, from a new start", page, Duration::from_millis(20));
+    let page = best(5, || assert_eq!(fresh().list(&all).unwrap().sessions.len(), 50));
+    within("first page of everything", page, Duration::from_millis(20));
+    let rare = words[5000..5040].split(' ').nth(1).unwrap().to_owned();
+    for (what, text) in [
+        ("a rare word", rare.as_str()),
+        ("a word in every answer", "common"),
+        ("two words in every prompt", "please part"),
+        ("one letter", "a"),
+        ("nothing that exists", "zzzzzz"),
+    ] {
+        let query = SearchQuery { text: text.into(), ..SearchQuery::default() };
+        println!("{} hits", store.search(&query).unwrap().len());
+        within(what, best(5, || store.search(&query).unwrap()), Duration::from_millis(100));
+        let query = SearchQuery { project: Some(project.clone()), ..query };
+        within("  in one project", best(5, || store.search(&query).unwrap()), Duration::from_millis(100));
+    }
+    within(
+        "nothing new since the last start",
+        best(3, || fresh().refresh_index().unwrap()),
+        Duration::from_secs(2),
+    );
+}
+
+/// Other agents keep years of sessions as well.
+#[test]
+#[ignore = "a limit: needs an optimised build"]
+fn sessions_of_other_agents_are_listed_quickly() {
+    let place = Place::new();
+    let codex = place.dir.path().join("codex");
+    let instructions = noise(20_000, 3);
+    for i in 0..5000 {
+        let folder = codex.join(format!("sessions/2026/{:02}/{:02}", 1 + i % 12, 1 + i % 28));
+        fs::create_dir_all(&folder).unwrap();
+        let cwd = if i % 100 == 0 { place.project.clone() } else { place.dir.path().join(format!("p{i}")) };
+        let meta = serde_json::json!({"id": format!("x{i}"), "cwd": cwd, "base_instructions": {"text": instructions}});
+        let said = serde_json::json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("prompt {i}")}]});
+        let lines = [("session_meta", meta), ("response_item", said)].map(|(kind, payload)| {
+            format!(
+                "{}\n",
+                serde_json::json!({"timestamp": "2026-12-30T10:00:00Z", "type": kind, "payload": payload})
+            )
+        });
+        fs::write(folder.join(format!("rollout-{i}-x{i}.jsonl")), lines.concat()).unwrap();
+    }
+    let homes = blinkcode_store::foreign::Homes { codex: Some(codex), ..Default::default() };
+    assert_eq!(homes.sessions(Some(&place.project), 50).len(), 50);
+    within(
+        "50 sessions of this project among 5,000",
+        best(3, || homes.sessions(Some(&place.project), 50)),
+        Duration::from_millis(500),
+    );
+    within("the newest 50 of all", best(3, || homes.sessions(None, 50)), Duration::from_millis(200));
 }

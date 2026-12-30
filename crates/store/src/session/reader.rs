@@ -5,11 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{EventBody, Part};
+use blinkcode_protocol::EventBody;
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
-    log, pack, replay,
+    log, pack, replay, said_by_person,
 };
 use crate::{Result, StoreError, fsio};
 
@@ -55,6 +55,14 @@ impl Paths {
 
     pub fn lock(&self) -> PathBuf {
         self.file("lock")
+    }
+
+    /// Bytes of all files of the session.
+    pub fn size(&self) -> u64 {
+        let outputs =
+            std::fs::read_dir(self.outputs()).into_iter().flatten().flatten().map(|entry| entry.path());
+        let files = [self.log(), self.meta(), self.pack(), self.offsets()].into_iter().chain(outputs);
+        files.filter_map(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum()
     }
 
     pub fn outputs(&self) -> PathBuf {
@@ -158,10 +166,11 @@ impl SessionReader {
         if !self.ordered {
             self.drop_repeats();
         }
+        let mut broken = std::mem::take(&mut self.recovery.broken);
+        // What was half a line at the end was read again now, and may be whole.
+        broken.retain(|line| line.offset < self.end);
         self.end = scan.end;
         self.open_end = scan.open_end;
-        let mut broken = std::mem::take(&mut self.recovery.broken);
-        broken.retain(|line| line.offset < self.end);
         broken.extend(scan.broken);
         self.recovery = log::recovery(&self.entries, broken);
     }
@@ -203,6 +212,11 @@ impl SessionReader {
 
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// The first position that starts at or after this byte of the file.
+    pub(crate) fn first_after(&self, offset: u64) -> usize {
+        self.entries.partition_point(|entry| entry.offset < offset)
     }
 
     /// The number of the event at a position.
@@ -368,14 +382,9 @@ impl SessionReader {
             for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
                 for record in self.records(position..position + 1)? {
                     let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    let mut text = message.words_of_person().collect::<Vec<_>>().join("\n");
-                    if text.is_empty() {
-                        let pictures =
-                            message.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count();
-                        text =
-                            if pictures == 1 { "[picture]".into() } else { format!("[{pictures} pictures]") };
+                    if let Some(text) = said_by_person(message) {
+                        prompts.push(Prompt { seq: record.seq, at: record.at, text });
                     }
-                    prompts.push(Prompt { seq: record.seq, at: record.at, text });
                 }
             }
         }

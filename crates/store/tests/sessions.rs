@@ -61,14 +61,21 @@ fn resuming_goes_on_where_it_stopped() {
     add(&session, assistant("hi"));
     add(&session, spent("model-a", 5, Some(0.25)));
     add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let helper = |name: &str| EventBody::AgentStarted {
+        id: name.into(),
+        name: name.into(),
+        model: "model-c".into(),
+        task: "help".into(),
+    };
+    add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
     assert_eq!(agent.unsaved, None);
     let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
     drop(session);
 
     let session = place.store.resume(&id).unwrap();
-    assert_eq!(session.last_seq(), 8);
-    assert_eq!(add(&session, user("again")), 9);
+    assert_eq!(session.last_seq(), 9);
+    assert_eq!(add(&session, user("again")), 10);
     let reader = session.reader().unwrap();
     assert_eq!(reader.recovery(), &Default::default());
     let state = reader.replay(None).unwrap();
@@ -79,7 +86,8 @@ fn resuming_goes_on_where_it_stopped() {
     assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
     assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
     let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
-    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+    assert_eq!(prompts, [(3, "hello".into()), (10, "again".into())]);
+    assert_eq!(state.agents, 1, "STATE-190: the next agent gets a name of its own");
 }
 
 /// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
@@ -248,6 +256,25 @@ fn a_compaction_is_replayed_as_it_was_done() {
     assert_eq!((now().0, now().1.len()), (None, 6));
 }
 
+/// AGENT-259: the to-do list is the one of that moment.
+#[test]
+fn the_list_goes_back_with_the_conversation() {
+    use blinkcode_protocol::{Todo, TodoStatus};
+    let place = Place::new();
+    let session = place.start();
+    let list = |status| vec![Todo { text: "test it".into(), status }];
+    add(&session, user("one"));
+    add(&session, EventBody::TodosChanged { todos: list(TodoStatus::Pending) });
+    let two = add(&session, user("two"));
+    add(&session, EventBody::TodosChanged { todos: list(TodoStatus::Done) });
+    let now = || session.reader().unwrap().replay(None).unwrap().todos;
+    assert_eq!(now(), list(TodoStatus::Done));
+    let undo = add(&session, EventBody::Rewound { to_event: two, files: vec![], conversation: true });
+    assert_eq!(now(), list(TodoStatus::Pending));
+    add(&session, EventBody::Rewound { to_event: undo, files: vec![], conversation: true });
+    assert_eq!(now(), list(TodoStatus::Done));
+}
+
 /// STATE-003, STATE-055, STATE-056, STATE-058, OC-052: undo, redo, and undo again.
 #[test]
 fn the_conversation_goes_back_and_forward() {
@@ -312,11 +339,19 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
     assert_eq!(messages[1].plain_text(), "another way");
     assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    // MODEL-270: what the parent spent is counted there, and only there.
+    let _ = child.append(None, spent("m", 1, Some(0.5))).unwrap();
+    let grandchild = place.store.fork(child.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = grandchild.append(None, spent("m", 1, Some(0.25))).unwrap();
+    let usd = |session: &blinkcode_store::SessionWriter| {
+        session.reader().unwrap().replay(None).unwrap().spent["m"].usd
+    };
+    assert_eq!((usd(&child), usd(&grandchild)), (0.5, 0.25));
     let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
 
-/// CX-203, STATE-007, STATE-156, STATE-160: one writer, any number of readers.
+/// CX-203, STATE-007, STATE-156, STATE-160, MODEL-322: one writer, any number of readers.
 #[test]
 fn a_second_program_can_read_and_fork_but_not_write() {
     let place = Place::new();
@@ -517,6 +552,91 @@ fn values_json_cannot_hold_do_not_break_the_line() {
     assert!(reader.records(0..9).unwrap().iter().all(|r| r.known().is_some()));
     let state = reader.replay(None).unwrap();
     assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
+}
+
+/// STATE-081, STATE-090, AGENT-103: the folder of the project goes away while it is open.
+#[test]
+fn a_session_outlives_its_project_folder() {
+    let place = Place::new();
+    let session = place.start();
+    let project = place.store.project(&place.project).unwrap();
+    fs::remove_dir(&place.project).unwrap();
+    add(&session, user("still saved"));
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.reader().unwrap().len(), 2);
+    assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
+    assert!(place.store.create(new_in(&place.project)).is_err());
+}
+
+/// AGENT-427: a picture is stored once, however often it comes, also after a resume.
+#[test]
+fn a_picture_is_stored_once() {
+    let place = Place::new();
+    let session = place.start();
+    let picture = || Part::Image { media_type: "image/png".into(), data: noise(1 << 20, 12) };
+    let message =
+        || EventBody::MessageAdded { message: Message { role: Role::User, parts: vec![picture()] } };
+    add(&session, message());
+    let size = |session: &blinkcode_store::SessionWriter| {
+        fs::metadata(file_of(&place, session).with_extension("big")).unwrap().len()
+    };
+    let once = size(&session);
+    add(&session, message());
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    add(&session, message());
+    let fork = place.store.fork(&id, ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = fork.append(None, message()).unwrap();
+    assert_eq!((size(&session), size(&fork)), (once, once));
+    let messages = fork.reader().unwrap().replay(None).unwrap().messages;
+    assert!(messages.len() == 4 && messages.iter().all(|m| m.parts == [picture()]));
+}
+
+/// STATE-006: what streams by is not written, and neither is anything while nothing happens.
+#[test]
+fn live_pieces_cost_no_disk() {
+    let place = Place::new();
+    let session = place.start();
+    session.sync().unwrap();
+    let path = file_of(&place, &session);
+    let before = (fs::read(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap());
+    for i in 0..100_000 {
+        let text = format!("piece {i}");
+        assert_eq!(session.append(None, EventBody::TextDelta { text }).unwrap().event.seq, 1);
+    }
+    assert_eq!((fs::read(&path).unwrap(), fs::metadata(&path).unwrap().modified().unwrap()), before);
+}
+
+/// STATE-047, STATE-191: a reader beside a busy writer sees whole events, in order.
+#[test]
+fn reading_while_somebody_writes_sees_only_whole_events() {
+    let place = Place::new();
+    let session = place.start();
+    let mut reader = place.store.read(session.id()).unwrap();
+    let count = 3000;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0..count {
+                add(
+                    &session,
+                    if i % 100 == 0 { user(&noise(20_000, i)) } else { user(&format!("message {i}")) },
+                );
+            }
+        });
+        let mut seen = reader.len();
+        while seen < count as usize + 1 {
+            reader.refresh().unwrap();
+            for record in reader.records(seen..reader.len()).unwrap() {
+                seen += 1;
+                assert_eq!(record.seq, seen as u64);
+                assert!(reader.whole(&record).unwrap().known().is_some());
+            }
+        }
+    });
+    assert!(reader.recovery().broken.is_empty() && reader.recovery().missing.is_empty());
 }
 
 /// CC-058, CC-749, STATE-046.

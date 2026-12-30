@@ -60,7 +60,7 @@ impl Lock {
 mod tests {
     use super::*;
 
-    /// STATE-013, STATE-014, STATE-015, STATE-159: held by an open file, never by a number.
+    /// STATE-013, STATE-014, STATE-015, STATE-159, AGENT-479: held by an open file, never by a number.
     #[test]
     fn a_lock_ends_with_its_holder_and_ignores_what_a_dead_one_wrote() {
         let dir = tempfile::tempdir().unwrap();
