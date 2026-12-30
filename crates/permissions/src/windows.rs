@@ -1,7 +1,7 @@
 //! PowerShell and cmd: harmless commands with plain words are recognised, and everything else
 //! is a question. Their quoting and operators are too different to guess at.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::{
     Places,
@@ -113,6 +113,7 @@ fn same_as(
         pipe: 0,
         stage: 0,
         input: None,
+        functions: Arc::default(),
     }];
     judge(&facts, places)
 }
