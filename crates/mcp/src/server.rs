@@ -2,6 +2,7 @@
 
 use std::{
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -295,22 +296,28 @@ impl Server {
     }
 
     /// Start it, and try again by itself while that can help. For a server nobody waits for.
-    pub(crate) async fn bring_up(self: Arc<Self>, starting: Option<Starting>) {
-        let halt = self.live().halt.clone();
-        // A failure is in its status.
-        self.connected().await.ok();
-        drop(starting);
-        for wait in COMES_BACK {
-            if !std::mem::take(&mut self.live().again) {
-                return;
-            }
-            tokio::select! {
-                () = tokio::time::sleep(wait) => {}
-                () = halt.cancelled() => return,
-                () = self.shared.closing.cancelled() => return,
-            }
+    /// Boxed, because a connection that ends calls it again.
+    pub(crate) fn bring_up(
+        self: Arc<Self>,
+        starting: Option<Starting>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let halt = self.live().halt.clone();
+            // A failure is in its status.
             self.connected().await.ok();
-        }
+            drop(starting);
+            for wait in COMES_BACK {
+                if !std::mem::take(&mut self.live().again) {
+                    return;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = halt.cancelled() => return,
+                    () = self.shared.closing.cancelled() => return,
+                }
+                self.connected().await.ok();
+            }
+        })
     }
 
     async fn start_now(self: &Arc<Self>) -> Result<Arc<Connection>, Failure> {
@@ -422,18 +429,19 @@ impl Server {
             () = lists => {}
             () = self.shared.closing.cancelled() => connection.close().await,
         }
-        let mut live = self.live();
-        if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
-            live.connection = None;
-            // It was stuck and we ended it. The next call starts it again.
-            let stuck = || "it stopped answering and was ended".to_owned().into();
-            live.fail(&connection.ending().unwrap_or_else(stuck));
-        }
-        let again = live.again;
-        drop(live);
+        let again = {
+            let mut live = self.live();
+            if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
+                live.connection = None;
+                // It was stuck and we ended it. The next call starts it again.
+                let stuck = || "it stopped answering and was ended".to_owned().into();
+                live.fail(&connection.ending().unwrap_or_else(stuck));
+            }
+            live.again
+        };
         self.shared.changed();
         if again {
-            Box::pin(self.bring_up(None)).await;
+            self.bring_up(None).await;
         }
     }
 
