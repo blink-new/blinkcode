@@ -43,7 +43,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
+      # The tests of the sandbox fail where none can be built, instead of being left out.
+      - if: runner.os == 'Linux'
+        run: scripts/dev/allow-sandbox.sh
+      - if: runner.os == 'macOS'
+        run: python3 -m pip install --quiet --break-system-packages pytest
       - run: cargo nextest run --workspace --locked --no-fail-fast
+      - if: runner.os == 'macOS'
+        run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
 
   bench:
     runs-on: ubuntu-latest
@@ -66,6 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
+      - run: scripts/dev/allow-sandbox.sh
       - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load) and not test(a_million_files)' --no-capture
 
   # Makes a million files, so it has a machine of its own. Not required to merge: shared

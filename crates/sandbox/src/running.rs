@@ -1,0 +1,263 @@
+//! A command that runs, and everything it started.
+
+use std::{
+    io::{self, Read, Write},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::process::ExitStatusExt,
+    },
+    process::ExitStatus,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use blinkcode_api::{CommandError, CommandOutput, RunningCommand, Stream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd},
+    net::unix::pipe,
+    process::Child,
+    sync::mpsc::{Receiver, Sender, channel},
+    time::{Instant, sleep},
+};
+
+use crate::{folders::Temporary, spawn, system};
+
+const CHUNK: usize = 64 * 1024;
+const CHUNKS_WAITING: usize = 16;
+/// The system ends a killed process within this time, unless it is stuck in a driver or on a
+/// disk that doesn't answer.
+const LONGEST_DEATH: Duration = Duration::from_secs(1);
+
+/// Our ends of what a command reads and prints.
+pub struct Ends {
+    output: Receiver<CommandOutput>,
+    input: Input,
+    detached: Arc<AtomicBool>,
+}
+
+enum Input {
+    Pipe(pipe::Sender),
+    Terminal(Arc<Terminal>),
+}
+
+impl Ends {
+    /// Also gives the ends of the command: input, output and errors.
+    pub fn new(terminal: Option<(u16, u16)>) -> io::Result<(Self, [OwnedFd; 3])> {
+        let (sender, output) = channel(CHUNKS_WAITING);
+        let detached = Arc::<AtomicBool>::default();
+        if let Some((rows, columns)) = terminal {
+            let (ours, theirs) = spawn::terminal(rows, columns)?;
+            let ours = Arc::new(Terminal::new(ours)?);
+            tokio::spawn(read_terminal(Arc::clone(&ours), sender, Arc::clone(&detached)));
+            let theirs = [theirs.try_clone()?, theirs.try_clone()?, theirs];
+            return Ok((Self { output, input: Input::Terminal(ours), detached }, theirs));
+        }
+        let (input_theirs, input) = spawn::pipe()?;
+        let (out, out_theirs) = spawn::pipe()?;
+        let (errors, errors_theirs) = spawn::pipe()?;
+        for (stream, from) in [(Stream::Out, out), (Stream::Err, errors)] {
+            let from = pipe::Receiver::from_owned_fd(from)?;
+            tokio::spawn(read_pipe(stream, from, sender.clone(), Arc::clone(&detached)));
+        }
+        let input = Input::Pipe(pipe::Sender::from_owned_fd(input)?);
+        Ok((Self { output, input, detached }, [input_theirs, out_theirs, errors_theirs]))
+    }
+}
+
+async fn read_pipe(
+    stream: Stream,
+    mut from: pipe::Receiver,
+    to: Sender<CommandOutput>,
+    detached: Arc<AtomicBool>,
+) {
+    let mut buffer = vec![0; CHUNK];
+    while let Ok(count @ 1..) = from.read(&mut buffer).await {
+        if !pass_on(stream, &buffer[..count], &to, &detached).await {
+            break;
+        }
+    }
+}
+
+async fn read_terminal(from: Arc<Terminal>, to: Sender<CommandOutput>, detached: Arc<AtomicBool>) {
+    let mut buffer = vec![0; CHUNK];
+    // Linux answers with an error when the last program that had it open is gone.
+    while let Ok(count @ 1..) = from.read(&mut buffer).await {
+        if !pass_on(Stream::Out, &buffer[..count], &to, &detached).await {
+            break;
+        }
+    }
+}
+
+/// Waits for the reader when it is slow. Once nobody reads any more, a command that was let go
+/// can still print; any other gets a broken pipe.
+async fn pass_on(stream: Stream, bytes: &[u8], to: &Sender<CommandOutput>, detached: &AtomicBool) -> bool {
+    to.send(CommandOutput { stream, bytes: bytes.to_vec() }).await.is_ok() || detached.load(Ordering::Acquire)
+}
+
+struct Terminal(AsyncFd<std::fs::File>);
+
+impl Terminal {
+    fn new(fd: OwnedFd) -> io::Result<Self> {
+        // SAFETY: only changes a flag of a file we own.
+        unsafe {
+            let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        // SAFETY: the file stays open and the same for as long as this has it.
+        Ok(Self(unsafe { AsyncFd::register(fd.into())? }))
+    }
+
+    async fn read(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if let Ok(done) = self.0.readable().await?.try_io(|file| file.get_ref().read(buffer)) {
+                return done;
+            }
+        }
+    }
+
+    async fn write_all(&self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            if let Ok(done) = self.0.writable().await?.try_io(|file| file.get_ref().write(bytes)) {
+                bytes = &bytes[done?..];
+            }
+        }
+        Ok(())
+    }
+
+    /// The process group that reads what is typed.
+    fn in_front(&self) -> Option<i32> {
+        // SAFETY: only asks for a number.
+        let group = unsafe { libc::tcgetpgrp(self.0.get_ref().as_raw_fd()) };
+        (group > 1).then_some(group)
+    }
+}
+
+pub struct Running {
+    shell: Child,
+    ends: Ends,
+    /// The process group the shell started in.
+    group: i32,
+    /// Nothing is left, so the number of the group may belong to somebody else by now.
+    gone: bool,
+    walls: Option<system::Walls>,
+    /// The temporary folder is there as long as a command may use it.
+    temporary: Option<Arc<Temporary>>,
+}
+
+impl Running {
+    pub fn new(shell: Child, ends: Ends, walls: Option<(system::Walls, Arc<Temporary>)>) -> Self {
+        let first = shell.id().and_then(|id| i32::try_from(id).ok()).unwrap_or_default();
+        let (walls, temporary) = walls.unzip();
+        let group = walls.as_ref().and_then(system::Walls::group).unwrap_or(first);
+        Self { shell, ends, group, gone: first == 0, walls, temporary }
+    }
+
+    fn signal(&self, signal: i32) -> bool {
+        let front = match &self.ends.input {
+            Input::Terminal(terminal) => terminal.in_front().filter(|front| *front != self.group),
+            Input::Pipe(_) => None,
+        };
+        let mut reached = false;
+        for group in std::iter::once(self.group).chain(front) {
+            // SAFETY: a signal to groups that are ours. One of them that is owned by another user,
+            // such as `sudo`, is there all the same.
+            let result = unsafe { libc::kill(-group, signal) };
+            reached |= result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        }
+        reached
+    }
+
+    fn kill(&mut self) {
+        if self.is_alive() {
+            self.signal(libc::SIGKILL);
+            if let Some(walls) = &self.walls {
+                walls.kill();
+            }
+        }
+    }
+
+    async fn is_gone_within(&mut self, time: Duration) -> bool {
+        let (end, mut pause) = (Instant::now() + time, Duration::from_millis(1));
+        while self.is_alive() {
+            if Instant::now() >= end {
+                return false;
+            }
+            sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
+#[async_trait::async_trait]
+impl RunningCommand for Running {
+    fn output(&mut self) -> &mut Receiver<CommandOutput> {
+        &mut self.ends.output
+    }
+
+    async fn write(&mut self, input: &[u8]) -> Result<(), CommandError> {
+        let done = match &mut self.ends.input {
+            Input::Pipe(pipe) => pipe.write_all(input).await,
+            Input::Terminal(terminal) => terminal.write_all(input).await,
+        };
+        done.map_err(|error| CommandError::Io(format!("the command takes no input: {error}")))
+    }
+
+    async fn stop(&mut self, grace: Duration) -> Result<(), CommandError> {
+        if !self.is_alive() {
+            return Ok(());
+        }
+        self.signal(libc::SIGTERM);
+        // One that is paused sees the signal only when it goes on.
+        self.signal(libc::SIGCONT);
+        if self.is_gone_within(grace).await {
+            return Ok(());
+        }
+        self.kill();
+        if self.is_gone_within(LONGEST_DEATH).await {
+            return Ok(());
+        }
+        Err(CommandError::Io("it was killed, but the system has not ended it yet".into()))
+    }
+
+    async fn wait(&mut self) -> Result<i32, CommandError> {
+        let status = self.shell.wait().await;
+        status.map(code).map_err(|error| CommandError::Io(format!("the command got lost: {error}")))
+    }
+
+    fn is_alive(&mut self) -> bool {
+        if self.gone {
+            return false;
+        }
+        // Asking also clears away a shell that has ended, which would count as alive otherwise.
+        let shell_runs = matches!(self.shell.try_wait(), Ok(None));
+        let alive = shell_runs
+            || self.walls.as_ref().and_then(system::Walls::is_alive).unwrap_or_else(|| self.signal(0));
+        self.gone = !alive;
+        alive
+    }
+
+    fn detach(self: Box<Self>) {
+        self.ends.detached.store(true, Ordering::Release);
+        if let Some(temporary) = &self.temporary {
+            temporary.keep.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.ends.detached.load(Ordering::Acquire) {
+            self.kill();
+        }
+    }
+}
+
+fn code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
+}

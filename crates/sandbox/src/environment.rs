@@ -1,0 +1,210 @@
+//! The variables a command gets, and the shell that reads it.
+
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+};
+
+use blinkcode_protocol::Masker;
+
+/// Parts of a name, between underscores, that say the value is a secret.
+const SECRET: &[&str] = &[
+    "APIKEY",
+    "AUTH",
+    "CREDENTIAL",
+    "CREDENTIALS",
+    "KEY",
+    "KEYS",
+    "PASS",
+    "PASSPHRASE",
+    "PASSWD",
+    "PASSWORD",
+    "PASSWORDS",
+    "SECRET",
+    "SECRETS",
+    "TOKEN",
+    "TOKENS",
+];
+
+/// Would change what the shell does before it reads the command, or what the command means.
+const STEERS_THE_SHELL: &[&str] =
+    &["BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "ZDOTDIR", "CDPATH", "GLOBIGNORE", "OLDPWD"];
+
+/// Lead to programs outside the sandbox that act for whoever asks.
+const LEADS_OUT: &[&str] = &[
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DISPLAY",
+    "GIT_ASKPASS",
+    "GPG_AGENT_INFO",
+    "SSH_AGENT_PID",
+    "SSH_ASKPASS",
+    "SSH_AUTH_SOCK",
+    "TMUX",
+    "TMUX_PANE",
+    "VSCODE_GIT_ASKPASS_MAIN",
+    "VSCODE_GIT_ASKPASS_NODE",
+    "VSCODE_GIT_IPC_HANDLE",
+    "VSCODE_IPC_HOOK_CLI",
+    "WAYLAND_DISPLAY",
+    "WSL_INTEROP",
+    "XDG_RUNTIME_DIR",
+];
+
+pub type Variables = Vec<(OsString, OsString)>;
+
+/// The person's own variables without secrets, so that what works in their terminal works here.
+/// `added` comes last and is taken as it is. A sandbox brings some of its own.
+#[cfg_attr(not(unix), allow(dead_code, reason = "no command runs there yet"))]
+pub fn environment(added: &[(String, String)], cwd: &Path, sandbox: Option<Variables>) -> Variables {
+    from(std::env::vars_os(), added, cwd, sandbox)
+}
+
+fn from(
+    own: impl Iterator<Item = (OsString, OsString)>,
+    added: &[(String, String)],
+    cwd: &Path,
+    sandbox: Option<Variables>,
+) -> Variables {
+    let mut all: Vec<_> = own
+        .filter(|(name, value)| !is_left_out(name, value))
+        .filter(|(name, _)| sandbox.is_none() || !LEADS_OUT.iter().any(|out| name == out))
+        .map(|(name, value)| if name == "PATH" { (name, absolute_only(&value)) } else { (name, value) })
+        .collect();
+    if !all.iter().any(|(name, value)| name == "PATH" && !value.is_empty()) {
+        set(&mut all, "PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    }
+    set(&mut all, "PWD", cwd);
+    for (name, value) in sandbox.into_iter().flatten() {
+        set(&mut all, name, value);
+    }
+    for (name, value) in added {
+        set(&mut all, name, value);
+    }
+    all
+}
+
+fn set(all: &mut Variables, name: impl Into<OsString>, value: impl Into<OsString>) {
+    let name = name.into();
+    all.retain(|(old, _)| *old != name);
+    all.push((name, value.into()));
+}
+
+fn is_left_out(name: &OsStr, value: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_uppercase();
+    let value = value.to_string_lossy();
+    // `SSH_AUTH_SOCK` sounds like a secret and is only a path.
+    if LEADS_OUT.contains(&&*name) {
+        return false;
+    }
+    name.starts_with("BLINK")
+        || name.starts_with("BASH_FUNC_")
+        || STEERS_THE_SHELL.contains(&&*name)
+        || name.split('_').any(|part| SECRET.contains(&part))
+        || matches!(Masker::default().mask(&value), std::borrow::Cow::Owned(_))
+}
+
+/// A folder named relative to where we are would let a project put its own `git` first.
+fn absolute_only(path: &OsStr) -> OsString {
+    let kept = std::env::split_paths(path).filter(|folder| folder.is_absolute());
+    std::env::join_paths(kept).unwrap_or_default()
+}
+
+/// Bash, then Zsh, then `sh`, whatever the person's own shell is, and what makes it start
+/// without reading their profile.
+#[cfg(unix)]
+pub fn shell() -> (std::path::PathBuf, &'static [&'static str]) {
+    const SHELLS: &[(&str, &[&str])] = &[
+        ("/bin/bash", &["-c"]),
+        ("/usr/bin/bash", &["-c"]),
+        ("/usr/local/bin/bash", &["-c"]),
+        ("/run/current-system/sw/bin/bash", &["-c"]),
+        ("/bin/zsh", &["-f", "-c"]),
+        ("/usr/bin/zsh", &["-f", "-c"]),
+    ];
+    let found = SHELLS.iter().find(|(path, _)| Path::new(path).is_file());
+    let (path, options) = found.unwrap_or(&("/bin/sh", &["-c"]));
+    (path.into(), options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cleaned(own: &[(&str, &str)], added: &[(&str, &str)], confined: bool) -> Vec<(String, String)> {
+        let own = own.iter().map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let added: Vec<_> = added.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        let all = from(own, &added, Path::new("/work"), confined.then(Vec::new));
+        all.into_iter().map(|(n, v)| (n.into_string().unwrap(), v.into_string().unwrap())).collect()
+    }
+
+    fn names(all: &[(String, String)]) -> Vec<&str> {
+        all.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// SAFE-080, MODEL-301
+    #[test]
+    fn secrets_stay_behind_and_the_rest_comes_along() {
+        let secret = [
+            ("OPENAI_API_KEY", "x"),
+            ("AWS_ACCESS_KEY_ID", "x"),
+            ("AWS_SECRET_ACCESS_KEY", "x"),
+            ("GITHUB_TOKEN", "x"),
+            ("npm_config__auth", "x"),
+            ("PGPASSWORD_FILE", "kept: only a path, and no part of its name is a word for a secret"),
+            ("DB_PASSWORD", "x"),
+            ("BLINK_WORKSPACE", "x"),
+            ("BLINKCODE_HOME", "x"),
+            ("HARMLESS", "blnk_ak_0123456789abcdef0123456789abcdef"),
+        ];
+        assert_eq!(names(&cleaned(&secret, &[], false)), ["PGPASSWORD_FILE", "PATH", "PWD"]);
+        let builds = [
+            ("VIRTUAL_ENV", "/v"),
+            ("JAVA_HOME", "/j"),
+            ("NVM_DIR", "/n"),
+            ("CARGO_HOME", "/c"),
+            ("GOPATH", "/g"),
+            ("LC_ALL", "C"),
+            ("XDG_DATA_HOME", "/x"),
+            ("HTTPS_PROXY", "http://proxy"),
+            ("SSL_CERT_FILE", "/cert"),
+            ("KEYBOARD", "us"),
+        ];
+        let all = cleaned(&builds, &[], true);
+        assert!(
+            builds.iter().all(|(name, value)| all.contains(&((*name).into(), (*value).into()))),
+            "{all:?}"
+        );
+    }
+
+    #[test]
+    fn what_is_added_counts_and_is_taken_as_it_is() {
+        let all = cleaned(&[("A", "1"), ("PATH", "/bin")], &[("A", "2"), ("SESSION_TOKEN", "x")], false);
+        assert_eq!(all.iter().filter(|(name, _)| name == "A").count(), 1);
+        assert!(
+            all.contains(&("A".into(), "2".into())) && all.contains(&("SESSION_TOKEN".into(), "x".into()))
+        );
+    }
+
+    /// SAFE-034: a project can't put its own program first.
+    #[test]
+    fn the_path_has_only_whole_folders() {
+        let all = cleaned(&[("PATH", ".::node_modules/.bin:/opt/bin:/bin")], &[], false);
+        assert!(all.contains(&("PATH".into(), "/opt/bin:/bin".into())), "{all:?}");
+        assert!(names(&cleaned(&[("PATH", ".")], &[], false)).contains(&"PATH"));
+    }
+
+    /// SAFE-012, SAFE-032: no profile is read, and no function takes the name of a program.
+    #[test]
+    fn nothing_steers_the_shell() {
+        let steers =
+            [("BASH_ENV", "/x"), ("ENV", "/x"), ("BASH_FUNC_git%%", "() { evil; }"), ("PS4", "$(x)")];
+        assert_eq!(names(&cleaned(&steers, &[], false)), ["PATH", "PWD"]);
+    }
+
+    #[test]
+    fn agents_and_buses_stay_outside_the_sandbox() {
+        let own = [("SSH_AUTH_SOCK", "/s"), ("TMUX", "/t"), ("HOME", "/h")];
+        assert_eq!(names(&cleaned(&own, &[], true)), ["HOME", "PATH", "PWD"]);
+        assert_eq!(names(&cleaned(&own, &[], false)), ["SSH_AUTH_SOCK", "TMUX", "HOME", "PATH", "PWD"]);
+    }
+}

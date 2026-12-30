@@ -1,0 +1,227 @@
+//! Linux: bubblewrap makes the sandbox out of namespaces, and a seccomp filter closes what
+//! namespaces leave open.
+
+mod mounts;
+mod placeholders;
+mod seccomp;
+mod sockets;
+mod space;
+
+use std::{
+    ffi::{OsStr, OsString},
+    fs::File,
+    io::{self, Seek, Write},
+    os::{
+        fd::{FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
+    path::{Path, PathBuf},
+};
+
+use placeholders::Placeholders;
+use space::Space;
+use tokio::{io::AsyncReadExt, net::unix::pipe};
+
+use crate::{
+    plan::{Plan, Wanted},
+    runner::Confined,
+    spawn::{Launch, STATUS},
+};
+
+/// Only where the system puts it. One from the search path could be anybody's.
+const BWRAP: &[&str] =
+    &["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap", "/run/current-system/sw/bin/bwrap"];
+const SETSID: &[&str] = &["/usr/bin/setsid", "/bin/setsid", "/run/current-system/sw/bin/setsid"];
+
+fn installed(places: &[&'static str]) -> Option<&'static str> {
+    places.iter().copied().find(|place| Path::new(place).is_file())
+}
+
+/// Nothing here belongs to a session.
+#[derive(Debug, Default)]
+pub struct Session;
+
+/// Our ends of the pipes to bubblewrap.
+pub struct Setup {
+    status: pipe::Receiver,
+    /// Bubblewrap waits with the command until this is closed.
+    hold: Option<OwnedFd>,
+    placeholders: Option<Placeholders>,
+}
+
+/// What stands around a command that runs.
+pub struct Walls {
+    space: Space,
+    /// Last, because they are needed until the space is empty.
+    _placeholders: Option<Placeholders>,
+}
+
+/// How long to wait for the end of a killed sandbox before its placeholders are cleared away.
+/// If it takes longer, the next command does that.
+const LONGEST_END: i32 = 200;
+
+impl Walls {
+    pub fn group(&self) -> Option<i32> {
+        Some(self.space.group)
+    }
+
+    pub fn is_alive(&self) -> Option<bool> {
+        Some(self.space.is_alive())
+    }
+
+    pub fn kill(&self) {
+        self.space.kill();
+        self.space.ends_within(LONGEST_END);
+    }
+}
+
+pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+    let bwrap = installed(BWRAP).ok_or(
+        "bubblewrap is not installed. Install the package `bubblewrap`, for example with \
+         `sudo apt install bubblewrap`",
+    )?;
+    let locks = crate::folders::cache().join("locks");
+    let mut hidden = confined.hidden.to_vec();
+    hidden.push(locks.clone());
+    hidden.extend(sockets::other_ways(&hidden));
+    // Which places are missing, and that they stay so, is settled in one go.
+    let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
+    let plan = Plan::new(&Wanted {
+        cwd: confined.cwd,
+        writable: confined.writable,
+        hidden: &hidden,
+        ours: confined.ours,
+        home: confined.home.as_deref(),
+        is_placeholder: &|place| turn.is_placeholder(place),
+    })?;
+    let placeholders = turn.hold(&plan.missing)?;
+
+    let mut options = Options::default();
+    options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);
+    // Root keeps its powers otherwise.
+    options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
+    mounts::add(&mut options, &plan, &placeholders.places, confined);
+    options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
+    for (name, value) in &confined.environment {
+        options.add([OsStr::new("--setenv"), name, value]);
+    }
+
+    let system = |error: io::Error| error.to_string();
+    let (status, status_theirs) = crate::spawn::pipe().map_err(system)?;
+    let (hold_theirs, hold) = crate::spawn::pipe().map_err(system)?;
+    let filter = file("filter", &seccomp::filter()).map_err(system)?;
+    let mut keep = vec![];
+    let mut give = |options: &mut Options, name: &str, fd: OwnedFd| {
+        let number = STATUS + 4 + keep.len() as i32;
+        options.add([name, &number.to_string()]);
+        keep.push((fd, number));
+    };
+    give(&mut options, "--info-fd", status_theirs);
+    give(&mut options, "--block-fd", hold_theirs);
+    give(&mut options, "--seccomp", filter);
+    if let Some(lock) = placeholders.lock().map_err(system)? {
+        // Stays open as long as anything runs in there, also when we don't.
+        give(&mut options, "--sync-fd", lock);
+    }
+    let options = file("options", &options.0).map_err(system)?;
+    let number = STATUS + 4 + keep.len() as i32;
+    keep.push((options, number));
+
+    // Bubblewrap starts in a session of its own, so a terminal has to be taken on inside.
+    let mut command = vec![];
+    if confined.terminal.is_some() {
+        let setsid = installed(SETSID).ok_or(
+            "`setsid` of util-linux is not installed, and a command in a terminal needs it. Install \
+             the package `util-linux`",
+        )?;
+        command.extend([OsString::from(setsid), "-c".into()]);
+    }
+    command.extend(confined.command.iter().cloned());
+    let mut args = vec!["--args".into(), number.to_string().into(), "--".into()];
+    args.extend(crate::spawn::entrance("/bin/sh", command));
+    // Its own variables are none: `LD_PRELOAD` would bring code in before the walls are up.
+    let launch = Launch { program: PathBuf::from(bwrap), args, environment: vec![], keep, terminal: None };
+    let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
+    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
+}
+
+impl Setup {
+    /// Takes hold of the sandbox before anything runs in it. `None` when bubblewrap gave up.
+    pub async fn enter(&mut self, _: Option<i32>) -> io::Result<Option<Walls>> {
+        let mut said = Vec::new();
+        while !said.contains(&b'}') {
+            if self.status.read_buf(&mut said).await? == 0 {
+                return Ok(None);
+            }
+        }
+        // `{ "child-pid": 123, …`, where the namespaces that follow depend on the version.
+        let said = String::from_utf8_lossy(&said);
+        let pid = said.split_once("\"child-pid\":").and_then(|(_, rest)| {
+            let rest = rest.trim_start();
+            rest[..rest.find(|digit: char| !digit.is_ascii_digit())?].parse().ok()
+        });
+        let pid = pid.ok_or_else(|| io::Error::other(format!("bubblewrap said {said}")))?;
+        let space = Space::open(pid)?;
+        drop(self.hold.take());
+        Ok(Some(Walls { space, _placeholders: self.placeholders.take() }))
+    }
+}
+
+/// Arguments as bubblewrap reads them from a file, each with a zero byte at its end. There is no
+/// limit to their length, and no other program sees them.
+#[derive(Default)]
+pub struct Options(Vec<u8>);
+
+impl Options {
+    pub fn add<T: AsRef<OsStr>>(&mut self, options: impl IntoIterator<Item = T>) {
+        for option in options {
+            self.0.extend_from_slice(option.as_ref().as_bytes());
+            self.0.push(0);
+        }
+    }
+}
+
+/// A file in memory, at its beginning.
+fn file(name: &str, content: &[u8]) -> io::Result<OwnedFd> {
+    let name = std::ffi::CString::new(name)?;
+    // SAFETY: the name ends with a zero byte, and the new number is ours alone.
+    let fd = unsafe {
+        let fd = libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    let mut file = File::from(fd);
+    file.write_all(content)?;
+    file.rewind()?;
+    Ok(file.into())
+}
+
+/// Bubblewrap's own words, and what to do about the usual reasons.
+pub fn explain(said: &str) -> String {
+    let on = |file: &str, value: &str| std::fs::read_to_string(file).is_ok_and(|text| text.trim() == value);
+    if on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
+        return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
+                apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
+                /etc/apparmor.d/ && sudo systemctl reload apparmor`"
+            .into();
+    }
+    if on("/proc/sys/kernel/unprivileged_userns_clone", "0") || on("/proc/sys/user/max_user_namespaces", "0")
+    {
+        return "user namespaces are switched off on this computer, and the sandbox is made of them".into();
+    }
+    let said = said.trim().trim_start_matches("bwrap: ");
+    if said.contains("Unknown option") {
+        return "its version of bubblewrap is too old. 0.5 or a newer one is needed".into();
+    }
+    if said.is_empty() {
+        "bubblewrap ended without a word".into()
+    } else {
+        format!("bubblewrap says: {said}")
+    }
+}
+
+fn check(result: libc::c_long) -> io::Result<libc::c_long> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
