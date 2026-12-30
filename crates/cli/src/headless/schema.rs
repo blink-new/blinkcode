@@ -5,7 +5,7 @@ use std::fs;
 use serde_json::Value;
 
 /// How often the model may correct its answer.
-pub const CORRECTIONS: u32 = 5;
+pub const CORRECTIONS: u32 = 4;
 
 pub struct Schema {
     text: String,

@@ -3,26 +3,33 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, atomic::AtomicU64},
     time::Duration,
 };
 
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
-    task::JoinHandle,
+    task::{JoinHandle, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Limits, Parts, RetryPolicy, Spent,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, RewindWish, Spent,
+    WentBack,
     agent::Agent,
+    crew::{Crew, TASK},
+    hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
+    receipt::Evidence,
+    toolbox::Toolbox,
 };
 
 /// Commands a front end can send ahead before it has to wait.
@@ -45,6 +52,9 @@ pub struct SessionOptions {
     /// What is only true now, such as the date and the state of the repository. It goes in
     /// front of the first prompt.
     pub opening: Option<String>,
+    /// More for it that takes time to find out, such as the state of the repository. The
+    /// session starts without it, and the first turn waits.
+    pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
@@ -56,6 +66,20 @@ pub struct SessionOptions {
     pub version: String,
     /// Go on with an earlier session instead of starting one.
     pub resume: Option<Resume>,
+    pub hooks: Hooks,
+    pub agents: Agents,
+}
+
+/// Agents this session may start.
+#[derive(Debug, Clone, Default)]
+pub struct Agents {
+    /// Those of the person, their projects and plugins. The built-in kinds are added.
+    pub definitions: Vec<AgentDefinition>,
+    pub limits: CrewLimits,
+    /// The model for agents that name none. Absent, it is the model of the one who starts them.
+    pub model: Option<String>,
+    /// Like `opening`, without the instruction files, for agents that leave them out.
+    pub facts: Option<String>,
 }
 
 /// Where an earlier session stopped, as its file tells it.
@@ -68,6 +92,8 @@ pub struct Resume {
     pub turn: u64,
     /// Limits go on counting from here.
     pub spent: Spent,
+    /// How many agents it had started.
+    pub agents: u64,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -80,7 +106,17 @@ pub struct Session {
 impl Session {
     /// Starts the session on the running Tokio runtime. Nothing is sent to a model before
     /// the first prompt.
-    pub fn start(parts: Parts, options: SessionOptions) -> Self {
+    pub fn start(mut parts: Parts, options: SessionOptions) -> Self {
+        let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
+        let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
+        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
+        let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
+        // The model learns these here, and the list of tools stays the same.
+        let more = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()];
+        let all: Vec<String> = options.opening.into_iter().chain(more.into_iter().flatten()).collect();
+        let opening = (!all.is_empty()).then(|| all.join("\n\n"));
+        parts.commands =
+            Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
         let resume = options.resume;
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
@@ -88,6 +124,16 @@ impl Session {
             meter: Meter::new(options.limits, spent),
             masker: options.masker,
             retry: options.retry,
+            hooks,
+            evidence: Evidence::default(),
+            crew,
+            opening: opening.clone(),
+            facts: options.agents.facts,
+            conversation: options.conversation.clone(),
+            compaction: options.compaction.clone(),
+            agent_model: options.agents.model,
+            refused: Mutex::default(),
+            quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
             mode: Mutex::new(options.permission_mode),
@@ -109,18 +155,12 @@ impl Session {
                 },
             );
         }
-        let host = Arc::new(AgentHost {
-            id: None,
-            tools: shared.parts.tools.clone(),
-            shared: Arc::clone(&shared),
-            inbox: Mutex::default(),
-            woken: Notify::new(),
-            todos: Mutex::default(),
-            wanted: Mutex::new(Wanted { model: options.model, effort: options.effort }),
-            background: Mutex::default(),
-            turn: Mutex::new(CancellationToken::new()),
-        });
-        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
+        let wanted = Wanted { model: options.model, effort: options.effort };
+        let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
+        let source = if resume.is_some() { "resume" } else { "startup" };
+        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
+        agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
+        agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
         if let Some(resume) = resume {
@@ -153,6 +193,11 @@ impl Session {
         self.shared.outbox.next().await
     }
 
+    /// The settings changed: these hooks count from now on.
+    pub fn set_hooks(&self, hooks: Vec<Hook>) {
+        self.shared.hooks.replace(hooks);
+    }
+
     /// The next event, if one is waiting to be read.
     pub fn try_next_event(&self) -> Option<Event> {
         self.shared.outbox.take()
@@ -167,7 +212,27 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.outbox.reader_gone();
+        self.shared.crew.let_go();
         self.task.abort();
+    }
+}
+
+/// Gives every command the variables that hooks wrote for it.
+struct WithExports {
+    inner: Arc<dyn CommandRunner>,
+    exported: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for WithExports {
+    async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        let mut env = lock(&self.exported).clone();
+        env.append(&mut request.env);
+        self.inner.start(CommandRequest { env, ..request }).await
+    }
+
+    fn can_confine(&self) -> bool {
+        self.inner.can_confine()
     }
 }
 
@@ -201,7 +266,7 @@ impl Drop for Running {
 impl Desk {
     async fn run(mut self) {
         loop {
-            if self.running.is_none() && (self.held || lock(&self.host.inbox).is_empty()) {
+            if self.running.is_none() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
                     waiting.send(()).ok();
@@ -210,6 +275,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
+                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                        self.rewind(command).await;
+                    }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
@@ -235,7 +303,7 @@ impl Desk {
                 self.give_back(prompts);
             }
             Command::Interrupt => {}
-            Command::RetryNow => shared.retry_now.notify_waiters(),
+            Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
@@ -243,7 +311,7 @@ impl Desk {
                 lock(&self.host.wanted).model = model;
                 self.take_over_settings();
                 // A call that waits to be sent again goes to the new model now.
-                self.host.shared.retry_now.notify_waiters();
+                self.host.shared.try_now();
             }
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
@@ -253,15 +321,74 @@ impl Desk {
                 self.host.deliver(Input::Compact(instructions));
                 self.start_if_needed();
             }
-            Command::Rewind { .. }
-            | Command::PlanRewind { .. }
-            | Command::TakeOver { .. }
-            | Command::AgentMessage { .. }
-            | Command::AgentStop { .. } => {
+            Command::AgentMessage { agent_id, text } => self.host.message_agent(&agent_id, text),
+            Command::AgentStop { agent_id } => {
+                if !shared.crew.stop(&agent_id) {
+                    self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
+                }
+            }
+            Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::TakeOver { .. } => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
             Command::Shutdown => {}
+        }
+    }
+
+    /// Shows what going back would do, or goes back. Never under a turn or an agent, which would
+    /// go on with files and a conversation that are no longer there.
+    async fn rewind(&mut self, command: Command) {
+        let files = Arc::clone(&self.host.shared.parts.files);
+        let shared = Arc::clone(&self.host.shared);
+        let failed = |text: String| shared.outbox.emit(None, EventBody::Notice { text });
+        let wish = match command {
+            Command::PlanRewind { to_event } => {
+                match spawn_blocking(move || files.plan_rewind(to_event)).await {
+                    Ok(Ok(plan)) => shared.outbox.emit(None, EventBody::RewindPlanned { plan }),
+                    Ok(Err(problem)) => failed(problem),
+                    Err(_) => failed("Going back could not be planned.".into()),
+                };
+                return;
+            }
+            Command::Rewind { to_event, files, conversation, overwrite } => {
+                RewindWish { to_event, files, conversation, overwrite }
+            }
+            _ => return,
+        };
+        if self.running.is_some() || shared.crew.is_busy() {
+            failed("Stop the work first, then go back.".into());
+            return;
+        }
+        let conversation = wish.conversation;
+        match spawn_blocking(move || files.rewind(&wish)).await {
+            Ok(Ok(WentBack { event, now })) => {
+                let changed = match &event.body {
+                    EventBody::Rewound { files, .. } => files.clone(),
+                    _ => Vec::new(),
+                };
+                shared.outbox.pass_on(event);
+                if !changed.is_empty() {
+                    shared.evidence.changed();
+                }
+                if let Some(agent) = &mut self.resting {
+                    if conversation {
+                        agent.go_back(now);
+                    } else if !changed.is_empty() {
+                        let text = format!(
+                            "The person took back changes to files. These are as they were before: {}",
+                            changed.join(", ")
+                        );
+                        self.host.deliver(Input::Aside(text));
+                    }
+                }
+            }
+            Ok(Err(problem)) => {
+                failed(problem);
+            }
+            Err(_) => {
+                failed("Going back failed. Look at the files before you go on.".into());
+            }
         }
     }
 
@@ -273,7 +400,7 @@ impl Desk {
     }
 
     fn start_if_needed(&mut self) {
-        if !lock(&self.host.inbox).is_empty() {
+        if self.host.has_work() {
             self.start();
         }
     }
@@ -286,7 +413,8 @@ impl Desk {
         // Between two turns a wish to make room is no turn of its own.
         let only_compact = {
             let inbox = lock(&self.host.inbox);
-            !inbox.is_empty() && inbox.iter().all(|input| matches!(input, Input::Compact(_)))
+            inbox.iter().any(|input| matches!(input, Input::Compact(_)))
+                && inbox.iter().all(|input| matches!(input, Input::Compact(_) | Input::Aside(_)))
         };
         let task = tokio::spawn(async move {
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
@@ -324,6 +452,8 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
+        self.host.shared.crew.end(SHUTDOWN).await;
+        self.host.end_hooks("other").await;
         self.host.shared.outbox.finish();
     }
 }

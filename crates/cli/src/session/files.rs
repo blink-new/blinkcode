@@ -1,0 +1,128 @@
+//! The change journal, in the form the engine asks for.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use blinkcode_api::FileJournal;
+use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
+use blinkcode_protocol::{
+    Event,
+    report::{self, FileCount, RewindAction},
+};
+use blinkcode_store::{ChangeJournal, CommandWatch, OnConflict, RewindScope, SessionWriter, StoreError};
+
+/// How long the first command waits for the project to be saved. What isn't by then can't be
+/// taken back for that command.
+const FIRST_LOOK: Duration = Duration::from_secs(10);
+
+/// How many files a plan lists.
+const SHOWN: usize = 200;
+
+/// Folders programs fill by themselves. What changes there is not the work.
+const BY_THE_WAY: [&str; 10] = [
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    "target",
+    ".next",
+    ".gradle",
+    ".cache",
+    "coverage",
+];
+
+pub struct ProjectFiles {
+    pub journal: ChangeJournal,
+    pub session: SessionWriter,
+}
+
+impl Files for ProjectFiles {
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
+        Arc::new(self.journal.for_agent(agent_id))
+    }
+
+    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
+        Some(Box::new(Watched(watch)))
+    }
+
+    fn changed_since(&self, event: u64) -> FileCount {
+        let mut count = FileCount::default();
+        // Going back would do the opposite of what was done.
+        let Ok(plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
+            if is_by_the_way(Path::new(&file.path)) {
+                continue;
+            }
+            match file.action {
+                RewindAction::Restore => count.deleted += 1,
+                RewindAction::Revert => count.changed += 1,
+                RewindAction::Remove => count.created += 1,
+            }
+            let (back, away) = file.lines.unwrap_or_default();
+            count.lines_added += away;
+            count.lines_removed += back;
+        }
+        count
+    }
+
+    fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
+        let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
+        let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
+        let to_event = to_event.ok_or("There is nothing to take back.")?;
+        // Redo goes to an event that is no prompt.
+        let prompt = prompts.into_iter().find(|prompt| prompt.seq == to_event);
+        let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
+        Ok(self.journal.describe(&plan, prompt.map(|prompt| prompt.text).unwrap_or_default(), SHOWN))
+    }
+
+    fn rewind(&self, wish: &RewindWish) -> Result<WentBack, String> {
+        let scope = match (wish.files, wish.conversation) {
+            (true, true) => RewindScope::Both,
+            (true, false) => RewindScope::Files,
+            (false, true) => RewindScope::Conversation,
+            (false, false) => return Err("Choose files, the conversation, or both.".into()),
+        };
+        let plan = self.journal.plan_rewind(wish.to_event, scope).map_err(words)?;
+        let names = self.journal.describe(&plan, String::new(), 0).conflicts;
+        let conflicts = plan.conflicts.iter().zip(&names);
+        let overwrite: Vec<PathBuf> = conflicts
+            .filter(|(_, name)| wish.overwrite.contains(name))
+            .map(|(conflict, _)| conflict.path.clone())
+            .collect();
+        let on_conflict =
+            if overwrite.is_empty() { OnConflict::Keep } else { OnConflict::Overwrite(overwrite) };
+        let report = self.journal.rewind(&plan, on_conflict).map_err(words)?;
+        let number = report.event.ok_or("Nothing was changed.")?;
+        let reader = self.session.reader().map_err(words)?;
+        let at = reader.position(number).ok_or("The session file does not have the step back.")?;
+        let record = reader.records(at..at + 1).map_err(words)?.into_iter().next();
+        let event = record.and_then(|record| {
+            let body = record.known()?.clone();
+            Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
+        });
+        let event = event.ok_or("The session file does not have the step back.")?;
+        Ok(WentBack { event, now: super::replay(&self.session).map_err(words)? })
+    }
+}
+
+fn words(error: StoreError) -> String {
+    error.to_string()
+}
+
+struct Watched(CommandWatch);
+
+impl Watch for Watched {
+    fn finish(self: Box<Self>) -> usize {
+        let changes = self.0.finish().unwrap_or_default();
+        changes.files.iter().filter(|file| !is_by_the_way(&file.path)).count()
+    }
+}
+
+fn is_by_the_way(path: &Path) -> bool {
+    path.components().any(|part| BY_THE_WAY.iter().any(|name| part.as_os_str() == *name))
+}

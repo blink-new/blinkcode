@@ -1,7 +1,7 @@
 //! What the engine needs from the rest of the program.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -10,18 +10,27 @@ use std::{
 };
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
-use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope};
+use blinkcode_protocol::{
+    Access, Event, EventBody, PermissionMode, RuleScope,
+    report::{FileCount, RewindPlan},
+};
 use serde_json::Value;
+
+use crate::Resume;
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
 pub struct Parts {
     pub model: Arc<dyn ModelClient>,
     pub catalog: Arc<dyn ModelCatalog>,
+    /// Sent with every request.
     pub tools: Vec<Arc<dyn Tool>>,
+    /// Only named at the start, and brought in when the model wants one.
+    pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
-    pub files: Arc<dyn FileJournal>,
+    pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
+    pub surroundings: Arc<dyn Surroundings>,
     pub log: Arc<dyn SessionLog>,
 }
 
@@ -29,6 +38,12 @@ pub struct Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
+    /// the company doesn't allow it.
+    fn find(&self, name: &str) -> Result<String, String> {
+        Ok(name.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,9 +70,103 @@ pub struct Price {
     pub output: f64,
 }
 
+/// The person's files, and what agents and their commands do to them. Every call may take as
+/// long as the disk does.
+pub trait Files: Send + Sync {
+    /// The journal for one agent: what one has read, another has not seen.
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
+
+    /// Called before a command runs that may write. `None` when it can't be watched.
+    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+
+    /// What this session changed since just before an event.
+    fn changed_since(&self, event: u64) -> FileCount;
+
+    /// What going back to just before an event would do. Without one it is the last prompt.
+    fn plan_rewind(&self, _to_event: Option<u64>) -> Result<RewindPlan, String> {
+        Err("There is no undo in this session.".into())
+    }
+
+    /// Goes back, files first. When this returns, the session file knows it.
+    fn rewind(&self, _wish: &RewindWish) -> Result<WentBack, String> {
+        Err("There is no undo in this session.".into())
+    }
+}
+
+/// What the person wants taken back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindWish {
+    pub to_event: u64,
+    pub files: bool,
+    pub conversation: bool,
+    /// Files somebody else changed since, to put back all the same.
+    pub overwrite: Vec<String>,
+}
+
+/// The session after it went back.
+pub struct WentBack {
+    /// The event the session file got.
+    pub event: Event,
+    pub now: Resume,
+}
+
+/// What files around a session have for its agents: skills, and instructions of subfolders.
+/// Every call may take as long as the disk does.
+pub trait Surroundings: Send + Sync {
+    /// The instructions of a skill or a command, filled in. `None` when nothing has this name.
+    /// Some are only for the person, others only for the model.
+    fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>>;
+
+    /// What an agent has to be told because its work touched these files. Told once.
+    fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String>;
+
+    /// What changed in the instruction files since this agent was told.
+    fn changed(&self, agent_id: Option<&str>) -> Option<String>;
+
+    /// The conversation of this agent was summarised: it no longer knows what it was told on
+    /// the way.
+    fn forgotten(&self, agent_id: Option<&str>);
+}
+
+/// A skill, ready for the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillText {
+    pub text: String,
+    /// It wants an agent of its own, of this kind.
+    pub fork: Option<Option<String>>,
+}
+
+/// No skills and no files.
+pub struct Nothing;
+
+impl Surroundings for Nothing {
+    fn skill(&self, _: &str, _: &str, _: bool) -> Option<Result<SkillText, String>> {
+        None
+    }
+    fn touched(&self, _: Option<&str>, _: &[PathBuf]) -> Option<String> {
+        None
+    }
+    fn changed(&self, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn forgotten(&self, _: Option<&str>) {}
+}
+
+/// The files as they were before a command.
+pub trait Watch: Send {
+    /// How many of them the command changed. Called when it has ended, however it ended.
+    fn finish(self: Box<Self>) -> usize;
+}
+
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
 pub trait Permissions: Send + Sync {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict;
+
+    /// Whether a call is one a rule such as `Bash(git *)` speaks about. Used for the `if` of a
+    /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
+    fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
+        true
+    }
 
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;

@@ -12,15 +12,22 @@ publish.workspace = true
 async-trait.workspace = true
 blinkcode-api.workspace = true
 blinkcode-models.workspace = true
+blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 futures-core.workspace = true
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
 
 [dev-dependencies]
+blinkcode-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

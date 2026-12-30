@@ -36,6 +36,15 @@ pub struct Spent {
     pub model_time: Duration,
 }
 
+/// What the meter shows at one moment, to tell what came in between.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Reading {
+    pub spent: Spent,
+    /// Calls whose price we worked out ourselves, and calls without any.
+    pub estimated: u64,
+    pub unpriced: u64,
+}
+
 pub(crate) struct Meter {
     limits: Limits,
     state: Mutex<State>,
@@ -45,6 +54,8 @@ pub(crate) struct Meter {
 #[derive(Default)]
 struct State {
     spent: Spent,
+    estimated: u64,
+    unpriced: u64,
     /// In billionths of a dollar, because ten thousand small sums must add up exactly.
     spent_nano: u64,
     reserved_nano: u64,
@@ -59,7 +70,7 @@ pub(crate) struct Reservation {
 
 impl Meter {
     pub fn new(limits: Limits, already: Spent) -> Arc<Self> {
-        let state = State { spent: already, spent_nano: nano(already.usd), reserved_nano: 0 };
+        let state = State { spent: already, spent_nano: nano(already.usd), ..State::default() };
         Arc::new(Self { limits, state: Mutex::new(state), settled: Notify::new() })
     }
 
@@ -81,6 +92,11 @@ impl Meter {
             }
             settled.await;
         }
+    }
+
+    pub fn read(&self) -> Reading {
+        let state = lock(&self.state);
+        Reading { spent: state.spent, estimated: state.estimated, unpriced: state.unpriced }
     }
 
     pub fn spent(&self) -> Spent {
@@ -140,8 +156,14 @@ impl Reservation {
         state.spent.calls += 1;
         state.spent.model_time += self.since.elapsed();
         match cost {
-            Some(cost) => state.spent_nano += nano(cost.usd),
-            None => state.spent.incomplete = true,
+            Some(cost) => {
+                state.spent_nano += nano(cost.usd);
+                state.estimated += u64::from(!cost.reported);
+            }
+            None => {
+                state.spent.incomplete = true;
+                state.unpriced += 1;
+            }
         }
         state.spent.usd = state.spent_nano as f64 / 1e9;
         cost

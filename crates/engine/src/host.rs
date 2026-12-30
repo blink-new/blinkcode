@@ -1,24 +1,37 @@
 //! What the agents of a session share, and what each tool call may ask of its session.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, SessionHost, Tool, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, FileJournal, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
     ToolSpec,
 };
 use serde_json::Value;
-use tokio::sync::{Notify, oneshot};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Parts, PermissionCheck, RetryPolicy, Verdict, lock, meter::Meter, outbox::Outbox};
+use crate::{
+    Compaction, Parts, PermissionCheck, RetryPolicy, SkillText, Verdict,
+    crew::{Crew, held_to},
+    hooks::HookSet,
+    lock,
+    meter::Meter,
+    outbox::Outbox,
+    receipt::Evidence,
+    toolbox::Toolbox,
+};
 
 /// One session, seen from any of its agents.
 pub(crate) struct Shared {
@@ -27,6 +40,21 @@ pub(crate) struct Shared {
     pub meter: Arc<Meter>,
     pub masker: Masker,
     pub retry: RetryPolicy,
+    pub hooks: Arc<HookSet>,
+    /// What really ran and changed, for the receipt.
+    pub evidence: Evidence,
+    pub crew: Crew,
+    /// What every new conversation begins with, and the same without instruction files.
+    pub opening: Option<String>,
+    pub facts: Option<String>,
+    pub conversation: Option<String>,
+    pub compaction: Compaction,
+    /// The model for agents, when the person set one.
+    pub agent_model: Option<String>,
+    /// Calls the person said no to. An agent isn't asked about the same one again.
+    pub refused: Mutex<HashSet<String>>,
+    /// A provider asked for quiet until then. It holds for all agents together.
+    pub quiet_until: Mutex<Option<SystemTime>>,
     pub cwd: PathBuf,
     /// Whether a person is there to answer questions.
     pub attended: bool,
@@ -38,8 +66,17 @@ pub(crate) struct Shared {
 
 /// A question on the screen that nobody has answered yet.
 pub(crate) enum OpenRequest {
-    Permission { tool: String, input: Value, access: Access, answer: oneshot::Sender<Answered> },
-    Question { answer: oneshot::Sender<Vec<String>> },
+    Permission {
+        tool: String,
+        input: Value,
+        access: Access,
+        /// Whose call it is: its mode can be stricter than the session's.
+        host: Arc<AgentHost>,
+        answer: oneshot::Sender<Answered>,
+    },
+    Question {
+        answer: oneshot::Sender<Vec<String>>,
+    },
 }
 
 /// The answer to a permission question and who gave it.
@@ -49,6 +86,24 @@ pub(crate) struct Answered {
 }
 
 impl Shared {
+    /// Ends every wait for a provider.
+    pub fn try_now(&self) {
+        *lock(&self.quiet_until) = None;
+        self.retry_now.notify_waiters();
+    }
+
+    /// Reads a skill away from the threads that answer the person.
+    pub async fn skill(
+        &self,
+        name: &str,
+        arguments: &str,
+        by_person: bool,
+    ) -> Option<Result<SkillText, String>> {
+        let around = Arc::clone(&self.parts.surroundings);
+        let (name, arguments) = (name.to_owned(), arguments.to_owned());
+        spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
+    }
+
     fn open_request(&self, request: OpenRequest) -> u64 {
         let id = self.last_request.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.open).insert(id, request);
@@ -58,7 +113,7 @@ impl Shared {
     /// Shows a permission question and waits. `None` when the turn was interrupted.
     pub async fn ask_permission(
         &self,
-        agent_id: Option<&str>,
+        host: &Arc<AgentHost>,
         question: PermissionQuestion<'_>,
         cancel: &CancellationToken,
     ) -> Option<Answered> {
@@ -67,8 +122,10 @@ impl Shared {
             tool: question.call.name.clone(),
             input: question.input.clone(),
             access: question.access.clone(),
+            host: Arc::clone(host),
             answer,
         });
+        let agent_id = host.id.as_deref();
         self.outbox.emit(
             agent_id,
             EventBody::PermissionRequested {
@@ -141,13 +198,12 @@ impl Shared {
 
     /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
     fn check_open_requests(&self) {
-        let mode = *lock(&self.mode);
         let mut open = lock(&self.open);
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, .. } = request else { return None };
-                let check = PermissionCheck { tool, input, access, mode, cwd: &self.cwd };
+                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
+                let check = PermissionCheck { tool, input, access, mode: host.mode(), cwd: &self.cwd };
                 match self.parts.permissions.check(&check) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
@@ -178,8 +234,17 @@ pub(crate) enum Input {
     Prompt(Vec<Part>),
     /// A notice from the program itself, such as a background command that ended.
     Note(String),
+    /// A notice that wakes nobody. It goes with the next message.
+    Aside(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
+}
+
+impl Input {
+    /// Whether it is a reason to start working.
+    pub fn wakes(&self) -> bool {
+        !matches!(self, Self::Aside(_))
+    }
 }
 
 /// One agent, as its tools and the session see it while it works.
@@ -187,7 +252,8 @@ pub(crate) struct AgentHost {
     /// `None` for the main agent.
     pub id: Option<String>,
     pub shared: Arc<Shared>,
-    pub tools: Vec<Arc<dyn Tool>>,
+    pub tools: Toolbox,
+    pub files: Arc<dyn FileJournal>,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
     pub todos: Mutex<Vec<Todo>>,
@@ -197,6 +263,16 @@ pub(crate) struct AgentHost {
     pub background: Mutex<BTreeMap<String, String>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
+    /// A hook wants the turn to end, with its words for the person.
+    pub stopped: Mutex<Option<String>>,
+    /// The agent that started this one.
+    pub parent: Option<Arc<AgentHost>>,
+    pub depth: u32,
+    pub own_mode: Option<PermissionMode>,
+    pub always_background: bool,
+    /// Calls that really ran.
+    pub tool_calls: AtomicU64,
+    me: Weak<AgentHost>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +282,42 @@ pub(crate) struct Wanted {
 }
 
 impl AgentHost {
+    /// Makes the main agent's host, or another one with what `set` changes.
+    pub fn make(shared: Arc<Shared>, set: impl FnOnce(&mut Self)) -> Arc<Self> {
+        Arc::new_cyclic(|me| {
+            let mut host = Self {
+                id: None,
+                tools: Toolbox::new(shared.parts.tools.clone(), shared.parts.later_tools.clone()),
+                files: shared.parts.files.for_agent(None),
+                shared,
+                inbox: Mutex::default(),
+                woken: Notify::new(),
+                todos: Mutex::default(),
+                wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
+                background: Mutex::default(),
+                turn: Mutex::new(CancellationToken::new()),
+                stopped: Mutex::default(),
+                parent: None,
+                depth: 0,
+                own_mode: None,
+                always_background: false,
+                tool_calls: AtomicU64::new(0),
+                me: me.clone(),
+            };
+            set(&mut host);
+            if host.id.is_some() {
+                host.files = host.shared.parts.files.for_agent(host.id.as_deref());
+            }
+            host
+        })
+    }
+
+    /// The permission mode that holds for this agent now.
+    pub fn mode(&self) -> PermissionMode {
+        let above = self.parent.as_ref().map_or_else(|| *lock(&self.shared.mode), |parent| parent.mode());
+        held_to(self.own_mode, above)
+    }
+
     pub fn emit(&self, body: EventBody) {
         self.record(body);
     }
@@ -235,8 +347,26 @@ impl AgentHost {
         take_prompts(&mut inbox)
     }
 
+    /// What was taken and not used: prompts go back to the person, notices wait.
+    pub fn put_back(&self, unread: impl Iterator<Item = Input>) {
+        let (prompts, notices): (Vec<_>, Vec<_>) =
+            unread.partition(|input| matches!(input, Input::Prompt(_)));
+        let mut inbox = lock(&self.inbox);
+        for notice in notices.into_iter().rev() {
+            inbox.push_front(notice);
+        }
+        drop(inbox);
+        let prompts = take_prompts(&mut prompts.into());
+        self.emit(EventBody::PromptsReturned { prompts });
+    }
+
     pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
         take_prompts(&mut lock(&self.inbox))
+    }
+
+    /// Whether something waits that should start a turn.
+    pub fn has_work(&self) -> bool {
+        lock(&self.inbox).iter().any(Input::wakes)
     }
 
     pub fn has_prompt(&self) -> bool {
@@ -291,16 +421,29 @@ impl SessionHost for AgentHost {
         Err(ToolError::Failed(NOT_YET.into()))
     }
 
-    async fn run_agent(&self, _request: AgentRequest) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {
+        match self.me.upgrade() {
+            Some(host) => host.start_agent(request).await,
+            None => Err(ToolError::Interrupted("the session has ended".into())),
+        }
     }
 
-    async fn load_skill(&self, _name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        let skill = match self.shared.skill(name, args, false).await {
+            None => return Err(ToolError::Failed(format!("There is no skill named {name}."))),
+            Some(Err(problem)) => return Err(ToolError::Failed(problem)),
+            Some(Ok(skill)) => skill,
+        };
+        let (Some(agent), Some(host)) = (skill.fork, self.me.upgrade()) else {
+            return Ok(ToolOutput::text(skill.text));
+        };
+        let request =
+            AgentRequest { description: name.into(), prompt: skill.text, agent, ..AgentRequest::default() };
+        host.start_agent(request).await
     }
 
-    fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
-        Vec::new()
+    fn find_tools(&self, query: &str) -> Vec<ToolSpec> {
+        self.tools.find(query)
     }
 
     fn background_started(&self, id: &str, title: &str) {
@@ -310,11 +453,13 @@ impl SessionHost for AgentHost {
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
         let note = self.shared.masker.mask(&note).into_owned();
-        if ended && lock(&self.background).remove(id).is_some() {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note: note.clone() });
-        }
+        let was_running = ended && lock(&self.background).remove(id).is_some();
         if !note.is_empty() {
             self.deliver(Input::Note(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
         }
     }
 }

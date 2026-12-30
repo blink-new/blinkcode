@@ -1,0 +1,129 @@
+//! What a turn proves: from exit codes and files, never from what the model says.
+
+mod support;
+
+use blinkcode_engine::Limits;
+use blinkcode_protocol::{Event, EventBody, Receipt, TurnOutcome};
+use serde_json::json;
+use support::*;
+
+const SHELL: &[(&str, &str, i32)] = &[
+    ("cargo test", "test result: ok. 12 passed; 0 failed", 0),
+    ("cargo test | tail -1", "test result: ok. 12 passed; 0 failed", 0),
+    ("cargo test broken", "test result: FAILED. 11 passed; 1 failed", 101),
+    ("sed -i s/a/b/ a", "", 0),
+];
+
+fn bash(id: &str, command: &str) -> Script {
+    call(&[(id, "Bash", &json!({"command": command}).to_string())])
+}
+
+fn edit() -> Script {
+    call(&[("e", "Edit", "{}")])
+}
+
+fn stage(scripts: impl IntoIterator<Item = Script>) -> Stage {
+    Stage::new(scripts).with(FakeTool::shell(SHELL)).with(FakeTool::echo("Edit").writes())
+}
+
+fn receipt(events: &[Event]) -> Receipt {
+    let at = events
+        .iter()
+        .position(|event| matches!(event.body, EventBody::TurnReceipt { .. }))
+        .expect("the turn has a receipt");
+    assert!(matches!(events[at + 1].body, EventBody::TurnFinished { .. }), "just before the end");
+    match &events[at].body {
+        EventBody::TurnReceipt { receipt, .. } => receipt.clone(),
+        _ => unreachable!(),
+    }
+}
+
+/// Council: a finished turn ends with what was checked, and with which exit code.
+#[tokio::test]
+async fn a_receipt_shows_the_check_and_the_price() {
+    let stage =
+        stage([edit().costs(0.01), bash("b", "cargo test").costs(0.02), say("All tests pass.").costs(0.01)]);
+    let events = stage.play("fix it").await;
+    let made = receipt(&events);
+    assert_eq!(made.checks.len(), 1);
+    assert_eq!((made.checks[0].command.as_str(), made.checks[0].exit_code), ("cargo test", 0));
+    assert_eq!(made.checks[0].summary.as_deref(), Some("12 passed"));
+    assert!(made.unproved.is_empty());
+    let cost = made.cost.unwrap();
+    assert!((cost.usd - 0.04).abs() < 1e-9 && cost.reported);
+    assert_eq!(stage.requests().len(), 3, "nothing to ask about");
+    let begin = events.iter().find(|event| matches!(event.body, EventBody::TurnStarted { .. })).unwrap();
+    assert_eq!(*stage.files.counted_from.lock().unwrap(), [begin.seq]);
+}
+
+/// AGENT-038
+#[tokio::test]
+async fn a_claim_without_a_check_is_asked_about_once_and_then_shown() {
+    let stage =
+        stage([say("All 14 files updated, tests pass."), bash("b", "cargo test"), say("All tests pass.")]);
+    let made = receipt(&stage.play("update the files").await);
+    assert_eq!((made.checks.len(), made.unproved.len()), (1, 0));
+    let note = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(
+        note.contains("You wrote \"All 14 files updated, tests pass.\"") && note.contains("no command"),
+        "{note}"
+    );
+
+    let stubborn = stage_that_insists();
+    let events = stubborn.play("update the files").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(receipt(&events).unproved, ["Tests pass, really"]);
+    assert_eq!(stubborn.requests().len(), 2, "told once");
+}
+
+fn stage_that_insists() -> Stage {
+    stage([say("Tests pass."), say("Tests pass, really.")])
+}
+
+#[tokio::test]
+async fn a_check_before_the_last_change_proves_nothing() {
+    let mut stage = stage([
+        bash("b", "cargo test"),
+        bash("changing", "sed -i s/a/b/ a"),
+        say("All tests pass."),
+        say("I did not run the tests again."),
+    ]);
+    *stage.files.changing.lock().unwrap() = Some("changing".into());
+    stage.attended = false;
+    let made = receipt(&stage.play("go").await);
+    assert!(made.checks.is_empty() && made.unproved.is_empty());
+    assert_eq!(made.files.changed, 1);
+    let note = stage.requests()[3].messages.last().unwrap().plain_text();
+    assert!(note.contains("after the last change"), "{note}");
+}
+
+#[tokio::test]
+async fn a_result_that_is_hidden_or_bad_is_no_proof() {
+    for (command, why) in [("cargo test | tail -1", "`tail`"), ("cargo test broken", "exit code 101")] {
+        let stage = stage([bash("b", command), say("The tests pass."), say("They do not.")]);
+        let made = receipt(&stage.play("go").await);
+        let note = stage.requests()[2].messages.last().unwrap().plain_text();
+        assert!(note.contains(why), "{note}");
+        assert_eq!(
+            made.checks.iter().map(|check| check.exit_code).collect::<Vec<_>>(),
+            if why.contains("101") { vec![101] } else { vec![] }
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_no_call_left_the_claim_is_only_marked() {
+    let mut stage = stage([say("Tests pass.")]);
+    stage.limits = Limits { turns: Some(1), ..Limits::default() };
+    let events = stage.play("go").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert_eq!(receipt(&events).unproved, ["Tests pass"]);
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_has_only_a_price() {
+    let stage = stage([say("It is a shop.")]);
+    let made = receipt(&stage.play("What is this?").await);
+    assert!(made.checks.is_empty() && made.unproved.is_empty() && made.cost.is_some());
+    assert_eq!(made.usage.input, 1_000);
+}
