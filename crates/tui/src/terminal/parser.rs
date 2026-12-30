@@ -229,10 +229,9 @@ impl Parser {
     /// Plain characters that came together.
     fn run_burst(&mut self, burst: &[u8], out: &mut Vec<Report>) {
         let is_break = |byte: &u8| matches!(byte, b'\r' | b'\n');
-        let (body, ends_in_enter) = match burst.split_last() {
-            Some((b'\r', body)) => (body, true),
-            _ => (burst, false),
-        };
+        // Enter pressed twice, or repeated by a slow link, is one Enter.
+        let returns = burst.iter().rev().take_while(|byte| **byte == b'\r').count();
+        let (body, ends_in_enter) = (&burst[..burst.len() - returns], returns > 0);
         if body.iter().any(is_break) {
             out.push(paste(burst));
             return;
@@ -818,6 +817,7 @@ mod tests {
             "[line one\nline two\nrm -rf build\n]"
         );
         assert_eq!(typed(&read(b"delete nothing\r")), "delete nothing⏎");
+        assert_eq!(typed(&read(b"delete nothing\r\r")), "delete nothing⏎", "TUI-270");
         assert_eq!(typed(&read("にほんご\r".as_bytes())), "にほんご");
         let mut parser = Parser::default();
         let mut out = parser.feed(b"rm -rf build\r", 0);
