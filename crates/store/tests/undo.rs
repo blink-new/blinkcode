@@ -351,6 +351,53 @@ fn nothing_is_written_outside_what_was_allowed() {
     assert_eq!(fs::read_to_string(&real).unwrap(), "keep");
 }
 
+/// STATE-061, STATE-026: a folder is swapped for a link again and again while files are written.
+#[cfg(unix)]
+#[test]
+fn swapping_a_folder_for_a_link_leads_nowhere() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let work = Work::new();
+    let outside = work.place.dir.path().canonicalize().unwrap().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let (folder, aside, link) = (work.root.join("sub"), work.root.join("aside"), work.root.join("link"));
+    fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let done = AtomicBool::new(false);
+    let written = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Relaxed) {
+                // An empty moment in between, in which the journal may make the folder itself.
+                let _ = fs::rename(&folder, &aside);
+                let _ = fs::rename(&link, &folder);
+                let _ = fs::rename(&folder, &link);
+                let _ = fs::rename(&aside, &folder);
+            }
+        });
+        let write = |i: &i32| work.write(vec![(folder.join(i.to_string()), Some("x"))]).is_ok();
+        let written = (0..2000).filter(write).count();
+        done.store(true, Relaxed);
+        written
+    });
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "after {written} files that were written");
+}
+
+/// STATE-065: two names that look the same, on disks that tell them apart and on others.
+#[test]
+fn names_that_look_the_same_are_kept_apart() {
+    let work = Work::new();
+    work.put("caf\u{e9}", "one");
+    work.put("cafe\u{301}", "two");
+    let before = work.picture();
+    let prompt = work.prompt();
+    work.command(|| {
+        for name in before.keys() {
+            fs::remove_file(work.root.join(name)).unwrap();
+        }
+    });
+    work.back(prompt);
+    assert_eq!(work.picture(), before);
+}
+
 /// STATE-062, STATE-063, STATE-060, STATE-111, STATE-072.
 #[cfg(unix)]
 #[test]
@@ -407,7 +454,7 @@ fn line_ends_and_encoding_survive_an_edit_and_an_undo() {
     );
 }
 
-/// STATE-074, OC-121, CC-745: works without Git, and covers what Git would not.
+/// STATE-074, STATE-082, OC-121, CC-745: works without Git, and covers what Git would not.
 #[test]
 fn what_a_command_destroyed_comes_back() {
     let work = Work::with(ChangeLimits::default(), |root| {
@@ -803,7 +850,7 @@ mod shell {
         every(3);
     }
 
-    /// STATE-084, STATE-085, STATE-091: undo never runs Git and never touches what is its.
+    /// STATE-084, STATE-085, STATE-091, STATE-092: undo never runs Git and never touches what is its.
     #[test]
     fn gits_own_folder_is_left_alone() {
         use std::os::unix::fs::PermissionsExt;

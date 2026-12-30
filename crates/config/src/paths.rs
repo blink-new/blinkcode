@@ -39,7 +39,7 @@ impl Paths {
         let var = |name: &str| var(name).filter(|path| path.is_absolute());
         let home =
             var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|home| home.parent().is_some());
-        let mut company = vec![system_folder()];
+        let mut company = vec![system_folder(&var)];
         company.extend(var("BLINKCODE_POLICY"));
         let (config, data) = if let Some(own) = var("BLINKCODE_HOME") {
             (own.clone(), own.join("data"))
@@ -83,7 +83,14 @@ impl Paths {
     }
 }
 
-fn system_folder() -> PathBuf {
+fn system_folder(var: &impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    // Tests can't write to the real one. A released program doesn't know this variable, because
+    // with it anybody could put their own rules in place of the company's.
+    if cfg!(debug_assertions)
+        && let Some(folder) = var("BLINKCODE_TEST_SYSTEM_FOLDER")
+    {
+        return folder;
+    }
     if cfg!(windows) {
         PathBuf::from(r"C:\Program Files\Blinkcode")
     } else if cfg!(target_os = "macos") {
@@ -125,6 +132,6 @@ mod tests {
     #[test]
     fn a_policy_folder_is_only_ever_added() {
         let paths = paths(&[("HOME", "/h"), ("BLINKCODE_POLICY", "/p")]).unwrap();
-        assert_eq!(paths.company, [system_folder(), PathBuf::from("/p")]);
+        assert_eq!(paths.company, [system_folder(&|_| None), PathBuf::from("/p")]);
     }
 }
