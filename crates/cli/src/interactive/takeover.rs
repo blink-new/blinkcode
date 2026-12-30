@@ -88,11 +88,20 @@ impl Takeover {
 
     /// The person began something else.
     pub fn too_late(&mut self) {
+        tokio::spawn(self.withdraw());
+    }
+
+    /// Takes the offer back. What was only made for it is gone when this has ended.
+    pub fn withdraw(&mut self) -> impl Future<Output = ()> + Send + 'static {
         if let Some(looking) = self.looking.take() {
             looking.abort();
         }
-        if let Some(ready) = self.offered.take().and_then(|offered| offered.ready) {
-            tokio::spawn(ready.discard(self.store.clone()));
+        let ready = self.offered.take().and_then(|offered| offered.ready);
+        let store = self.store.clone();
+        async move {
+            if let Some(ready) = ready {
+                end(ready.started, store.filter(|_| ready.is_new)).await;
+            }
         }
     }
 
@@ -179,12 +188,6 @@ impl Takeover {
             offered.ready = Some(Ready { started, is_new });
         }
         Ok(self.offered.as_ref())
-    }
-}
-
-impl Ready {
-    async fn discard(self, store: Option<Store>) {
-        end(self.started, store.filter(|_| self.is_new)).await;
     }
 }
 

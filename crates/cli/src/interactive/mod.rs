@@ -310,8 +310,9 @@ async fn relay(
             }
         }
     }
-    takeover.too_late();
     inbox.close();
+    // The program would end before this does, and leave a session nobody asked for.
+    takeover.withdraw().await;
     Over { exit: Exit::Done, again: now.started.id.filter(|_| now.was_used) }
 }
 

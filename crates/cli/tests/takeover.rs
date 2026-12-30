@@ -372,6 +372,22 @@ async fn v_shows_the_text_on_the_screen_and_esc_goes_back() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0520: whoever only looks and leaves finds nothing of it in their sessions, and is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_at_it_and_leaving_keeps_nothing() {
+    let stage = Stage::new([]).await;
+    left_by_claude(&stage, &[]);
+    let terminal = open(&stage, &[], &[]);
+    card(&terminal, FROM_CLAUDE);
+    terminal.type_text("v").unwrap();
+    terminal.wait_for("What would be sent").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let sessions = picture(&stage.home.path().join("blinkcode/data/sessions"));
+    let theirs = sessions.keys().filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
+    assert!(!theirs.into_iter().any(|path| fs::read_to_string(path).unwrap().contains("webhook")));
+    assert!(offered(&stage).is_some());
+}
+
 /// F-0519: Esc starts fresh. That session isn't offered again, and leaves no trace of itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn esc_starts_fresh_and_nobody_asks_again() {
