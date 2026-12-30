@@ -1033,7 +1033,7 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
-fn describe(call: &ToolCall, title: &str) -> (String, String) {
+pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)

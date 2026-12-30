@@ -55,6 +55,8 @@ pub struct Batch {
     pub bytes: Vec<Vec<u8>>,
     pub system: Vec<Message>,
     pub events: VecDeque<Event>,
+    /// Lines from a person who doesn't use the full screen.
+    pub lines: Vec<String>,
     /// The engine will send nothing more.
     pub closed: bool,
 }
@@ -94,6 +96,21 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
+    pub fn line(&self, line: String) {
+        self.lock().lines.push(line);
+        self.0.changed.notify_one();
+    }
+
+    /// The input has ended, and with it the program.
+    pub fn no_more_lines(&self) {
+        self.close();
+    }
+
+    /// Events and lines, at the latest after `wait`.
+    pub fn take_plain(&self, wait: Duration) -> Batch {
+        self.take(Some(wait))
+    }
+
     pub(super) fn bytes(&self, bytes: &[u8]) {
         self.lock().bytes.push(bytes.to_vec());
         self.0.changed.notify_one();
@@ -109,7 +126,7 @@ impl Inbox {
         let deadline = wait.map(|wait| Instant::now() + wait);
         let mut batch = self.lock();
         loop {
-            if !batch.is_empty() {
+            if !batch.is_empty() || (batch.closed && deadline.is_some()) {
                 let closed = batch.closed;
                 return std::mem::replace(&mut *batch, Batch { closed, ..Batch::default() });
             }
@@ -154,7 +171,7 @@ impl Inbox {
 
 impl Batch {
     fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty()
+        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty() && self.lines.is_empty()
     }
 }
 

@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::Event;
+use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
     App, Depth, Ended, Ground, Host, Inbox, Options, Screen, Setup, Theme, end_by, picture, run,
 };
@@ -32,6 +32,8 @@ struct Arguments {
     speed: f64,
     /// Where to write what the person asked the engine for, one command a line.
     commands: Option<String>,
+    /// Lines in words instead of a screen.
+    plain: bool,
     /// The file of earlier prompts.
     history: Option<String>,
     /// Break on purpose at the first command: `drawing` or `other-thread`.
@@ -64,6 +66,7 @@ fn arguments() -> Result<Arguments, String> {
         ground: Ground::DARK,
         speed: 1.0,
         commands: None,
+        plain: false,
         history: None,
         panic: None,
     };
@@ -74,6 +77,7 @@ fn arguments() -> Result<Arguments, String> {
             "--options" => out.options = Some(value()?),
             "--svg" => out.svg = Some(value()?),
             "--text" => out.text = true,
+            "--plain" => out.plain = true,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
             "--history" => out.history = Some(value()?),
@@ -150,7 +154,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     let mut setup = Setup::from_environment();
     setup.history = arguments.history.as_deref().map(Into::into);
     setup.host = Arc::new(ThisFolder);
-    let ended = run(app, &setup, &inbox, |command| {
+    let send = |command: Command| {
         match panic.as_deref() {
             Some("drawing") => panic!("broken on purpose, on the drawing thread"),
             Some(_) => drop(thread::spawn(|| panic!("broken on purpose, on another thread"))),
@@ -161,7 +165,8 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             // A demo without its log is still a demo.
             let _ = writeln!(log, "{line}");
         }
-    });
+    };
+    let ended = if arguments.plain { run_plain(&inbox, send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),

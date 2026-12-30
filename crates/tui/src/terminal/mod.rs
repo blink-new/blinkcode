@@ -115,7 +115,7 @@ pub fn end_by(signal: i32) -> ! {
 /// also after a panic or a signal.
 pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
     if setup.term == "dumb" {
-        return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen"));
+        return Err(io::Error::other("this terminal (TERM=dumb) can't show a screen. --plain works in it"));
     }
     restore_after_a_panic();
     let kind = Kind::of(&setup.term);

@@ -315,6 +315,19 @@ fn the_prompt_can_be_written_in_an_editor() {
     window.wait_for("--wait").unwrap();
 }
 
+/// TUI-171, TUI-172, TUI-286: nothing but lines, also in a terminal that can do nothing.
+#[test]
+#[cfg(unix)]
+fn plain_mode_only_adds_lines() {
+    let played = play("receipt", &["--plain"], Answers::none());
+    played.terminal.wait_for("Your turn.").unwrap();
+    played.terminal.type_text("thank you\r").unwrap();
+    assert_eq!(played.commands(1)[0]["parts"][0]["text"], "thank you");
+    assert!(!raw(&played.terminal).contains('\x1b'), "no code at all: {:?}", raw(&played.terminal));
+    played.terminal.type_text("/exit\r").unwrap();
+    assert_eq!(played.commands(2)[1]["type"], "shutdown");
+}
+
 /// TUI-337, TUI-336
 #[test]
 #[cfg(unix)]

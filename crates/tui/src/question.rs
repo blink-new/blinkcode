@@ -392,17 +392,17 @@ fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> 
 
 impl Permission {
     /// Leaving the sandbox and destroying things take more than Enter.
-    fn is_risky(&self) -> bool {
+    pub fn is_risky(&self) -> bool {
         self.destructive || matches!(self.access, Access::Execute { unconfined_reason: Some(_), .. })
     }
 
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
-    fn lasting_rule(&self) -> Option<&str> {
+    pub fn lasting_rule(&self) -> Option<&str> {
         self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
     }
 
-    fn title(&self, width: usize, more: usize) -> Line {
+    pub fn title(&self, width: usize, more: usize) -> Line {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", name_files(paths)),
@@ -428,7 +428,7 @@ impl Permission {
     }
 
     /// Exactly what will run or change.
-    fn subject(&self, width: usize, out: &mut Vec<Line>) {
+    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let fill = TEXT.on(Paper::Panel);
             let mut open = Open::default();
@@ -488,7 +488,7 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    fn facts(&self, width: usize, out: &mut Vec<Line>) {
+    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         let mut fact = |name: &str, value: &str| {
             let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
             let indent = Line::new(&" ".repeat(VERBS), SOFT);
