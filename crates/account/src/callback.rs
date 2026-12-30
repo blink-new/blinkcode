@@ -21,14 +21,25 @@ const MOST_CONNECTIONS: usize = 64;
 /// One free port on both loopback addresses, because browsers disagree on what `localhost` is.
 /// A port that somebody else has on either of them is not used: they would get the code.
 pub(crate) async fn listen() -> io::Result<(Vec<TcpListener>, u16)> {
+    // Zero lets the system choose, each time anew.
+    listen_on(std::iter::repeat_n(0, 50)).await
+}
+
+async fn listen_on(wanted: impl Iterator<Item = u16>) -> io::Result<(Vec<TcpListener>, u16)> {
+    let taken = |error: &io::Error| {
+        matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
+    };
     let mut last = io::Error::from(io::ErrorKind::AddrInUse);
-    for _ in 0..50 {
-        let four = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+    for port in wanted {
+        let four = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => listener,
-            Err(error) => {
+            Err(error) if taken(&error) => {
                 last = error;
+                continue;
+            }
+            Err(error) => {
                 // A machine that speaks only IPv6.
-                let six = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.map_err(|_| last)?;
+                let six = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await.map_err(|_| error)?;
                 let port = six.local_addr()?.port();
                 return Ok((vec![six], port));
             }
@@ -36,11 +47,7 @@ pub(crate) async fn listen() -> io::Result<(Vec<TcpListener>, u16)> {
         let port = four.local_addr()?.port();
         match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
             Ok(six) => return Ok((vec![four, six], port)),
-            Err(error)
-                if matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) =>
-            {
-                last = error;
-            }
+            Err(error) if taken(&error) => last = error,
             // A machine without IPv6.
             Err(_) => return Ok((vec![four], port)),
         }
@@ -157,6 +164,29 @@ fn page(status: &str, title: &str, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// MODEL-273
+    #[tokio::test]
+    async fn a_port_that_somebody_holds_on_either_address_is_not_used() {
+        let holders = [("127.0.0.1", "[::1]"), ("[::1]", "127.0.0.1")];
+        for (held_on, free_on) in holders {
+            let Ok(holder) = TcpListener::bind(format!("{held_on}:0")).await else {
+                continue; // This machine has no IPv6.
+            };
+            let held = holder.local_addr().unwrap().port();
+            assert!(TcpListener::bind(format!("{free_on}:{held}")).await.is_ok(), "only one address is held");
+
+            let error = listen_on([held].into_iter()).await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{held_on}");
+            let (listeners, port) = listen_on([held, held, 0].into_iter()).await.unwrap();
+            assert_ne!(port, held);
+            for listener in &listeners {
+                assert_eq!(listener.local_addr().unwrap().port(), port);
+            }
+            // Nobody was sent to the holder.
+            assert!(timeout(Duration::from_millis(50), holder.accept()).await.is_err());
+        }
+    }
 
     /// MODEL-279
     #[test]
