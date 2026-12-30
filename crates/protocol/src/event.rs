@@ -110,6 +110,16 @@ pub enum EventBody {
         request_id: String,
         answers: Vec<String>,
     },
+    /// In plan mode: this is what the agent wants to do. Nothing happens before the answer.
+    PlanProposed {
+        request_id: String,
+        /// Markdown.
+        plan: String,
+    },
+    PlanAnswered {
+        request_id: String,
+        approved: bool,
+    },
     TodosChanged {
         todos: Vec<Todo>,
     },

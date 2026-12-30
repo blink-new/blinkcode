@@ -1,0 +1,400 @@
+# What each command does, as data. `table.rs` reads it; nothing here is guessed at run time.
+#
+#   names | kind | arguments | options
+#
+# KIND
+#   reads     only reads, when every option and argument is one of those listed here
+#   mild      the same, and no option it has could do harm, so an unknown word can only be a file
+#   any       prints or compares what it is given; every word is fine
+#   writes    changes the files its arguments name, and nothing else
+#   runs      starts the command in its arguments, which is judged in turn
+#   network   reaches other computers
+#   other     does more than read. Listed for the options that matter when a rule allows it
+#   sub       has commands of its own; the options are those that stand before them. `git remote -`
+#             is what `git remote` does without one
+#   Words after the kind: `names` it shows names and sizes, never what is in a file;
+#   `outside` it can't work in the sandbox; `net` it needs the network.
+#
+# ARGUMENTS   text, num, read, write, rev (a Git revision or a path), none.
+#             `*` any number, `?` one or none. `text/-e`: not there when -e is given.
+#             `read*+-c`: only with -c. `@name` is read by code in `judge.rs`, because it is a
+#             small language of its own.
+#
+# OPTIONS     -abc flags; _name is `-name`; -# is `-5`; -n= and --name= take a text;
+#             =num =read =write =cwd say what the value is; == two values, ==read the second a file;
+#             [=] a value only when joined; `!write` the arguments are now written; `!` starts another
+#             program or changes which one runs, so no rule for the command covers it.
+#             An option that isn't here is a question.
+#
+#   %name = options          a group used by several commands
+#   ! names | words | why    destroys a lot, with one of these words (`*`: always)
+#   $ NAMES                  variables that change nothing about what runs
+#   $! NAMES                 variables that can change which program runs, or where things go
+
+$ CI NODE_ENV DEBUG FORCE_COLOR NO_COLOR CLICOLOR CLICOLOR_FORCE COLORTERM COLUMNS LINES LANG LANGUAGE LC_*
+$ TZ TERM PORT HOST RUST_LOG RUST_BACKTRACE CARGO_TERM_COLOR CARGO_INCREMENTAL CARGO_NET_OFFLINE CARGO_BUILD_JOBS
+$ RUST_TEST_THREADS PYTHONUNBUFFERED PYTHONDONTWRITEBYTECODE PYTHONIOENCODING PYTHONUTF8 PYTHONWARNINGS PYTHONHASHSEED
+$ GOOS GOARCH CGO_ENABLED GOMAXPROCS GOGC GO111MODULE VITEST_MAX_WORKERS JEST_WORKERS NEXT_TELEMETRY_DISABLED
+$ ASTRO_TELEMETRY_DISABLED TURBO_TELEMETRY_DISABLED DO_NOT_TRACK RAILS_ENV RACK_ENV APP_ENV FLASK_ENV MIX_ENV LOG_LEVEL
+$ GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS GIT_AUTHOR_DATE GIT_COMMITTER_DATE BROWSERSLIST_IGNORE_OLD_DATA INSTA_UPDATE
+$ NEXTEST_PROFILE NEXTEST_RETRIES PROPTEST_CASES WATCHPACK_POLLING UV_THREADPOOL_SIZE
+
+$! PATH *PATH path fpath cdpath LD_* DYLD_* IFS ENV BASH* SHELLOPTS GLOBIGNORE EXECIGNORE HOME TMPDIR PS4 PROMPT_COMMAND SHELL
+$! ZDOTDIR FCEDIT POSIXLY_CORRECT INPUTRC TERMINFO* LOCPATH NLSPATH *PAGER *EDITOR VISUAL BROWSER LESS* *COMMAND *_CMD *_EXEC*
+$! *_WRAPPER *_PRELOAD *_HOOK *_HOOKS *_PLUGIN *_PLUGINS *_OPTS *_OPTIONS OPTIONS *FLAGS *_CONFIG* *_HOME *_BIN *_ROOT *_PREFIX
+$! *_PROXY *_proxy *_URL *_HOST *_ENDPOINT *_KEY *_TOKEN *_SECRET *PASSWORD* *PASSWD* *_CREDENTIALS* *_ASKPASS *_AGENT* *_SOCK
+$! NODE_* NPM_* npm_* YARN_* PNPM_* BUN_* DENO_* PYTHON* PIP_* UV_* POETRY_* VIRTUAL_ENV RUBY* GEM_* BUNDLE_* PERL* PHP_* JAVA* JDK_* _JAVA*
+$! CLASSPATH MAVEN_* GRADLE_* CARGO* RUST* CLIPPY_* GO* CGO_* CC CXX CPP LD AR AS NM MAKE* CMAKE* GIT_* GH_* SSH_* GPG_* DOCKER_* COMPOSE_*
+$! KUBE* HELM_* TF_* AWS_* AZURE_* GOOGLE_* CLOUDSDK_* XDG_* SUDO_* HIST* RIPGREP_* GREP_* BAT_* FZF_* JQ_* MANPAGER DISPLAY NIX_* HOMEBREW_*
+
+# ---- The shell's own
+:, true, false | any | text*
+echo, printf | any | @print
+pwd | reads | none | -LP
+exit, return, break, continue, shift | any | text*
+wait, jobs, times | reads | text* | -lnprs
+type | reads | text* | -afptP
+which, whence, where | reads names | text* | -aspvw --all
+command | runs | @command
+builtin, nocorrect, noglob | runs | cmd
+exec | runs | @exec
+eval | runs | @eval
+trap | runs | @trap
+time | runs | cmd | -p
+nohup, setsid | runs | cmd
+umask | reads | none | -S
+ulimit | reads | none | -aHS
+unset | reads | @names | -fv
+set | reads | @set
+shopt | reads | @shopt | -sq
+read | reads | @names | -rs -p= -t= -n=num -N=num -d= -u=num
+local, declare, typeset, readonly, export | reads | @declare | -airxglup
+let, source, . | other
+cd, pushd | reads names | @cd | -LPe
+popd, dirs | reads names | none | -clpv
+test, [ | any | @test
+hash | reads | none
+
+# ---- Files
+ls, gls | mild names | read* | -1AaBbCcdFfGgHhiklLmNnOopQqRrSsTtUuvXxZ@ -I= -w=num --all --almost-all --author --escape --block-size= --ignore-backups --color[=] --directory --dired --classify[=] --file-type --format= --full-time --group-directories-first --no-group --human-readable --si --dereference --hide= --hyperlink[=] --indicator-style= --inode --ignore= --kibibytes --literal --hide-control-chars --show-control-chars --quote-name --quoting-style= --reverse --recursive --size --sort= --time= --time-style= --tabsize=num --width=num --context --zero --help --version
+dir, vdir, ll, la | mild names | read* | -aAlhRrSt1
+exa, eza, lsd | mild names | read* | -1aAlLTtRrsShHgiFdDUmxnSB --all --long --tree --level=num --git --git-ignore --icons[=] --color[=] --sort= --reverse --recurse --group-directories-first --header --no-permissions --no-user --no-time --no-filesize --only-dirs --only-files --ignore-glob= --time-style= --depth=num
+cat, tac, gtac | mild | read* | -AbeEnstTuvl --show-all --number-nonblank --show-ends --number --squeeze-blank --show-tabs --show-nonprinting --help --version
+head, tail, ghead, gtail | mild | read* | -# -n= -c= -qvzfFr -s=num --lines= --bytes= --quiet --silent --verbose --zero-terminated --follow[=] --retry --pid=num --sleep-interval=num --help --version
+wc | mild | read* | -cmlLw --bytes --chars --lines --words --max-line-length --total= --help --version
+nl | mild | read* | -p -b= -d= -f= -h= -i=num -l=num -n= -s= -v=num -w=num
+rev | mild | read*
+file | reads | read* | -bikLhNnprsz0E -F= -e= -P= -f=read --brief --mime --mime-type --mime-encoding --dereference --no-dereference --separator= --extension --version --help
+stat, gstat | mild names | read* | -LFlnqrsx -f= -t= -c= --dereference --format= --printf= --file-system --terse --help --version
+du | mild names | read* | -0aAcDhHkLlmPsSxgbt -d=num -B= -I= -X=read --all --apparent-size --block-size= --bytes --total --dereference --max-depth=num --human-readable --inodes --count-links --separate-dirs --si --summarize --threshold= --time[=] --exclude= --one-file-system --help --version
+df | mild names | text* | -aBhHiklmPTYgntI -x= --all --block-size= --human-readable --si --inodes --local --output[=] --portability --print-type --total --type= --help --version
+tree | reads names | read* | -adfilsuvxACDFJNQSUXchgpqrtn -L=num -P= -I= -H= -T= --noreport --charset= --filelimit=num --dirsfirst --filesfirst --du --prune --sort[=] --gitignore --matchdirs --inodes --device --si --timefmt= --version --help -o=write
+realpath, grealpath | mild names | read* | -emLPqsz --canonicalize-existing --canonicalize-missing --logical --physical --quiet --relative-to= --relative-base= --strip --no-symlinks --zero --help --version
+readlink, greadlink | mild names | read* | -femnqsvz --canonicalize --canonicalize-existing --canonicalize-missing --no-newline
+basename, dirname | any | text*
+cmp | mild | read read? num? num? | -bls -i= -n= --print-bytes --ignore-initial= --verbose --bytes= --quiet --silent
+diff, colordiff | reads | read* | -abBcdeEHiNnpqrsTtuwyZ -# -C=num -U=num -W=num -F= -I= -x= -X=read -D= -L= -S= --normal --brief --report-identical-files --context[=] --unified[=] --ed --rcs --side-by-side --width=num --left-column --suppress-common-lines --show-c-function --show-function-line= --label= --expand-tabs --initial-tab --tabsize=num --recursive --no-dereference --new-file --unidirectional-new-file --ignore-file-name-case --exclude= --exclude-from=read --starting-file= --from-file=read --to-file=read --ignore-case --ignore-tab-expansion --ignore-trailing-space --ignore-space-change --ignore-all-space --ignore-blank-lines --ignore-matching-lines= --text --strip-trailing-cr --minimal --horizon-lines=num --speed-large-files --color[=] --palette= --help --version
+diff3 | reads | read* | -aAeExX3mT
+md5sum, sha1sum, sha224sum, sha256sum, sha384sum, sha512sum, b2sum, shasum, cksum, sum, md5, sha256 | mild | read* | -bctwzpqrs -a= --binary --check --tag --text --zero --ignore-missing --quiet --status --strict --warn --algorithm=
+strings | mild | read* | -af -n=num -t= -e= -o --all --bytes=num --radix= --encoding=
+od, hexdump, hd | mild | read* | -abcdfhilosvxCeB -A= -j= -N= -S= -t= -w[=] -n= -s= --address-radix= --skip-bytes= --read-bytes= --format= --output-duplicates --width[=]
+xxd | reads | read? write? | -abeEipruCd -c=num -g=num -l=num -o= -s= -n= -R=
+less, more | reads | @pager | -#aBcdeEfFgGiIJLmMnNqQrRsSuUwWXx --RAW-CONTROL-CHARS --chop-long-lines --quit-if-one-screen --no-init --LINE-NUMBERS --line-numbers
+bat, batcat | reads | read* | -Apnuf -l= -H= -r= --plain --number --language= --line-range= --highlight-line= --style= --color= --theme= --show-all --wrap= --tabs=num --decorations= --list-themes --list-languages --version --help
+shellcheck | reads | read* | -axCV -e= -i= -o= -s= -S= -f= -W=num --color[=] --exclude= --include= --shell= --severity= --format= --enable= --external-sources --check-sourced --version --norc
+
+# ---- Text
+grep, egrep, fgrep, ggrep | mild | text/-e/-f/--regexp/--file read* | -# -abcEFGHhiIlLnNoPqRrsTuUvVwxyzZOpS -A=num -B=num -C=num -D= -d= -e= -f=read -m=num --extended-regexp --fixed-strings --basic-regexp --perl-regexp --regexp= --file=read --ignore-case --no-ignore-case --invert-match --word-regexp --line-regexp --count --color[=] --colour[=] --files-without-match --files-with-matches --max-count=num --only-matching --quiet --silent --no-messages --byte-offset --with-filename --no-filename --label= --line-number --initial-tab --null --after-context=num --before-context=num --context[=] --text --binary-files= --devices= --directories= --exclude= --exclude-from=read --exclude-dir= --include= --recursive --dereference-recursive --line-buffered --null-data --binary --help --version
+zgrep | mild | text/-e read* | -# -cEFhHilnoqsvwx -e= -A=num -B=num -C=num
+zcat, gzcat, bzcat, xzcat, zstdcat | mild | read* | -fqv
+rg | reads | text/-e/-f/--regexp/--file/--files/--type-list read* | -# -0abcFhHiIlLnNoPpqSsUuVvwxz. -A=num -B=num -C=num -E= -e= -f=read -g= -j=num -M=num -m=num -r= -T= -t= -d=num --after-context=num --before-context=num --context=num --color= --colors= --column --no-column --count --count-matches --crlf --debug --encoding= --engine= --field-context-separator= --field-match-separator= --file=read --files --files-with-matches --files-without-match --fixed-strings --follow --glob= --glob-case-insensitive --heading --no-heading --hidden --no-hidden --iglob= --ignore-case --ignore-file=read --include-zero --invert-match --json --line-buffered --line-number --no-line-number --line-regexp --max-columns=num --max-columns-preview --max-count=num --max-depth=num --max-filesize= --mmap --multiline --multiline-dotall --no-config --no-filename --no-ignore --no-ignore-dot --no-ignore-exclude --no-ignore-files --no-ignore-global --no-ignore-messages --no-ignore-parent --no-ignore-vcs --no-messages --no-require-git --null --null-data --one-file-system --only-matching --passthru --path-separator= --pcre2 --pcre2-version --pretty --quiet --regexp= --replace= --search-zip --smart-case --case-sensitive --sort= --sortr= --stats --text --threads=num --trim --type= --type-not= --type-add= --type-list --unrestricted --version --help --vimgrep --with-filename --word-regexp --pre=! --hostname-bin=!
+ag | reads | text read* | -# -acDfFgGhHiklLnoQrRsSuUvwz -A=num -B=num -C=num -m=num --ackmate --all-types --after=num --before=num --context=num --count --depth=num --filename --nofilename --files-with-matches --hidden --ignore= --ignore-dir= --literal --nocolor --color --nogroup --group --numbers --nonumbers --word-regexp --smart-case --case-sensitive --ignore-case --pager=!
+fd, fdfind | reads names | text? read* | -0aHIuLspFgil1q -d=num -e= -t= -E= -S= -j=num -c= --hidden --no-ignore --unrestricted --case-sensitive --ignore-case --glob --fixed-strings --absolute-path --list-details --follow --full-path --print0 --max-depth=num --min-depth=num --exact-depth=num --type= --extension= --exclude= --size= --changed-within= --changed-before= --color= --max-results=num --quiet --strip-cwd-prefix[=] --version --help -x=! -X=! --exec=! --exec-batch=!
+find, gfind | reads names | @find
+sed, gsed | reads | @sed | -nErsuzl -e= -i[=] -I[=] --quiet --silent --expression= --regexp-extended --separate --unbuffered --null-data --posix --sandbox --debug --in-place[=] --version --help
+awk, gawk, mawk, nawk | reads | @awk | -F= -v= -bcCOPrSV --field-separator= --assign= --sandbox --posix --traditional --re-interval --version --help
+cut | mild | read* | -nsz -b= -c= -d= -f= --bytes= --characters= --delimiter= --fields= --only-delimited --output-delimiter= --complement --zero-terminated
+tr | any | text*
+sort, gsort | reads | read* | -bcCdfghiMmnRrsuVz -k= -t= -S= --key= --field-separator= --buffer-size= --check[=] --debug --dictionary-order --ignore-case --ignore-leading-blanks --general-numeric-sort --human-numeric-sort --ignore-nonprinting --merge --month-sort --numeric-sort --random-sort --reverse --sort= --stable --unique --version-sort --zero-terminated --parallel=num --batch-size=num --help --version -o=write --output=write -T=write --temporary-directory=write --compress-program=!
+uniq, guniq | reads | read? write? | -cdDiuz -f=num -s=num -w=num --count --repeated --all-repeated[=] --skip-fields=num --ignore-case --skip-chars=num --unique --zero-terminated --check-chars=num --group[=]
+comm | mild | read read | -123iz --check-order --nocheck-order --output-delimiter= --total --zero-terminated
+join | mild | read read | -iz -a= -e= -j= -o= -t= -v= -1= -2= --header --ignore-case --check-order --nocheck-order
+paste | mild | read* | -sz -d= --serial --delimiters=
+fold, fmt, pr, expand, unexpand | mild | read* | -# -bsaciu -w= -t= --width=num --bytes --spaces --tabs= --initial --all
+column | mild | read* | -tnxeJL -s= -c=num -o= -N= -R= -H= -E= --table --separator= --output-separator= --json
+base64, base32 | reads | read? | -dD -i=read -w=num -b=num --decode --ignore-garbage --wrap=num --input=read -o=write --output=write
+jq, gojq, jaq | reads | @jq | -rcsneSaCMjRV -f=read -L=read --raw-output --raw-output0 --compact-output --slurp --null-input --exit-status --sort-keys --ascii-output --color-output --monochrome-output --join-output --raw-input --tab --indent=num --seq --stream --stream-errors --arg== --argjson== --slurpfile==read --rawfile==read --args --jsonargs --from-file=read --unbuffered --version --help
+yq | reads | @jq | -rePMnCjsy -o= -p= -I=num --raw-output --prettyPrint --output-format= --input-format= --no-colors --colors --exit-status --null-input --unwrapScalar[=] --version --help -i!write --inplace!write --in-place!write
+xmllint | reads | read* | --noout --format --xpath= --nonet --recover -o=write --output=write
+wdiff, dwdiff | reads | read read | -n123
+seq, gseq | any | text*
+expr | any | text*
+bc | reads | read* | -lqsw
+numfmt, factor | any | text*
+iconv | reads | read* | -lcs -f= -t= --from-code= --to-code= --list -o=write --output=write
+tokei, cloc, scc | reads | read* | -t= -e= -s= --files --exclude= --include-lang= --exclude-dir= --by-file --quiet --json --csv --md --sort= --by-file-by-lang --no-cocomo
+zipinfo | reads | read text* | -12lsmhtzv
+unzip | reads | read text*+-l+-v+-t+-p+-Z | -lvtqpZ1
+tar, gtar, bsdtar | reads | @tar
+gzip, gunzip, xz, zstd, bzip2 | reads | read*+-c+-l+-t+--stdout+--list+--test | -# -lcdvtkq --list --stdout --decompress --test --verbose
+nm, size, readelf, objdump, otool | mild | read* | -aACDgnpPrsuhltTdSxXWLfHoiVv -j= -M= --demangle --defined-only --undefined-only --size-sort --dynamic --headers --syms --all --dyn-syms
+
+# ---- This computer
+date, gdate | reads | @date | -uRjn -d= -r= -v= -I[=] -f=read --date= --utc --universal --iso-8601[=] --rfc-3339= --rfc-email --reference=read --help --version
+whoami, logname, arch, nproc, tty, sw_vers | reads | none | -ams --all --ignore=num _productVersion _buildVersion _productName --productVersion --buildVersion --productName
+id, groups, users, who, w, uptime, last | reads | text* | -#aGgnruzpsbHqhlw --user --group --groups --name --real --pretty --since
+uname | reads | none | -amnoprsvi --all --machine --kernel-name --kernel-release --operating-system --processor
+hostname | reads | none | -fsidIAa --fqdn --short --long --ip-address
+env | runs | @env
+printenv | reads | text* | -0
+ps | reads outside | text* | -AaCcdeEfgGhjLlmMNOoprSsTtuUvwxXZ --sort= --forest --pid= --ppid= --no-headers --headers --format= --user= --cols=num
+pgrep | reads outside | text* | -afilnovxLcd -u= -P= -g= -t= --full --list-name --list-full --count --newest --oldest --exact
+lsof | reads outside | text* | -abChlnNoOPRtUVwX -i[=] -p= -u= -c= -d= -s[=] -F[=]
+netstat, ss | reads outside | text* | -aAbdefgilLmnNoOpPrRsStTuvwWxXZ046 -I= --listening --tcp --udp --numeric --processes --all --summary
+ifconfig | reads outside | text? | -alu
+free, vmstat, iostat, lscpu, lsblk, lsusb, lspci, lsmem, sensors | reads | text* | -abcdfghiklmnpstvwxzO -o= --human --bytes --json --all --output= --si --total
+top | reads outside | none | -bHiS -n=num -l=num -o= -p= -u= -d=num -s=num
+sleep | any | text*
+locale, getconf, tput | reads | text* | -akm
+man, apropos, whatis | reads | text* | -kfaw
+cal, ncal | reads | text* | -13jmyh -m= -A=num -B=num
+systemctl | sub outside | | --user --system --no-pager --all -al --full --type= --state= -t= --failed --plain --no-legend
+systemctl status, systemctl is-active, systemctl is-enabled, systemctl is-failed, systemctl list-units, systemctl list-unit-files, systemctl list-timers, systemctl show, systemctl cat | reads outside | text* | --user --system --no-pager --all -alqr --full --type= --state= -n=num -t= -p= --property= --value --failed --plain --no-legend --lines=num
+journalctl | reads | text* | -xeabrkfq -n=num -u= -p= -o= -S= -U= -g= -t= --user --system --no-pager --since= --until= --unit= --lines=num --reverse --boot[=] --priority= --output= --grep= --disk-usage --list-boots --follow --no-hostname --catalog --utc
+launchctl | sub outside
+launchctl list, launchctl print | reads outside | text*
+crontab | reads | text*+-l | -l
+tmux | sub outside
+tmux ls, tmux list-sessions, tmux list-windows, tmux list-panes | reads outside | text* | -as -F= -t=
+mount | reads | none | -l
+brew | sub | | --version -v
+brew install, brew reinstall, brew upgrade, brew update, brew uninstall, brew tap, brew fetch, brew services, brew search, brew info, brew outdated | network outside | text*
+brew list, brew ls, brew --prefix, brew config, brew deps, brew uses, brew leaves, brew --cellar, brew --repository | reads | text* | -1lrt --versions --formula --formulae --cask --casks --installed --tree --pinned
+xcode-select | reads | none | -pv --print-path --version
+xcodebuild | reads | none | _version _list _showsdks _workspace=read _project=read _json _showdestinations _scheme=
+xcrun | sub | | --find --show-sdk-path --version --sdk=
+xcrun simctl | sub outside
+xcrun simctl list | reads outside | text* | -jv --json
+plutil | reads | read* | -p _lint
+dpkg | reads | text*+-l+-L+-s+-S+--list+--listfiles+--status+--search+--print-architecture | -lLsS --list --listfiles --status --search --print-architecture
+apt, apt-cache | sub
+apt list, apt show, apt search, apt policy, apt-cache show, apt-cache search, apt-cache policy, apt-cache depends | reads | text* | -an --installed --upgradable
+rpm | reads | text*+-q | -qailfcR
+nvidia-smi | reads outside | none | -Lq -l=num --query-gpu= --format=
+adb | sub outside
+adb devices, adb version | reads outside | none | -l
+
+# ---- Git
+%diff = -# -abBcCDhmMpPqRrsStuUvwWz0 -G= -O=read -U=num -S= -M[=] -C[=] -B[=] -X[=] -l=num --patch --no-patch --unified=num --raw --patch-with-raw --indent-heuristic --minimal --patience --histogram --anchored= --diff-algorithm= --stat[=] --compact-summary --numstat --shortstat --dirstat[=] --cumulative --summary --patch-with-stat --name-only --name-status --submodule[=] --color[=] --no-color --color-moved[=] --no-color-moved --color-moved-ws= --word-diff[=] --word-diff-regex= --color-words[=] --no-renames --rename-empty --check --ws-error-highlight= --full-index --binary --abbrev[=] --break-rewrites[=] --find-renames[=] --find-copies[=] --find-copies-harder --irreversible-delete --diff-filter= --pickaxe-all --pickaxe-regex --relative[=] --no-relative --text --ignore-cr-at-eol --ignore-space-at-eol --ignore-space-change --ignore-all-space --ignore-blank-lines --ignore-matching-lines= --inter-hunk-context=num --function-context --exit-code --quiet --no-ext-diff --no-textconv --ignore-submodules[=] --src-prefix= --dst-prefix= --no-prefix --default-prefix --line-prefix= --ita-invisible-in-index --merge-base --cached --staged --base --ours --theirs --output=write --ext-diff! --textconv!
+%log = -n=num -L= -giEFs --follow --no-decorate --decorate[=] --decorate-refs= --decorate-refs-exclude= --source --full-diff --log-size --max-count=num --skip=num --since= --after= --until= --before= --author= --committer= --grep= --grep-reflog= --all-match --invert-grep --regexp-ignore-case --basic-regexp --extended-regexp --fixed-strings --perl-regexp --remove-empty --merges --no-merges --min-parents=num --max-parents=num --first-parent --not --all --branches[=] --tags[=] --remotes[=] --glob= --exclude= --reflog --ignore-missing --cherry-mark --cherry-pick --left-only --right-only --left-right --cherry --walk-reflogs --merge --boundary --simplify-by-decoration --full-history --dense --sparse --simplify-merges --ancestry-path[=] --date-order --author-date-order --topo-order --reverse --pretty[=] --format= --abbrev-commit --no-abbrev-commit --oneline --encoding= --expand-tabs[=] --no-expand-tabs --notes[=] --no-notes --relative-date --date= --parents --children --graph --show-linear-break[=] --cc --combined-all-paths --count --no-walk[=] --stdin --use-mailmap --mailmap --no-mailmap
+git | sub | | --no-pager -P --version --help --no-optional-locks --literal-pathspecs --glob-pathspecs --icase-pathspecs --no-replace-objects --bare! -p! --paginate! -C=cwd -c=! --exec-path[=]! --git-dir=! --work-tree=! --namespace=! --config-env=! --list-cmds=
+git - | reads | none
+git status | reads | text* | -sbvzM --short --branch --show-stash --porcelain[=] --long --verbose --untracked-files[=] -u[=] --ignore-submodules[=] --ignored[=] --column[=] --no-column --ahead-behind --no-ahead-behind --renames --no-renames --find-renames[=]
+git log, git show, git whatchanged, git diff, git diff-tree, git diff-index, git diff-files, git range-diff, git rev-list | reads | rev* | %diff %log --root --objects --disk-usage[=] --bisect --timestamp --header --no-commit-id --no-dual-color --creation-factor=num
+git shortlog | reads | rev* | -nsec -w[=] --numbered --summary --email --committer --group= --all --since= --until= --no-merges --author= --format=
+git blame, git annotate | reads | rev* | -bcefhklnpstw -L= -S=read -M[=] -C[=] --root --show-stats --show-name --show-number --porcelain --line-porcelain --incremental --date= --since= --first-parent --abbrev=num --ignore-rev= --ignore-revs-file=read --color-lines --color-by-age
+git branch | reads | @git-list | -avrqil --list --all --remotes --verbose --quiet --show-current --contains[=] --no-contains[=] --merged[=] --no-merged[=] --sort= --format= --column[=] --no-column --color[=] --no-color --points-at= --abbrev[=] --no-abbrev --ignore-case --omit-empty
+git tag | reads | @git-list | -li -n[=] --list --sort= --format= --contains[=] --no-contains[=] --merged[=] --no-merged[=] --points-at= --column[=] --color[=] --ignore-case
+git remote | sub | | -v --verbose
+git remote -, git remote get-url | reads | text* | -v --verbose --push --all
+git remote show, git remote update, git remote prune | network | text* | -npv
+git stash | sub
+git stash list | reads | rev* | %log %diff
+git stash show | reads | rev* | %diff --include-untracked --only-untracked
+git reflog | sub | | %log %diff
+git reflog -, git reflog show, git reflog exists | reads | rev* | %log %diff
+git rev-parse | reads | rev* | -q --verify --quiet --sq --short[=] --abbrev-ref[=] --symbolic --symbolic-full-name --all --branches[=] --tags[=] --remotes[=] --show-toplevel --show-prefix --show-cdup --show-superproject-working-tree --git-dir --absolute-git-dir --git-common-dir --is-inside-git-dir --is-inside-work-tree --is-bare-repository --is-shallow-repository --git-path= --show-object-format[=] --show-ref-format --since= --until= --not --default= --end-of-options --path-format=
+git ls-files | reads names | text* | -cdomisuktvfz -x= -X=read --cached --deleted --modified --others --ignored --stage --directory --no-empty-directory --unmerged --killed --deduplicate --exclude= --exclude-from=read --exclude-standard --error-unmatch --full-name --recurse-submodules --abbrev[=] --debug --eol --sparse --format=
+git ls-tree | reads names | rev* | -drtlz --long --name-only --name-status --object-only --full-name --full-tree --abbrev[=] --format=
+git cat-file | reads | rev* | -epts --batch[=] --batch-check[=] --batch-all-objects --path= --unordered --buffer --filters! --textconv!
+git describe | reads | rev* | --all --tags --contains --abbrev[=] --candidates=num --exact-match --debug --long --match= --exclude= --always --first-parent --dirty[=] --broken[=]
+git merge-base, git name-rev, git show-ref, git for-each-ref, git cherry, git count-objects, git show-branch | reads | text* | -adhvqsH --all --octopus --is-ancestor --independent --fork-point --tags --heads --branches --refs= --name-only --always --undefined --verify --hash[=] --abbrev[=] --count=num --sort= --format= --points-at= --merged[=] --no-merged[=] --contains[=] --no-contains[=] --verbose --human-readable --dereference --head --exclude= --remotes --list --topo-order
+git symbolic-ref | reads | text? | -q --short --quiet
+git check-ignore, git check-attr, git check-ref-format, git check-mailmap | reads | text* | -qvnza --quiet --verbose --non-matching --stdin --no-index --all --cached --branch --normalize
+git grep | reads | text/-e/-f rev* | -# -aIiwvhHEGPFnlLzcpWoqr -A=num -B=num -C=num -e= -f=read -m=num --cached --untracked --exclude-standard --text --ignore-case --max-depth=num --recursive --word-regexp --invert-match --full-name --extended-regexp --basic-regexp --perl-regexp --fixed-strings --line-number --column --files-with-matches --name-only --files-without-match --null --only-matching --count --color[=] --no-color --break --heading --show-function --context=num --after-context=num --before-context=num --function-context --threads=num --and --or --not --all-match --quiet --recurse-submodules --max-count=num -O[=]! --open-files-in-pager[=]! --textconv!
+git config | reads | @git-config | -lz --list --get --get-all --get-regexp --get-urlmatch --unset --unset-all --add --replace-all --global --system --local --worktree --file=read -f=read --null --name-only --show-origin --show-scope --type= --bool --int --path --includes --no-includes --default= --get-colorbool
+git worktree | sub
+git worktree list | reads | none | -vz --porcelain --verbose
+git submodule | sub | | -q --quiet
+git submodule -, git submodule status, git submodule summary | reads | text* | --cached --recursive --files -n=num
+git notes | sub
+git notes list, git notes show | reads | rev*
+git bisect | sub
+git bisect log | reads | none
+git bisect run | runs | cmd
+git version, git help | reads | text* | --build-options -aglm --all --guides
+git fetch, git pull, git clone, git ls-remote | network | text* | -fhtqvnsa46r -o= -b= -j=num -s= -X= --all --tags --heads --prune --depth=num --upload-pack=! -u=! -c=! --config=! --template=! --exec=!
+git push | network | text* | -fnquvd46 -o= --receive-pack=! --exec=! --repo= --all --tags --set-upstream --dry-run --follow-tags
+git add | other | text* | --chmod= --pathspec-from-file=read
+git commit | other | text* | -aqvsSpnez -m= -F=read -C= -c= -t=read -u[=] --message= --file=read --author= --date= --fixup= --squash= --trailer= --template=read --cleanup= --reuse-message=
+git switch, git checkout, git restore, git reset, git merge, git cherry-pick, git revert, git stash push, git stash pop, git stash apply, git stash -, git mv, git rm, git apply | other | text* | -m= -b= -B= -c= -C= -s= -X= --source= --message= --strategy= --strategy-option= --pathspec-from-file=read
+git rebase | other | text* | -x=! --exec=! -s= -X= --onto= --strategy= --strategy-option=
+git init | other | text* | -b= --template=! --initial-branch= --separate-git-dir=!
+git filter-branch | other | text* | --env-filter=! --tree-filter=! --index-filter=! --parent-filter=! --msg-filter=! --commit-filter=! --tag-name-filter=! --setup=!
+git submodule foreach | runs | @submodule | --recursive -q --quiet
+git submodule update, git submodule add, git submodule init, git submodule sync | network | text* | --init --recursive --remote
+git difftool, git mergetool | other | text* | -x=! --extcmd=! -t=! --tool=!
+git archive | other | text* | -o=write --output=write --exec=! --remote=! --format= --prefix= -v
+git am, git bundle, git clean, git gc, git prune, git sparse-checkout, git lfs, git maintenance, git update-index, git hash-object, git read-tree, git write-tree, git commit-tree, git commit-graph, git checkout-index, git repack, git pack-refs, git pack-objects, git index-pack, git fsck, git verify-commit, git verify-tag, git verify-pack, git stripspace, git column, git interpret-trailers, git merge-file, git merge-tree, git merge-index, git mailinfo, git patch-id, git rerere, git request-pull, git fast-export, git fast-import, git update-ref, git replace, git filter-repo, git gui, git citool | other | text*
+git format-patch | other | rev* | -o=write --output-directory=write --stdout
+
+! git push | -f --force --force-with-lease --force-if-includes --mirror --delete -d --prune +* :* | it overwrites or removes what is on the server
+! git reset | --hard --merge --keep | it throws away changes that aren't committed
+! git clean | * | it deletes files that Git doesn't know
+! git checkout | -f --force -- . :/ | it throws away changes that aren't committed
+! git switch | -f --force --discard-changes -C | it throws away changes that aren't committed
+! git restore | * | it throws away changes that aren't committed
+! git branch | -D -f --force -M -C | it can remove commits from every branch
+! git tag | -d --delete -f --force | it removes or moves a tag
+! git stash drop, git stash clear | * | it deletes changes you put aside
+! git reflog expire, git reflog delete, git prune, git filter-branch, git filter-repo, git update-ref, git replace | * | it removes history that can't be brought back
+! git gc | --prune --aggressive | it removes history that can't be brought back
+! git worktree remove | -f --force | it deletes a folder with changes in it
+! git rm | -f --force -r | it deletes files
+! git remote remove, git remote rm, git submodule deinit | * | it removes a part of the repository
+
+# ---- Changing files
+mkdir | writes | write* | -pv -m= --parents --verbose --mode=
+touch | writes | write* | -acmhf -t= -d= -r=read --no-create --date= --time= --reference=read
+cp, gcp | writes | @copy | -abdfHiLlnPpRrsTuvxXc -S= -t=write --archive --backup[=] --force --interactive --link --dereference --no-clobber --no-dereference --preserve[=] --no-preserve= --parents --recursive --reflink[=] --remove-destination --sparse= --symbolic-link --suffix= --target-directory=write --no-target-directory --update[=] --verbose --one-file-system
+mv, gmv | writes | write* | -bfinTuv -S= -t=write --backup[=] --force --interactive --no-clobber --strip-trailing-slashes --suffix= --target-directory=write --no-target-directory --update[=] --verbose
+ln, gln | writes | write* | -bdfFinLPrsTvh -S= -t=write --backup[=] --directory --force --interactive --logical --no-dereference --physical --relative --symbolic --suffix= --target-directory=write --verbose
+tee, gtee | writes | write* | -aip --append --ignore-interrupts --output-error[=]
+rmdir | writes | write* | -pv --parents --verbose --ignore-fail-on-non-empty
+rm, grm, unlink | other | write* | -fiIrRdvPxW --force --interactive[=] --one-file-system --no-preserve-root --preserve-root[=] --recursive --dir --verbose
+trash | other | write*
+kill, open, xdg-open, osascript, say, pbcopy, pbpaste, notify-send, security, ssh-add, ssh-agent, gpg, op, at, batch | other outside | text*
+truncate | other | write* | -co -s= -r=read --no-create --size= --reference=read --io-blocks
+shred, srm | other | write* | -fuvxz -n=num -s= --remove[=]
+chmod, chown, chgrp, chflags | other | text write* | -RfvcHLPhNEx --recursive --verbose --changes --quiet --silent --reference=read --from= --no-dereference --preserve-root --no-preserve-root
+dd | other | @dd
+install, ditto | other | write* | -m= -o= -g=
+rsync | other | write* | -e=! --rsh=! --rsync-path=! --exclude= --include= --filter=
+patch | other | write* | -p=num -i=read -o=write
+
+! rm, grm | -r -R --recursive | it deletes a folder and everything in it
+! shred, srm, truncate | * | it destroys what is in the files
+! chmod, chown, chgrp, chflags | -R --recursive | it changes the rights of a folder and everything in it
+! rsync | --delete --delete-before --delete-after --delete-during --delete-excluded --remove-source-files | it deletes files
+! dd, mkfs, mkfs.ext4, mkfs.xfs, mkfs.btrfs, mkfs.vfat, mke2fs, mkswap, fdisk, sfdisk, gdisk, parted, wipefs, newfs, newfs_apfs, newfs_hfs, blkdiscard, hdparm | * | it writes to a disk
+! diskutil | reformat secureErase zeroDisk randomDisk partitionDisk erase* delete* | it erases a disk
+! shutdown, reboot, halt, poweroff, telinit | * | it stops this computer
+! kill | -1 | it ends every program you run
+! killall, pkill | * | it ends programs by name
+! crontab | -r | it removes all your scheduled commands
+! userdel, groupdel, deluser | * | it removes an account
+
+# ---- Starting other commands
+timeout, gtimeout | runs | num cmd | -fvp -k= -s= --preserve-status --foreground --verbose --kill-after= --signal=
+nice | runs | cmd | -# -n=num --adjustment=num
+ionice | runs | cmd | -t -c=num -n=num
+chronic, caffeinate, unbuffer | runs | cmd | -disum -t=num
+stdbuf | runs | cmd | -i= -o= -e= --input= --output= --error=
+xargs, gxargs | runs | @xargs | --version --help -0oprtx -a=read -d= -E= -I= -L=num -n=num -P=num -s=num -J= -R=num --null --no-run-if-empty --verbose --interactive --exit --arg-file=read --delimiter= --max-args=num --max-lines=num --max-procs=num --max-chars=num --replace[=] --open-tty
+watch | runs | @watch | -bcdegtxw -n=num -d[=] --interval=num --differences[=] --no-title --color --exec --errexit --chgexit --precise --beep
+sudo, doas | runs outside | @sudo | -AbEeHiKklnPSsVv -u= -g= -C= -h= -p= -r= -t= -T= -U= -D= --user= --group= --preserve-env[=] --login --shell --non-interactive --stdin --set-home
+su, chroot, nsenter, unshare, runuser, setarch, script, flock, parallel, entr | other | text*
+sh, bash, zsh, dash, ksh, ash, fish | runs | @sh
+ssh, mosh | other net | text* | -46ACNTtvq -p= -i=read -l= -L= -R= -D= -o=! -F=! -J= -E=write -W= -b= -c= -m=
+scp, sftp | other net | text* | -o=! -S=! -F=! -D=! -i=read -P=num
+docker, podman, nerdctl | sub outside | | -Dv --debug -H=! --host=! --context= -c= --config=! -l= --log-level= --version --help
+docker ps, docker images, docker logs, docker inspect, docker version, docker info, docker top, docker port, docker diff, docker history, docker stats, docker events | reads outside | text* | -aqlsft -n=num --all --quiet --latest --size --no-trunc --filter= --format= --last=num --tail= --since= --until= --timestamps --follow --type= --digests --no-stream --human --details
+podman ps, podman images, podman logs, podman inspect, podman version, podman info | reads outside | text* | -aqlsft -n=num --all --quiet --filter= --format= --tail= --since=
+docker container, docker image, docker volume, docker network, docker context, docker system, docker builder, docker buildx, docker node, docker service, docker stack, docker secret, docker config, docker plugin | sub outside
+docker container ls, docker container list, docker container ps, docker container inspect, docker container logs, docker image ls, docker image list, docker image inspect, docker image history, docker volume ls, docker volume inspect, docker network ls, docker network inspect, docker context ls, docker context show, docker system df, docker system info, docker buildx ls, docker buildx version, docker service ls, docker stack ls, docker node ls | reads outside | text* | -aqvn -f= --all --quiet --filter= --format= --verbose --no-trunc --tail= --since= --timestamps
+docker compose, docker-compose | sub outside | | -f=read -p= --file=read --project-name= --profile= --env-file=read --project-directory=cwd --ansi= --progress= --version -v
+docker compose ps, docker compose ls, docker compose logs, docker compose images, docker compose top, docker compose version, docker compose port, docker compose events, docker compose config, docker-compose ps, docker-compose logs, docker-compose images, docker-compose top, docker-compose version, docker-compose port, docker-compose config | reads outside | text* | -aqtnf --all --quiet --services --volumes --images --hash= --format= --filter= --status= --tail= --since= --until= --timestamps --follow --no-color --no-log-prefix --profiles
+
+! docker rm, docker rmi, docker kill, docker container rm, docker container prune, docker image rm, docker image prune, docker volume rm, docker volume prune, docker network rm, docker network prune, docker system prune, docker builder prune, docker buildx prune, docker stack rm, docker service rm, docker secret rm, podman rm, podman rmi, podman system prune, podman volume rm | * | it deletes containers, images or their data
+! docker compose down, docker-compose down | -v --volumes --rmi | it deletes the data of the containers
+! docker compose rm, docker-compose rm | * | it deletes containers
+
+# ---- Building and packages
+%npm = -alsgp --json --long --depth=num --all --global --prod --production --dev --parseable --omit= --include= --workspace= -w= --workspaces --prefix=cwd --package-lock-only --link --silent --no-color
+node, nodejs | reads | @node | -vch --version --check --help --v8-options
+npm | sub | | -vsh --version --prefix=cwd -C=cwd -w= --workspace= --workspaces --silent --loglevel= --no-color --help --script-shell=! --node-options=! --userconfig=! --globalconfig=! --shell=! --git=! --init-module=! --onload-script=!
+npm ls, npm list, npm la, npm ll, npm explain, npm why, npm root, npm prefix, npm bin, npm query, npm pkg get, npm config get, npm config list, npm config ls, npm get, npm help, npm run -, npm sbom | reads | text* | %npm
+npm pkg, npm config, npm cache, npm dist-tag, npm token, npm access, npm owner, npm team, npm org | sub | | %npm
+npm run, npm run-script | sub | | %npm --if-present --ignore-scripts
+npm test, npm t, npm start, npm stop, npm restart, npm version | other | text* | %npm --if-present
+npm install, npm i, npm ci, npm add, npm update, npm up, npm uninstall, npm remove, npm rm, npm audit, npm outdated, npm view, npm info, npm show, npm search, npm ping, npm whoami, npm pack, npm link, npm dedupe, npm rebuild, npm login, npm logout, npm init, npm create, npm diff, npm doctor, npm fund | network | text* | %npm --registry=!
+npm exec, npm x | other net | text* | -c=! --call=! --package= -y --yes
+npx, bunx, pnpx, uvx, pipx | other net | text*
+# A line in `package.json` says which program `yarn` and `pnpm` are, so even their version isn't harmless.
+yarn | sub | | -s --silent --cwd=cwd
+yarn -, yarn install, yarn add, yarn remove, yarn upgrade, yarn up, yarn audit, yarn outdated, yarn create, yarn dlx, yarn info | network | text*
+pnpm | sub | | -rws -C=cwd --dir=cwd --recursive --workspace-root --silent --filter= -F= --script-shell=! --node-options=!
+pnpm install, pnpm i, pnpm add, pnpm remove, pnpm rm, pnpm update, pnpm up, pnpm audit, pnpm outdated, pnpm dlx, pnpm create, pnpm fetch, pnpm import | network | text*
+bun | sub | | -v --version --revision --cwd=cwd --preload=! -r=! --require=! --config=! -e=! --eval=! -p=! --print=!
+bun pm | sub
+bun pm ls, bun pm bin, bun pm hash | reads | none | -ag --all
+bun install, bun i, bun add, bun remove, bun rm, bun update, bun outdated, bun x, bun create, bun upgrade | network | text*
+bun run, bun test, bun build | other | text* | --preload=! -r=! --require=! --config=! --outdir=write --outfile=write
+deno | sub | | --version -V --help
+deno lint, deno types | reads | read* | --json
+tsc | reads | none | -v --version --help
+python, python3, python2, python3.9, python3.10, python3.11, python3.12, python3.13, python3.14 | reads | none+-V+--version+-h+--help | -Vh --version --help
+pip, pip3 | sub | | --version -V --disable-pip-version-check --python=!
+pip list, pip show, pip freeze, pip check, pip config list, pip debug, pip3 list, pip3 show, pip3 freeze, pip3 check | reads | text* | -fvl --format= --files --not-required --local --user --all --exclude= --path=read
+pip install, pip download, pip uninstall, pip index, pip wheel, pip3 install, pip3 download, pip3 uninstall | network | text*
+uv | sub | | --version -Vq --directory=cwd --project=cwd --quiet --offline
+uv pip, uv python, uv tool, uv cache | sub
+uv pip list, uv pip show, uv pip freeze, uv pip check, uv pip tree, uv python list, uv python find, uv tool list, uv cache dir, uv version | reads | none
+uv add, uv sync, uv lock, uv remove, uv pip install, uv pip sync, uv python install, uv tool install, uv tool run | network | text*
+uv run | other net | text* | --with= --python= -p= --with-requirements=read
+poetry | sub | | --version -V -C=cwd --directory=cwd
+poetry show, poetry env info, poetry env list, poetry check | reads | text* | -tTa --tree --top-level --all --path
+poetry env | sub
+ruby, perl, php, lua, luajit, R, julia, java, javac, kotlin, kotlinc, scala, flutter, dart, make, gmake, cmake, ninja, just, meson | reads | none+-v+-V+--version+_version | -vV --version _version -f=! --file=! --makefile=! --eval=! -E=! -I=! --include-dir=! -C=cwd --directory=cwd
+gem | sub | | -v --version
+gem list, gem env, gem which, gem contents, gem dependency | reads | text* | -dl --local --versions --details
+bundle | sub | | -v --version
+go | sub | | -C=cwd
+go version, go env, go list, go doc, go help, go mod graph, go mod why, go mod verify, go tool - | reads | text* | -emfcm -f= _json[=] _deps _test _find _versions _retracted _all _src _short _cmd _tags= _changed _mod=
+go mod, go work, go tool | sub
+%gobuild = _toolexec=! _exec=! _vettool=! _overlay=! _modfile=! _pkgdir=! _compiler=! -o=write _ldflags= _gcflags= _run= _tags= _count= _timeout= _bench=
+go install, go get, go mod tidy, go mod download, go mod vendor | other net | text* | %gobuild
+go build, go run, go test, go vet, go generate, go fmt, go clean, go fix | other | text* | %gobuild
+gofmt, goimports | reads | read* | -ldse -w!write
+cargo | sub | | -Vvq --version --list --verbose --quiet --offline --locked --frozen --color= --help -C=cwd --config=! -Z=!
+%cargo = -vqF -p= --package= --features= --all-features --no-default-features --manifest-path=read --locked --offline --frozen --color= --verbose --quiet --target= --config=! -Z=!
+cargo metadata, cargo tree, cargo pkgid, cargo locate-project, cargo read-manifest, cargo verify-project, cargo version, cargo help | reads | text* | %cargo --format-version=num --no-deps --filter-platform= -e= --edges= -i[=] --invert[=] --prune= --depth=num --no-dedupe --prefix= --charset= -f= --format= -d --duplicates --workspace --all --exclude= --message-format= --list
+cargo fmt | reads | text*+--check | -vq --all --check -p= --package= --message-format=
+%build = %cargo --target-dir=write --out-dir=write --artifact-dir=write --root=write --git=! --index=! --path=read --registry= --bin= --test= --example= --bench= --profile= -j=num --jobs=num --message-format=
+cargo update, cargo fetch, cargo add, cargo search, cargo install, cargo generate-lockfile, cargo vendor, cargo audit, cargo info | other net | @cargo | %build
+cargo build, cargo b, cargo check, cargo c, cargo test, cargo t, cargo run, cargo r, cargo clippy, cargo doc, cargo bench, cargo nextest, cargo rustc, cargo rustdoc, cargo remove, cargo uninstall, cargo clean, cargo package, cargo fix, cargo expand, cargo deny, cargo insta, cargo init, cargo new | other | @cargo | %build
+rustc, clippy-driver | reads | none+-V+--version+--print+--help+--explain | -Vv --version --verbose --print= --help --explain=
+rustfmt | reads | read*+--check+--version+-V | -lvV --check --edition= --version --config= --color= --files-with-diff
+rustup | sub | | -Vvq --version
+rustup show, rustup toolchain list, rustup target list, rustup component list, rustup which, rustup override list | reads | text* | -v --installed --toolchain= --verbose
+rustup toolchain, rustup target, rustup component, rustup override | sub
+cc, gcc, g++, clang, clang++, c++, swift | reads | none+-v+--version+_version+_dumpversion+_dumpmachine | -v --version _version _dumpversion _dumpmachine
+terraform, tofu | sub | | _chdir=cwd -v --version _version _help
+terraform version, tofu version | reads | none | _json
+terraform fmt, tofu fmt | reads | read*+_check | _check _diff _recursive _list= _no-color
+kubectl, helm, oc | sub net | | -n= --namespace= --context= --kubeconfig=! --cluster=
+kubectl get, kubectl describe, kubectl logs, kubectl top, kubectl explain, kubectl version, kubectl api-resources, helm list, helm status, helm search | network | text*
+gh, glab | sub net | | -R= --repo= --version --help
+heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, aws, gcloud, az, doctl, railway, render | sub net | | --profile= --region= --project= --version -v
+curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H= -d= -o=write -T=read -K=! --config=! -F= -u= -A= -b= -c=write -m=num -w= --output=write --request= --header= --data= --data-raw= --data-binary= --upload-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --json= --url= --output-dir=write
+wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num
+http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute, mtr, dig, nslookup, host, whois, nmap | network | text*
+
+! npm publish, npm unpublish, npm deprecate, pnpm publish, yarn publish, yarn npm publish, bun publish, cargo publish, cargo yank, cargo owner, gem push, gem yank, poetry publish, uv publish, twine upload, docker push, helm push | * | it publishes something that others will use
+! npm dist-tag, npm token, npm access, npm owner | * | it changes what others see
+! terraform destroy, tofu destroy, terraform apply, tofu apply, terraform state, tofu state, terraform import, terraform taint, terraform force-unlock, pulumi destroy, pulumi up, pulumi stack, cdk destroy, cdk deploy, sst remove, sst deploy, serverless remove, sls remove, ansible-playbook | * | it changes or deletes what runs somewhere else
+! kubectl delete, kubectl drain, kubectl apply, kubectl replace, kubectl patch, kubectl scale, kubectl rollout, kubectl exec, kubectl cordon, kubectl edit, oc delete, helm uninstall, helm delete, helm install, helm upgrade, helm rollback | * | it changes or deletes what runs in the cluster
+! dropdb, dropuser, mysqladmin | * | it deletes a database
+! redis-cli | flushall flushdb FLUSHALL FLUSHDB del DEL shutdown SHUTDOWN | it deletes data
+! prisma, npx prisma, bunx prisma, pnpm prisma, yarn prisma, pnpm exec prisma, npm exec prisma | reset --force-reset --accept-data-loss execute | it deletes data in the database
+! rails, rake, bin/rails, bundle exec rails, bundle exec rake | db:drop db:reset db:setup db:purge db:migrate:reset db:schema:load | it deletes the database
+! supabase db reset, supabase projects delete | * | it deletes data in the database
+! php, artisan | migrate:fresh migrate:reset migrate:refresh db:wipe | it deletes the database
+! python, python3, manage.py | flush reset_db sqlflush | it deletes data in the database
+! gh repo delete, gh repo archive, gh repo rename, gh repo edit, gh release delete, gh secret delete, gh secret remove, gh variable delete, gh cache delete, gh run delete, gh issue delete, gh gist delete, gh label delete, gh pr merge, glab repo delete, glab mr merge | * | it changes or deletes something that others use
+! gh api, glab api | DELETE -XDELETE PUT PATCH --method=DELETE --method=PUT --method=PATCH | it changes or deletes something that others use
+! aws | rm rb delete* terminate* destroy* remove* deregister* purge* --delete --force | it deletes something in the cloud
+! gcloud, az, doctl, gsutil | delete rm rb destroy remove purge | it deletes something in the cloud
+! heroku | apps:destroy pg:reset pg:push addons:destroy destroy releases:rollback | it deletes something that runs somewhere else
+! fly, flyctl, vercel, netlify, wrangler, firebase, railway, render | destroy delete remove rm sites:delete projects:delete firestore:delete | it deletes something that runs somewhere else
+! curl, http, https, xh | DELETE -XDELETE --request=DELETE | it deletes something on a server
