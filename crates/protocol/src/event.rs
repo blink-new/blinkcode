@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Access, Cost, Message, Part, PermissionMode, ToolCall, ToolResult, Usage, model::Effort};
+use crate::{
+    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, Takeover, ToolCall, ToolResult, Usage,
+    model::Effort,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -70,7 +73,9 @@ pub enum EventBody {
         call_id: String,
         result: ToolResult,
         duration_ms: u64,
-        /// For the screen only, such as a diff. The model never sees it.
+        /// For the screen only. The model never sees it. All keys are optional: `summary`, a
+        /// few words on what came of it (`12 passed`, `exit 101`); `path` and `diff`, a file
+        /// and its change as a unified diff with three lines around each part.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<Value>,
     },
@@ -145,6 +150,14 @@ pub enum EventBody {
         #[serde(default = "yes")]
         conversation: bool,
     },
+    /// Another agent left a job half done in this folder. Never written to the session file.
+    TakeoverFound {
+        takeover: Takeover,
+    },
+    /// The answer to `PlanRewind`. Never written to the session file.
+    RewindPlanned {
+        plan: RewindPlan,
+    },
     AgentStarted {
         id: String,
         name: String,
@@ -175,6 +188,11 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
+    /// Comes just before the `TurnFinished` of a turn that wasn't stopped.
+    TurnReceipt {
+        turn: u64,
+        receipt: Receipt,
+    },
     TurnFinished {
         turn: u64,
         outcome: TurnOutcome,
@@ -187,7 +205,8 @@ fn yes() -> bool {
 }
 
 impl EventBody {
-    /// False for the live pieces a later event repeats in full.
+    /// False for the live pieces a later event repeats in full, and for offers and answers
+    /// that mean nothing later.
     pub fn is_recorded(&self) -> bool {
         !matches!(
             self,
@@ -195,6 +214,8 @@ impl EventBody {
                 | Self::ReasoningDelta { .. }
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
+                | Self::TakeoverFound { .. }
+                | Self::RewindPlanned { .. }
         )
     }
 }
@@ -266,7 +287,7 @@ pub enum TodoStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Role;
+    use crate::{Role, report::Check};
 
     fn round_trip(body: EventBody) -> serde_json::Value {
         let event = Event { seq: 7, at: 1, agent_id: None, body };
@@ -317,7 +338,20 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_survives_the_session_file() {
+        let receipt = Receipt {
+            checks: vec![Check { command: "make test".into(), exit_code: 0, summary: None }],
+            unproved: vec!["the Windows build".into()],
+            ..Receipt::default()
+        };
+        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt });
+        assert_eq!(json["receipt"]["checks"][0]["exit_code"], 0);
+        assert!(json["receipt"].get("review").is_none());
+    }
+
+    #[test]
     fn live_pieces_are_not_recorded() {
+        assert!(!EventBody::RewindPlanned { plan: RewindPlan::default() }.is_recorded());
         assert!(!EventBody::TextDelta { text: "a".into() }.is_recorded());
         assert!(EventBody::Notice { text: "a".into() }.is_recorded());
     }
