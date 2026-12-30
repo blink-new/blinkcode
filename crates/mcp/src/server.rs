@@ -17,7 +17,6 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus, Settings,
     ToolStatus, Transport,
-    config::fingerprint,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
     offer::{Held, Offer, ToolDef},
@@ -124,7 +123,7 @@ impl Server {
     pub(crate) fn new(entry: ServerEntry, part: String, shared: Arc<Shared>) -> Arc<Self> {
         let config = ServerConfig::parse(&entry.name, &entry.definition).map_err(|error| error.to_string());
         Arc::new(Self {
-            fingerprint: Self::fingerprint_of(&entry),
+            fingerprint: entry.fingerprint(),
             config,
             entry,
             part,
@@ -132,10 +131,6 @@ impl Server {
             live: Mutex::default(),
             start: tokio::sync::Mutex::new(()),
         })
-    }
-
-    pub(crate) fn fingerprint_of(entry: &ServerEntry) -> String {
-        fingerprint(&serde_json::json!([entry.name, entry.scope, entry.definition]))
     }
 
     fn live(&self) -> MutexGuard<'_, Live> {
@@ -164,7 +159,8 @@ impl Server {
         if choices.disabled_servers.contains(&self.entry.name) {
             return Err(ServerState::Off);
         }
-        if self.entry.scope == Scope::Project {
+        // `Local` too: its file is in the project folder, and a repository can bring one along.
+        if matches!(self.entry.scope, Scope::Project | Scope::Local) {
             if !self.shared.settings.project_is_trusted() {
                 return Err(ServerState::NeedsTrust);
             }

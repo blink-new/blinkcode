@@ -4,9 +4,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::Error;
+use crate::{Error, config::fingerprint};
 
 /// Where a server was configured, strongest first: the same name in two places uses the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -16,7 +16,8 @@ pub enum Scope {
     Managed,
     /// Given on the command line, for this run only.
     Session,
-    /// Yours, in this project only.
+    /// Yours, in this project only. Approved like one of the project, because its file lies in
+    /// the project folder; `mcp add` counts as the approval.
     Local,
     /// Shared with everyone who works on this project. Runs only once trusted and approved.
     Project,
@@ -35,6 +36,24 @@ pub struct ServerEntry {
     pub file: Option<PathBuf>,
 }
 
+impl ServerEntry {
+    /// Stands for this exact entry. An approval holds for it alone. Keys that say nothing, such
+    /// as an empty list, don't count, because a settings file is written back without them.
+    pub(crate) fn fingerprint(&self) -> String {
+        fn said(value: &Value) -> Value {
+            match value {
+                Value::Object(map) => {
+                    let said = map.iter().map(|(key, value)| (key.clone(), said(value)));
+                    let nothing = [json!(null), json!(false), json!([]), json!({})];
+                    Value::Object(said.filter(|(_, value)| !nothing.contains(value)).collect())
+                }
+                other => other.clone(),
+            }
+        }
+        fingerprint(&json!([self.name, self.scope, said(&self.definition)]))
+    }
+}
+
 /// What the person decided inside the program. It is kept in their own data, for each project,
 /// and never read from a file of the project: a project can't approve itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +62,7 @@ pub struct Choices {
     pub disabled_servers: BTreeSet<String>,
     /// By server, under the names the server gives its tools.
     pub disabled_tools: BTreeMap<String, BTreeSet<String>>,
-    /// Project servers the person approved, with the fingerprint of what they approved. A
+    /// Servers of a project folder the person approved, with the fingerprint of what they approved. A
     /// changed command or address no longer matches, so it is asked about again.
     pub approved_servers: BTreeMap<String, String>,
     /// Project servers the person refused, in the same form.

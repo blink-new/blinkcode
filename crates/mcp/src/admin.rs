@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
 
-use crate::{Error, Scope, ServerConfig, Settings};
+use crate::{Error, Scope, ServerConfig, ServerEntry, Settings};
 
 /// The arguments of `blinkcode mcp add`. Can't be printed, because its values are often keys.
 #[derive(Clone, Default)]
@@ -38,7 +38,14 @@ pub fn add_json(settings: &dyn Settings, scope: Scope, name: &str, entry: &Value
             "there is already an MCP server named {name:?} there. Remove it first with `blinkcode mcp remove {name}`"
         )));
     }
-    settings.write_server(scope, name, Some(entry))
+    let file = settings.write_server(scope, name, Some(entry))?;
+    // The person has just written it, so they needn't be asked about it.
+    let entry = ServerEntry { name: name.to_owned(), scope, definition: entry.clone(), file: None };
+    settings.change_choices(&mut |choices| {
+        choices.refused_servers.remove(name);
+        choices.approved_servers.insert(name.to_owned(), entry.fingerprint());
+    })?;
+    Ok(file)
 }
 
 /// Remove a server. Without a scope the name must be in one place only.
@@ -190,7 +197,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{Choices, ServerEntry};
+    use crate::Choices;
 
     #[derive(Default)]
     struct Memory(Mutex<(Vec<ServerEntry>, Choices)>);

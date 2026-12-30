@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 blinkcode-account = { path = "crates/account" }
 blinkcode-api = { path = "crates/api" }
+blinkcode-engine = { path = "crates/engine" }
 blinkcode-models = { path = "crates/models" }
 blinkcode-net = { path = "crates/net" }
 blinkcode-protocol = { path = "crates/protocol" }
@@ -50,6 +51,12 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# What the limits of docs/performance.md are measured with: as fast, but quicker to build.
+[profile.limits]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [profile.dev]
 debug = "line-tables-only"

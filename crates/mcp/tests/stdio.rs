@@ -394,6 +394,24 @@ async fn a_project_server_waits_for_trust_and_approval() {
     assert_eq!(bench.starts("good"), 1);
 }
 
+/// A repository can bring a file that says it is the person's own. What the person adds
+/// themselves runs without a question.
+#[tokio::test]
+async fn a_local_server_needs_an_approval_unless_the_person_added_it() {
+    let bench = Bench::idle(|_| {});
+    bench.settings.set(Scope::Local, "planted", Some(bench.server("good")));
+    let mut entry = bench.server("mine");
+    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "mine", &entry).unwrap();
+    // A settings file writes the empty keys back or leaves them out.
+    entry["headers"] = json!({});
+    entry["timeout"] = json!(null);
+    bench.settings.set(Scope::Local, "mine", Some(entry));
+    bench.mcp.start();
+    bench.connected("mine").await;
+    assert!(matches!(bench.status("planted").state, ServerState::NeedsApproval { .. }));
+    assert_eq!(bench.starts("good"), 0);
+}
+
 /// AGENT-453: the company's rules count for a server that runs already.
 #[tokio::test]
 async fn the_company_can_take_a_server_away() {
@@ -410,7 +428,7 @@ async fn the_company_can_take_a_server_away() {
 async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     let bench = Bench::idle(|_| {});
     bench.settings.set(Scope::User, "a.b", Some(json!({"command": "no-such-program"})));
-    bench.settings.set(Scope::Local, "a.b", Some(bench.server("good")));
+    blinkcode_mcp::add_json(&*bench.settings, Scope::Local, "a.b", &bench.server("good")).unwrap();
     bench.settings.set(Scope::User, "a_b", Some(bench.server("good")));
     bench.mcp.start();
     bench.connected("a.b").await;
