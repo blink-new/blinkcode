@@ -58,18 +58,9 @@ const PIECES: [&str; 47] = [
     " <<E\nq \"\n$(c i)\nE\n",
     " <<'E'\nit's $(c j)\nE\n",
     "\"$(c <<'E'\nit's (k)\nE\n)\"",
-    "f() { c \"$1\" z; }; f y",
+    "fun() { c \"$1\" z; }; fun y",
     "\"${x:-l}\"",
 ];
-
-/// The shells of this computer, and more in `SHELLS_TO_COMPARE`, such as a Bash 3.2 on Linux.
-fn shells() -> Vec<String> {
-    let more = std::env::var("SHELLS_TO_COMPARE").unwrap_or_default();
-    let known = ["/bin/bash", "/bin/zsh", "/bin/dash"].into_iter().chain(more.split(':'));
-    let shells: Vec<String> = known.filter(|shell| Path::new(shell).is_file()).map(str::to_owned).collect();
-    assert!(!shells.is_empty(), "there is no shell to compare with");
-    shells
-}
 
 fn run(shell: &str, line: &str) -> (Vec<String>, bool) {
     let mut command = Command::new(shell);
@@ -112,7 +103,7 @@ fn check(line: &str, commands: &[CommandFacts]) -> Result<(), String> {
     }) {
         return Ok(());
     }
-    for shell in shells() {
+    for shell in common::shells() {
         if shell.ends_with("dash") && (line.contains('{') || line.contains("$'")) {
             continue;
         }
