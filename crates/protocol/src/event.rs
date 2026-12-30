@@ -117,9 +117,15 @@ pub enum EventBody {
     PermissionModeChanged {
         mode: PermissionMode,
     },
+    /// The session went back to just before `to_event`. Undo names a prompt. Redo names the
+    /// `Rewound` event it takes back.
     Rewound {
         to_event: u64,
+        /// The files that were restored.
         files: Vec<String>,
+        /// False when only files went back and the conversation goes on as it was.
+        #[serde(default = "yes")]
+        conversation: bool,
     },
     AgentStarted {
         id: String,
@@ -144,6 +150,10 @@ pub enum EventBody {
         outcome: TurnOutcome,
         duration_ms: u64,
     },
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl EventBody {
@@ -240,6 +250,15 @@ mod tests {
             duration_ms: 3,
             display: None,
         });
+    }
+
+    #[test]
+    fn a_rewind_says_whether_the_conversation_went_back() {
+        let json = round_trip(EventBody::Rewound { to_event: 3, files: vec![], conversation: false });
+        assert_eq!(json["conversation"], false);
+        let old = r#"{"seq":1,"at":1,"type":"rewound","to_event":3,"files":[]}"#;
+        let event: Event = serde_json::from_str(old).unwrap();
+        assert!(matches!(event.body, EventBody::Rewound { conversation: true, .. }));
     }
 
     #[test]
