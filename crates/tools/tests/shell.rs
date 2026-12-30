@@ -348,6 +348,16 @@ async fn a_confined_command_that_stays_has_its_own_log() {
     bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
 }
 
+#[tokio::test]
+async fn errors_stay_between_the_lines_they_belong_to() {
+    let bench = Bench::new();
+    let command = "for i in 1 2 3 4 5 6 7 8 9; do echo $i; echo error $i >&2; done";
+    let right: String = (1..=9).map(|i| format!("{i}\nerror {i}\n")).collect();
+    for _ in 0..20 {
+        assert_eq!(bench.ok("Bash", json!({"command": command})).await, right);
+    }
+}
+
 /// Our data folder is hidden from commands. The outputs of this session are open to the next
 /// command and to Read, and what lies beside them is not.
 #[tokio::test]
