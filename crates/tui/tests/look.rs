@@ -343,6 +343,30 @@ mod moments {
         assert!(!frames[2].contains("41,208"), "{}", frames[2]);
     }
 
+    /// The step back is itself a step that can be taken back, as often as somebody likes.
+    #[test]
+    fn a_redo_shows_what_was_undone_and_can_be_undone() {
+        let step = |seq: u64, to: u64| {
+            format!(
+                r#"{{"seq":{seq},"at":{seq}000,"type":"rewound","to_event":{to},"files":["a"],"conversation":true}}"#
+            )
+        };
+        let rewound: serde_json::Value = serde_json::from_str(REWOUND).unwrap();
+        let (undo, back) = (rewound["seq"].as_u64().unwrap(), rewound["to_event"].as_u64().unwrap());
+        let steps =
+            [step(undo, back), step(undo + 1, undo), step(undo + 2, undo + 1), step(undo + 3, undo + 2)];
+        for count in 1..=steps.len() {
+            let mut events = vec![EARLIER, PROMPT];
+            events.extend(steps[..count].iter().map(String::as_str));
+            let still = Options { still: true, ..Options::default() };
+            let (_, frames) = frames(&events, still);
+            let last = frames.last().unwrap();
+            let above: String = last.lines().take_while(|row| !row.contains('─')).collect();
+            assert_eq!(above.contains("clean up"), count % 2 == 0, "after {count} steps:\n{last}");
+            assert_eq!(last.matches("1 file is back").count(), 1, "{last}");
+        }
+    }
+
     /// TUI-175, TUI-079: no motion when it isn't wanted, and none that goes on.
     #[test]
     fn motion_ends_and_can_be_switched_off() {
