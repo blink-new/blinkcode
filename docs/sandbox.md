@@ -40,7 +40,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 - A read-only mount doesn't stop a program from talking to a Unix socket. So `/run` is replaced, and every other socket that a program outside listens on is covered when the command starts.
 - A place that doesn't exist can't be covered. An empty folder stands there while a command runs, which Git doesn't see, or in `.git` a file that says nothing. The last command that needs it takes it away, and the next start what a killed run left behind. The lock on it is held by the sandbox itself, so it lasts as long as anything runs in there.
 
-**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts. The port of our proxy is open again for a command that may use the network.
+**macOS.** A policy made for each command: [the fixed part](../crates/sandbox/src/macos/policy.sbpl), and rules for folders and ports. System services are allowed by name. The keychain, the clipboard and whatever opens other programs are not among them. macOS has no network of its own for a command, so every port that a program outside listens on is closed to it when it starts. The port of our proxy is taken before the first command starts and named in every policy: open for a command that may use the network, closed for any other. Nothing listens on it until one may.
 
 ## What it doesn't cover
 

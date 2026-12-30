@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 
 use crate::{
     plan::{Plan, Rule, Wanted},
@@ -29,7 +29,17 @@ const POLICY: &str = include_str!("policy.sbpl");
 #[derive(Debug, Default)]
 pub struct Session {
     groups: Groups,
-    proxy: tokio::sync::OnceCell<(u16, Proxy)>,
+    door: tokio::sync::Mutex<Option<Door>>,
+}
+
+/// The port of the proxy. It is taken before the first command starts, so that every policy can
+/// name it, and nothing listens on it until a command may use the network. A command that may not
+/// would otherwise find it open one day.
+#[derive(Debug)]
+struct Door {
+    port: u16,
+    closed: Option<TcpSocket>,
+    proxy: Option<Proxy>,
 }
 
 /// The process groups of the commands that run. They may talk to each other's servers.
@@ -43,16 +53,28 @@ impl Groups {
 }
 
 impl Session {
-    async fn proxy(&self, policy: &Hosts) -> Result<u16, String> {
-        let start = async || {
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let port = listener.local_addr()?.port();
-            Ok::<_, io::Error>((port, Proxy::start(listener, policy.clone())))
+    /// The port of the proxy, which listens from now on if there are hosts to reach.
+    async fn door(&self, hosts: Option<&Hosts>) -> io::Result<u16> {
+        let mut place = self.door.lock().await;
+        let door = match &mut *place {
+            Some(door) => door,
+            None => {
+                let socket = TcpSocket::new_v4()?;
+                socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())?;
+                let port = socket.local_addr()?.port();
+                place.insert(Door { port, closed: Some(socket), proxy: None })
+            }
         };
-        let started = self.proxy.get_or_try_init(start).await;
-        started.map(|(port, _)| *port).map_err(|error| format!("there is no way to the network: {error}"))
+        if let Some(hosts) = hosts
+            && let Some(socket) = door.closed.take()
+        {
+            door.proxy = Some(Proxy::start(socket.listen(CALLERS_WAITING)?, hosts.clone()));
+        }
+        Ok(door.port)
     }
 }
+
+const CALLERS_WAITING: u32 = 128;
 
 pub struct Setup {
     groups: Groups,
@@ -114,10 +136,11 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         );
     }
     policy.servers(&confined.session.groups)?;
-    if let Some(hosts) = confined.network {
-        // The one port of ours that is open again.
-        let port = confined.session.proxy(hosts).await?;
-        let _ = writeln!(policy.rules, "(allow network-outbound (remote tcp \"localhost:{port}\"))");
+    let port = confined.session.door(confined.network).await;
+    let port = port.map_err(|error| format!("there is no port for the proxy: {error}"))?;
+    let what = if confined.network.is_some() { "allow" } else { "deny" };
+    let _ = writeln!(policy.rules, "({what} network-outbound (remote ip \"localhost:{port}\"))");
+    if confined.network.is_some() {
         confined.reach_through(port);
     }
     // Two commands to the disk that change a file which is only open for reading.

@@ -167,6 +167,23 @@ async fn a_command_without_the_network_does_not_find_the_proxy() {
     assert_eq!(session.run("env | grep -ci '_proxy='", Some(false)).await.1, "0\n");
 }
 
+/// Nor does one that was there first, once the network is opened for another.
+#[tokio::test]
+async fn the_network_of_a_later_command_is_not_open_to_an_earlier_one() {
+    let session = Session::new(&["allowed.test"]);
+    let wait = format!("echo up; read proxy; {CURL} -x $proxy http://allowed.test/ || echo refused");
+    let mut first = session.start(&wait, Some(false)).await;
+    first.output().recv().await.unwrap();
+    let (_, proxy) = session.run("printf %s \"$http_proxy\"", Some(true)).await;
+    assert_eq!(session.run(&format!("{CURL} -x {proxy} http://allowed.test/"), Some(true)).await.0, 0);
+    first.write(format!("{proxy}\n").as_bytes()).await.unwrap();
+    let mut said = String::new();
+    while let Some(chunk) = first.output().recv().await {
+        said.push_str(&String::from_utf8_lossy(&chunk.bytes));
+    }
+    assert!(said.contains("refused") && !said.contains("hello"), "{said}");
+}
+
 /// F-0474: `npm run dev` in one call and `curl` in the next.
 #[tokio::test]
 async fn a_server_of_one_command_answers_the_next() {
