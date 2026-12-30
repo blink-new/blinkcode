@@ -13,7 +13,7 @@ use crate::{
     secret_field::{Input, SecretField},
 };
 
-#[derive(clap::Args)]
+#[derive(Default, clap::Args)]
 pub struct Arguments {
     /// Save the key of another provider, such as `openai`, instead of signing in to Blink
     #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
