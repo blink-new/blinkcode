@@ -59,6 +59,9 @@ pub struct FileRewind {
     /// Lines the file gains and loses by going back. Absent for a file that isn't text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<(u64, u64)>,
+    /// Git could not have brought it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_in_git: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

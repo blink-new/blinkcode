@@ -66,7 +66,7 @@ A leaf crate never depends on the engine, and `tui` never on anything but `proto
 1. Collect the prompt, attachments, and notes about what changed since the last turn.
 2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
-4. For each tool call: repair and validate the arguments, ask `access`, ask the permission engine, run `PreToolUse` hooks, run it, run `PostToolUse` hooks. Calls that only read run side by side.
+4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
