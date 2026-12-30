@@ -536,7 +536,7 @@ impl App {
 
     fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
         self.redo = Some(seq);
-        if conversation && let Some(prompt) = self.transcript_of(None).rewind(to_event) {
+        if conversation && let Some(prompt) = self.transcript_of(None).rewind(seq, to_event) {
             // The words that led there can be changed and sent again.
             if self.draft.is_empty() {
                 self.draft.set(&prompt);
