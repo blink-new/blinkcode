@@ -96,29 +96,18 @@ pub fn run(arguments: &Arguments) -> Exit {
     if findings.has_problem() { Exit::Failed } else { Exit::Done }
 }
 
-/// What can be said without asking anybody outside this computer. For a report.
-pub fn here() -> Vec<String> {
+async fn look() -> Findings {
     let mut found = Findings::default();
-    look_here(&mut found);
-    helpers(&mut found);
-    found.0.into_iter().map(|one| format!("{}: {}", one.part, one.says)).collect()
-}
-
-fn look_here(found: &mut Findings) -> Option<Config> {
-    program(found);
-    match Paths::from_env() {
-        Ok(paths) => settings(found, paths),
+    let environment = Environment::of_this_process();
+    program(&mut found);
+    let paths = Paths::from_env();
+    let config = match &paths {
+        Ok(paths) => settings(&mut found, paths.clone()),
         Err(error) => {
             found.add("settings", State::Problem, error.to_string());
             None
         }
-    }
-}
-
-async fn look() -> Findings {
-    let mut found = Findings::default();
-    let environment = Environment::of_this_process();
-    let config = look_here(&mut found);
+    };
     let net = Net::new(Settings::from_env());
     proxy(&mut found, &environment, &net).await;
     match Hosts::from_environment(&environment) {

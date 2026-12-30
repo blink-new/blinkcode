@@ -14,7 +14,6 @@ mod models;
 mod out;
 mod provider_key;
 mod purge;
-mod report;
 mod secret_field;
 mod servers;
 mod session;
@@ -71,8 +70,6 @@ enum Command {
     Update(update::Arguments),
     /// Delete what is saved about one project: sessions, undo, notes and earlier prompts
     Purge(purge::Arguments),
-    /// Report a problem: see all that would be sent, save it, or open the page with it
-    Report(report::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
 }
@@ -102,7 +99,6 @@ fn main() -> Exit {
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Purge(arguments)) => purge::run(&arguments),
-        Some(Command::Report(arguments)) => report::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }

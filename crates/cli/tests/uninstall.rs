@@ -126,7 +126,7 @@ fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// F-0079, STATE-137, OC-020, CC-962
+/// STATE-137, OC-020, CC-962
 #[test]
 fn sessions_settings_and_the_shared_sign_in_stay_unless_asked() {
     for own_home in [false, true] {
