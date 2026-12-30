@@ -116,6 +116,15 @@ impl Agent {
         }
     }
 
+    /// Takes over an earlier conversation. Its answers were written by `model`.
+    pub fn resume(&mut self, messages: Vec<Message>, model: Option<&str>, turn: u64) {
+        for message in messages {
+            let author = model.filter(|_| message.role == Role::Assistant);
+            self.history.push(message, author);
+        }
+        self.turn = turn;
+    }
+
     /// Works on what is in the inbox until the model is done. With an empty inbox it goes on
     /// where it stopped.
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {

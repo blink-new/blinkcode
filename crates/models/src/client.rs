@@ -1,0 +1,816 @@
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant, SystemTime},
+};
+
+use blinkcode_api::{ModelClient, ModelError, ModelStream};
+use blinkcode_net::{
+    Net,
+    reqwest::{
+        RequestBuilder, Response,
+        header::{HeaderName, HeaderValue},
+    },
+};
+use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
+use serde_json::{Map, Value};
+
+use crate::{
+    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature, estimate_request,
+    failure::{Place, Refusal, retry_after, window_in},
+    history::Origin,
+    json::Read,
+    names::Names,
+    reading::{Reading, was_cut},
+    wire::{Call, Emitter, rough_size},
+};
+
+/// How often one call may be sent again with a field less. Nothing was answered by then.
+const MOST_CORRECTIONS: usize = 5;
+/// The slowest upload we wait for, in bytes a second.
+const SLOWEST_UPLOAD: u64 = 10_000;
+/// The largest page of an error we read.
+const LARGEST_REFUSAL: usize = 1024 * 1024;
+const LARGEST_BODY: usize = crate::sse::MAX_EVENT_BYTES;
+/// After its last word an answer gets this long to send its price and hang up.
+const WAIT_FOR_PRICE: Duration = Duration::from_secs(10);
+const WAIT_FOR_END: Duration = Duration::from_secs(2);
+/// A connection that says nothing this long after the computer woke up is dead.
+const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
+/// How long a server on this machine may take to list its models.
+const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
+const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
+
+/// Where values of the environment come from.
+pub type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct ClientOptions {
+    /// Where the model list is kept between runs. Absent, it is fetched each time.
+    pub cache_folder: Option<PathBuf>,
+    /// Pay more for writing the prompt cache, and have it for an hour instead of five minutes.
+    /// Only the Messages form lets us choose.
+    pub cache_for_an_hour: bool,
+    pub variables: Variables,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        Self {
+            cache_folder: None,
+            cache_for_an_hour: false,
+            variables: Arc::new(|name| std::env::var(name).ok()),
+        }
+    }
+}
+
+/// Talks to the models of one [`Endpoint`]. Cheap to clone; clones share connections, the
+/// model list, and what was learned about the server.
+///
+/// ```no_run
+/// # async fn example() -> Result<(), blinkcode_api::ModelError> {
+/// use blinkcode_models::{Client, ClientOptions, Endpoint};
+/// use blinkcode_net::{Net, Settings};
+///
+/// let net = Net::new(Settings::from_env());
+/// let client = Client::new(Endpoint::blink(), net, ClientOptions::default());
+/// client.refresh_models().await?;
+/// # Ok(()) }
+/// ```
+#[derive(Clone)]
+pub struct Client(Arc<Inner>);
+
+struct Inner {
+    endpoint: Endpoint,
+    net: Net,
+    options: ClientOptions,
+    catalog: Catalog,
+    learned: Mutex<Learned>,
+    /// A key a program gave us, and when.
+    command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+}
+
+/// What this server refused, so that it isn't asked for the same twice.
+#[derive(Default)]
+struct Learned {
+    refused: HashMap<String, BTreeSet<String>>,
+    /// For a conversation: earlier reasoning up to this message is not accepted any more.
+    reasoning_from: HashMap<String, usize>,
+    /// What each conversation was told already. Some notices would come with every call.
+    told: HashSet<(Option<String>, String)>,
+}
+
+/// One request, ready to send.
+struct Prepared {
+    format: Format,
+    url: String,
+    body: Map<String, Value>,
+    /// About how many bytes the body has when it is written.
+    size: usize,
+    names: Names,
+    origin: Origin,
+    profile: Profile,
+    model: Arc<ModelInfo>,
+}
+
+impl Client {
+    /// Does no work: no file is read and no connection is made before the first request.
+    pub fn new(endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
+        let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        Self(Arc::new(Inner {
+            endpoint,
+            net,
+            options,
+            catalog,
+            learned: Mutex::default(),
+            command_key: tokio::sync::Mutex::default(),
+        }))
+    }
+
+    /// The model servers that run on this machine right now, each with the models it has.
+    /// Ollama, LM Studio, llama.cpp and vLLM are found at their usual addresses. Somebody who
+    /// has none waits for nothing: a closed port answers at once.
+    pub async fn find_local(net: &Net, options: &ClientOptions) -> Vec<Self> {
+        Self::find_running(
+            Endpoint::presets().iter().filter(|preset| preset.is_local()).cloned(),
+            net,
+            options,
+        )
+        .await
+    }
+
+    /// Those of the given endpoints that answer within a second and have a model.
+    pub async fn find_running(
+        endpoints: impl IntoIterator<Item = Endpoint>,
+        net: &Net,
+        options: &ClientOptions,
+    ) -> Vec<Self> {
+        let asked: Vec<_> = endpoints
+            .into_iter()
+            .map(|endpoint| {
+                let client = Self::new(endpoint, net.clone(), options.clone());
+                tokio::spawn(async move {
+                    let answer = tokio::time::timeout(LOCAL_PATIENCE, client.refresh_models()).await;
+                    matches!(answer, Ok(Ok(count)) if count > 0).then_some(client)
+                })
+            })
+            .collect();
+        let mut found = Vec::new();
+        for answer in asked {
+            found.extend(answer.await.ok().flatten());
+        }
+        found
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.0.endpoint
+    }
+
+    /// The models of this endpoint: window, output limit, prices, whether they see pictures.
+    pub fn catalog(&self) -> &Catalog {
+        &self.0.catalog
+    }
+
+    pub fn model(&self, id: &str) -> Arc<ModelInfo> {
+        self.0.catalog.get(id)
+    }
+
+    pub fn profile(&self, model: &str) -> Profile {
+        let info = self.model(model);
+        Profile::of(info.alias_of.as_deref().unwrap_or(model))
+    }
+
+    /// Fetches the model list and keeps it on disk. Returns how many models there are.
+    pub async fn refresh_models(&self) -> Result<usize, ModelError> {
+        let Some(url) = self.0.endpoint.list_url() else { return Ok(0) };
+        let answer = self.get_json(&url, false).await?;
+        match self.0.catalog.accept(&answer) {
+            Ok(count) => Ok(count),
+            // The list is in use; the next start fetches it again.
+            Err(CatalogError::NotSaved(_)) => Ok(self.0.catalog.list().len()),
+            Err(error) => {
+                let message = format!("{}: {error}.", self.0.endpoint.title());
+                Err(ModelError::Unavailable { message, retry_after: None })
+            }
+        }
+    }
+
+    /// Refreshes the model list in the background when it is older than this. Needs a running
+    /// Tokio runtime. If it fails, the old list stays.
+    pub fn keep_models_fresh(&self, older_than: Duration) {
+        let client = self.clone();
+        tokio::spawn(async move {
+            // The first look reads a file.
+            let catalog = client.0.catalog.clone();
+            let age = tokio::task::spawn_blocking(move || catalog.age()).await.ok().flatten();
+            if age.is_none_or(|age| age > older_than) {
+                client.refresh_models().await.ok();
+            }
+        });
+    }
+
+    /// What an earlier call cost, by the id of its `Start` event. For answers that were
+    /// interrupted before their price came. `None` when the provider can't say, or not yet:
+    /// it takes a second or two after the call.
+    pub async fn price_of(&self, id: &str) -> Result<Option<Cost>, ModelError> {
+        let Some(url) = &self.0.endpoint.generation_url else { return Ok(None) };
+        // An id is made of these letters. Anything else would change the address.
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
+            return Ok(None);
+        }
+        let answer = self.get_json(&url.replace("{id}", id), true).await?;
+        let usd = ["data.total_cost", "data.cost", "data.usage.cost"]
+            .iter()
+            .find_map(|path| answer.at(path)?.as_f64())
+            .filter(|usd| usd.is_finite() && *usd >= 0.0);
+        Ok(usd.map(|usd| Cost { usd, reported: true }))
+    }
+
+    async fn get_json(&self, url: &str, needs_key: bool) -> Result<Value, ModelError> {
+        let url = self.resolve(url, "")?;
+        let key = match self.key(false).await {
+            Ok(key) => key,
+            Err(error) if needs_key => return Err(error),
+            // Blink shows its model list to everybody.
+            Err(_) => None,
+        };
+        let place = self.place(&url, "", key.as_ref());
+        let http = self.0.net.client(&url).await.map_err(|error| place.unreachable(error))?;
+        let request = self.with_headers(http.get(&url), key.as_ref(), Format::Chat)?;
+        let request = request.timeout(Duration::from_secs(20));
+        let response = request.send().await.map_err(|e| place.unreachable(self.0.net.explain(&url, &e)))?;
+        if let Some(error) = self.0.net.redirected(&response) {
+            return Err(place.unreachable(error));
+        }
+        let ok = response.status().is_success();
+        let mut refusal = refusal(&response);
+        refusal.body = read_all(response, LARGEST_BODY).await;
+        match serde_json::from_slice(&refusal.body) {
+            Ok(value) if ok => Ok(value),
+            _ => Err(place.refused(&refusal)),
+        }
+    }
+
+    fn resolve(&self, url: &str, model: &str) -> Result<String, ModelError> {
+        let endpoint = &self.0.endpoint;
+        endpoint.resolve(url, model, |name| (self.0.options.variables)(name)).map_err(|name| {
+            let message = format!("{} needs {name}. Set this variable and start again.", endpoint.title());
+            ModelError::BadRequest { message }
+        })
+    }
+
+    fn place(&self, url: &str, model: &str, key: Option<&Secret>) -> Place {
+        Place {
+            provider: self.0.endpoint.title().to_owned(),
+            url: url.split('?').next().unwrap_or_default().to_owned(),
+            model: model.to_owned(),
+            masker: Masker::new(key.cloned()),
+        }
+    }
+
+    fn learned(&self) -> MutexGuard<'_, Learned> {
+        self.0.learned.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn key(&self, renew: bool) -> Result<Option<Secret>, ModelError> {
+        let endpoint = &self.0.endpoint;
+        match &endpoint.key {
+            Key::None => Ok(None),
+            Key::Value(key) => Ok(Some(key.clone())),
+            Key::Env(names) => {
+                let set = names.iter().find_map(|name| {
+                    (self.0.options.variables)(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+                });
+                match set {
+                    Some(key) => Ok(Some(Secret::new(key))),
+                    None => Err(ModelError::SignIn {
+                        message: format!(
+                            "There is no key for {}. Set {}.",
+                            endpoint.title(),
+                            names.join(" or ")
+                        ),
+                    }),
+                }
+            }
+            Key::Command(command) => self.key_from(command, renew).await.map(Some),
+        }
+    }
+
+    /// The lock is held while the program runs, so many agents ask it once.
+    async fn key_from(&self, command: &[String], renew: bool) -> Result<Secret, ModelError> {
+        let mut held = self.0.command_key.lock().await;
+        if let Some((key, since)) = held.as_ref()
+            && since.elapsed() < if renew { Duration::from_secs(5) } else { COMMAND_KEY_LASTS }
+        {
+            return Ok(key.clone());
+        }
+        let name = command.first().cloned().unwrap_or_default();
+        let failed = |why: String| ModelError::SignIn {
+            message: format!("`{name}` gave no key for {}: {why}.", self.0.endpoint.title()),
+        };
+        let run = tokio::process::Command::new(&name)
+            .args(command.iter().skip(1))
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(30), run)
+            .await
+            .map_err(|_| failed("it took longer than 30 seconds".into()))?
+            .map_err(|error| failed(error.to_string()))?;
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let key = printed.trim();
+        // What it printed is not shown, because it may be half a key.
+        if !output.status.success() || key.is_empty() || key.contains(char::is_whitespace) {
+            return Err(failed(format!("it ended with {} and did not print one word", output.status)));
+        }
+        let key = Secret::new(key);
+        *held = Some((key.clone(), Instant::now()));
+        Ok(key)
+    }
+
+    fn with_headers(
+        &self,
+        mut request: RequestBuilder,
+        key: Option<&Secret>,
+        format: Format,
+    ) -> Result<RequestBuilder, ModelError> {
+        let endpoint = &self.0.endpoint;
+        let wrong = |name: &str| ModelError::BadRequest {
+            message: format!("The header {name} for {} has letters a header can't have.", endpoint.title()),
+        };
+        request = request.header("accept-encoding", "identity");
+        if format == Format::Messages && endpoint.dialect.version_in_body.is_none() {
+            request = request.header("anthropic-version", "2023-06-01");
+        }
+        if let Some(key) = key {
+            let (name, value) = match &endpoint.key_header {
+                Some(name) => (name.as_str(), key.expose().to_owned()),
+                None => ("authorization", format!("Bearer {}", key.expose())),
+            };
+            let header = HeaderName::try_from(name).map_err(|_| wrong(name))?;
+            let mut value = HeaderValue::try_from(value).map_err(|_| ModelError::SignIn {
+                message: format!("The key for {} has letters a key can't have.", endpoint.title()),
+            })?;
+            value.set_sensitive(true);
+            request = request.header(header, value);
+        }
+        for (name, value) in &endpoint.headers {
+            let value = self.0.expand(value)?;
+            let header = HeaderName::try_from(name.as_str()).map_err(|_| wrong(name))?;
+            request = request.header(header, HeaderValue::try_from(value).map_err(|_| wrong(name))?);
+        }
+        Ok(request)
+    }
+
+    fn prepare(&self, request: &ModelRequest) -> Result<Prepared, ModelError> {
+        let endpoint = &self.0.endpoint;
+        let profile = self.profile(&request.model);
+        let format = endpoint.format_for(&profile.formats);
+        let origin = Origin {
+            endpoint: endpoint.id.clone(),
+            account: endpoint.account.clone(),
+            model: request.model.clone(),
+            format,
+        };
+        let names = Names::new(request.tools.iter().map(|tool| tool.name.as_str()));
+        let model = self.model(&request.model);
+        let (refused, reasoning_from) = {
+            let learned = self.learned();
+            let from = request.conversation.as_ref().and_then(|id| learned.reasoning_from.get(id)).copied();
+            // After a compaction the history is shorter, and all of its reasoning is new.
+            let from = from.filter(|from| *from <= request.messages.len()).unwrap_or(0);
+            (learned.refused.get(&request.model).cloned().unwrap_or_default(), from)
+        };
+        let call = Call {
+            request,
+            endpoint,
+            profile: &profile,
+            model: &model,
+            origin: &origin,
+            names: &names,
+            refused: &refused,
+            reasoning_from,
+            cache_for_an_hour: self.0.options.cache_for_an_hour,
+        };
+        let body = call.body();
+        let url = self.resolve(&endpoint.url(format), &request.model)?;
+        let size = usize::try_from(rough_size(request)).unwrap_or(0);
+        Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
+    }
+
+    /// Sends it and waits for the first sign of life.
+    async fn send(
+        &self,
+        prepared: &Prepared,
+        key: Option<&Secret>,
+        place: &Place,
+    ) -> Result<Response, Refused> {
+        let endpoint = &self.0.endpoint;
+        let http = self.0.net.client(&prepared.url).await.map_err(|error| place.unreachable(error))?;
+        // Room for all of it from the start; growing would copy megabytes again and again.
+        let mut body = Vec::with_capacity(prepared.size);
+        serde_json::to_writer(&mut body, &prepared.body).map_err(|error| ModelError::BadRequest {
+            message: format!("The request can't be written: {error}."),
+        })?;
+        let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
+        let request = http
+            .post(&prepared.url)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+            .body(body);
+        let request = self.with_headers(request, key, prepared.format)?;
+        let response = match tokio::time::timeout(patience, request.send()).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                return Err(place.unreachable(self.0.net.explain(&prepared.url, &error)).into());
+            }
+            Err(_) => {
+                let message = format!(
+                    "{} did not begin to answer in {} seconds ({}).",
+                    endpoint.title(),
+                    patience.as_secs(),
+                    prepared.url
+                );
+                return Err(
+                    ModelError::Unavailable { message: place.clean(&message), retry_after: None }.into()
+                );
+            }
+        };
+        if let Some(error) = self.0.net.redirected(&response) {
+            return Err(place.unreachable(error).into());
+        }
+        let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
+        if response.status().is_success() && !is_page {
+            return Ok(response);
+        }
+        let mut refusal = refusal(&response);
+        refusal.body = read_all(response, LARGEST_REFUSAL).await;
+        Err(Refused {
+            error: place.refused(&refusal),
+            body: String::from_utf8_lossy(&refusal.body).into_owned(),
+        })
+    }
+
+    /// Something in the request this server doesn't take, and that we can do without. Returns
+    /// a line for the person, or `None` when sending again can't help.
+    fn learn(&self, request: &ModelRequest, prepared: &Prepared, refused: &Refused) -> Option<String> {
+        let provider = self.0.endpoint.title();
+        if let ModelError::ContextTooLong { .. } = &refused.error {
+            if let Some(window) = window_in(&refused.body) {
+                self.0.catalog.learn_window(&request.model, window);
+            }
+            return None;
+        }
+        let ModelError::BadRequest { .. } = &refused.error else { return None };
+        let said = refused.body.to_lowercase();
+        if is_about_old_reasoning(&said) {
+            // Without a name there is nothing to remember it by.
+            let conversation = request.conversation.clone()?;
+            let mut learned = self.learned();
+            let from = learned.reasoning_from.insert(conversation, request.messages.len());
+            // It was left out already, so something else is wrong.
+            return (from != Some(request.messages.len())).then(|| {
+                format!(
+                    "{provider} no longer takes the earlier thinking of this conversation, so it is left out."
+                )
+            });
+        }
+        let field = refused_field(&said, &prepared.body)?;
+        let added = self.learned().refused.entry(request.model.clone()).or_default().insert(field.clone());
+        added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
+    }
+
+    async fn open(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        let mut key = self.key(false).await?;
+        let mut notices = Vec::new();
+        let mut renewed = false;
+        for _ in 0..MOST_CORRECTIONS {
+            let prepared = self.prepare(&request)?;
+            let place = self.place(&prepared.url, &request.model, key.as_ref());
+            match self.send(&prepared, key.as_ref(), &place).await {
+                Ok(response) => return Ok(self.read(&request, prepared, place, response, notices)),
+                Err(refused) => {
+                    let expired = matches!(refused.error, ModelError::SignIn { .. })
+                        && matches!(self.0.endpoint.key, Key::Command(_));
+                    if expired && !std::mem::replace(&mut renewed, true) {
+                        key = self.key(true).await?;
+                    } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
+                        notices.push(notice);
+                    } else {
+                        return Err(refused.error);
+                    }
+                }
+            }
+        }
+        Err(ModelError::BadRequest {
+            message: format!("{} refuses one part of the request after another.", self.0.endpoint.title()),
+        })
+    }
+
+    fn read(
+        &self,
+        request: &ModelRequest,
+        prepared: Prepared,
+        place: Place,
+        response: Response,
+        mut notices: Vec<String>,
+    ) -> ModelStream {
+        let Prepared { format, names, origin, profile, model, .. } = prepared;
+        if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
+            notices
+                .push(format!("The maker of {} fixed its temperature, so yours is not used.", request.model));
+        }
+        let id = header(&response, "x-generation-id").or_else(|| header(&response, "request-id"));
+        let mut to = Emitter::new(origin, names, model.prices.clone(), id);
+        notices.iter().for_each(|notice| to.notice(notice));
+        let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
+        let packed = header(&response, "content-encoding").filter(|how| how != "identity");
+        // Only servers people run themselves cut a prompt without a word.
+        let local = self.0.endpoint.is_local();
+        let live = Live {
+            reading: Reading::new(format, &profile, to, place.clone()),
+            response,
+            place,
+            idle: Duration::from_secs(self.0.endpoint.idle_seconds.max(1)),
+            silent: Duration::ZERO,
+            whole: is_json.then(Vec::new),
+            packed,
+            estimate: if local { estimate_request(request) } else { 0 },
+            model: request.model.clone(),
+            conversation: request.conversation.clone(),
+            client: self.clone(),
+        };
+        Box::pin(futures_util::stream::unfold(live, |mut live| async move {
+            let item = live.next().await?;
+            Some((item, live))
+        }))
+    }
+}
+
+impl Inner {
+    fn expand(&self, value: &str) -> Result<String, ModelError> {
+        self.endpoint.expand(value, |name| (self.options.variables)(name)).map_err(|name| {
+            let message = format!("A header for {} needs {name}. Set this variable.", self.endpoint.title());
+            ModelError::BadRequest { message }
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl ModelClient for Client {
+    /// The one thing done twice here is a request the server refused before it answered
+    /// anything, sent again without the part it refused. Everything else is the engine's call.
+    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.open(request).await
+    }
+}
+
+struct Refused {
+    error: ModelError,
+    /// As it came, for finding out what was refused. Never shown.
+    body: String,
+}
+
+impl From<ModelError> for Refused {
+    fn from(error: ModelError) -> Self {
+        Self { error, body: String::new() }
+    }
+}
+
+fn is_about_old_reasoning(said: &str) -> bool {
+    ["invalid_encrypted_content", "encrypted content could not be verified", "invalid `signature`"]
+        .iter()
+        .any(|words| said.contains(words))
+        || (said.contains("thinking") && said.contains("cannot be modified"))
+        || (said.contains("thinking") && said.contains("prefix"))
+}
+
+/// The optional field an error is about. The words come from many servers, so both have to be
+/// there: the name of a field we sent, and that it is not welcome.
+fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
+    const OPTIONAL: &[&str] = &[
+        "stream_options",
+        "session_id",
+        "prompt_cache_key",
+        "parallel_tool_calls",
+        "reasoning_details",
+        "reasoning_content",
+        "reasoning_effort",
+        "eager_input_streaming",
+        "cache_control",
+        "output_config",
+        "thinking",
+        "display",
+        "include",
+        "store",
+        "usage",
+        "reasoning",
+    ];
+    const UNWELCOME: &[&str] = &[
+        "unknown",
+        "unsupported",
+        "not support",
+        "unrecognized",
+        "unexpected",
+        "extra",
+        "not permitted",
+        "not allowed",
+        "additional propert",
+        "no such field",
+    ];
+    // "reasoning_content must be passed back" asks for more of it, not for less.
+    if ["must be passed", "missing", "is required"].iter().any(|words| said.contains(words))
+        || !UNWELCOME.iter().any(|words| said.contains(words))
+    {
+        return None;
+    }
+    let sent = Value::Object(body.clone()).to_string();
+    let named = |field: &str| {
+        said.match_indices(field).any(|(at, _)| {
+            let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            !said[..at].ends_with(is_part) && !said[at + field.len()..].starts_with(is_part)
+        })
+    };
+    OPTIONAL
+        .iter()
+        .find(|field| named(field) && sent.contains(&format!("\"{field}\"")))
+        .map(ToString::to_string)
+}
+
+fn header(response: &Response, name: &str) -> Option<String> {
+    response.headers().get(name)?.to_str().ok().map(str::to_owned)
+}
+
+fn refusal(response: &Response) -> Refusal {
+    Refusal {
+        status: Some(response.status().as_u16()),
+        request_id: ["x-generation-id", "x-request-id", "request-id"]
+            .iter()
+            .find_map(|n| header(response, n)),
+        retry_after: retry_after(|name| header(response, name)),
+        body: Vec::new(),
+    }
+}
+
+/// What can be read of a body, up to a size and for a while. An error message that is cut
+/// still says more than none.
+async fn read_all(mut response: Response, most: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    while let Ok(Ok(Some(piece))) = tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
+        body.extend_from_slice(&piece[..piece.len().min(most - body.len())]);
+        if body.len() == most {
+            break;
+        }
+    }
+    body
+}
+
+/// An answer that is coming in. Dropping it hangs up.
+struct Live {
+    reading: Reading,
+    response: Response,
+    place: Place,
+    idle: Duration,
+    /// For how long nothing came, not counting the time the computer slept.
+    silent: Duration,
+    /// Collects an answer that is not a stream.
+    whole: Option<Vec<u8>>,
+    packed: Option<String>,
+    /// How many tokens we think we sent, or 0 when it doesn't matter.
+    estimate: u64,
+    model: String,
+    conversation: Option<String>,
+    client: Client,
+}
+
+impl Live {
+    async fn next(&mut self) -> Option<Result<ModelEvent, ModelError>> {
+        loop {
+            if let Some(item) = self.reading.ready.pop_front() {
+                let item = self.look_at(item);
+                if self.was_told(&item) {
+                    continue;
+                }
+                return Some(item);
+            }
+            if self.reading.over {
+                return None;
+            }
+            if let Some(how) = self.packed.take() {
+                let why = format!("it came packed with {how}, which was not asked for");
+                self.reading.end(Some(self.place.interrupted(&why)));
+                continue;
+            }
+            match self.piece().await {
+                Ok(Some(bytes)) => self.take(&bytes),
+                Ok(None) => match self.whole.take() {
+                    Some(body) => self.reading.whole(&body),
+                    None => self.reading.end(None),
+                },
+                Err(error) => self.reading.end(Some(error)),
+            }
+        }
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        match &mut self.whole {
+            None => self.reading.feed(bytes),
+            Some(body) if body.len() + bytes.len() <= LARGEST_BODY => body.extend_from_slice(bytes),
+            Some(_) => self.reading.end(Some(self.place.interrupted("it is larger than 64 MB"))),
+        }
+    }
+
+    fn was_told(&self, item: &Result<ModelEvent, ModelError>) -> bool {
+        let Ok(ModelEvent::Notice { text }) = item else { return false };
+        !self.client.learned().told.insert((self.conversation.clone(), text.clone()))
+    }
+
+    fn look_at(&mut self, item: Result<ModelEvent, ModelError>) -> Result<ModelEvent, ModelError> {
+        match &item {
+            Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
+                let text = format!(
+                    "{} read only {} of about {} tokens. It cut off the rest, which can hold your \
+                     instructions. Start it with a larger context window.",
+                    self.place.provider, usage.input, self.estimate
+                );
+                self.reading.ready.push_front(Ok(ModelEvent::Notice { text }));
+            }
+            Err(ModelError::ContextTooLong { message }) => {
+                if let Some(window) = window_in(message) {
+                    self.client.catalog().learn_window(&self.model, window);
+                }
+            }
+            _ => {}
+        }
+        item
+    }
+
+    /// The next bytes, `None` at the end, or why there are none.
+    async fn piece(&mut self) -> Result<Option<Vec<u8>>, ModelError> {
+        loop {
+            // After its last word the answer has little time left, before that it has plenty.
+            let limit = match (self.reading.has_finished(), self.reading.has_price()) {
+                (false, _) => self.idle,
+                (true, false) => WAIT_FOR_PRICE.min(self.idle),
+                (true, true) => WAIT_FOR_END.min(self.idle),
+            };
+            let step = limit.saturating_sub(self.silent).min(Duration::from_secs(5));
+            let (clock, wall) = (Instant::now(), SystemTime::now());
+            match tokio::time::timeout(step, self.response.chunk()).await {
+                Ok(Ok(piece)) => {
+                    self.silent = Duration::ZERO;
+                    return Ok(piece.map(|bytes| bytes.to_vec()));
+                }
+                Ok(Err(error)) => {
+                    let why = blinkcode_net::describe(&error);
+                    return Err(self.place.interrupted(&why));
+                }
+                Err(_) => {}
+            }
+            self.silent += step;
+            // One of the clocks may stand still while the computer sleeps, the other doesn't.
+            let passed = clock.elapsed().max(wall.elapsed().unwrap_or_default());
+            if passed > step + Duration::from_secs(20) {
+                self.silent = self.silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
+            }
+            if self.silent >= limit {
+                let why = format!(
+                    "nothing came for {} seconds. If this happens often, a proxy may hold the stream back; \
+                     raise `idle_seconds` of this endpoint",
+                    limit.as_secs()
+                );
+                return Err(self.place.interrupted(&why));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// MODEL-141, MODEL-176, MODEL-138
+    #[test]
+    fn a_refused_field_is_found_and_a_missing_one_is_not_taken_for_it() {
+        let body = json!({"model": "m", "stream_options": {}, "reasoning_effort": "high",
+            "messages": [{"role": "assistant", "reasoning_content": "x"}]});
+        let body = body.as_object().unwrap();
+        let find = |said: &str| refused_field(&said.to_lowercase(), body);
+        assert_eq!(find("Unknown field: stream_options").as_deref(), Some("stream_options"));
+        assert_eq!(
+            find("extra_forbidden: messages.0.reasoning_content").as_deref(),
+            Some("reasoning_content")
+        );
+        assert_eq!(
+            find("`reasoning_effort` is not supported by this model").as_deref(),
+            Some("reasoning_effort")
+        );
+        assert_eq!(find("The reasoning_content in the thinking mode must be passed back to the API."), None);
+        assert_eq!(find("unknown field `session_id`"), None, "it was not sent");
+        assert_eq!(find("Unsupported model"), None);
+        assert_eq!(find("messages must not be empty"), None);
+    }
+}

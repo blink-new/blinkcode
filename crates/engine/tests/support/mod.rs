@@ -20,8 +20,8 @@ use blinkcode_api::{
     ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, RetryPolicy, Session,
-    SessionLog, SessionOptions, Unrecorded, Verdict,
+    Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy,
+    Session, SessionLog, SessionOptions, Unrecorded, Verdict,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -378,6 +378,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub resume: Option<Resume>,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -407,6 +408,7 @@ impl Stage {
                 longest_asked: Duration::from_secs(3_600),
             },
             mode: PermissionMode::Default,
+            resume: None,
         }
     }
 
@@ -446,6 +448,7 @@ impl Stage {
                 retry: self.retry,
                 masker: Masker::default(),
                 version: "0".into(),
+                resume: self.resume.clone(),
             },
         )
     }
