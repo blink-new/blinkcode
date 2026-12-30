@@ -179,12 +179,13 @@ def listed(name: Name, file: Path = FILE) -> list[Task]:
     return [Task(task["benchmark"], task["name"], task["ref"]) for task in _read(file)["sets"][name]]
 
 
-def _commit() -> str:
+def commit() -> str:
+    """Names the code of this checkout; it ends with `-dirty` if files were changed after the commit."""
     done = subprocess.run(
         ["git", "describe", "--always", "--dirty", "--abbrev=40"],
-        cwd=FILE.parent, capture_output=True, text=True, check=False,
+        cwd=FILE.parent, capture_output=True, text=True, check=True,
     )  # fmt: skip
-    return done.stdout.strip() or "unknown"
+    return done.stdout.strip()
 
 
 def tasks(
@@ -200,7 +201,7 @@ def tasks(
             )
         line = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "commit": _commit(),
+            "commit": commit(),
             "why": why.strip(),
             "tasks": written["sha256"],
         }
