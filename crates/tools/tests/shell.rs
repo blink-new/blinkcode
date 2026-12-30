@@ -32,6 +32,29 @@ async fn output_and_exit_codes_reach_the_model() {
     assert!(bench.err("Bash", json!({"command": "kill -SEGV $$"})).await.contains("139: it crashed"));
 }
 
+/// The receipt of a turn is made from the exit code: there when a command has ended by itself,
+/// and only then.
+#[tokio::test]
+async fn an_exit_code_says_how_a_command_really_ended() {
+    let bench = Bench::new();
+    let code = |name: &'static str, input: serde_json::Value| {
+        let bench = &bench;
+        async move {
+            let output = bench.call(name, input).await.unwrap();
+            (output.exit_code, output.is_error)
+        }
+    };
+    assert_eq!(code("Bash", json!({"command": "true"})).await, (Some(0), false));
+    assert_eq!(code("Bash", json!({"command": "exit 3"})).await, (Some(3), true));
+    assert_eq!(code("Bash", json!({"command": "echo a | grep b"})).await, (Some(1), false));
+    let background = json!({"command": "sleep 1.3; exit 4", "run_in_background": true});
+    assert_eq!(code("Bash", background).await, (None, false));
+    assert_eq!(code("BashOutput", json!({"shell_id": "shell_4", "timeout": 10_000})).await, (Some(4), false));
+    assert_eq!(code("Bash", json!({"command": "sleep 30", "timeout": 1000})).await, (None, false));
+    assert_eq!(code("KillShell", json!({"shell_id": "shell_5"})).await, (None, false));
+    assert_eq!(code("BashOutput", json!({"shell_id": "shell_5"})).await, (None, false));
+}
+
 /// CC-251, SAFE-037
 #[tokio::test]
 async fn the_folder_is_kept_and_variables_are_not() {
@@ -104,7 +127,7 @@ async fn control_codes_do_nothing() {
     assert_eq!(bench.ok("Bash", json!({"command": command})).await, "red\n");
 }
 
-/// SAFE-015, SAFE-016, SAFE-017, SAFE-062, SAFE-064
+/// SAFE-015, SAFE-016, SAFE-017, SAFE-018, SAFE-062, SAFE-064
 #[tokio::test]
 async fn odd_commands_are_refused_or_run_as_shown() {
     let bench = Bench::new();
@@ -117,6 +140,9 @@ async fn odd_commands_are_refused_or_run_as_shown() {
     );
     assert_eq!(bench.ok("Bash", lines).await, "ab\n");
     assert!(bench.err("Bash", json!({"command": "echo \"open"})).await.contains("exit code 2"));
+    // SAFE-018
+    let title = bench.tool("Bash").title(&json!({"command": "echo safe \u{202e}; rm -rf x\nls"}));
+    assert_eq!(title, "echo safe \\u{202e}; rm -rf x ls");
     let reason = json!({"command": "ls", "unconfined_reason": ""});
     assert!(matches!(bench.access("Bash", reason).unwrap(), Access::Execute { unconfined_reason: None, .. }));
 }

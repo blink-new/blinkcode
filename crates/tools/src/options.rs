@@ -1,6 +1,8 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_api::ToolError;
+use blinkcode_lsp::Servers;
+use blinkcode_net::{Net, Settings};
 
 /// What differs between models, front ends and tests.
 #[derive(Clone)]
@@ -22,6 +24,12 @@ pub struct ToolOptions {
     pub keep_running: bool,
     /// The longer side of a picture sent to the model, in pixels.
     pub image_side: u32,
+    /// Report the errors an edit makes, as the language servers on this machine see them. They
+    /// run code of the project: leave it out until the person trusts that.
+    pub language_servers: Option<Arc<Servers>>,
+    pub net: Net,
+    /// Let `WebFetch` open addresses of this machine and of the network around it.
+    pub local_pages: bool,
     /// Asked in this order until one answers. Without any there is no `WebSearch`.
     pub search: Vec<Arc<dyn SearchProvider>>,
 }
@@ -36,6 +44,9 @@ impl ToolOptions {
             background_limit: None,
             keep_running: false,
             image_side: 1568,
+            language_servers: None,
+            net: Net::new(Settings::from_env()),
+            local_pages: false,
             search: Vec::new(),
         }
     }
@@ -49,6 +60,9 @@ pub enum EditForm {
     Replace,
     /// By line, as `12:k3f`: the number and a check of its content, which `Read` shows.
     Anchors,
+    /// One patch for several files, in the form GPT models were trained on. The tool is then
+    /// `apply_patch` instead of `Edit`.
+    Patch,
 }
 
 /// Something that searches the web.

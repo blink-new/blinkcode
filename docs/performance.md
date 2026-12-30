@@ -16,13 +16,17 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Read one screen of it, anywhere | 8 ms (same) |
 | Read a piece of a single result of 1 GB | 8 ms (same) |
 | Save one event | 200 µs (same) |
+| Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
+| Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
+| Save a project of 50,000 files for the first time, in the background | 20 s (same) |
 | Load a normal project: settings, policy, instructions, skills, agents | 5 ms ([load.rs](../crates/config/tests/load.rs)) |
 | Load the settings of a project with 2,000 skills | 5 ms (same) |
 | Find 2,000 skills, after the first frame | 60 ms (same) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
-| Search a million files for a text | 6 s, 2 s for a name ([load.rs](../crates/tools/tests/load.rs)) |
-| 1 GB of output from a command | 10 s and 200 MB (same) |
+| Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
+| Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
+| 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
 

@@ -7,6 +7,7 @@
 mod files;
 mod install;
 mod release;
+mod removal;
 mod rules;
 mod state;
 #[cfg(windows)]
@@ -19,6 +20,7 @@ extern crate self as blinkcode_update;
 
 pub use install::{How, install_method};
 pub use release::Releases;
+pub use removal::Installation;
 pub use rules::{Channel, Offer, Rules};
 pub use semver::Version;
 

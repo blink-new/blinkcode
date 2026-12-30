@@ -146,3 +146,55 @@ fn an_unknown_schema_passes_through() {
     let sent = json!({"a": [1, {"b": null}], "extra": {"c": 1}});
     assert_eq!(prepare(&odd, sent.clone()).unwrap(), sent);
 }
+
+/// The engine repairs once, asks the person about the result, and the tool reads it again. If a
+/// second repair changed anything, something else would run than what was shown.
+#[test]
+fn a_second_repair_changes_nothing() {
+    let mut state = 11_u64;
+    let mut next = move |below: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % below
+    };
+    let names =
+        ["file_path", "path", "filePath", "old_str", "edits", "paths", "limit", "all", "mode", "input", "x"];
+    let texts = [
+        "a",
+        "",
+        "30",
+        "true",
+        "content",
+        "[\"a\"]",
+        "[\"[1]\"]",
+        "{\"old\":\"1\",\"new\":\"2\"}",
+        "[[\"b\"]]",
+        "null",
+    ];
+    fn value(next: &mut impl FnMut(usize) -> usize, names: &[&str], texts: &[&str], depth: usize) -> Value {
+        match next(if depth == 0 { 5 } else { 8 }) {
+            0..=2 => Value::String(texts[next(texts.len())].to_owned()),
+            3 => json!(next(100)),
+            4 => [Value::Null, json!(true), json!(1.0), json!(-3)][next(4)].clone(),
+            5 => (0..next(3)).map(|_| value(next, names, texts, depth - 1)).collect(),
+            _ => Value::Object(
+                (0..next(4))
+                    .map(|_| (names[next(names.len())].to_owned(), value(next, names, texts, depth - 1)))
+                    .collect(),
+            ),
+        }
+    }
+    let mut repaired = 0;
+    for _ in 0..8_000 {
+        let mut sent = value(&mut next, &names, &texts, 3);
+        if let Value::Object(fields) = &mut sent
+            && next(2) == 0
+        {
+            fields.insert("file_path".into(), json!("a"));
+        }
+        if let Ok(once) = prepare(&edit(), sent.clone()) {
+            assert_eq!(prepare(&edit(), once.clone()).as_ref(), Ok(&once), "{sent}");
+            repaired += 1;
+        }
+    }
+    assert!(repaired > 200, "{repaired}");
+}
