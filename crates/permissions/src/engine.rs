@@ -478,7 +478,9 @@ impl<'e> View<'e> {
                 writes,
                 via: Via::Argument,
                 names: matches!(call.tool, "Glob" | "LS"),
-                partly: false,
+                // The tools leave hidden and ignored files out of a search.
+                partly: true,
+                finds_keys: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -513,7 +515,7 @@ impl<'e> View<'e> {
         if mode == PermissionMode::Bypass {
             return Finding::new(Answer::Fine, "nothing is asked in this mode");
         }
-        if mode == PermissionMode::Plan && file.writes {
+        if mode == PermissionMode::Plan && file.writes && !self.is_temporary(file) {
             return Finding::new(
                 Answer::Deny,
                 format!("it changes {}, and nothing is changed while a plan is made", file.shown),
@@ -606,6 +608,7 @@ impl<'e> View<'e> {
                 )
                 .about(file)
             })
+            .or_else(|| self.keys_inside(file))
     }
 
     fn by_mode(self, mode: PermissionMode, file: &FileUse) -> Finding {
@@ -630,11 +633,6 @@ impl<'e> View<'e> {
                 };
                 return Finding::new(Answer::Ask, why).about(file);
             }
-            if matches!(&file.place, Where::Listed(spots) if !spots.is_empty()) && !file.names && !file.partly
-            {
-                let why = "it shows every file it is given, and files with keys can be among them";
-                return Finding::new(Answer::Ask, why);
-            }
             return match self.refused_below(file) {
                 Some(finding) => finding,
                 None => Finding::new(Answer::Fine, "it only reads in the project"),
@@ -645,10 +643,8 @@ impl<'e> View<'e> {
         if edits && fine(in_reach) {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
-        if mode == PermissionMode::Auto
-            && self.engine.sandbox.works
-            && fine(|places, path| places.in_temp(path))
-        {
+        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
+        if (edits || held) && fine(|places, path| places.in_temp(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
         }
         let why = match file.place {
@@ -661,6 +657,12 @@ impl<'e> View<'e> {
             Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
         };
         Finding::new(Answer::Ask, why).about(file)
+    }
+
+    /// Whether it is in the folder for temporary files, which the sandbox leaves open in a plan.
+    fn is_temporary(self, file: &FileUse) -> bool {
+        self.engine.sandbox.works
+            && matches!(&file.place, Where::At(spots) if spots.iter().all(|spot| self.engine.places.in_temp(&spot.real)))
     }
 
     /// A folder that is read through can hold a file that a rule refuses. The sandbox hides it;
@@ -695,6 +697,34 @@ impl<'e> View<'e> {
             }
         }
         None
+    }
+
+    /// A folder whose files are shown, or searched for keys, with a file of keys at its top.
+    fn keys_inside(self, file: &FileUse) -> Option<Finding> {
+        if file.names || file.via == Via::Perhaps || file.partly && !file.finds_keys {
+            return None;
+        }
+        let spots = match &file.place {
+            Where::At(spots) | Where::Below(spots) => spots,
+            Where::Listed(spots) if spots.is_empty() => return None,
+            Where::Listed(_) => {
+                let why = "it shows every file it is given, and files with keys can be among them";
+                return Some(Finding::new(Answer::Ask, why));
+            }
+            Where::Unknown => return None,
+        };
+        let opened =
+            |path: &PathBuf| self.file_rule(Behavior::Allow, &Spot::new(path), false, true).is_some();
+        let found =
+            spots.iter().filter(|spot| spot.real.is_dir()).find_map(|spot| paths::secret_in(&spot.real))?;
+        if opened(&found) {
+            return None;
+        }
+        let name = found.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Some(Finding::new(
+            Answer::Ask,
+            format!("it goes through {name} too, which can hold keys or passwords"),
+        ))
     }
 
     fn any_spot<T>(self, file: &FileUse, check: impl Fn(&Spot) -> Option<T>) -> Option<T> {
@@ -982,7 +1012,7 @@ impl<'e> View<'e> {
     ) -> Finding {
         let part = &all[index];
         let plan = mode == PermissionMode::Plan;
-        if let Some(file) = part.files.iter().find(|file| plan && file.writes) {
+        if let Some(file) = part.files.iter().find(|file| plan && file.writes && !self.is_temporary(file)) {
             return Finding::new(Answer::Deny, format!("it changes {}, {WHILE_PLANNING}", file.shown));
         }
         let (rule, named) = match (whole, self.permission(all, index, self.leaves(part))) {

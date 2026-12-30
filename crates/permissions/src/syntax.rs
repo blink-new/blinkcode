@@ -184,6 +184,9 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
     if text.len() > MOST_CHARACTERS {
         return refuse(format!("it is longer than {MOST_CHARACTERS} characters"));
     }
+    if text.ends_with(&['\\', '\n']) {
+        return refuse("it ends with a joined line and nothing behind it");
+    }
     for &c in &text {
         if c.is_control() && c != '\n' && c != '\t' {
             return refuse(format!("it holds the control character U+{:04X}", c as u32));
@@ -1374,6 +1377,24 @@ fn names_a_descriptor(word: &Pieces) -> bool {
 
 /// `{a,b}` as the words it stands for.
 fn braces(mut pieces: Pieces) -> Read<Vec<Pieces>> {
+    let mut open = 0i32;
+    let mut lonely = false;
+    for piece in &pieces {
+        open += match piece {
+            Piece::Open => 1,
+            Piece::Close => -1,
+            _ => 0,
+        };
+        lonely |= open < 0;
+        open = open.max(0);
+    }
+    let has = |wanted: fn(&Piece) -> bool| pieces.iter().any(wanted);
+    if (lonely || open > 0)
+        && has(|piece| matches!(piece, Piece::Open))
+        && has(|piece| matches!(piece, Piece::Comma))
+    {
+        return refuse("shells read braces that aren't closed in different ways");
+    }
     let mut from = 0;
     while let Some(open) = pieces[from..].iter().position(|piece| matches!(piece, Piece::Open)) {
         let open = from + open;

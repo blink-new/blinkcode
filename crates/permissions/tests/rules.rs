@@ -294,10 +294,14 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     let world = World::new();
     let set = || RuleSet::new().with(Behavior::Deny, "Read(./docs/**)");
     let open = world.engine(set(), false);
-    assert_eq!(world.run(&open, Default, "grep -r x .").action, Ask, "without a sandbox a person must know");
-    assert_eq!(world.run(&open, Default, "grep -r x src").action, Allow);
+    assert_eq!(
+        world.run(&open, Default, "grep -r needle .").action,
+        Ask,
+        "without a sandbox a person must know"
+    );
+    assert_eq!(world.run(&open, Default, "grep -r needle src").action, Allow);
     assert_eq!(world.run(&open, Default, "ls -R .").action, Allow, "names aren't what is in it");
-    let held = world.run(&world.engine(set(), true), Default, "grep -r x .");
+    let held = world.run(&world.engine(set(), true), Default, "grep -r needle .");
     assert_eq!(held.action, Allow);
     assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
     assert_eq!(

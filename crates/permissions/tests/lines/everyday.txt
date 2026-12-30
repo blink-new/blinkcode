@@ -9,6 +9,7 @@
 #   online  the same, but it needs the network, which the sandbox can't open
 #   edits   runs without a question in `accept-edits` and in `auto`
 #   auto    runs without a question in the sandbox, in every mode
+#   temp    writes a temporary file: no question in the sandbox and in the modes for edits
 #
 # `⏎` is a new line. ROOT is the full path of the project.
 
@@ -110,6 +111,10 @@ fine | rg --files | head -100
 fine | rg --files -g '*.ts' src
 fine | rg -t rust "impl .* for" src -A 3
 fine | rg -uu --hidden foo src
+fine | rg --hidden needle
+fine | grep -rn "token" src
+fine | grep -rn "token" . --include='*.rs'
+fine | ls src | xargs -I{} head -3 src/{}
 fine | fd main
 fine | fd -e rs
 fine | fd -e ts -E node_modules
@@ -433,7 +438,14 @@ edits | cat > src/new.rs <<'EOF'⏎fn main() {}⏎EOF
 edits | mkdir -p a/b && touch a/b/c
 edits | git diff > changes.patch
 edits | sort -o README.md README.md
+temp | echo hi > /tmp/x.txt
+temp | git diff > /tmp/x.patch
+temp | mkdir -p /tmp/build && ls /tmp/build
+temp | git log 2>&1 | tee /tmp/log.txt
 auto | npm test
+auto | npm test > /tmp/test.log 2>&1; tail -20 /tmp/test.log
+fine | gh --version
+fine | docker --version
 auto | npm start
 auto | make
 auto | make test

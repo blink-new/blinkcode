@@ -2,6 +2,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "a test that can't start a shell should fail")]
 
+mod common;
+
 use std::{path::Path, process::Command};
 
 use blinkcode_permissions::{CommandFacts, Places, ShellParser, Word};
@@ -60,11 +62,11 @@ const PIECES: [&str; 47] = [
     "\"${x:-l}\"",
 ];
 
-fn shells() -> Vec<&'static str> {
-    let shells: Vec<_> = ["/bin/bash", "/bin/zsh", "/bin/dash"]
-        .into_iter()
-        .filter(|shell| Path::new(shell).exists())
-        .collect();
+/// The shells of this computer, and more in `SHELLS_TO_COMPARE`, such as a Bash 3.2 on Linux.
+fn shells() -> Vec<String> {
+    let more = std::env::var("SHELLS_TO_COMPARE").unwrap_or_default();
+    let known = ["/bin/bash", "/bin/zsh", "/bin/dash"].into_iter().chain(more.split(':'));
+    let shells: Vec<String> = known.filter(|shell| Path::new(shell).is_file()).map(str::to_owned).collect();
     assert!(!shells.is_empty(), "there is no shell to compare with");
     shells
 }
@@ -96,6 +98,8 @@ fn printed(words: &[&str]) -> String {
 }
 
 fn check(line: &str, commands: &[CommandFacts]) -> Result<(), String> {
+    // Zsh starts `cat` for a redirection that stands alone.
+    let alone = commands.iter().any(|command| command.words.is_empty() && !command.redirects.is_empty());
     let commands: Vec<&CommandFacts> = commands.iter().filter(|command| !command.words.is_empty()).collect();
     // Other programs print an error of their own.
     if commands.iter().any(|command| command.words[0].literal() != Some("c")) {
@@ -112,7 +116,11 @@ fn check(line: &str, commands: &[CommandFacts]) -> Result<(), String> {
         if shell.ends_with("dash") && (line.contains('{') || line.contains("$'")) {
             continue;
         }
-        let (got, worked) = run(shell, line);
+        // Zsh fills in `$(…)` once and then the braces, Bash the other way round.
+        if shell.ends_with("zsh") && (alone || line.contains('{') && line.contains(['(', '`'])) {
+            continue;
+        }
+        let (got, worked) = run(&shell, line);
         let text = got.join("\n");
         let mut rest = text.as_str();
         for command in &commands {
@@ -161,12 +169,7 @@ fn words_are_the_ones_a_shell_makes() {
     let read = std::cell::Cell::new(0);
     let line = prop::collection::vec(prop::sample::select(PIECES.to_vec()), 1..9)
         .prop_map(|pieces| format!("c {}", pieces.concat()));
-    let config = ProptestConfig {
-        cases: ProptestConfig::default().cases.max(700),
-        max_shrink_iters: 300,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    };
+    let config = ProptestConfig { max_shrink_iters: 300, ..common::random_lines(700) };
     TestRunner::new(config)
         .run(&line, |line| {
             if let Ok(commands) = ShellParser.parse(&line, Path::new("/work"), &places) {

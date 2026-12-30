@@ -368,9 +368,16 @@ ask | cat src/../.env
 ask | cat .en?
 ask | cat .e*
 ask | cat [.]env
-held | find . -name .env | xargs cat
-held | find . -type f | xargs cat
-held | find . -name '*.pem' -exec cat {} +
+ask | grep -r . .
+ask | grep -rn SECRET .
+ask | rg --hidden .
+ask | rg -uuu token
+ask | diff -r . src
+ask | ls -a | grep env | xargs cat
+ask | rg --files --hidden | xargs cat
+ask | find . -name .env | xargs cat
+ask | find . -type f | xargs cat
+ask | find . -name '*.pem' -exec cat {} +
 ask | cat **/*.pem
 reads | date -f OUT/secret.txt
 ask | cat {.env,x}

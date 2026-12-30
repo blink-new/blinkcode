@@ -5,7 +5,7 @@ mod common;
 use blinkcode_config::Behavior;
 use blinkcode_permissions::{Action, Places, RuleSet, ShellParser};
 use blinkcode_protocol::PermissionMode::{self, AcceptEdits, Auto, Bypass, Default, DontAsk, Plan};
-use common::World;
+use common::{World, random_lines};
 use proptest::prelude::*;
 
 const MODES: [PermissionMode; 6] = [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass];
@@ -147,10 +147,7 @@ thread_local! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        // `PROPTEST_CASES` asks for more.
-        cases: ProptestConfig::default().cases.max(2500), failure_persistence: None, ..ProptestConfig::default()
-    })]
+    #![proptest_config(random_lines(2500))]
 
     /// No input makes it fail, and one more refusal or question never opens anything.
     /// One more permission never closes anything.

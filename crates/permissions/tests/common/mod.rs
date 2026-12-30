@@ -12,7 +12,16 @@ use std::{
 
 use blinkcode_permissions::{Call, Evaluation, PermissionEngine, Places, RuleSet, Sandbox};
 use blinkcode_protocol::{Access, PermissionMode};
+use proptest::{prelude::ProptestConfig, test_runner::RngSeed};
 use serde_json::Value;
+
+/// The same lines on every run, so that nobody else's pull request fails on a new one.
+/// `PROPTEST_CASES` and `PROPTEST_RNG_SEED` ask for more and for others.
+pub fn random_lines(cases: u32) -> ProptestConfig {
+    let asked = ProptestConfig::default();
+    let rng_seed = if asked.rng_seed == RngSeed::Random { RngSeed::Fixed(1) } else { asked.rng_seed };
+    ProptestConfig { cases: asked.cases.max(cases), failure_persistence: None, rng_seed, ..asked }
+}
 
 pub struct World {
     pub folder: tempfile::TempDir,

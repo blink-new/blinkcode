@@ -377,7 +377,7 @@ terraform version, tofu version | reads | none | _json
 terraform fmt, tofu fmt | reads | read*+_check | _check _diff _recursive _list= _no-color
 kubectl, helm, oc | sub net | | -n= --namespace= --context= --kubeconfig=! --cluster=
 kubectl get, kubectl describe, kubectl logs, kubectl top, kubectl explain, kubectl version, kubectl api-resources, helm list, helm status, helm search | network | text*
-gh, glab | sub net | | -R= --repo= --version
+gh, glab | sub net | | -R= --repo= --version --help
 heroku, fly, flyctl, vercel, netlify, wrangler, supabase, firebase, aws, gcloud, az, doctl, railway, render | sub net | | --profile= --region= --project= --version -v
 curl | network | text* | -fsSLkvIigGlnNOJ# -X= -H= -d= -o=write -T=read -K=! --config=! -F= -u= -A= -b= -c=write -m=num -w= --output=write --request= --header= --data= --data-raw= --data-binary= --upload-file=read --cookie-jar=write --dump-header=write -D=write --trace=write --trace-ascii=write --stderr=write --max-time=num --connect-timeout=num --retry=num --json= --url= --output-dir=write
 wget | network | text* | -qcNrkpSv -O=write -P=write -o=write -a=write --output-document=write --directory-prefix=write --output-file=write --use-askpass=! -e=! --execute=! --config=! -i=read --post-file=read --timeout=num --tries=num

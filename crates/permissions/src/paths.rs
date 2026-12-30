@@ -503,9 +503,15 @@ pub(crate) fn moves_git(path: &Path) -> bool {
         || last == Some(".git") && !path.is_dir()
 }
 
+/// A file with keys that stands in this folder, when it is one.
+pub(crate) fn secret_in(folder: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(folder).ok()?;
+    entries.flatten().take(2_000).map(|entry| entry.path()).find(|path| is_secret(path) && path.is_file())
+}
+
 /// Whether a pattern for names can stand for a file with keys.
 pub(crate) fn may_name_a_secret(pattern: &Pattern) -> bool {
-    const SOME: [&str; 12] = [
+    const SOME: [&str; 14] = [
         ".env",
         ".env.local",
         ".env.production",
@@ -518,6 +524,8 @@ pub(crate) fn may_name_a_secret(pattern: &Pattern) -> bool {
         "credentials.json",
         ".netrc",
         ".git-credentials",
+        "shadow",
+        "sudoers",
     ];
     SOME.iter().any(|name| pattern.matches(name, true))
 }

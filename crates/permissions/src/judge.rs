@@ -69,6 +69,8 @@ pub(crate) struct FileUse {
     pub names: bool,
     /// Only what fits a search is shown, or a sum of it.
     pub partly: bool,
+    /// It searches hidden files too, for something that stands in files with keys.
+    pub finds_keys: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -499,6 +501,9 @@ impl Judge<'_> {
             at += given.first;
             let Some(word) = words.get(at) else {
                 if given.has(&["--version", "--help", "-V", "-v", "-h", "-version"]) {
+                    // That asks no server and no daemon.
+                    judged.network = false;
+                    judged.outside = false;
                     return;
                 }
                 match table().command(&format!("{key} -")) {
@@ -586,6 +591,21 @@ impl Judge<'_> {
                 };
                 if !only_with.is_empty() && !only_with.iter().any(with) {
                     unsure(judged, "it does more than read when it is used like this", false);
+                }
+                let searches = match path.first().map(String::as_str) {
+                    Some("rg" | "ag") => true,
+                    Some("grep" | "egrep" | "fgrep" | "ggrep") => given.has(&["-r", "-R", "--recursive"]),
+                    _ => false,
+                };
+                if searches
+                    && judged.files.iter().all(|file| file.via == Via::Option)
+                    && !command.place.reads_pipe
+                {
+                    // Without a folder they search the one they are in.
+                    judged.files.extend(self.file(&Word::text("."), &judged.cwds, false, Via::Argument));
+                }
+                if searches_for_keys(&given, &path) {
+                    judged.files.iter_mut().for_each(|file| file.finds_keys = true);
                 }
                 self.settle(judged, entry, &path);
             }
@@ -764,11 +784,23 @@ impl Judge<'_> {
                         via: Via::Argument,
                         names: true,
                         partly: false,
+                        finds_keys: false,
                     });
                 }
                 if judged.effect == Effect::Harmless && judged.files.iter().any(|file| file.writes) {
                     judged.effect = Effect::Writes;
                 }
+                // Names that other commands may print the files of.
+                let hidden =
+                    ["-H", "-u", "-I", "-.", "--hidden", "--no-ignore", "--unrestricted", "-uu", "-uuu"];
+                judged.lists_secrets = match path.first().map(String::as_str) {
+                    Some("fd" | "fdfind" | "rg") if has_word(&judged.words, &hidden) => {
+                        Some(self.top_spots(judged))
+                    }
+                    Some("ls" | "grep" | "egrep" | "fgrep") => Some(self.top_spots(judged))
+                        .filter(|spots| spots.iter().any(|spot| paths::secret_in(&spot.real).is_some())),
+                    _ => judged.lists_secrets.take(),
+                };
                 judged.lists = match path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                     ["find" | "gfind" | "fd" | "fdfind" | "ls"] | ["git", "ls-files"] => true,
                     ["git", "diff"] => has_word(&judged.words, &["--name-only"]),
@@ -793,6 +825,19 @@ impl Judge<'_> {
         if judged.effect == Effect::Unsure {
             self.look_for_secrets(judged);
         }
+    }
+
+    /// The folders a command goes through, or the one it is in.
+    fn top_spots(&self, judged: &Judged) -> Vec<Spot> {
+        let named = judged.files.iter().flat_map(|file| match &file.place {
+            Where::At(spots) | Where::Below(spots) => spots.clone(),
+            _ => Vec::new(),
+        });
+        let named: Vec<Spot> = named.collect();
+        if !named.is_empty() {
+            return named;
+        }
+        judged.cwds.0.iter().flatten().map(|cwd| Spot::new(cwd)).collect()
     }
 
     // ---- Commands that start commands
@@ -984,6 +1029,7 @@ impl Judge<'_> {
                         via: Via::Argument,
                         names: true,
                         partly: false,
+                        finds_keys: false,
                     });
                 }
                 judged.files.iter_mut().for_each(|file| file.names = true);
@@ -1538,7 +1584,15 @@ impl Judge<'_> {
         {
             return Vec::new();
         }
-        vec![FileUse { shown: word.shown(), place, writes, via, names: false, partly: false }]
+        vec![FileUse {
+            shown: word.shown(),
+            place,
+            writes,
+            via,
+            names: false,
+            partly: false,
+            finds_keys: false,
+        }]
     }
 
     fn locate(&self, word: &Word, cwds: &Cwds) -> Where {
@@ -1559,7 +1613,16 @@ impl Judge<'_> {
                     .collect();
                 return self.locate(&Word::text(text), cwds);
             }
-            let from = unknown.from.filter(|_| word.parts.len() == 1);
+            // `src/{}` with names from `ls src`.
+            let in_folder = match word.parts.as_slice() {
+                [Part::Unknown(_)] => true,
+                [Part::Text(folder), Part::Unknown(_)] if folder.ends_with('/') && !unknown.splits => {
+                    let folder = self.locate(&Word::text(folder.clone()), cwds);
+                    matches!(folder, Where::At(spots) if spots.iter().all(|spot| self.places.may_read(&spot.real)))
+                }
+                _ => false,
+            };
+            let from = unknown.from.filter(|_| in_folder);
             return from.and_then(|source| self.printed_files(source)).map_or(Where::Unknown, Where::Listed);
         }
         let text = word.shown();
@@ -1871,6 +1934,39 @@ impl Judge<'_> {
                 self.places.in_project(&spot.real) && !self.places.roots.contains(&spot.real)
             }))
     }
+}
+
+/// Whether a search goes through hidden files and looks for something that stands in a file with
+/// keys: a very short pattern, or a word such as `token`.
+fn searches_for_keys(given: &Given, path: &[String]) -> bool {
+    let hidden = match path.first().map(String::as_str) {
+        Some("grep" | "egrep" | "fgrep" | "ggrep") => {
+            let narrow = given.value(&["--include"]).map(Word::shown);
+            given.has(&["-r", "-R", "--recursive", "--dereference-recursive"])
+                && narrow.is_none_or(|name| paths::may_name_a_secret(&Pattern::read(&name)))
+        }
+        Some("rg") => {
+            let twice =
+                given.options.iter().filter(|(name, _)| name == "-u" || name == "--unrestricted").count() > 1;
+            let narrow = given.has(&["-t", "--type"])
+                || given.value(&["-g", "--glob", "--iglob"]).map(Word::shown).is_some_and(|name| {
+                    !name.starts_with('!') && !paths::may_name_a_secret(&Pattern::read(&name))
+                });
+            (twice || given.has(&["--hidden", "-."])) && !narrow
+        }
+        Some("ag") => given.has(&["--hidden", "-u", "-U"]),
+        _ => false,
+    };
+    if !hidden {
+        return false;
+    }
+    let pattern =
+        given.value(&["-e", "--regexp"]).or(given.arguments.first()).map(Word::shown).unwrap_or_default();
+    let pattern = pattern.to_lowercase();
+    let longest =
+        pattern.split(|c: char| !c.is_alphanumeric()).map(|word| word.chars().count()).max().unwrap_or(0);
+    let telling = ["key", "secret", "token", "pass", "cred", "auth", "api", "pwd", "private", "http"];
+    longest < 3 || telling.iter().any(|word| pattern.contains(word))
 }
 
 /// Where a wrapper stands, for the functions that look into it.
