@@ -153,6 +153,12 @@ async fn read_only_holds_where_a_link_leads() {
     ground.read_only = vec![project.join("link/file")];
     ground.only_without("echo new > real/file", is_new, reset).await;
 
+    // The link itself is out of reach, and what it leads to isn't.
+    let outside = ground.outside.join("link");
+    std::os::unix::fs::symlink(project.join("real"), &outside).unwrap();
+    ground.read_only = vec![outside];
+    ground.only_without("echo new > real/file", is_new, reset).await;
+
     ground.read_only = vec![project.join("link")];
     let command = "rm link && mkdir link";
     if cfg!(target_os = "macos") {
