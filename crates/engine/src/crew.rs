@@ -313,6 +313,11 @@ impl AgentHost {
         if report.ok { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
     }
 
+    pub(crate) fn too_deep(&self) -> String {
+        let depth = self.shared.crew.limits.depth;
+        format!("Agents may start agents only {depth} deep. Do this part yourself.")
+    }
+
     fn is_background(&self, id: &str) -> bool {
         lock(&self.shared.crew.members).get(id).is_some_and(|member| member.host.always_background)
     }
@@ -320,10 +325,7 @@ impl AgentHost {
     fn make_agent(self: &Arc<Self>, request: &AgentRequest) -> Result<String, String> {
         let crew = &self.shared.crew;
         if self.depth >= crew.limits.depth {
-            return Err(format!(
-                "Agents may start agents only {} deep. Do this part yourself.",
-                crew.limits.depth
-            ));
+            return Err(self.too_deep());
         }
         let kind = crew.definition(request.agent.as_deref())?;
         let task = format!("{}\n{}\n{:?}", kind.name, request.prompt.trim(), request.model);

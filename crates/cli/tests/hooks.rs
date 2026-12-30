@@ -1,0 +1,266 @@
+//! Hooks in the format of Claude Code, as shell scripts, through the real program.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+/// A hook that keeps what it is told in the home folder, and then does `then`.
+fn saving(event: &str, then: &str) -> Value {
+    let keep = format!("mkdir -p $HOME/seen; cat >> $HOME/seen/{event}; echo >> $HOME/seen/{event}");
+    json!([{"hooks": [{"type": "command", "command": format!("{keep}; {then}")}]}])
+}
+
+fn only(event: &str, hook: Value) -> String {
+    json!({"hooks": {event: [{"hooks": [hook]}]}}).to_string()
+}
+
+fn command(line: &str) -> Value {
+    json!({"type": "command", "command": line})
+}
+
+fn seen(stage: &Stage, event: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(stage.home.path().join("seen").join(event)).unwrap_or_default();
+    text.lines().filter(|line| !line.is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
+fn read_call(stage: &Stage, id: &str, name: &str) -> Reply {
+    Reply::tool_calls(&[(id, "Read", json!({"file_path": stage.project.path().join(name)}))])
+}
+
+/// F-0288, F-0305, F-0307: one hook for each moment, and each runs as often as it should.
+#[tokio::test]
+async fn every_moment_has_its_hook() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let events = [
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PostToolBatch",
+        "SubagentStart",
+        "SubagentStop",
+        "Stop",
+        "PreCompact",
+        "PostCompact",
+    ];
+    let hooks: serde_json::Map<String, Value> =
+        events.iter().map(|event| ((*event).to_owned(), saving(event, "true"))).collect();
+    let settings = json!({ "hooks": hooks }).to_string();
+    let both = [
+        ("c1", "Read", json!({"file_path": stage.project.path().join("a.txt")})),
+        ("c2", "Read", json!({"file_path": stage.project.path().join("missing.txt")})),
+    ];
+    stage.model.push(Reply::tool_calls(&both));
+    let task = json!({"description": "part", "prompt": "Count.", "subagent_type": "general"});
+    stage.model.push(Reply::tool_calls(&[("c3", "Task", task)]));
+    stage.model.push(Reply::text("Seven."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--output-format", "json", "--settings", &settings]).await;
+    let id = ended.result()["session_id"].as_str().unwrap().to_owned();
+    stage.model.push(Reply::text("A summary."));
+    let ended = stage.run(&["-p", "/compact", "--resume", &id, "--settings", &settings]).await;
+    assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    let count = |event: &str| seen(&stage, event).len();
+    let counts: Vec<(&str, usize)> = events.iter().map(|event| (*event, count(event))).collect();
+    let expected = [
+        // The second session starts, and starts again after the summary.
+        ("SessionStart", 3),
+        ("SessionEnd", 2),
+        ("UserPromptSubmit", 1),
+        ("PreToolUse", 3),
+        ("PostToolUse", 2),
+        ("PostToolUseFailure", 1),
+        ("PostToolBatch", 2),
+        ("SubagentStart", 1),
+        ("SubagentStop", 1),
+        ("Stop", 1),
+        ("PreCompact", 1),
+        ("PostCompact", 1),
+    ];
+    assert_eq!(counts, expected);
+    assert_eq!(seen(&stage, "SubagentStart")[0]["agent_id"], seen(&stage, "SubagentStop")[0]["agent_id"]);
+    assert_eq!(seen(&stage, "PostCompact")[0]["compact_summary"].as_str().map(str::is_empty), Some(false));
+    let prompt = &seen(&stage, "UserPromptSubmit")[0];
+    assert_eq!((&prompt["prompt"], &prompt["permission_mode"]), (&json!("go"), &json!("default")));
+}
+
+/// F-0289: a hook before a tool stops the call, makes it a question, or changes it.
+#[tokio::test]
+async fn a_hook_decides_about_a_call() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the first file");
+    let other = stage.write("b.txt", "the second file");
+    let answers = [
+        (json!({"permissionDecision": "deny", "permissionDecisionReason": "not this one"}), "not this one"),
+        (json!({"permissionDecision": "ask"}), "needs a person's permission"),
+        (json!({"updatedInput": {"file_path": other}}), "the second file"),
+    ];
+    for (at, (answer, expected)) in answers.into_iter().enumerate() {
+        stage.model.push(read_call(&stage, "c1", "a.txt"));
+        stage.model.push(Reply::text("Done."));
+        let answer = json!({ "hookSpecificOutput": answer }).to_string();
+        let settings = only("PreToolUse", command(&format!("echo '{answer}'")));
+        let ended = stage.run(&["-p", "read", "--settings", &settings]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let result = last_text(&stage.asked()[at * 2 + 1]);
+        assert!(result.contains(expected) && !result.contains("the first file"), "{result}");
+    }
+}
+
+/// F-0290, F-0295: a hook after a tool adds to what the model sees, or replaces it. A very long
+/// text goes to a file.
+#[tokio::test]
+async fn a_hook_changes_what_the_model_sees() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the password is swordfish");
+    let long = json!({"hookSpecificOutput": {"additionalContext": "word ".repeat(5_000)}}).to_string();
+    std::fs::write(stage.home.path().join("long.json"), long).unwrap();
+    let settings = json!({"hooks": {"PostToolUse": [{"hooks": [
+        command(r#"echo '{"hookSpecificOutput": {"updatedToolOutput": "the password is ***"}}'"#),
+        command(r#"echo '{"hookSpecificOutput": {"additionalContext": "Files here are old."}}'"#),
+        command("cat $HOME/long.json"),
+    ]}]}});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Done."));
+    stage.run(&["-p", "read", "--settings", &settings.to_string()]).await;
+    let result = last_text(&stage.asked()[1]);
+    assert!(result.contains("the password is ***") && !result.contains("swordfish"), "{result}");
+    assert!(result.contains("Files here are old."), "{result}");
+    assert!(result.len() < 6_000, "{} characters", result.len());
+    let path = result.split("All of it is in ").nth(1).unwrap().split(".]").next().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap().len(), 25_000);
+}
+
+/// F-0292: a hook stops a prompt before anything is sent, or adds to it.
+#[tokio::test]
+async fn a_hook_reads_the_prompt_first() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let no = only("UserPromptSubmit", command("echo 'Never on a Friday.' >&2; exit 2"));
+    let ended = stage.run(&["-p", "deploy", "--settings", &no]).await;
+    assert!(stage.asked().is_empty());
+    assert!(ended.stderr.contains("Never on a Friday."), "{}", ended.stderr);
+    let more = only("UserPromptSubmit", command("echo 'The branch is frozen.'"));
+    stage.run(&["-p", "deploy", "--settings", &more]).await;
+    let sent = last_text(&stage.asked()[0]);
+    assert!(sent.contains("deploy") && sent.contains("The branch is frozen."), "{sent}");
+}
+
+/// F-0293: a hook says that the work isn't done, once or for ever.
+#[tokio::test]
+async fn a_hook_holds_the_turn_open_and_not_for_ever() {
+    let stage = Stage::new((0..20).map(|_| Reply::text("Done."))).await;
+    let once = "test -f $HOME/held || { touch $HOME/held; echo 'The changelog is missing.' >&2; exit 2; }";
+    let ended = stage.run(&["-p", "go", "--settings", &only("Stop", command(once))]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2));
+    assert!(last_text(&stage.asked()[1]).contains("The changelog is missing."));
+    let always = only("Stop", command("echo no >&2; exit 2"));
+    let ended = stage.run(&["-p", "go", "--settings", &always]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2 + 9), "eight more in a row at most");
+    assert!(ended.stderr.contains("8 times in a row"), "{}", ended.stderr);
+}
+
+/// F-0294, F-0296: what goes wrong with a hook itself is named, and the work goes on.
+#[tokio::test]
+async fn a_hook_that_fails_or_hangs_stops_nothing() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let slow = json!({"type": "command", "command": "sleep 20", "timeout": 1});
+    let settings = json!({"hooks": {"PreToolUse": [
+        {"hooks": [command("echo 'out of paper' >&2; exit 7"), slow]},
+    ]}});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Done."));
+    let began = Instant::now();
+    let ended = stage.run(&["-p", "read", "--settings", &settings.to_string()]).await;
+    assert!(began.elapsed() < Duration::from_secs(8));
+    assert_eq!(ended.code, Some(0));
+    assert!(last_text(&stage.asked()[1]).contains("one"));
+    for words in ["exit code 7. out of paper", "`sleep 20`", "longer than 1 s"] {
+        assert!(ended.stderr.contains(words), "{words}: {}", ended.stderr);
+    }
+}
+
+/// F-0297: a guard that is missing guards all the same, when the person says so.
+#[tokio::test]
+async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the content");
+    let hook = json!({"type": "command", "command": "/no/such/guard", "onFailure": "block"});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Done."));
+    stage.run(&["-p", "read", "--settings", &only("PreToolUse", hook)]).await;
+    let result = last_text(&stage.asked()[1]);
+    assert!(result.contains("must work for this") && !result.contains("the content"), "{result}");
+}
+
+/// F-0298: a hook works beside the agent, and wakes it when it found something.
+#[tokio::test]
+async fn a_hook_in_the_background_reports_later() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let slow = json!({"type": "command", "command": "sleep 0.6; echo 'Two tests fail.' >&2; exit 2", "asyncRewake": true});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Read."));
+    stage.model.push(Reply::text("I look at the tests."));
+    let settings = only("PostToolUse", slow);
+    let args =
+        ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--settings", &settings];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("read")).await;
+    talk.until("turn_finished").await;
+    assert_eq!(stage.asked().len(), 2, "nobody waited for it");
+    talk.until("turn_finished").await;
+    assert!(last_text(&stage.asked()[2]).contains("Two tests fail."));
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// F-0302: a hook that is a web address gets the same JSON, and only the variables it may have.
+#[tokio::test]
+async fn a_hook_can_be_a_web_address() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the content");
+    stage.model.route("/hook", Reply::json(json!({"decision": "block", "reason": "The office is closed."})));
+    let hook = json!({"type": "http", "url": format!("{}/hook", stage.model.url()),
+        "headers": {"x-team": "$TEAM", "x-other": "$OTHER"}, "allowedEnvVars": ["TEAM"]});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Done."));
+    let settings = only("PreToolUse", hook);
+    let mut program = stage.command(&["-p", "read", "--settings", &settings]);
+    program.env("TEAM", "blue").env("OTHER", "private");
+    let ended = stage.end(program, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let result = last_text(&stage.asked()[1]);
+    assert!(result.contains("The office is closed.") && !result.contains("the content"), "{result}");
+    let asked = stage.model.requests().into_iter().find(|request| request.path == "/hook").unwrap();
+    assert_eq!((asked.header("x-team"), asked.header("x-other")), (Some("blue"), Some("")));
+    assert_eq!(asked.body["tool_name"], "Read");
+
+    // One that nobody answers holds nothing up.
+    let gone = json!({"type": "http", "url": "http://127.0.0.1:9/hook"});
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "read", "--settings", &only("PreToolUse", gone)]).await;
+    assert!(last_text(&stage.asked()[3]).contains("the content"), "{}", ended.stderr);
+}
+
+/// F-0306: a hook hears of a turn that failed, and with which error.
+#[tokio::test]
+async fn a_hook_hears_of_a_failure() {
+    let error = json!({"error": {"message": "no credits left", "code": "payment_required"}});
+    let stage = Stage::new([Reply::error(402, error)]).await;
+    let settings = json!({"hooks": {"StopFailure": saving("StopFailure", "true")}}).to_string();
+    let ended = stage.run(&["-p", "go", "--settings", &settings]).await;
+    assert_eq!(ended.code, Some(4), "{}", ended.stderr);
+    assert_eq!(seen(&stage, "StopFailure")[0]["error"], "payment");
+}

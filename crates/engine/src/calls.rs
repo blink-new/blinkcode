@@ -118,7 +118,10 @@ impl AgentHost {
     }
 
     fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
-        let tool = self.tools.take(&call.name)?;
+        let tool = self
+            .tools
+            .take(&call.name)
+            .map_err(|error| if call.name == TASK { self.too_deep() } else { error })?;
         let name = tool.spec().name.clone();
         let input = parse_arguments(&call.arguments).map_err(|error| {
             format!(

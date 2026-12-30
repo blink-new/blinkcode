@@ -566,7 +566,7 @@ async fn a_resumed_session_starts_no_old_agent_and_gives_new_names() {
     assert!(first.contains("There is no agent a3 to go on with"), "{first}");
 }
 
-/// CX-088: the end of the session is the end of its agents, and their commands end in order.
+/// The end of the session is the end of its agents, and their commands end in order.
 #[tokio::test]
 async fn no_agent_outlives_the_session() {
     let gate = Arc::new(Notify::new());

@@ -172,12 +172,13 @@ impl Talk {
         while self.lines.next_line().await.unwrap().is_some() {}
     }
 
-    /// Reads until an event of this kind.
+    /// Reads until the main agent has an event of this kind.
     pub async fn until(&mut self, kind: &str) -> Value {
         let read = async {
             while let Some(line) = self.lines.next_line().await.unwrap() {
                 let event: Value = serde_json::from_str(&line).unwrap();
-                if event["type"] == kind {
+                // The turns of an agent are its own business.
+                if event["type"] == kind && (event["agent_id"].is_null() || kind.starts_with("agent_")) {
                     return event;
                 }
                 assert_ne!(event["type"], "notice", "{event}");
@@ -188,4 +189,9 @@ impl Talk {
             .await
             .unwrap_or_else(|_| panic!("no {kind} in 10 s"))
     }
+}
+
+/// A line for `--input-format stream-json`, as scripts for Claude Code write it.
+pub fn said(text: &str) -> String {
+    json!({"type": "user", "message": {"content": text}}).to_string()
 }
