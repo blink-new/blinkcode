@@ -8,6 +8,7 @@
 mod agents;
 mod ansi;
 mod app;
+mod areas;
 mod ask;
 mod attach;
 mod changes;

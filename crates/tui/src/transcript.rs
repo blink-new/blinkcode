@@ -1364,6 +1364,7 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "WebFetch" => ("Fetch", argument(&["url"])),
         "WebSearch" => ("Web", argument(&["query"])),
         "TodoWrite" => ("Plan", None),
+        "AskUserQuestion" => ("Ask", None),
         "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
         "Skill" => ("Skill", argument(&["skill"])),

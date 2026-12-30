@@ -11,6 +11,7 @@ use blinkcode_protocol::{Access, Decision, ToolCall, access::RuleScope};
 use serde_json::Value;
 
 use crate::{
+    areas::Area,
     ask::Ask,
     choices,
     code::{self, Language, Open},
@@ -87,6 +88,16 @@ impl Pending {
     }
 }
 
+/// The page of a form with all its answers.
+#[derive(Debug, Default, Clone, Copy)]
+enum LastPage {
+    #[default]
+    Away,
+    /// It is in the frame that is on its way to the terminal.
+    Drawing,
+    Since(u64),
+}
+
 #[derive(Debug, Default)]
 pub struct Questions {
     waiting: VecDeque<Pending>,
@@ -99,6 +110,7 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
     previews: Vec<(String, Diff)>,
+    last_page: LastPage,
     /// When the question was first drawn in full, or the last key was pressed.
     quiet_since: Option<u64>,
 }
@@ -227,11 +239,15 @@ impl Questions {
         if was_shown && self.quiet_since.is_none() {
             self.quiet_since = Some(now);
         }
+        if let LastPage::Drawing = self.last_page {
+            self.last_page = LastPage::Since(now);
+        }
     }
 
     /// When a key will count, if none is pressed before.
     pub fn arms_at(&self) -> Option<u64> {
-        self.quiet_since.map(|since| since + QUIET_MS)
+        let page = if let LastPage::Since(since) = self.last_page { since } else { 0 };
+        self.quiet_since.map(|since| since.max(page) + QUIET_MS)
     }
 
     /// Mark choice `index`, if there is one.
@@ -247,6 +263,16 @@ impl Questions {
     pub fn key_pressed(&mut self, now: u64) {
         if let Some(since) = &mut self.quiet_since {
             *since = now;
+        }
+    }
+
+    /// Nobody can have read all the answers yet, so a key that was meant for the page before must
+    /// not send them.
+    pub fn is_last_page_new(&self, now: u64) -> bool {
+        match self.last_page {
+            LastPage::Away => false,
+            LastPage::Drawing => true,
+            LastPage::Since(since) => now.saturating_sub(since) < QUIET_MS,
         }
     }
 
@@ -331,8 +357,16 @@ impl Questions {
     /// The question, at most `height` rows. Marks in the margin are returned with their row.
     pub fn rows(&mut self, width: usize, height: usize, now: u64) -> Panel {
         let armed = self.is_armed(now);
+        let may_send = !self.is_last_page_new(now) && !matches!(self.last_page, LastPage::Away);
         if let Some(ask) = self.asked() {
-            return ask.rows(width, height, armed);
+            ask.may_send = may_send;
+            let (panel, is_last_page) = (ask.rows(width, height, armed), ask.is_last_page());
+            self.last_page = match self.last_page {
+                _ if !is_last_page => LastPage::Away,
+                LastPage::Away => LastPage::Drawing,
+                other => other,
+            };
+            return panel;
         }
         if let Some(plan) = self.planned() {
             let was_read = plan.is_read();
@@ -340,6 +374,7 @@ impl Questions {
             if !was_read && plan.is_read() {
                 // Its end is only now in view, so a key that was meant to read on is no yes.
                 self.quiet_since = None;
+                return self.planned().map(|plan| plan.rows(width, height, false)).unwrap_or_default();
             }
             return panel;
         }
@@ -370,7 +405,7 @@ impl Questions {
         let first_choice = head.len();
         head.extend(choices);
         let mark = armed.then_some(first_choice + self.selected);
-        Panel { rows: head, mark, cursor: None }
+        Panel { rows: head, mark, cursor: None, areas: Vec::new() }
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
@@ -460,6 +495,8 @@ pub struct Panel {
     pub mark: Option<usize>,
     /// Column and row of the cursor, when words are typed into it.
     pub cursor: Option<(usize, usize)>,
+    /// What a click on it means.
+    pub areas: Vec<Area>,
 }
 
 /// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.

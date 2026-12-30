@@ -395,3 +395,31 @@ fn errors_stay_and_do_not_move_the_prompt() {
     assert!((0..10).filter(|n| *n != 4).all(|n| screen.contains(&format!("Problem {n}"))), "{screen}");
     assert!(screen.contains("The disk is full."), "{screen}");
 }
+
+/// F-0689 without a terminal: back from the last page, and another answer.
+#[test]
+fn a_form_can_be_changed_from_its_last_page() {
+    let mut person = working();
+    let options =
+        |a: &str, b: &str| [json!({"label": a, "description": ""}), json!({"label": b, "description": ""})];
+    let question = |header: &str, a: &str, b: &str| json!({"question": format!("Which {header}?"), "header": header, "options": options(a, b)});
+    let questions = [question("base", "Postgres", "SQLite"), question("style", "Round", "Square")];
+    person.sees(None, json!({"type": "question_asked", "request_id": "q", "questions": questions}));
+    person.screen();
+    person.waits(1_000);
+    person.press(Code::Char('1'));
+    let last = person.press(Code::Char('2'));
+    assert!(last.contains("Your answers"), "{last}");
+    // A key that was meant for the page before sends nothing.
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    person.waits(1_000);
+    person.press(Code::Left);
+    let first = person.press(Code::Left);
+    assert!(first.contains("○ SQLite"), "{first}");
+    person.press(Code::Char('2'));
+    person.waits(1_000);
+    person.press(Code::Enter);
+    let answers = vec!["SQLite".to_owned(), "Square".to_owned()];
+    assert_eq!(person.sent(), [Command::Answer { request_id: "q".into(), answers }]);
+}

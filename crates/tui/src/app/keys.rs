@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{
+    ask::Done,
     commands::{Asked, BUILTINS},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
@@ -946,25 +947,30 @@ impl App {
         true
     }
 
+    /// What came of a key or a click in a question of the model.
+    pub(super) fn asked_and_done(&mut self, done: Option<Done>) {
+        let answers = match done {
+            None => return,
+            Some(Done::Warn) => return self.say("esc again sends none of these answers"),
+            Some(Done::Send(answers)) => answers,
+            // No answer is an answer too: the model hears that, and the work goes on.
+            Some(Done::Leave) => Vec::new(),
+        };
+        let Some(request_id) = self.questions.asked().map(|ask| ask.request_id.clone()) else { return };
+        self.questions.done();
+        self.commands.push(Command::Answer { request_id, answers });
+    }
+
     fn question_key(&mut self, key: Key) {
         let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
         // Once it takes answers, typing is the answer in one's own words. Enter still has to
         // stand alone.
         let is_armed = self.questions.is_armed(self.now) && (counts || key.code != Code::Enter);
+        let is_new = self.questions.is_last_page_new(self.now);
         if is_armed && let Some(ask) = self.questions.asked() {
-            if key.code == Code::Escape {
-                if !ask.back() {
-                    // No answer is an answer too: the model hears that, and the work goes on.
-                    let request_id = ask.request_id.clone();
-                    self.questions.done();
-                    self.commands.push(Command::Answer { request_id, answers: Vec::new() });
-                }
-            } else if let Some(answers) = ask.key(key) {
-                let request_id = ask.request_id.clone();
-                self.questions.done();
-                self.commands.push(Command::Answer { request_id, answers });
-            }
-            return;
+            let sends = matches!(key.code, Code::Enter | Code::Char('1'..='9'));
+            let done = if is_new && sends { None } else { ask.key(key) };
+            return self.asked_and_done(done);
         }
         if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
             return;

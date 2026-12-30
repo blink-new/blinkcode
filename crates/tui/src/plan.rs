@@ -179,7 +179,7 @@ impl Plan {
             (col + 3, start + row)
         });
         let is_shown = armed && (self.is_read || self.is_writing());
-        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor }
+        Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas: Vec::new() }
     }
 
     /// The last choice is a line to write in.

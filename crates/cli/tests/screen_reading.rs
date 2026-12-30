@@ -352,6 +352,9 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
     terminal.wait_for("› /status").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("This session").unwrap();
+    // The page comes in two pieces: what the screen knows, and what the program finds out.
+    terminal.wait_for("settings.json:").unwrap();
+    terminal.wait_for("BLINK_API_KEY").unwrap();
     let screen = terminal.screen();
     // A long path goes over several rows, in the middle of a word.
     let joined: String = screen.split_whitespace().collect();
