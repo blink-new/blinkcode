@@ -280,7 +280,7 @@ fn facts_for_command(text: &str) -> CommandFacts {
     if name == "git" && lower.contains("push") && (lower.contains("--force") || lower.contains(" -f")) {
         facts.destructive = true;
     }
-    if name == "git" && lower.contains("reset") && lower.contains("--hard") {
+    if name == "git" && lower.contains("reset") {
         facts.destructive = true;
     }
     if name == "git" && lower.contains("clean") && (lower.contains(" -f") || lower.contains("--force")) {
