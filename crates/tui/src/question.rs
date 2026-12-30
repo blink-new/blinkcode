@@ -340,7 +340,7 @@ impl Permission {
             let lines = |change: Change, text: &str| {
                 text.lines().map(|line| (change, line.to_owned())).collect::<Vec<_>>()
             };
-            let mut hunk = Hunk { old_start: 1, new_start: 1, lines: lines(Change::Removed, old) };
+            let mut hunk = Hunk { old_start: 0, new_start: 0, lines: lines(Change::Removed, old) };
             hunk.lines.extend(lines(Change::Added, new));
             diff.hunks.push(hunk);
         };
@@ -452,6 +452,20 @@ mod tests {
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{shown}");
             }
         }
+    }
+
+    /// TUI-263: the change itself is shown, and no line number that nobody knows.
+    #[test]
+    fn an_edit_shows_what_would_change() {
+        let arguments = r#"{"file_path":"src/a.rs","old_string":"let a = 1;","new_string":"let a = 2;"}"#;
+        let mut question = run("1", "");
+        question.call.arguments = arguments.into();
+        question.access = Access::Write { paths: vec!["/work/src/a.rs".into()] };
+        let mut questions = Questions::default();
+        questions.ask(question);
+        let shown = text(&questions.rows(60, 30, 0));
+        assert!(shown.contains("Change a.rs?"), "{shown}");
+        assert!(shown.contains("     − let a = 1;\n     + let a = 2;\n"), "{shown}");
     }
 
     /// TUI-276

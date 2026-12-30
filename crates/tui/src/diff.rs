@@ -19,6 +19,7 @@ pub struct Diff {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hunk {
+    /// 0 when it isn't known where in the file this is. Then no line numbers are shown.
     pub old_start: usize,
     pub new_start: usize,
     pub lines: Vec<(Change, String)>,
@@ -139,6 +140,7 @@ impl Hunk {
             new += usize::from(*change != Change::Removed);
 
             let number_style = SOFT.on(paper);
+            let number = if self.old_start == 0 { String::new() } else { number.to_string() };
             let mut first = Line::new(&format!("{number:>digits$} "), number_style);
             first.push(sign, sign_style.on(paper));
             first.push(" ", number_style);
