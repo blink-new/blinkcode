@@ -6,6 +6,7 @@
 # Built from this checkout until there is a release.
 [blinkcode]
 label = "Blink Code"
+note = "Not finished: it can't run commands yet, among other things. Its memory, its tokens and its times will grow."
 from_source = true
 argv = ["/opt/agent/blinkcode"]
 args = ["--model", "bench:{model}"]
