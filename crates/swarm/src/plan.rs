@@ -139,9 +139,17 @@ fn each_alone(plan: &SwarmPlan, faults: &mut Vec<String>) -> Vec<Vec<Claim>> {
     claims
 }
 
+/// Windows makes no folder with these names, nor with one of them and a number behind it.
+const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"];
+
 /// The name of a task is also a word of a command, a folder and part of a sentence.
 fn is_name(name: &str) -> bool {
-    name.len() <= LONGEST_NAME
+    let is_device = match name.strip_suffix(|last: char| last.is_ascii_digit()) {
+        Some(device) => DEVICES[4..].contains(&device),
+        None => DEVICES[..4].contains(&name),
+    };
+    !is_device
+        && name.len() <= LONGEST_NAME
         && name.starts_with(|first: char| first.is_ascii_lowercase())
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
@@ -284,6 +292,19 @@ mod tests {
             "Two tasks are named blind",
         ] {
             assert!(text.contains(part), "{part} is missing in:\n{text}");
+        }
+    }
+
+    /// AGENT-145: a name becomes a folder and a ref, on every system. One that can't is refused
+    /// before Git runs.
+    #[test]
+    fn a_name_that_can_not_be_a_folder_is_refused() {
+        let long = "a".repeat(300);
+        for bad in ["fix: foo..bar", "CON", "con", "nul", "com1", "feat/x", "-x", "", "a b", "ä", &long] {
+            assert!(!is_name(bad), "{bad}");
+        }
+        for good in ["orders", "com", "con-1", "console", "lpt12", "a"] {
+            assert!(is_name(good), "{good}");
         }
     }
 

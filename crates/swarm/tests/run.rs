@@ -7,7 +7,7 @@ mod support;
 use std::sync::atomic::Ordering;
 
 use blinkcode_protocol::{
-    SwarmOrder, SwarmStep, TurnOutcome,
+    EventBody, SwarmOrder, SwarmStep, TurnOutcome,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
 };
 use serde_json::json;
@@ -187,6 +187,48 @@ async fn work_that_reaches_too_far_or_loses_a_test_is_sent_back() {
     stage.start(plan).await;
     let end = stage.finished().await;
     assert_eq!((end.count(TaskState::Landed), end.progress[0].returned), (2, 2));
+}
+
+/// AGENT-175, AGENT-179: one renames what another one still uses. Git joins both without a word,
+/// and only the check on what came of it finds out. A file that somebody deletes on the way and
+/// that isn't theirs keeps their work from landing.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_fits_together_for_git_alone_does_not_land() {
+    let stage = Stage::new(&[("api.txt", "foo\n"), ("old.txt", "of nobody here\n")]);
+    let mut plan = parts(&[("api", &[]), ("user", &[])]);
+    plan["tasks"][0]["check"] = json!("has api.txt bar");
+    plan["tasks"][1]["check"] = json!("calls user.txt api.txt");
+    stage.does("api", [writes("api.txt", "bar\n")]);
+    let has_landed = |crew: &support::Inner| {
+        let events = crew.events.lock().unwrap();
+        events.iter().any(|event| {
+            matches!(&event.body, EventBody::Swarm(SwarmStep::TaskLanded { task, .. }) if task == "api")
+        })
+    };
+    stage.does(
+        "user",
+        [
+            act(move |scene| async move {
+                scene.crew.until(has_landed).await;
+                scene.write("user.txt", "calls foo\n");
+            }),
+            act(|scene| async move {
+                assert!(scene.words.contains("foo isn't defined"), "{}", scene.words);
+                scene.write("user.txt", "calls bar\n");
+                scene.delete("old.txt");
+            }),
+            act(|scene| async move {
+                // A fresh worker in a fresh copy.
+                assert!(scene.words.contains("files that aren't its own: old.txt"), "{}", scene.words);
+                assert_eq!(scene.read("old.txt"), "of nobody here\n");
+                scene.write("user.txt", "calls bar\n");
+            }),
+        ],
+    );
+    stage.does("review", [finds(&[])]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    assert_eq!((end.count(TaskState::Landed), end.progress[1].returned), (2, 2));
 }
 
 /// F-0248 in the crate: a note reaches the others at work, and those who start later.

@@ -208,7 +208,8 @@ impl Crew for Fake {
         self.0.changed.notify_waiters();
     }
 
-    /// Commands of the tests: `has <file> <text>`, `lacks <file>`, `hangs` and `nonsense`.
+    /// Commands of the tests: `has <file> <text>`, `lacks <file>`, `calls <file> <api>`, which wants
+    /// the last word of a file in another one, `hangs` and `nonsense`.
     async fn run(&self, command: &str, place: &Place, stop: &CancellationToken) -> Result<Ran, String> {
         self.0.checks.lock().unwrap().push(command.to_owned());
         let ran = |code: i32, output: String| Ok(Ran { exit_code: Some(code), output });
@@ -222,6 +223,14 @@ impl Crew for Fake {
                     fs::write(place.cwd.join("left-by-check"), "x").unwrap();
                     if !content.contains(text) {
                         return ran(1, format!("expected {text} in {file}, found {content:?}"));
+                    }
+                }
+                ["calls", file, api] => {
+                    let read = |name| fs::read_to_string(place.cwd.join(name)).unwrap_or_default();
+                    let (caller, api) = (read(file), read(api));
+                    let called = caller.split_whitespace().last().unwrap_or("nothing");
+                    if !api.contains(called) {
+                        return ran(1, format!("{called} isn't defined"));
                     }
                 }
                 ["lacks", file] if place.cwd.join(file).exists() => {

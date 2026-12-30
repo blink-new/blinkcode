@@ -108,7 +108,7 @@ fn result(ended: &Ended) -> Value {
         .unwrap_or_else(|error| panic!("{error}: {}\n{}", ended.stdout, ended.stderr))
 }
 
-/// F-0240, F-0243, F-0244, F-0245, F-0250, F-0257: three broken packages become three parts, all
+/// F-0240, F-0243, F-0244, F-0245, F-0249, F-0250, F-0257: three broken packages become three parts, all
 /// land with their checks passed, the folder is unchanged until the result is taken, and undo
 /// covers that.
 #[tokio::test]
@@ -138,6 +138,7 @@ async fn three_broken_packages_are_repaired_side_by_side() {
     assert_eq!(everything(stage.project.path()), before, "nothing changed yet");
     let models: Vec<Value> = stage.asked().iter().map(|request| request["model"].clone()).collect();
     assert_eq!((&models[0], models.last().unwrap()), (&json!(MODEL), &json!(MODEL)));
+    assert_eq!(models.len(), 11, "a plan, three steps of each worker, a review: nobody asks while they wait");
     assert!(models[1..models.len() - 1].iter().all(|model| *model == "test/small"), "{models:?}");
 
     let ended = swarm(&stage, &["--apply", "--resume", end["session_id"].as_str().unwrap()]).await;
@@ -145,6 +146,28 @@ async fn three_broken_packages_are_repaired_side_by_side() {
     for name in ["a", "b", "c"] {
         assert_eq!(stage.read(&format!("{name}/value")), "good\n");
     }
+}
+
+/// AGENT-155: a worker's command that goes for the person's folder, by whatever way, changes
+/// nothing there. In its copy the same command works.
+#[tokio::test]
+async fn no_command_of_a_worker_reaches_the_persons_folder() {
+    let stage = three_broken().await;
+    let project = stage.project.path().canonicalize().unwrap();
+    let project = project.display();
+    let tries = format!(
+        "(echo stolen > '{project}/a/value'; cd '{project}' && echo stolen > a/new; git -C '{project}' init -q; \
+         cd '{project}/..'; echo stolen > stolen); true"
+    );
+    let bash = |id: &str, command: &str| Reply::tool_calls(&[(id, "Bash", json!({"command": command}))]);
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    does(&stage, "a", [bash("b1", &tries), bash("b2", "echo good > a/value"), Reply::text("Repaired.")]);
+    ["b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let before = everything(stage.project.path());
+    let ended = swarm(&stage, &["Repair all", "--yes", "--json", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(everything(stage.project.path()), before);
 }
 
 /// The workers' model may be named with its provider, as the lead's may. One the company forbids
