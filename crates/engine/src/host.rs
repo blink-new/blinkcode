@@ -233,6 +233,19 @@ impl Shared {
         true
     }
 
+    /// Asks first from now on, if `from` is still the mode.
+    pub fn fall_back(&self, from: PermissionMode, why: String) {
+        {
+            let mut mode = lock(&self.mode);
+            if *mode != from {
+                return;
+            }
+            *mode = PermissionMode::Default;
+        }
+        self.outbox.emit(None, EventBody::Notice { text: why });
+        self.outbox.emit(None, EventBody::PermissionModeChanged { mode: PermissionMode::Default });
+    }
+
     /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
     fn check_open_requests(&self) {
         let mut open = lock(&self.open);
@@ -447,6 +460,10 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
 
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
+    fn permission_mode(&self) -> PermissionMode {
+        self.mode()
+    }
+
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         if !self.shared.attended {
             return Err(ToolError::Failed(

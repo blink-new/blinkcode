@@ -10,6 +10,8 @@ pub mod offered;
 mod parts;
 pub mod serve;
 mod stand_ins;
+mod trial;
+mod walls;
 
 use std::{
     path::{Path, PathBuf},
@@ -29,7 +31,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Masker, PermissionMode, Secret};
+use blinkcode_protocol::{Masker, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
@@ -43,10 +45,12 @@ use crate::{
     out,
 };
 use around::Around;
-use careful::{CarefulPermissions, NoCommands};
+use careful::CarefulPermissions;
 use files::ProjectFiles;
 use parts::{Log, Models};
 use stand_ins::StandIns;
+use trial::Trial;
+use walls::Walls;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -125,10 +129,13 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
     let cwd = folder.map_or_else(std::env::current_dir, Ok);
     let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
+    let trial = Trial::start(&paths.data, !cli.no_session_persistence);
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
-    let mode = permission_mode(cli, &config)?;
+    if let Some(mode) = cli.mode() {
+        config.may_use_mode(mode).map_err(usage)?;
+    }
 
     let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, &config, &named, &notes).await?;
@@ -153,6 +160,14 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
+    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let idle = walls::without_effect(&config);
+    if !idle.is_empty() {
+        notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
+    }
+    let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
+    let walls = Walls::new(&config, &trial, &cwd, &outputs, cautious).trusting(&config, waits.is_empty());
+    let (mode, second_look) = cli.mode().map_or_else(|| walls.start_mode(&config), |mode| (mode, None));
     let tools = blinkcode_tools::builtin(ToolOptions {
         edit_form: match client.profile(&model).edit {
             blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -160,7 +175,10 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         },
         net: provider.net,
         search,
-        ..ToolOptions::new(&outputs)
+        language_servers: walls.language_servers(),
+        helpers: walls.helpers(),
+        formatters: walls.formatters(&config),
+        ..ToolOptions::new(walls.outputs())
     });
     let (tools, later_tools) = choose_tools(cli, &config, tools, attended, has_skills, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
@@ -180,7 +198,6 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
     let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
     let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
     opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
-    let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
@@ -217,9 +234,10 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         })),
     });
 
-    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
     let limits_of = Arc::new(config.clone());
-    let permissions = CarefulPermissions { config: Arc::clone(&limits_of), roots, cautious };
+    let permissions =
+        CarefulPermissions { config: Arc::clone(&limits_of), roots, cautious, walls, commands_run_unasked };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
         catalog: Arc::new(Models {
@@ -230,7 +248,7 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         }),
         tools,
         later_tools,
-        commands: Arc::new(NoCommands),
+        commands: Arc::new(trial.runner()),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
         servers: None,
@@ -250,8 +268,6 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         tokens: cli.max_tokens,
     };
     let folder = cwd.clone();
-    let mut held = config.held_back().to_vec();
-    held.extend([held_by_files, held_by_words].concat());
     let session = Session::start(
         parts,
         SessionOptions {
@@ -261,6 +277,7 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
             model,
             effort,
             permission_mode: mode,
+            second_look,
             system_prompt: prompt.text(),
             opening: Some(opening.text()),
             opening_rest: Some(Box::pin(async move {
@@ -285,7 +302,7 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
-        held,
+        held: waits,
     })
 }
 
@@ -379,12 +396,6 @@ fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Lo
         ));
     }
     Ok(loaded)
-}
-
-fn permission_mode(cli: &RunArgs, config: &Config) -> Result<PermissionMode, Failure> {
-    let Some(mode) = cli.mode() else { return Ok(config.start_mode()) };
-    config.may_use_mode(mode).map_err(usage)?;
-    Ok(mode)
 }
 
 struct Provider {
@@ -575,6 +586,9 @@ fn choose_tools(
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
+            // The screen can't show a plan yet, and the session would wait for an answer that never
+            // comes. This line goes when the screen has that view.
+            && (!attended || name != "ExitPlanMode")
             && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });
@@ -616,7 +630,7 @@ fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPromp
 /// Until it is, one such rule makes every call a question, and none is passed over in silence.
 fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
     let tool_only = |rule: &str| !rule.contains('(');
-    let ignored: Vec<String> = config
+    let mut ignored: Vec<String> = config
         .permission_rules()
         .into_iter()
         .filter(|rule| match rule.behavior {
@@ -626,6 +640,8 @@ fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
         })
         .map(|rule| rule.rule)
         .collect();
+    ignored
+        .extend(config.settings().sandbox.read_only.iter().map(|place| format!("sandbox.readOnly {place}")));
     if !ignored.is_empty() {
         notes.add(format!(
             "This version can't apply these rules yet, so it asks about every call: {}",

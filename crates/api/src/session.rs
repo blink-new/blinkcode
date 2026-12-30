@@ -1,4 +1,4 @@
-use blinkcode_protocol::{Question, Todo, ToolSpec};
+use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -30,6 +30,11 @@ pub trait SessionHost: Send + Sync {
     /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
+
+    /// The mode that holds now. It can change while the session runs.
+    fn permission_mode(&self) -> PermissionMode {
+        PermissionMode::Default
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

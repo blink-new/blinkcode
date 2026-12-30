@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream};
+use blinkcode_api::{
+    CommandError, CommandRequest, CommandRunner, ModelClient, ModelError, ModelStream, RunningCommand,
+};
 use blinkcode_config::Paths;
 use blinkcode_engine::{
     Agents, Compaction, Hooks, Limits, ModelCatalog, ModelInfo, Nothing, Parts, RetryPolicy, Session,
@@ -23,8 +25,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CarefulPermissions, Failure, Loaded, NoCommands, Notes, ProjectFiles, choose_tools, extensions, failed,
-    load, load_config, open_session, rules_are_ignored, usage,
+    CarefulPermissions, Failure, Loaded, Notes, ProjectFiles, choose_tools, extensions, failed, load,
+    load_config, open_session, rules_are_ignored, trial::Trial, usage, walls::Walls,
 };
 use crate::{headless::args::RunArgs, out};
 
@@ -56,6 +58,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
+    let trial = Trial::start(&paths.data, false);
     let Loaded { config, found, .. } =
         load(load_config(args, paths, cwd.clone(), &notes)?, false, false, &notes)?;
     // The mode of the settings is for sessions a person watches and can take back.
@@ -87,8 +90,11 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         hook.in_background |= std::mem::take(&mut hook.wakes);
     }
     let hooks = Hooks { scratch: outputs.clone(), ..hooks };
-    roots.push(outputs);
     let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let walls = Walls::new(&config, &trial, &cwd, &outputs, cautious);
+    roots.push(outputs);
+    let permissions =
+        CarefulPermissions { config: Arc::new(config), roots, cautious, walls, commands_run_unasked: false };
     let parts = Parts {
         model: Arc::new(NoModel),
         catalog: Arc::new(NoModel),
@@ -96,7 +102,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         later_tools: Vec::new(),
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
-        permissions: Arc::new(CarefulPermissions { config: Arc::new(config), roots, cautious }),
+        permissions: Arc::new(permissions),
         surroundings: Arc::new(Nothing),
         servers: None,
         log: Arc::new(Unrecorded::default()),
@@ -147,6 +153,20 @@ impl Toolbox for ForOthers {
 
     async fn call(&self, call: ToolCall, cancel: CancellationToken) -> ToolResult {
         self.session.call(call, &cancel).await
+    }
+}
+
+/// Whatever a tool tries, no command runs for another program.
+struct NoCommands;
+
+#[async_trait::async_trait]
+impl CommandRunner for NoCommands {
+    async fn start(&self, _: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        Err(CommandError::Sandbox("no commands run for another program".into()))
+    }
+
+    fn can_confine(&self) -> bool {
+        false
     }
 }
 

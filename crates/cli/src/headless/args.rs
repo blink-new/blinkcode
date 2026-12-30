@@ -83,7 +83,7 @@ pub struct RunArgs {
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// The same as --permission-mode bypass
+    /// The same as --permission-mode bypass: no questions. Commands stay in the sandbox
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
