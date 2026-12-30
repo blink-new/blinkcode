@@ -1,0 +1,635 @@
+//! From whatever a provider says when it refuses to a [`ModelError`] a person can act on.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use blinkcode_api::ModelError;
+use blinkcode_net::{FailureKind, NetError};
+use blinkcode_protocol::Masker;
+use serde_json::Value;
+
+use crate::json::Read;
+
+/// Longer texts of a provider are cut. The start says what is wrong.
+const LONGEST_MESSAGE: usize = 600;
+
+/// Where a request went, for messages. Holds no key: `masker` knows it to take it out.
+#[derive(Debug, Clone)]
+pub(crate) struct Place {
+    pub provider: String,
+    pub url: String,
+    pub model: String,
+    pub masker: Masker,
+}
+
+/// What came with an answer that is not one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Refusal {
+    pub status: Option<u16>,
+    pub request_id: Option<String>,
+    pub retry_after: Option<Duration>,
+    pub body: Vec<u8>,
+}
+
+/// What the provider said, taken out of any of the shapes providers use.
+#[derive(Debug, Default, PartialEq)]
+struct Said {
+    message: String,
+    /// Code and type, in small letters.
+    codes: Vec<String>,
+    status: Option<u16>,
+}
+
+fn said(value: &Value) -> Said {
+    let error = value.at("error").or_else(|| value.at("response.error")).unwrap_or(value);
+    let base = value.at("base_resp");
+    let mut codes = Vec::new();
+    let mut status = None;
+    for source in [error, value] {
+        for name in ["code", "type", "status", "error_code"] {
+            match source.at(name) {
+                Some(Value::String(code)) if code != "error" => codes.push(code.to_lowercase()),
+                Some(number) => {
+                    let number = number.count().and_then(|n| u16::try_from(n).ok());
+                    status = status.or(number.filter(|n| (400..600).contains(n)));
+                }
+                None => {}
+            }
+        }
+    }
+    // Some send the status as text: "code": "503".
+    status = status.or_else(|| codes.iter().find_map(|c| c.parse().ok().filter(|n| (400..600).contains(n))));
+    let message = error
+        .as_str()
+        .or_else(|| ["message", "msg", "detail"].iter().find_map(|name| error.text(name)))
+        .or_else(|| ["message", "detail", "msg"].iter().find_map(|name| value.text(name)))
+        .or_else(|| value.list("detail")?.first()?.text("msg"))
+        .or_else(|| base?.text("status_msg"))
+        // Google answers with a list of one.
+        .or_else(|| value.as_array()?.first()?.text("error.message"))
+        .unwrap_or_default();
+    Said { message: message.to_owned(), codes, status }
+}
+
+/// Whether this event of a stream, or this whole answer, is an error in disguise.
+pub(crate) fn is_failure(name: &str, value: &Value) -> bool {
+    name == "error"
+        || value.text("type") == Some("error")
+        || value.at("error").is_some_and(|error| match error {
+            Value::Object(fields) => !fields.is_empty(),
+            Value::String(text) => !text.is_empty(),
+            _ => false,
+        })
+        || value.at("base_resp.status_code").and_then(Read::count).is_some_and(|code| code != 0)
+}
+
+impl Place {
+    /// An error event inside an answer that began well.
+    pub fn failed_inside(&self, value: &Value) -> ModelError {
+        self.sort(said(value), None, None, None)
+    }
+
+    pub fn refused(&self, refusal: &Refusal) -> ModelError {
+        let status = refusal.status;
+        let text = String::from_utf8_lossy(&refusal.body);
+        match serde_json::from_slice::<Value>(&refusal.body) {
+            Ok(value) => {
+                let mut said = said(&value);
+                if said.message.is_empty() && !matches!(value, Value::Null) {
+                    said.message = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                }
+                self.sort(said, status, refusal.retry_after, refusal.request_id.as_deref())
+            }
+            Err(_) if looks_like_html(&text) || matches!(status, Some(401 | 403 | 407)) => {
+                self.not_the_provider(refusal)
+            }
+            Err(_) => {
+                let said = Said { message: text.trim().to_owned(), ..Said::default() };
+                self.sort(said, status, refusal.retry_after, refusal.request_id.as_deref())
+            }
+        }
+    }
+
+    /// A page for people came back: a firewall, a proxy, a network that wants a sign-in.
+    fn not_the_provider(&self, refusal: &Refusal) -> ModelError {
+        let status = refusal.status.unwrap_or(200);
+        let id = refusal.request_id.as_ref().map(|id| format!(", request {id}")).unwrap_or_default();
+        let message = self.clean(&format!(
+            "A proxy or firewall answered instead of {} ({status}{id}). It may want a sign-in, or it blocks {}.",
+            self.provider, self.url
+        ));
+        match status {
+            // The saved key may be fine, so nobody is asked to sign in again.
+            401 | 500.. => ModelError::Unavailable { message, retry_after: refusal.retry_after },
+            _ => ModelError::Refused { message },
+        }
+    }
+
+    pub fn unreachable(&self, error: NetError) -> ModelError {
+        let message = self.clean(&error.message);
+        match error.kind {
+            FailureKind::Network | FailureKind::Unreachable => {
+                ModelError::Unavailable { message, retry_after: None }
+            }
+            _ => ModelError::BadRequest { message },
+        }
+    }
+
+    pub fn interrupted(&self, why: &str) -> ModelError {
+        let message = self.clean(&format!("The answer of {} broke off: {why}.", self.provider));
+        ModelError::Unavailable { message, retry_after: None }
+    }
+
+    fn sort(
+        &self,
+        said: Said,
+        status: Option<u16>,
+        retry_after: Option<Duration>,
+        request_id: Option<&str>,
+    ) -> ModelError {
+        // Inside an answer that began well the status is 200, and the real one is in the body.
+        let status = status.filter(|status| *status >= 400).or(said.status);
+        let kind = kind(status, &said);
+        let message = self.compose(&said, status, request_id, kind);
+        match kind {
+            Kind::SignIn => ModelError::SignIn { message },
+            Kind::Payment => ModelError::Payment { url: first_link(&message), message },
+            // Only an owner can raise it, so a link to buy would mislead.
+            Kind::Limit => ModelError::Payment { message, url: None },
+            Kind::RateLimited => ModelError::RateLimited { message, retry_after },
+            Kind::TooLong => ModelError::ContextTooLong { message },
+            Kind::Refused => ModelError::Refused { message },
+            Kind::BadRequest => ModelError::BadRequest { message },
+            Kind::Unavailable => ModelError::Unavailable { message, retry_after },
+        }
+    }
+
+    fn compose(&self, said: &Said, status: Option<u16>, request_id: Option<&str>, kind: Kind) -> String {
+        let mut text = self.clean(&said.message);
+        if text.is_empty() {
+            text = match kind {
+                Kind::SignIn => format!("{} does not accept the key.", self.provider),
+                Kind::Payment | Kind::Limit => format!("{} wants a payment first.", self.provider),
+                Kind::RateLimited => format!("{} has too many requests from you right now.", self.provider),
+                Kind::Unavailable => format!("{} is not available right now.", self.provider),
+                _ => format!("{} refused the request without a reason.", self.provider),
+            };
+        }
+        if status == Some(404) {
+            text.push_str(&format!(" The address was {} and the model {}.", self.url, self.model));
+        }
+        let mut facts = vec![self.provider.clone()];
+        facts.extend(status.map(|status| status.to_string()));
+        facts.extend(said.codes.iter().find(|code| code.parse::<u16>().is_err()).cloned());
+        facts.extend(request_id.map(|id| format!("request {id}")));
+        self.clean(&format!("{text} ({})", facts.join(", ")))
+    }
+
+    /// Fit for a screen: no key, no control codes, one paragraph, not too long.
+    pub fn clean(&self, text: &str) -> String {
+        // Cut first, so that a text of megabytes costs nothing. A key at the cut is masked
+        // with what is left of it, because the cut is made far behind the length shown.
+        let start: String = text.chars().take(LONGEST_MESSAGE * 4).collect();
+        let masked = self.masker.mask(&start);
+        let mut out = String::new();
+        let mut length = 0;
+        for word in
+            masked.split(|c: char| c.is_whitespace() || c == '\u{2028}').filter(|word| !word.is_empty())
+        {
+            let word: String = word.chars().filter(|c| !is_invisible(*c)).collect();
+            length += word.chars().count() + 1;
+            if length > LONGEST_MESSAGE {
+                out.push_str(" …");
+                break;
+            }
+            if !out.is_empty() && !word.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&word);
+        }
+        out
+    }
+}
+
+/// Codes that steer a terminal, and marks that turn the direction of text around.
+fn is_invisible(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+fn looks_like_html(text: &str) -> bool {
+    let start = text.trim_start().get(..15).unwrap_or(text.trim_start()).to_lowercase();
+    start.starts_with("<!doctype") || start.starts_with("<html") || start.starts_with("<head")
+}
+
+fn first_link(text: &str) -> Option<String> {
+    let start = text.find("https://")?;
+    let end = text[start..].find(|c: char| c.is_whitespace() || "\"'<>()".contains(c));
+    let link = end.map_or(&text[start..], |end| &text[start..start + end]);
+    Some(link.trim_end_matches(['.', ',', ';', ':']).to_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    SignIn,
+    Payment,
+    Limit,
+    RateLimited,
+    TooLong,
+    Refused,
+    BadRequest,
+    Unavailable,
+}
+
+/// Codes with one meaning, whatever the status is.
+const CODES: &[(&str, Kind)] = &[
+    ("credential_pending_approval", Kind::Refused),
+    ("key_paused", Kind::Refused),
+    ("key_model_not_allowed", Kind::Refused),
+    ("key_network_not_allowed", Kind::Refused),
+    ("key_creator_not_permitted", Kind::Refused),
+    ("management_key_not_allowed", Kind::Refused),
+    ("key_limit_reached", Kind::Limit),
+    ("workspace_budget_reached", Kind::Limit),
+    ("insufficient_quota", Kind::Payment),
+    ("insufficient_balance", Kind::Payment),
+    ("exceeded_current_quota_error", Kind::Payment),
+    ("billing_error", Kind::Payment),
+    ("free_tier_blocked", Kind::Payment),
+    ("model_tier_restricted", Kind::Payment),
+    // Z.ai: no balance, and a plan that ran out.
+    ("1113", Kind::Payment),
+    ("context_length_exceeded", Kind::TooLong),
+    ("model_context_window_exceeded", Kind::TooLong),
+    ("payload_too_large", Kind::TooLong),
+    ("request_too_large", Kind::TooLong),
+    ("content_policy_blocked", Kind::Refused),
+    ("content_policy_violation", Kind::Refused),
+    ("content_filter", Kind::Refused),
+    ("api_key_required", Kind::SignIn),
+    ("invalid_api_key", Kind::SignIn),
+    ("key_expired", Kind::SignIn),
+    ("app_access_ended", Kind::SignIn),
+    ("authentication_error", Kind::SignIn),
+    ("credits_on_hold", Kind::RateLimited),
+    ("key_limit_on_hold", Kind::RateLimited),
+    ("workspace_budget_on_hold", Kind::RateLimited),
+    ("rate_limited", Kind::RateLimited),
+    ("rate_limit_exceeded", Kind::RateLimited),
+    ("rate_limit_error", Kind::RateLimited),
+    ("overloaded_error", Kind::Unavailable),
+    ("server_error", Kind::Unavailable),
+    ("api_error", Kind::Unavailable),
+    ("timeout_error", Kind::Unavailable),
+    ("stream_interrupted", Kind::Unavailable),
+    ("empty_answer", Kind::Unavailable),
+    ("provider_unavailable", Kind::Unavailable),
+    ("model_unavailable", Kind::Unavailable),
+    ("admission_unavailable", Kind::Unavailable),
+    ("server_busy", Kind::Unavailable),
+    ("server_is_overloaded", Kind::Unavailable),
+    ("invalid_request_error", Kind::BadRequest),
+];
+
+fn kind(status: Option<u16>, said: &Said) -> Kind {
+    let message = said.message.to_lowercase();
+    let could_be_length = matches!(status, None | Some(400 | 413 | 422 | 500));
+    if could_be_length && is_too_long(&message) {
+        return Kind::TooLong;
+    }
+    let coded = said.codes.iter().find_map(|code| CODES.iter().find(|(known, _)| known == code));
+    if let Some((_, kind)) = coded {
+        // OpenAI and others call every refusal an invalid request; the status knows better.
+        if *kind != Kind::BadRequest || matches!(status, None | Some(400 | 404 | 422)) {
+            return *kind;
+        }
+    }
+    match status {
+        Some(401) => Kind::SignIn,
+        Some(402) => Kind::Payment,
+        Some(403) => Kind::Refused,
+        Some(413) => Kind::TooLong,
+        Some(429) if message.contains("insufficient balance") => Kind::Payment,
+        Some(429) => Kind::RateLimited,
+        // Without a status the failure came in the middle of an answer. If it had been the
+        // request, there would have been no answer.
+        Some(408 | 409 | 425 | 500..) | None => Kind::Unavailable,
+        Some(_) => Kind::BadRequest,
+    }
+}
+
+/// How makers say that a prompt is too long. The test has the whole sentences.
+fn is_too_long(message: &str) -> bool {
+    const SAYINGS: &[&str] = &[
+        "prompt is too long",
+        "input is too long",
+        "maximum context length",
+        "context length exceeded",
+        "context window",
+        "exceeds the available context size",
+        "exceed context limit",
+        "input length should be",
+        "input length and `max_tokens` exceed",
+        "exceeds the maximum number of tokens",
+        "maximum number of tokens allowed",
+        "exceeded model token limit",
+        "too many tokens in the prompt",
+        "prompt exceeds max length",
+        "request exceeds the maximum size",
+        "reduce the length of the messages",
+        "max_total_tokens",
+    ];
+    // "The context window must be a number" is about a parameter.
+    SAYINGS.iter().any(|saying| message.contains(saying)) && !message.contains("must be a")
+}
+
+/// The real size of the window, when an error names it: the smallest number behind words such
+/// as "maximum context length is".
+pub(crate) fn window_in(message: &str) -> Option<u64> {
+    const BEFORE: &[&str] = &[
+        "maximum context length is ",
+        "maximum context length of ",
+        "available context size (",
+        "tokens > ",
+        "context window of ",
+        "token limit: ",
+        "maximum number of tokens allowed (",
+        "input length should be [1, ",
+    ];
+    let lower = message.to_lowercase();
+    let number = |at: usize| {
+        let digits: String = lower[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == ',')
+            .filter(|c| *c != ',')
+            .collect();
+        digits.parse::<u64>().ok().filter(|window| *window >= 1_000)
+    };
+    BEFORE.iter().filter_map(|before| number(lower.find(before)? + before.len())).min()
+}
+
+/// How long the server asks us to wait. A date counts from the server's own clock, because
+/// ours may be wrong. What can't be read is as if nothing was said.
+pub(crate) fn retry_after(header: impl Fn(&str) -> Option<String>) -> Option<Duration> {
+    let seconds = |text: &str| {
+        let number: f64 = text.trim().parse().ok()?;
+        (0.0..1e9).contains(&number).then(|| Duration::from_secs_f64(number))
+    };
+    if let Some(wait) = header("retry-after-ms").and_then(|ms| seconds(&ms)) {
+        return Some(wait / 1000);
+    }
+    let text = header("retry-after")?;
+    seconds(&text).or_else(|| {
+        let until = http_date(&text)?;
+        let now = header("date")
+            .and_then(|date| http_date(&date))
+            .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs());
+        Some(Duration::from_secs(until.saturating_sub(now)))
+    })
+}
+
+/// Seconds since 1970 of `Wed, 30 Dec 2026 23:59:59 GMT`.
+fn http_date(text: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = text.trim().split_once(", ")?.1.split(' ');
+    let day: u64 = parts.next()?.parse().ok().filter(|day| (1..=31).contains(day))?;
+    let month = parts.next()?;
+    let month = MONTHS.iter().position(|name| *name == month)? as u64 + 1;
+    let year: u64 = parts.next()?.parse().ok().filter(|year| (1970..=9999).contains(year))?;
+    let mut clock = parts.next()?.split(':').map(|part| part.parse::<u64>().ok());
+    let (hours, minutes, seconds) = (clock.next()??, clock.next()??, clock.next()??);
+    // Days in the calendar that starts in March, so that the leap day comes last.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1;
+    let since_1970 = days.checked_sub(719_468)?;
+    Some(since_1970 * 86_400 + hours * 3_600 + minutes * 60 + seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use blinkcode_protocol::Secret;
+    use serde_json::json;
+
+    use super::*;
+
+    const KEY: &str = "blnk_ak_TESTTESTTESTTESTTEST";
+
+    fn place() -> Place {
+        Place {
+            provider: "Blink".into(),
+            url: "https://host/v1/chat/completions".into(),
+            model: "zai/glm-5.4".into(),
+            masker: Masker::new([Secret::new("sk-other-provider")]),
+        }
+    }
+
+    fn refused(status: u16, body: impl Into<Vec<u8>>) -> ModelError {
+        let refusal = Refusal { status: Some(status), body: body.into(), ..Refusal::default() };
+        place().refused(&refusal)
+    }
+
+    fn coded(status: u16, code: &str) -> ModelError {
+        refused(status, json!({"error": {"message": "It says so.", "code": code, "type": "x"}}).to_string())
+    }
+
+    fn name(error: &ModelError) -> &'static str {
+        match error {
+            ModelError::SignIn { .. } => "sign in",
+            ModelError::Payment { .. } => "payment",
+            ModelError::RateLimited { .. } => "rate",
+            ModelError::ContextTooLong { .. } => "too long",
+            ModelError::Refused { .. } => "refused",
+            ModelError::BadRequest { .. } => "bad request",
+            ModelError::Unavailable { .. } => "unavailable",
+        }
+    }
+
+    /// MODEL-227, MODEL-242, MODEL-243, MODEL-249, MODEL-286: the table of the gateway's codes.
+    #[test]
+    fn every_code_of_the_gateway_leads_to_the_right_next_step() {
+        for (status, code, expected) in [
+            (400, "invalid_request_error", "bad request"),
+            (400, "context_length_exceeded", "too long"),
+            (401, "api_key_required", "sign in"),
+            (401, "invalid_api_key", "sign in"),
+            (401, "key_expired", "sign in"),
+            (401, "app_access_ended", "sign in"),
+            (401, "credential_pending_approval", "refused"),
+            (402, "insufficient_quota", "payment"),
+            (402, "key_limit_reached", "payment"),
+            (402, "workspace_budget_reached", "payment"),
+            (403, "free_tier_blocked", "payment"),
+            (403, "model_tier_restricted", "payment"),
+            (403, "CONTENT_POLICY_BLOCKED", "refused"),
+            (403, "key_paused", "refused"),
+            (403, "KEY_CREATOR_NOT_PERMITTED", "refused"),
+            (404, "model_not_found", "bad request"),
+            (404, "no_eligible_provider", "bad request"),
+            (408, "REQUEST_TIMEOUT", "unavailable"),
+            (413, "PAYLOAD_TOO_LARGE", "too long"),
+            (429, "credits_on_hold", "rate"),
+            (429, "key_limit_on_hold", "rate"),
+            (429, "RATE_LIMIT_EXCEEDED", "rate"),
+            (429, "something_new", "rate"),
+            (502, "empty_answer", "unavailable"),
+            (503, "SERVER_BUSY", "unavailable"),
+            (503, "something_new", "unavailable"),
+        ] {
+            assert_eq!(name(&coded(status, code)), expected, "{status} {code}");
+        }
+        for status in [409, 500, 502, 503, 504, 520, 522, 524, 529] {
+            assert!(refused(status, "{}").may_retry(), "{status}");
+        }
+        for status in [400, 401, 402, 403, 404, 413, 422] {
+            assert!(!refused(status, "{}").may_retry(), "{status}");
+        }
+    }
+
+    /// MODEL-266
+    #[test]
+    fn money_errors_link_to_where_money_helps() {
+        let link = "https://developers.blink.new/ai/balance?workspace=wsp_1";
+        let error = |code: &str| {
+            let body = json!({"error": {"message": format!("Add money at {link}."), "code": code}});
+            match refused(402, body.to_string()) {
+                ModelError::Payment { url, .. } => url,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(error("insufficient_quota").as_deref(), Some(link));
+        assert_eq!(error("key_limit_reached"), None);
+    }
+
+    /// MODEL-192, MODEL-171: real sentences of real providers.
+    #[test]
+    fn a_prompt_that_is_too_long_is_known_in_every_wording() {
+        for (message, window) in [
+            ("prompt is too long: 213462 tokens > 200000 maximum", Some(200_000)),
+            ("Range of input length should be [1, 1048576]", Some(1_048_576)),
+            ("Input is too long.", None),
+            ("the request exceeds the available context size (4096 tokens), try increasing it", Some(4_096)),
+            (
+                "This model's maximum context length is 262144 tokens. However, you requested 32000 output tokens and your prompt contains at least 250000 input tokens",
+                Some(262_144),
+            ),
+            (
+                "This endpoint's maximum context length is 1,048,576 tokens. However, you requested about 1200000 tokens",
+                Some(1_048_576),
+            ),
+            (
+                "Invalid request: Your request exceeded model token limit: 262144 (requested: 300000)",
+                Some(262_144),
+            ),
+            (
+                "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+                Some(1_048_576),
+            ),
+            ("input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000", None),
+            (
+                "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                None,
+            ),
+        ] {
+            let error = refused(400, json!({"error": {"message": message}}).to_string());
+            assert_eq!(name(&error), "too long", "{message}");
+            assert_eq!(window_in(message), window, "{message}");
+        }
+        let other =
+            refused(400, json!({"error": {"message": "context window must be a number"}}).to_string());
+        assert_eq!(name(&other), "bad request");
+    }
+
+    /// MODEL-045, MODEL-046, MODEL-044
+    #[test]
+    fn every_shape_of_an_error_is_read() {
+        for body in [
+            r#"{"error":"boom"}"#,
+            r#"{"detail":[{"msg":"boom"}]}"#,
+            r#"{"detail":"boom"}"#,
+            r#"{"message":"boom"}"#,
+            r#"{"error":{"message":"boom","code":503}}"#,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"boom"}}"#,
+            r#"[{"error":{"message":"boom","code":503}}]"#,
+            "boom",
+            "\"boom\"",
+        ] {
+            let error = refused(503, body);
+            assert!(error.to_string().starts_with("boom (Blink, 503"), "{body}: {error}");
+            assert!(error.may_retry());
+        }
+        for body in [r#"{"error":null}"#, "[]", "", "null", "\"\""] {
+            assert!(refused(500, body).to_string().contains("500"), "{body}");
+        }
+        assert!(!is_failure("", &json!({"error": ""})) && !is_failure("", &json!({"error": {}})));
+        let hidden = json!({"base_resp": {"status_code": 1008, "status_msg": "insufficient balance"}, "choices": null});
+        assert!(
+            is_failure("", &hidden)
+                && !is_failure("", &json!({"error": null, "base_resp": {"status_code": 0}}))
+        );
+        assert!(place().failed_inside(&hidden).to_string().starts_with("insufficient balance"));
+        let inside = json!({"error": {"message": "The request queue is full", "code": 503}});
+        assert!(place().failed_inside(&inside).may_retry());
+    }
+
+    /// MODEL-050, MODEL-076, MODEL-287
+    #[test]
+    fn a_web_page_is_never_shown_and_never_ends_a_sign_in() {
+        let page = format!("<!DOCTYPE html><title>Just a moment...</title>{}", "x".repeat(30_000));
+        for (status, expected) in
+            [(403, "refused"), (502, "unavailable"), (200, "refused"), (401, "unavailable")]
+        {
+            let refusal = Refusal {
+                status: Some(status),
+                request_id: Some("req-7".into()),
+                body: page.clone().into(),
+                ..Refusal::default()
+            };
+            let error = place().refused(&refusal);
+            assert_eq!(name(&error), expected, "{status}");
+            let text = error.to_string();
+            assert!(
+                text.contains("proxy or firewall") && text.contains("req-7") && !text.contains("moment"),
+                "{text}"
+            );
+        }
+    }
+
+    /// MODEL-051, MODEL-052
+    #[test]
+    fn a_message_is_safe_to_show() {
+        let nasty = format!(
+            "Bad key {KEY} or sk-other-provider\u{1b}]52;c;aGk=\u{7}\u{1b}[2J\u{202e} {}",
+            "word ".repeat(1_000_000)
+        );
+        let text = refused(401, json!({"error": {"message": nasty}}).to_string()).to_string();
+        assert!(!text.contains("TESTTEST") && !text.contains("sk-other"), "{text}");
+        assert!(!text.chars().any(is_invisible) && text.chars().count() < 700, "{}", text.len());
+    }
+
+    /// MODEL-240, MODEL-241
+    #[test]
+    fn the_wait_is_read_in_every_form() {
+        let wait = |headers: &[(&str, &str)]| {
+            retry_after(|name| headers.iter().find(|(n, _)| *n == name).map(|(_, v)| (*v).to_owned()))
+        };
+        let of = |text: &str| wait(&[("retry-after", text)]);
+        assert_eq!(of("7"), Some(Duration::from_secs(7)));
+        assert_eq!(of("0"), Some(Duration::ZERO));
+        assert_eq!(of("1.5"), Some(Duration::from_millis(1500)));
+        assert_eq!(of("86400"), Some(Duration::from_secs(86_400)));
+        for unreadable in ["-5", "abc", "", "NaN", "inf", "1e99"] {
+            assert_eq!(of(unreadable), None, "{unreadable}");
+        }
+        assert_eq!(wait(&[]), None);
+        assert_eq!(
+            wait(&[("retry-after-ms", "1500"), ("retry-after", "9")]),
+            Some(Duration::from_millis(1500))
+        );
+        // Our own clock plays no part in this.
+        let dates =
+            [("retry-after", "Wed, 01 Jan 2020 00:00:10 GMT"), ("date", "Wed, 01 Jan 2020 00:00:00 GMT")];
+        assert_eq!(wait(&dates), Some(Duration::from_secs(10)));
+        assert_eq!(of("Wed, 01 Jan 2020 00:00:10 GMT"), Some(Duration::ZERO));
+        assert_eq!(http_date("Wed, 30 Dec 2026 23:59:59 GMT"), Some(1_798_675_199));
+        assert_eq!(http_date("Thu, 29 Feb 2024 00:00:00 GMT"), Some(1_709_164_800));
+    }
+}

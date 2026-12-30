@@ -20,5 +20,6 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Load the settings of a project with 2,000 skills | 5 ms (same) |
 | Find 2,000 skills, after the first frame | 60 ms (same) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
+| Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
