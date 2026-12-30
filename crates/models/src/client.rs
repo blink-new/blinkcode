@@ -95,15 +95,19 @@ struct Inner {
     learned: Mutex<Learned>,
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
-    signed_in: Mutex<Option<SignedIn>>,
+    signed_in: Mutex<SignIn>,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
 }
 
-#[derive(Clone)]
-struct SignedIn {
-    key: Secret,
-    account: Option<String>,
+enum SignIn {
+    /// The endpoint says where its key comes from, if it needs one.
+    Endpoint,
+    Is {
+        key: Secret,
+        account: Option<String>,
+    },
+    Out,
 }
 
 /// What this server refused, so that it isn't asked for the same twice.
@@ -134,10 +138,10 @@ impl Client {
     pub fn new(mut endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
         let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
         let signed_in = match std::mem::take(&mut endpoint.key) {
-            Key::Value(key) => Some(SignedIn { key, account: endpoint.account.take() }),
+            Key::Value(key) => SignIn::Is { key, account: endpoint.account.take() },
             other => {
                 endpoint.key = other;
-                None
+                SignIn::Endpoint
             }
         };
         Self(Arc::new(Inner {
@@ -191,10 +195,30 @@ impl Client {
     /// From now on this key pays, for every clone of this client. A call that is on its way ends
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
-        *self.signed_in() = Some(SignedIn { key, account });
+        *self.signed_in() = SignIn::Is { key, account };
     }
 
-    fn signed_in(&self) -> MutexGuard<'_, Option<SignedIn>> {
+    /// From now on no request goes out, from no clone of this client, until somebody signs in.
+    pub fn sign_out(&self) {
+        *self.signed_in() = SignIn::Out;
+    }
+
+    fn account(&self) -> Option<String> {
+        match &*self.signed_in() {
+            SignIn::Is { account, .. } => account.clone(),
+            _ => self.0.endpoint.account.clone(),
+        }
+    }
+
+    /// The key that pays now, for another service of the same account.
+    pub fn signed_in_key(&self) -> Option<Secret> {
+        match &*self.signed_in() {
+            SignIn::Is { key, .. } => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    fn signed_in(&self) -> MutexGuard<'_, SignIn> {
         self.0.signed_in.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -323,8 +347,13 @@ impl Client {
     }
 
     async fn key(&self, renew: bool) -> Result<Option<Secret>, ModelError> {
-        if let Some(now) = &*self.signed_in() {
-            return Ok(Some(now.key.clone()));
+        match &*self.signed_in() {
+            SignIn::Is { key, .. } => return Ok(Some(key.clone())),
+            SignIn::Out => {
+                let message = format!("You signed out of {}.", self.0.endpoint.title());
+                return Err(ModelError::SignIn { message });
+            }
+            SignIn::Endpoint => {}
         }
         let endpoint = &self.0.endpoint;
         match &endpoint.key {
@@ -421,10 +450,7 @@ impl Client {
         let format = endpoint.format_for(&profile.formats);
         let origin = Origin {
             endpoint: endpoint.id.clone(),
-            account: self
-                .signed_in()
-                .as_ref()
-                .map_or_else(|| endpoint.account.clone(), |now| now.account.clone()),
+            account: self.account(),
             model: request.model.clone(),
             format,
         };
@@ -548,9 +574,8 @@ impl Client {
                 Ok(response) => return Ok(self.read(&request, prepared, place, response, notices)),
                 Err(refused) => {
                     // Somebody may have signed in while this call was on its way.
-                    let has_another =
-                        self.signed_in().as_ref().is_some_and(|now| Some(&now.key) != key.as_ref())
-                            || matches!(self.0.endpoint.key, Key::Command(_));
+                    let has_another = self.signed_in_key().is_some_and(|now| Some(&now) != key.as_ref())
+                        || matches!(self.0.endpoint.key, Key::Command(_));
                     let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
                         key = self.key(true).await?;

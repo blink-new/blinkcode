@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+pub mod payer;
 mod stand_ins;
 
 use std::{
@@ -43,6 +44,7 @@ use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
+use payer::Payer;
 use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -113,6 +115,8 @@ pub struct Assembled {
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// `None` when nothing here runs on a Blink account.
+    pub payer: Option<Payer>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -133,6 +137,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
+    let payer = Payer::of(&client, &stand_ins, &provider.net, &config, cli.profile.as_deref())?;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -272,6 +277,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         scratch: saved.scratch,
         config,
         held,
+        payer,
     })
 }
 
@@ -414,12 +420,13 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
-    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
-    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), options);
+    let (origin, payer) = (hosts.ai("").origin().ascii_serialization(), client.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || payer.signed_in_key());
     Ok(Provider {
         name: "blink".into(),
         model: named.into(),
-        client: Client::new(endpoint, net.clone(), options),
+        client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
