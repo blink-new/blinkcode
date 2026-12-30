@@ -1,6 +1,8 @@
 //! Settings in memory, a person who answers as told, and what the engine does with a tool.
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
+pub mod web;
+
 use std::{
     path::{Path, PathBuf},
     sync::{

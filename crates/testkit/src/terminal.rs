@@ -215,6 +215,10 @@ impl Terminal {
         Ok(Self { screen, raw, writer, master: pair.master, child, started, reading })
     }
 
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
     pub fn type_text(&self, text: &str) -> Result<()> {
         self.send(text.as_bytes())
     }

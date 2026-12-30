@@ -7,9 +7,10 @@
 //! [`Severity::Unsafe`], which makes the whole program careful.
 
 use crate::{
-    HeldBack,
+    HeldBack, HookGroup, McpEntry,
     jsonc::{Kind, Member, Node, join_double},
     origin::{Level, Origin, Problem, Severity},
+    runs::{Line, line_of_variable, lines_of_hook, lines_of_server},
     secrets::hide_secrets,
     settings::Settings,
     shape::{Choice, Field, Merge, Shape, Shaped, Who},
@@ -286,6 +287,8 @@ impl<'a> Check<'a> {
             what: what(node),
             origin: Origin { line: node.line, ..self.origin.clone() },
             fingerprint,
+            lines: lines_in(key, node),
+            ..HeldBack::default()
         });
         false
     }
@@ -298,6 +301,24 @@ impl<'a> Check<'a> {
 /// Settings that only stand together, so that each is judged by itself.
 fn is_group(field: &Field) -> bool {
     matches!(field.shape, Shape::Object(_)) && field.merge == Merge::Join
+}
+
+/// The command lines of a hook, a server or the status line, to find the files behind them.
+fn lines_in(key: &str, node: &Node) -> Vec<Line> {
+    let value = node.to_value();
+    match key.split('.').next().unwrap_or_default() {
+        "hooks" => {
+            let group: HookGroup = serde_json::from_value(value).unwrap_or_default();
+            group.hooks.iter().flat_map(lines_of_hook).collect()
+        }
+        "mcpServers" => lines_of_server(&serde_json::from_value::<McpEntry>(value).unwrap_or_default()),
+        "env" => value.as_str().map(line_of_variable).into_iter().collect(),
+        "statusLine" => {
+            let command = value["command"].as_str().map(str::to_owned);
+            command.map(|text| Line { text, ..Line::default() }).into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 pub(crate) fn fields_of(shape: &Shape) -> &'static [Field] {

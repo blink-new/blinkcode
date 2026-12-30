@@ -31,6 +31,9 @@ pub(crate) struct Folder {
     pub trusted: bool,
     #[serde(default)]
     pub approved: BTreeSet<String>,
+    /// Hashes of approved contents, by file. The newest stands last.
+    #[serde(default)]
+    pub files: BTreeMap<String, Vec<String>>,
 }
 
 /// The state of trust for the project.
@@ -43,6 +46,7 @@ pub struct Trust {
     /// only, because it would cover everything ever downloaded.
     pub can_be_kept: bool,
     pub(crate) approved: BTreeSet<String>,
+    pub(crate) files: BTreeMap<String, Vec<String>>,
 }
 
 impl Trust {
@@ -68,13 +72,26 @@ impl Trust {
                 Folder::default()
             }
         };
-        let kept = if can_be_kept { kept } else { Folder::default() };
+        let mut kept = if can_be_kept { kept } else { Folder::default() };
+        for (file, hashes) in &session.files {
+            kept.files.entry(file.clone()).or_default().extend(hashes.iter().cloned());
+        }
         Self {
             trusted: kept.trusted || session.trusted,
             approved: kept.approved.union(&session.approved).cloned().collect(),
+            files: kept.files,
             folder,
             can_be_kept,
         }
+    }
+
+    pub(crate) fn has_file(&self, file: &str, hash: &str) -> bool {
+        self.files.get(file).is_some_and(|known| known.iter().any(|known| known == hash))
+    }
+
+    /// The content that was approved last.
+    pub(crate) fn last_file(&self, file: &str) -> Option<&str> {
+        self.files.get(file)?.last().map(String::as_str)
     }
 
     pub(crate) fn has(&self, fingerprint: &str) -> bool {

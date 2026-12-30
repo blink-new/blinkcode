@@ -59,11 +59,17 @@ pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     /// What only the screen shows, such as a diff.
     pub display: Option<Value>,
+    /// Tells the model that the call did not do what it was for. Not every exit code other than 0
+    /// means that: `grep` says 1 for "nothing found".
+    pub is_error: bool,
+    /// How the command ended that this call ran to its end. Set only by a tool that ran one:
+    /// the receipt of a turn is made from it, and never from what the model says.
+    pub exit_code: Option<i32>,
 }
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
-        Self { content: vec![ToolContent::Text { text: text.into() }], display: None }
+        Self { content: vec![ToolContent::Text { text: text.into() }], ..Self::default() }
     }
 }
 

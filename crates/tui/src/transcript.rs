@@ -3,15 +3,18 @@
 //! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
-use blinkcode_protocol::{Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult};
+use blinkcode_protocol::{
+    Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    event::{Todo, TodoStatus},
+};
 use serde_json::Value;
 
 use crate::{
     diff::Diff,
     format,
     markdown::Document,
-    receipt,
-    style::{ACCENT, BAD, SOFT, Style, TEXT},
+    receipt, search,
+    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT},
     terminal::keep_end,
     text::{self, Line, wrap},
 };
@@ -26,6 +29,10 @@ const FAILURE_PREVIEW: usize = 6;
 const LIVE_PREVIEW: usize = 3;
 /// Bytes of a running command's output that are kept. Its result has the whole.
 const MAX_LIVE: usize = 64 * 1024;
+/// Bytes of output that all commands together may keep. After that the oldest keep only what
+/// a glance needs; the session file has the rest.
+const MAX_OUTPUT: usize = 48 * 1024 * 1024;
+const GLANCE: usize = 1024;
 /// Rows of an opened block. Longer output has its own view.
 const MAX_OPEN: usize = 400;
 
@@ -34,10 +41,28 @@ pub struct Transcript {
     items: Vec<Item>,
     /// The first item of the model call that is running, which `MessageAdded` settles.
     live_from: usize,
+    /// The event that is being added.
+    seq: u64,
+    /// Bytes of output that are kept, and the item from which on none has been cut yet.
+    output: (usize, usize),
+    /// Where the view begins, or `None` to follow the newest text.
+    anchor: Option<Anchor>,
+    /// Width and height of the last view.
+    size: (usize, usize),
+}
+
+/// A row of the conversation: an item, and a row in it, blank rows before it included. It
+/// stays right when items above change their height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Anchor {
+    item: usize,
+    row: usize,
 }
 
 #[derive(Debug)]
 struct Item {
+    /// The event it came from, so that a rewind knows what to take away.
+    seq: u64,
     body: Body,
     /// Rows, and the width they were made for.
     rows: Option<(usize, Vec<Line>)>,
@@ -47,10 +72,12 @@ struct Item {
 enum Body {
     Prompt { text: String, images: usize },
     Answer(Document),
-    Thinking { text: String, since: u64, took: Option<u64> },
+    Thinking { text: String, since: u64, took: Option<u64>, open: bool },
     Tool(Box<Tool>),
     Note { text: String, style: Style },
-    Receipt { receipt: Box<Receipt>, ms: u64 },
+    Receipt { receipt: Box<Receipt>, ms: u64, since: u64 },
+    Counted { count: u64, since: u64 },
+    Todos(Vec<Todo>),
 }
 
 #[derive(Debug)]
@@ -81,7 +108,11 @@ enum State {
 #[derive(Debug)]
 enum Detail {
     None,
-    Output(String),
+    /// The end of what was printed, and how many lines there were in all.
+    Output {
+        text: String,
+        lines: usize,
+    },
     Diff(Diff),
 }
 
@@ -95,6 +126,12 @@ pub enum Doing {
     Working,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+}
+
 /// A row to draw, and what it says that depends on the time of drawing.
 pub struct Row<'a> {
     pub line: &'a Line,
@@ -102,6 +139,30 @@ pub struct Row<'a> {
     pub since: Option<u64>,
     /// The first row of something the person wrote.
     pub is_prompt: bool,
+    /// The item it belongs to, and whether it is the first row of it.
+    pub item: usize,
+    pub is_first: bool,
+    pub moment: Option<Moment>,
+}
+
+/// Something small that happens once, and only when it says something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// Everything of the turn was proved: a light runs along the line of the receipt.
+    Proved { since: u64 },
+    /// Files came back: their number counts up.
+    Counted { count: u64, since: u64 },
+}
+
+/// How long a moment takes.
+pub const MOMENT_MS: u64 = 600;
+
+/// `41,208 files are back`
+pub fn counted(count: u64) -> Line {
+    let mut line = Line::new(&format::thousands(count), TEXT.bold());
+    line.push(if count == 1 { " file is back" } else { " files are back" }, TEXT);
+    line.push("   /redo returns to where you were", SOFT);
+    line
 }
 
 impl Transcript {
@@ -110,7 +171,7 @@ impl Transcript {
     }
 
     fn push(&mut self, body: Body) {
-        self.items.push(Item { body, rows: None });
+        self.items.push(Item { seq: self.seq, body, rows: None });
     }
 
     pub fn note(&mut self, text: &str, style: Style) {
@@ -118,8 +179,8 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
-    pub fn receipt(&mut self, receipt: Receipt, ms: u64) {
-        self.push(Body::Receipt { receipt: Box::new(receipt), ms });
+    pub fn receipt(&mut self, receipt: Receipt, ms: u64, now: u64) {
+        self.push(Body::Receipt { receipt: Box::new(receipt), ms, since: now });
         self.live_from = self.items.len();
     }
 
@@ -130,7 +191,7 @@ impl Transcript {
 
     pub fn text_delta(&mut self, text: &str, now: u64) {
         self.end_thinking(now);
-        if let Some(Item { body: Body::Answer(document), rows }) = self.live().last_mut() {
+        if let Some(Item { body: Body::Answer(document), rows, .. }) = self.live().last_mut() {
             document.push(text);
             *rows = None;
             return;
@@ -138,6 +199,43 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// What comes next belongs to this event.
+    pub fn at_event(&mut self, seq: u64) {
+        self.seq = seq;
+    }
+
+    /// The plan, as it is now. Within one turn it stays one list that changes.
+    pub fn todos(&mut self, todos: &[Todo]) {
+        let turn = self.items.iter().rposition(|item| item.body.is_prompt()).unwrap_or(0);
+        let known = self.items[turn..].iter_mut().find(|item| matches!(item.body, Body::Todos(_)));
+        match known {
+            Some(item) => (item.body, item.rows) = (Body::Todos(todos.to_vec()), None),
+            None if todos.is_empty() => {}
+            None => {
+                self.push(Body::Todos(todos.to_vec()));
+                self.live_from = self.items.len();
+            }
+        }
+    }
+
+    /// Go back to just before an event. Gives the words of the prompt that was taken back.
+    pub fn rewind(&mut self, to_event: u64) -> Option<String> {
+        let from = self.items.iter().position(|item| item.seq >= to_event)?;
+        let gone = self.items.split_off(from);
+        (self.live_from, self.anchor) = (from, None);
+        self.output.1 = self.output.1.min(from);
+        gone.into_iter().find_map(|item| match item.body {
+            Body::Prompt { text, .. } => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Files came back. Many of them are counted up in front of the person's eyes.
+    pub fn files_are_back(&mut self, count: u64, now: u64) {
+        self.push(Body::Counted { count, since: now });
+        self.live_from = self.items.len();
     }
 
     /// The answer that was streaming broke off, and will be written again from the start.
@@ -151,7 +249,7 @@ impl Transcript {
             self.push(Body::Tool(Box::new(Tool::new(call, ""))));
         }
         // Its `ToolFinished` still comes, and says no more than this.
-        if let Some(Item { body: Body::Tool(tool), rows }) = self.tool(&call.id) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(&call.id) {
             tool.refused = Some(reason.to_owned());
             *rows = None;
         }
@@ -159,12 +257,12 @@ impl Transcript {
     }
 
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
-        if let Some(Item { body: Body::Thinking { text: thought, .. }, rows }) = self.live().last_mut() {
+        if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
             *rows = None;
             return;
         }
-        self.push(Body::Thinking { text: text.to_owned(), since: now, took: None });
+        self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: false });
     }
 
     fn end_thinking(&mut self, now: u64) {
@@ -211,6 +309,7 @@ impl Transcript {
 
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
+        let seq = self.seq;
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
@@ -222,19 +321,20 @@ impl Transcript {
                 Part::Text { text } if !text.trim().is_empty() => {
                     let item = take(&|body| matches!(body, Body::Answer(_)));
                     settled.push(match item {
-                        Some(Item { body: Body::Answer(mut document), rows })
+                        Some(Item { body: Body::Answer(mut document), rows, .. })
                             if document.source() == text =>
                         {
                             document.finish();
-                            Item { body: Body::Answer(document), rows }
+                            Item { seq, body: Body::Answer(document), rows }
                         }
-                        _ => Item { body: Body::Answer(Document::new(text)), rows: None },
+                        _ => Item { seq, body: Body::Answer(Document::new(text)), rows: None },
                     });
                 }
                 Part::Reasoning { text, .. } if !text.trim().is_empty() => {
                     let item = take(&|body| matches!(body, Body::Thinking { .. }));
                     settled.push(item.unwrap_or_else(|| Item {
-                        body: Body::Thinking { text: text.clone(), since: now, took: Some(0) },
+                        seq,
+                        body: Body::Thinking { text: text.clone(), since: now, took: Some(0), open: false },
                         rows: None,
                     }));
                 }
@@ -244,7 +344,7 @@ impl Transcript {
                     if let Some(Item { body: Body::Tool(live), .. }) = item {
                         tool.state = live.state;
                     }
-                    settled.push(Item { body: Body::Tool(Box::new(tool)), rows: None });
+                    settled.push(Item { seq, body: Body::Tool(Box::new(tool)), rows: None });
                 }
                 _ => {}
             }
@@ -260,7 +360,7 @@ impl Transcript {
         tool.state = State::Running { since: now };
         let body = Body::Tool(Box::new(tool));
         match self.tool(&call.id) {
-            Some(item) => *item = Item { body, rows: None },
+            Some(item) => (item.body, item.rows) = (body, None),
             None => self.push(body),
         }
         self.live_from = self.items.len();
@@ -271,11 +371,12 @@ impl Transcript {
             && let Body::Tool(tool) = &mut item.body
         {
             match &mut tool.detail {
-                Detail::Output(text) => {
+                Detail::Output { text, lines } => {
+                    *lines += output.matches('\n').count();
                     text.push_str(output);
                     keep_end(text, MAX_LIVE);
                 }
-                detail => *detail = Detail::Output(output.to_owned()),
+                detail => *detail = Detail::output(output),
             }
             item.rows = None;
         }
@@ -285,8 +386,27 @@ impl Transcript {
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
         {
+            let before = tool.detail.size();
             tool.finish(result, ms, display);
+            let after = tool.detail.size();
             item.rows = None;
+            self.output.0 = (self.output.0 + after).saturating_sub(before);
+        }
+        self.forget_old_output();
+    }
+
+    fn forget_old_output(&mut self) {
+        while self.output.0 > MAX_OUTPUT
+            && let Some(item) = self.items.get_mut(self.output.1)
+        {
+            self.output.1 += 1;
+            if let Body::Tool(tool) = &mut item.body
+                && let Detail::Output { text, .. } = &mut tool.detail
+                && text.len() > GLANCE
+            {
+                self.output.0 -= text.len() - end_of(text, GLANCE).len();
+                *text = end_of(text, GLANCE).to_owned();
+            }
         }
     }
 
@@ -301,32 +421,338 @@ impl Transcript {
         }
     }
 
-    /// The last `height` rows, oldest first.
-    pub fn tail(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
-        let mut need = height;
-        let mut from = self.items.len();
-        while from > 0 && need > 0 {
-            from -= 1;
-            need = need.saturating_sub(self.items[from].layout(width));
+    /// The rows to show, oldest first: the newest ones, or those at the place somebody
+    /// scrolled to. Only what is in view is laid out.
+    pub fn view(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
+        self.size = (width, height);
+        let from = match self.anchor {
+            Some(anchor) if anchor.item < self.items.len() => anchor,
+            _ => self.back_from_end(height),
+        };
+        let (mut rows, mut item, mut skip) = (Vec::new(), from.item, from.row);
+        let mut height_so_far = 0;
+        while item < self.items.len() && height_so_far < height {
+            height_so_far += self.height(item).saturating_sub(skip);
+            (item, skip) = (item + 1, 0);
         }
+        // The end is in view: from here on the newest text is followed again.
+        if item == self.items.len() && height_so_far <= height {
+            self.anchor = None;
+        }
+        let first = if self.anchor.is_none() { self.back_from_end(height) } else { from };
         static BLANK: Line =
             Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
-        let mut rows = Vec::new();
-        for index in from..self.items.len() {
-            let item = &self.items[index];
-            for _ in 0..self.gap_before(index) {
-                rows.push(Row { line: &BLANK, since: None, is_prompt: false });
+        for index in first.item..item {
+            let skip = if index == first.item { first.row } else { 0 };
+            let gap = self.gap_before(index);
+            for _ in skip..gap {
+                rows.push(Row {
+                    line: &BLANK,
+                    since: None,
+                    is_prompt: false,
+                    item: index,
+                    is_first: false,
+                    moment: None,
+                });
             }
+            let item = &self.items[index];
             let since = item.running_since();
-            for (at, line) in item.rows().enumerate() {
+            for (at, line) in item.rows().enumerate().skip(skip.saturating_sub(gap)) {
                 rows.push(Row {
                     line,
                     since: since.filter(|_| at == 0),
                     is_prompt: at == 0 && item.body.is_prompt(),
+                    item: index,
+                    is_first: at == 0,
+                    moment: item.moment().filter(|_| at == 0),
                 });
             }
         }
-        rows.split_off(rows.len().saturating_sub(height))
+        rows.truncate(height);
+        rows
+    }
+
+    /// Rows of an item, with the blank ones before it.
+    fn height(&mut self, index: usize) -> usize {
+        let width = self.size.0;
+        if index > 0 {
+            // Whether there is a gap depends on how the item before was laid out.
+            self.items[index - 1].layout(width);
+        }
+        self.items[index].layout(width) + self.gap_before(index)
+    }
+
+    /// The place `rows` above the end.
+    fn back_from_end(&mut self, rows: usize) -> Anchor {
+        self.back(Anchor { item: self.items.len(), row: 0 }, rows)
+    }
+
+    fn back(&mut self, mut from: Anchor, mut rows: usize) -> Anchor {
+        while rows > from.row {
+            rows -= from.row;
+            let Some(before) = from.item.checked_sub(1) else { return Anchor::default() };
+            from = Anchor { item: before, row: self.height(before) };
+        }
+        Anchor { row: from.row - rows, ..from }
+    }
+
+    /// Move the view. At the end it follows the newest text again.
+    pub fn scroll(&mut self, by: isize) {
+        let height = self.size.1;
+        let from = match self.anchor {
+            Some(anchor) => anchor,
+            None => self.back_from_end(height),
+        };
+        if by < 0 {
+            let to = self.back(from, by.unsigned_abs());
+            // A conversation that fits has nowhere to go.
+            self.anchor = (to != from).then_some(to).or(self.anchor);
+            return;
+        }
+        if self.anchor.is_none() {
+            return;
+        }
+        let mut to = from;
+        to.row += by.unsigned_abs();
+        while to.item < self.items.len() && to.row >= self.height(to.item) {
+            to = Anchor { item: to.item + 1, row: to.row - self.height(to.item) };
+        }
+        let last = self.back_from_end(height);
+        self.anchor = ((to.item, to.row) < (last.item, last.row)).then_some(to);
+    }
+
+    /// A moment that began at `now` or shortly before is still going on.
+    pub fn has_moment(&self, now: u64) -> bool {
+        self.items.iter().rev().take(4).filter_map(Item::moment).any(|moment| {
+            let (Moment::Proved { since } | Moment::Counted { since, .. }) = moment;
+            now.saturating_sub(since) < MOMENT_MS
+        })
+    }
+
+    pub fn is_scrolled(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    pub fn go_to_start(&mut self) {
+        self.anchor = Some(Anchor::default());
+    }
+
+    pub fn go_to_end(&mut self) {
+        self.anchor = None;
+    }
+
+    /// What was done last, in one line.
+    pub fn last_line(&self) -> Option<String> {
+        self.items.iter().rev().take(8).find_map(|item| match &item.body {
+            Body::Tool(tool) => Some(format!("{} {}", tool.verb, tool.object)),
+            Body::Answer(document) => document.source().trim().lines().next_back().map(str::to_owned),
+            _ => None,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The next item in this direction, or the last one there is when nothing is marked.
+    pub fn step(&self, from: Option<usize>, to: Direction) -> Option<usize> {
+        let last = self.items.len().checked_sub(1)?;
+        Some(match (from, to) {
+            (None, Direction::Up) => last,
+            (None, Direction::Down) => 0,
+            (Some(from), Direction::Up) => from.saturating_sub(1),
+            (Some(from), Direction::Down) => (from + 1).min(last),
+        })
+    }
+
+    pub fn prompt(&self, from: usize, to: Direction) -> Option<usize> {
+        let is_prompt = |index: &usize| self.items[*index].body.is_prompt();
+        match to {
+            Direction::Up => (0..from.min(self.items.len())).rev().find(is_prompt),
+            Direction::Down => (from + 1..self.items.len()).find(is_prompt),
+        }
+    }
+
+    /// Move the view as little as possible so that the item can be seen.
+    pub fn show(&mut self, item: usize) {
+        self.show_row(item, 0);
+    }
+
+    fn show_row(&mut self, item: usize, row: usize) {
+        let (_, height) = self.size;
+        if item >= self.items.len() || height == 0 {
+            return;
+        }
+        let whole = self.height(item);
+        let gap = self.gap_before(item);
+        let from = self.anchor.unwrap_or_else(|| self.back_from_end(height));
+        let start = Anchor { item, row: (gap + row).min(whole.saturating_sub(1)) };
+        let is_above = (start.item, start.row) < (from.item, from.row);
+        if is_above {
+            self.anchor = Some(self.back(start, 1));
+            return;
+        }
+        // The end of the item, or as much of it as fits under its first row.
+        let end = Anchor { item, row: whole.min(start.row + height.saturating_sub(2)) };
+        let lowest = self.back(end, height.saturating_sub(1));
+        if (lowest.item, lowest.row) > (from.item, from.row) {
+            self.anchor = Some(lowest);
+        } else {
+            self.anchor = Some(from);
+        }
+    }
+
+    /// Open or close an item. False when it has nothing more to show.
+    pub fn toggle(&mut self, item: usize) -> bool {
+        let Some(Item { body, rows, .. }) = self.items.get_mut(item) else { return false };
+        match body {
+            Body::Tool(tool) if !matches!(tool.detail, Detail::None) => {
+                tool.open = Some(match tool.detail {
+                    // A change that is shown in part opens all the way first.
+                    Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
+                    _ => !tool.is_open(),
+                });
+            }
+            Body::Thinking { open, .. } => *open = !*open,
+            _ => return false,
+        }
+        *rows = None;
+        true
+    }
+
+    /// Show the row of an item that holds a word, opening the item when it hides there.
+    pub fn show_word(&mut self, item: usize, wanted: &str) {
+        let (width, _) = self.size;
+        for is_second_try in [false, true] {
+            self.height(item);
+            let row =
+                self.items[item].rows().position(|line| !search::fold(&line.text).find(wanted).is_empty());
+            if let Some(row) = row {
+                return self.show_row(item, row);
+            }
+            if is_second_try || !self.toggle(item) {
+                break;
+            }
+            self.items[item].layout(width);
+        }
+        self.show(item);
+    }
+
+    pub fn holds(&self, item: usize, wanted: &str) -> bool {
+        self.items.get(item).is_some_and(|item| match &item.body {
+            Body::Prompt { text, .. } | Body::Thinking { text, .. } | Body::Note { text, .. } => {
+                search::contains(text, wanted)
+            }
+            Body::Answer(document) => search::contains(document.source(), wanted),
+            Body::Tool(tool) => {
+                search::contains(&tool.object, wanted)
+                    || match &tool.detail {
+                        Detail::None => false,
+                        Detail::Output { text, .. } => search::contains(text, wanted),
+                        Detail::Diff(diff) => diff.holds(wanted),
+                    }
+            }
+            Body::Receipt { .. } | Body::Counted { .. } => false,
+            Body::Todos(todos) => todos.iter().any(|todo| search::contains(&todo.text, wanted)),
+        })
+    }
+
+    /// What an item is, in words, and its text as it was written.
+    pub fn source(&self, item: usize) -> Option<(&'static str, String)> {
+        Some(match &self.items.get(item)?.body {
+            Body::Prompt { text, .. } => ("the prompt", text.clone()),
+            Body::Answer(document) => ("the answer", document.source().to_owned()),
+            Body::Thinking { text, .. } => ("the thought", text.clone()),
+            Body::Note { text, .. } => ("the line", text.clone()),
+            Body::Tool(tool) => match &tool.detail {
+                Detail::None => ("the line", tool.object.clone()),
+                Detail::Output { text, .. } => ("the output", text::output(text).into_owned()),
+                Detail::Diff(diff) => ("the change", diff.to_text()),
+            },
+            Body::Todos(todos) => {
+                let line = |todo: &Todo| {
+                    let mark = if todo.status == TodoStatus::Done { "x" } else { " " };
+                    format!("- [{mark}] {}\n", todo.text)
+                };
+                ("the plan", todos.iter().map(line).collect())
+            }
+            Body::Receipt { receipt, ms, .. } => {
+                let mut rows = Vec::new();
+                receipt::rows(receipt, *ms, 80, &mut rows);
+                ("the receipt", rows.iter().skip(1).map(|row| format!("{}\n", row.text)).collect())
+            }
+            Body::Counted { count, .. } => ("the line", counted(*count).text),
+        })
+    }
+
+    /// The code in an answer, all blocks of it, exactly as written.
+    pub fn code(&self, item: usize) -> Option<String> {
+        match &self.items.get(item)?.body {
+            Body::Answer(document) => document.code(),
+            Body::Tool(tool) if tool.verb == "Run" => Some(tool.object.clone()),
+            _ => None,
+        }
+    }
+
+    /// The first web address or file that an item names.
+    pub fn address(&self, item: usize) -> Option<String> {
+        match &self.items.get(item)?.body {
+            Body::Tool(tool) if matches!(tool.verb.as_str(), "Read" | "Edit" | "Write" | "Fetch") => {
+                Some(tool.object.clone())
+            }
+            Body::Answer(document) => document.links().next().map(|link| link.to_string()),
+            Body::Prompt { text, .. } | Body::Note { text, .. } => {
+                crate::markdown::find_address(text).map(|(_, address)| address.to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// The conversation as a document: prompts as quotes, commands and changes as code.
+    pub fn as_markdown(&self) -> String {
+        let mut out = String::new();
+        for (index, item) in self.items.iter().enumerate() {
+            let Some((_, text)) = self.source(index) else { continue };
+            let text = text.trim_end();
+            match &item.body {
+                Body::Prompt { .. } => {
+                    out.extend(text.lines().map(|line| format!("> {line}\n")));
+                }
+                Body::Answer(_) | Body::Note { .. } | Body::Counted { .. } | Body::Todos(_) => {
+                    out.push_str(text)
+                }
+                Body::Thinking { .. } => continue,
+                Body::Tool(tool) => {
+                    out.push_str(&format!("**{}** `{}`", tool.verb, tool.object));
+                    if !matches!(tool.detail, Detail::None) {
+                        // One more mark than any in the text, so that nothing ends it early.
+                        let longest = text.split(|letter| letter != '`').map(str::len).max().unwrap_or(0);
+                        let fence = "`".repeat(longest.max(2) + 1);
+                        out.push_str(&format!("\n\n{fence}\n{text}\n{fence}"));
+                    }
+                }
+                Body::Receipt { .. } => out.push_str(&format!("```\n{text}\n```")),
+            }
+            out.push_str("\n\n");
+        }
+        out
+    }
+
+    /// The last answer with text, and whether it is complete.
+    pub fn last_answer(&self) -> Option<(String, bool)> {
+        self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
+            Body::Answer(document) if !document.source().trim().is_empty() => {
+                Some((document.source().to_owned(), index < self.live_from))
+            }
+            _ => None,
+        })
+    }
+
+    /// A page of our own, such as the help.
+    pub fn page(&mut self, markdown: &str) {
+        self.push(Body::Answer(Document::new(markdown)));
+        self.live_from = self.items.len();
+        self.go_to_end();
     }
 
     /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
@@ -364,6 +790,16 @@ impl Item {
         }
     }
 
+    fn moment(&self) -> Option<Moment> {
+        match &self.body {
+            Body::Receipt { receipt, since, .. } if receipt::is_all_proved(receipt) => {
+                Some(Moment::Proved { since: *since })
+            }
+            Body::Counted { count, since } => Some(Moment::Counted { count: *count, since: *since }),
+            _ => None,
+        }
+    }
+
     fn running_since(&self) -> Option<u64> {
         match &self.body {
             Body::Tool(tool) => match tool.state {
@@ -389,7 +825,7 @@ impl Body {
                 }
             }
             Self::Answer(_) => {}
-            Self::Thinking { text, took, .. } => {
+            Self::Thinking { text, took, open, .. } => {
                 let gist = text::prose(text);
                 let gist = gist.trim().rsplit(". ").next().unwrap_or("").replace('\n', " ");
                 let verb = if took.is_some() { "Thought" } else { "Thinking" };
@@ -397,10 +833,28 @@ impl Body {
                 if let Some(ms) = took.filter(|ms| *ms > 0) {
                     result.push(&format::took(ms), SOFT);
                 }
-                out.push(ledger(verb, SOFT, &gist, SOFT.italic(), &result, width));
+                out.push(ledger(verb, SOFT, if *open { "" } else { &gist }, SOFT.italic(), &result, width));
+                if *open {
+                    let indent = Line::new(&" ".repeat(VERBS), TEXT);
+                    for line in text::prose(text.trim()).split('\n') {
+                        wrap(&Line::new(line, SOFT.italic()), width, &indent, &indent, out);
+                    }
+                }
             }
             Self::Tool(tool) => tool.rows(width, out),
-            Self::Receipt { receipt, ms } => receipt::rows(receipt, *ms, width, out),
+            Self::Receipt { receipt, ms, .. } => receipt::rows(receipt, *ms, width, out),
+            Self::Counted { count, .. } => out.push(counted(*count)),
+            Self::Todos(todos) => {
+                for todo in todos {
+                    let (mark, mark_style, style) = match todo.status {
+                        TodoStatus::Done => ("✓ ", GOOD, SOFT),
+                        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
+                        TodoStatus::Pending => ("○ ", SOFT, TEXT),
+                    };
+                    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
+                    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
+                }
+            }
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
                     wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
@@ -476,11 +930,11 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::Output(output);
+            self.detail = Detail::output(&output);
         }
         if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::Output(reason.clone());
+            self.detail = Detail::output(reason);
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -505,9 +959,9 @@ impl Tool {
             State::Waiting | State::Done => SOFT,
         };
         out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
-        if let (State::Running { .. }, Detail::Output(output)) = (self.state, &self.detail) {
+        if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = if self.open == Some(true) { MAX_OPEN } else { LIVE_PREVIEW };
-            return output_rows(output, width, limit, false, out);
+            return output_rows(text, *lines, width, limit, false, out);
         }
         if !self.is_open() {
             return;
@@ -519,28 +973,55 @@ impl Tool {
                 let limit = if self.open == Some(true) { MAX_OPEN } else { DIFF_PREVIEW };
                 diff.rows(width, limit, out);
             }
-            Detail::Output(output) => {
+            Detail::Output { text, lines } => {
                 let limit = if self.open == Some(true) { MAX_OPEN } else { FAILURE_PREVIEW };
                 out.push(Line::default());
-                output_rows(output, width, limit, true, out);
+                output_rows(text, *lines, width, limit, true, out);
             }
         }
     }
 }
 
 /// The end of what a command printed: that is where it says what went wrong.
-fn output_rows(output: &str, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
+fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
     let indent = Line::new(&" ".repeat(VERBS), TEXT);
-    let count = output.trim_end().lines().count();
-    if say_more && count > limit {
+    let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
+    if say_more && lines > kept.len() {
         let mut line = indent.clone();
-        line.push(&format!("{} more lines", count - limit), SOFT);
+        line.push(&format!("{} more lines", lines - kept.len()), SOFT);
         out.push(line);
     }
-    for line in output.trim_end().lines().skip(count.saturating_sub(limit)) {
-        let line = Line::new(&text::shorten(&text::output(line), width.saturating_sub(VERBS)), SOFT);
+    for line in kept.into_iter().rev() {
+        let mut line = line;
+        // No row shows more of a line than this, whatever is hidden in it.
+        let most = width * 16;
+        if line.len() > most {
+            line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
+        }
+        let line = text::output(line);
+        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
         wrap(&line, width, &indent, &indent, out);
     }
+}
+
+impl Detail {
+    fn output(output: &str) -> Self {
+        let lines = output.trim_end().matches('\n').count() + 1;
+        Self::Output { text: end_of(output, MAX_LIVE).to_owned(), lines }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::Output { text, .. } => text.len(),
+            Self::None | Self::Diff(_) => 0,
+        }
+    }
+}
+
+/// The last `most` bytes, or a few less.
+fn end_of(text: &str, most: usize) -> &str {
+    let from = (text.len().saturating_sub(most)..=text.len()).find(|at| text.is_char_boundary(*at));
+    &text[from.unwrap_or(0)..]
 }
 
 pub fn one_line(text: &str) -> String {
@@ -552,7 +1033,7 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
-fn describe(call: &ToolCall, title: &str) -> (String, String) {
+pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
         names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
@@ -586,7 +1067,7 @@ mod tests {
     use super::*;
 
     fn text(transcript: &mut Transcript) -> String {
-        transcript.tail(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+        transcript.view(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
     }
 
     /// TUI-069
@@ -629,6 +1110,37 @@ mod tests {
         insta::assert_snapshot!(text(&mut transcript));
     }
 
+    /// TUI-120, TUI-125, TUI-126
+    #[test]
+    fn a_hidden_word_is_found_and_copied_as_it_was_written() {
+        let mut transcript = Transcript::default();
+        for number in 0..60 {
+            transcript.message(&Message::user(format!("prompt {number}")), 0);
+        }
+        let call =
+            ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
+        transcript.tool_started(&call, &Access::None, "", 0);
+        let output: String = (0..300).map(|n| format!("line {n}\n")).collect();
+        transcript.tool_finished("c", &ToolResult::ok("c", output.clone()), 5, None);
+        let code = "x".repeat(300);
+        transcript.message(&Message::assistant(format!("Do:\n\n```sh\n{code}\n\tmake\n```\n")), 0);
+        for number in 60..90 {
+            transcript.message(&Message::user(format!("prompt {number}")), 0);
+        }
+        transcript.view(40, 10);
+        assert!(transcript.holds(60, "line 250") && !transcript.holds(61, "line 250"));
+        transcript.show_word(60, "line 250");
+        assert!(text(&mut transcript).contains("line 250"));
+        transcript.view(40, 10);
+        assert_eq!(transcript.source(60).unwrap().1, output);
+        assert_eq!(transcript.code(61).unwrap(), format!("{code}\n\tmake\n"));
+        assert_eq!(transcript.prompt(60, Direction::Up), Some(59));
+        transcript.show(3);
+        let shown: String = transcript.view(40, 10).iter().map(|row| row.line.text.clone()).collect();
+        assert!(shown.contains("prompt 3") && !shown.contains("prompt 20"), "{shown}");
+        assert!(transcript.as_markdown().contains("> prompt 3\n"));
+    }
+
     #[test]
     fn a_refused_call_says_why() {
         let mut transcript = Transcript::default();
@@ -649,6 +1161,17 @@ mod tests {
         transcript.void_live();
         transcript.text_delta("Hello.", 2);
         assert_eq!(text(&mut transcript), "hi\n\nHello.\n");
+    }
+
+    #[test]
+    fn a_plan_stays_one_list_that_changes() {
+        let todo = |text: &str, status| Todo { text: text.into(), status };
+        let mut transcript = Transcript::default();
+        transcript.message(&Message::user("go"), 0);
+        transcript.todos(&[todo("read", TodoStatus::InProgress), todo("write", TodoStatus::Pending)]);
+        transcript.note("something", SOFT);
+        transcript.todos(&[todo("read", TodoStatus::Done), todo("write", TodoStatus::InProgress)]);
+        assert_eq!(text(&mut transcript), "go\n\n✓ read\n▸ write\n\nsomething\n");
     }
 
     #[test]

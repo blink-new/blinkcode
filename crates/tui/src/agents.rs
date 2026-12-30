@@ -1,0 +1,277 @@
+//! The agents that work beside the main one, up to hundreds of them.
+
+use crate::{
+    composer::Composer,
+    format, search,
+    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
+    text::{self, Line},
+    transcript::Transcript,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    NeedsYou,
+    Working,
+    Failed,
+    Done,
+}
+
+impl Group {
+    fn name(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Working => "Working",
+            Self::Failed => "Failed",
+            Self::Done => "Done",
+        }
+    }
+
+    fn mark(self) -> (&'static str, Style) {
+        match self {
+            Self::NeedsYou => ("!", WARN),
+            Self::Working => ("▸", ACCENT),
+            Self::Failed => ("✗", BAD),
+            Self::Done => ("✓", GOOD),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub task: String,
+    pub started: u64,
+    /// When it ended, whether it went well, and what it said.
+    pub ended: Option<(u64, bool, String)>,
+    pub dollars: f64,
+    pub transcript: Transcript,
+    /// What was typed for it and not sent.
+    pub draft: Composer,
+}
+
+#[derive(Debug, Default)]
+pub struct Agents {
+    all: Vec<Agent>,
+}
+
+/// The list while it is on screen.
+#[derive(Debug, Default)]
+pub struct AgentList {
+    pub filter: Composer,
+    /// The mark is on an agent, not on a row: agents that come and go don't move it.
+    pub marked: Option<String>,
+    /// The agent whose stop has to be confirmed.
+    pub stopping: Option<String>,
+}
+
+impl Agents {
+    pub fn add(&mut self, agent: Agent) {
+        match self.get(&agent.id) {
+            // It was seen before it was introduced.
+            Some(known) => (known.name, known.model, known.task) = (agent.name, agent.model, agent.task),
+            None => self.all.push(agent),
+        }
+    }
+
+    pub fn get(&mut self, id: &str) -> Option<&mut Agent> {
+        // The newest agents say the most.
+        self.all.iter_mut().rev().find(|agent| agent.id == id)
+    }
+
+    pub fn running(&self) -> usize {
+        self.all.iter().filter(|agent| agent.ended.is_none()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    fn group(agent: &Agent, waiting: &[String]) -> Group {
+        match &agent.ended {
+            _ if waiting.contains(&agent.id) => Group::NeedsYou,
+            None => Group::Working,
+            Some((_, false, _)) => Group::Failed,
+            Some((_, true, _)) => Group::Done,
+        }
+    }
+
+    /// The agents that fit the filter: who needs the person first, then by when they started.
+    fn listed(&self, list: &AgentList, waiting: &[String]) -> Vec<(Group, &Agent)> {
+        let wanted = search::query(&list.filter.full_text());
+        let fits = |agent: &&Agent| {
+            wanted.is_empty()
+                || [&agent.name, &agent.task, &agent.model].iter().any(|text| search::contains(text, &wanted))
+        };
+        let mut listed: Vec<_> =
+            self.all.iter().filter(fits).map(|agent| (Self::group(agent, waiting), agent)).collect();
+        listed.sort_by_key(|(group, _)| *group);
+        listed
+    }
+
+    /// Move the mark by rows, or put it on the first agent when it has none.
+    pub fn step(&self, list: &mut AgentList, waiting: &[String], by: isize) {
+        let listed = self.listed(list, waiting);
+        let at = list.marked.as_ref().and_then(|id| listed.iter().position(|(_, agent)| agent.id == *id));
+        let at = at.map_or(0, |at| at.saturating_add_signed(by).min(listed.len().saturating_sub(1)));
+        list.marked = listed.get(at).map(|(_, agent)| agent.id.clone());
+    }
+
+    pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
+        let listed = self.listed(list, waiting);
+        let count =
+            |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
+        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
+        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
+            let count = count(group);
+            if count > 0 {
+                title.push(
+                    &format!("   {count} {}", group.name().to_lowercase()),
+                    if group == Group::NeedsYou { WARN } else { SOFT },
+                );
+            }
+        }
+        let mut rows = vec![title, Line::default()];
+        // A row, the agent on it, and its mark.
+        type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
+        let mut body: Vec<Row<'_>> = Vec::new();
+        let mut last = None;
+        for (group, agent) in &listed {
+            if last != Some(*group) {
+                if last.is_some() {
+                    body.push((Line::default(), None, None));
+                }
+                body.push((Line::new(group.name(), SOFT), None, None));
+                last = Some(*group);
+            }
+            body.push((agent.line(*group, width, now), Some(agent), Some(group.mark())));
+        }
+        if listed.is_empty() {
+            body.push((Line::new("No agent fits", SOFT), None, None));
+        }
+        let marked = body
+            .iter()
+            .position(|(_, agent, _)| agent.is_some_and(|agent| Some(&agent.id) == list.marked.as_ref()));
+        let room = height.saturating_sub(rows.len()).max(1);
+        // The mark stays in the middle third, so that what comes next can be seen.
+        let last_start = body.len().saturating_sub(room);
+        let skipped = marked.map_or(0, |at| at.saturating_sub(room / 2)).min(last_start);
+        let above = rows.len();
+        let mut marks = Vec::new();
+        for (at, (line, _, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
+            if let Some(mark) = mark {
+                marks.push((above + at - skipped, mark));
+            }
+            rows.push(line);
+        }
+        Rows { rows, marks, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Rows {
+    pub rows: Vec<Line>,
+    /// The state of the agent on a row.
+    pub marks: Vec<(usize, (&'static str, Style))>,
+    pub marked: Option<usize>,
+}
+
+impl Agent {
+    pub fn new(id: String, name: String, model: String, task: String, now: u64) -> Self {
+        Self {
+            id,
+            name,
+            model,
+            task,
+            started: now,
+            ended: None,
+            dollars: 0.0,
+            transcript: Transcript::default(),
+            draft: Composer::default(),
+        }
+    }
+
+    /// Name, what it does or did, how long, what it cost.
+    fn line(&self, group: Group, width: usize, now: u64) -> Line {
+        const NAME: usize = 18;
+        let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
+        let right = if width < 40 {
+            format!(" {}", format::elapsed(took))
+        } else {
+            format!("{:>8}{:>9}", format::elapsed(took), format::dollars(self.dollars))
+        };
+        let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
+        let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
+        if width < 40 {
+            line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
+            line.push(&right, SOFT);
+            return line;
+        }
+        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
+        let what = match (&self.ended, group) {
+            (Some((_, _, said)), _) if !said.trim().is_empty() => said.clone(),
+            (None, _) => self.transcript.last_line().unwrap_or_else(|| self.task.clone()),
+            _ => self.task.clone(),
+        };
+        let room = width.saturating_sub(line.width() + right.len() + 1);
+        line.push(&text::shorten(&text::prose(what.trim()).replace('\n', " "), room), SOFT);
+        line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
+        line.push(&right, SOFT);
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agents(count: usize) -> Agents {
+        let mut agents = Agents::default();
+        for n in 0..count {
+            let mut agent =
+                Agent::new(format!("a{n}"), format!("agent {n}"), "m".into(), format!("task {n}"), 0);
+            if n % 3 == 0 {
+                agent.ended = Some((60_000, n % 2 == 0, "said so".into()));
+            }
+            agents.add(agent);
+        }
+        agents
+    }
+
+    /// TUI-321, TUI-322
+    #[test]
+    fn the_mark_stays_on_its_agent() {
+        let mut agents = agents(5);
+        let mut list = AgentList::default();
+        agents.step(&mut list, &[], 0);
+        agents.step(&mut list, &[], 1);
+        assert_eq!(list.marked.as_deref(), Some("a2"));
+        agents.add(Agent::new("new".into(), "new".into(), "m".into(), "t".into(), 5));
+        let waiting = ["new".to_owned()];
+        assert_eq!(list.marked.as_deref(), Some("a2"));
+        let rows = agents.rows(&list, &waiting, 80, 20, 60_000);
+        assert!(rows.rows[3].text.starts_with("new"), "who needs the person comes first");
+        assert!(rows.rows[rows.marked.unwrap()].text.starts_with("agent 2"));
+        list.filter.type_text("zzz");
+        agents.step(&mut list, &waiting, 1);
+        assert_eq!(list.marked, None);
+        assert_eq!(agents.rows(&list, &waiting, 80, 20, 0).rows.len(), 3);
+    }
+
+    #[test]
+    fn two_hundred_agents_fit_any_screen() {
+        let agents = agents(200);
+        for (width, height) in [(100, 40), (40, 10), (20, 5)] {
+            let mut list = AgentList::default();
+            agents.step(&mut list, &[], 0);
+            for _ in 0..199 {
+                let rows = agents.rows(&list, &[], width, height, 60_000);
+                assert!(rows.rows.len() <= height && rows.marked.is_some());
+                assert!(rows.rows.iter().skip(1).all(|row| row.width() <= width), "{width}x{height}");
+                agents.step(&mut list, &[], 1);
+            }
+            assert_eq!(list.marked.as_deref(), Some("a198"));
+        }
+    }
+}
