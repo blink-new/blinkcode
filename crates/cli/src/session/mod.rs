@@ -8,7 +8,7 @@ mod facts;
 mod files;
 pub mod offered;
 mod parts;
-pub mod rules;
+pub mod company;
 mod stand_ins;
 
 use std::{

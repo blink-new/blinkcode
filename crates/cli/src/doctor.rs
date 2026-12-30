@@ -17,7 +17,7 @@ use blinkcode_protocol::Masker;
 use blinkcode_update::{How, install_method, this_version};
 use serde_json::json;
 
-use crate::{exit::Exit, out, session::rules};
+use crate::{exit::Exit, out, session::company};
 
 /// A proxy that is there answers at once.
 const PROXY_TIME: Duration = Duration::from_secs(5);
@@ -171,10 +171,10 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     for rules in config.company_rules() {
         found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
     }
-    if let Err(refused) = rules::may_start(&config) {
+    if let Err(refused) = company::may_start(&config) {
         found.add("company", State::Problem, refused);
     }
-    for text in rules::not_applied(&config) {
+    for text in company::not_applied(&config) {
         found.add("settings", State::Problem, text);
     }
     if !config.held_back().is_empty() {
