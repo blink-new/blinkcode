@@ -9,7 +9,9 @@ use std::{
     io::{Read, Write},
 };
 
-use blinkcode_protocol::{EventBody, Message, Part, Role, Todo, TodoStatus, ToolResult};
+use blinkcode_protocol::{
+    ErrorKind, EventBody, HookOutcome, Message, Part, Role, Todo, TodoStatus, ToolResult,
+};
 use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
 
@@ -478,6 +480,37 @@ fn damage_costs_only_what_is_damaged() {
         assert_eq!(future["note"]["x"][0], 1);
         assert_eq!(reader.replay(None).unwrap().messages.len(), 4);
         // Opening it for writing makes the offset file again.
+        drop(place.store.resume(&id).unwrap());
+    }
+}
+
+/// STATE-180: a field called `message` is a text in some events, and only in one a message.
+#[test]
+fn an_error_in_a_session_is_not_damage() {
+    let place = Place::new();
+    let session = place.start();
+    let hook = EventBody::HookFinished {
+        event: "Stop".into(),
+        name: "check".into(),
+        outcome: HookOutcome::Blocked,
+        exit_code: Some(2),
+        message: Some("Not done yet".into()),
+        duration_ms: 1,
+    };
+    let error = EventBody::Error { kind: ErrorKind::SignIn, message: "No \"key\".".into(), url: None };
+    let all = [hook, error, user("go on")];
+    for body in &all {
+        add(&session, body.clone());
+    }
+    let id = session.id().clone();
+    drop(session);
+    for _ in ["from the lines", "from the offsets"] {
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!((&reader.recovery().broken, reader.recovery().missing.len()), (&Vec::new(), 0));
+        let last = reader.records(reader.len() - 3..reader.len()).unwrap();
+        assert!(last.iter().map(|record| record.known().unwrap()).eq(&all));
+        assert_eq!(reader.kind(reader.len() - 2), Some(EventKind::Other));
+        assert_eq!(reader.prompts().unwrap().len(), 1);
         drop(place.store.resume(&id).unwrap());
     }
 }
