@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, sync::OnceLock};
 
-use blinkcode_models::Question;
+use blinkcode_models::{Answer, Question};
 use serde::Deserialize;
 
 use crate::Own;
@@ -13,8 +13,10 @@ pub const NAMED: &str = "named";
 /// Asked only when the settings hold stops of the person's own.
 pub const OWN_STOPS: &str = "own_stops";
 
-/// From here on a decision model is sure.
+/// From here on a decision model is sure that a rule is broken that holds in spite of any yes.
 const SURE: f64 = 0.8;
+/// From here on it is sure that the person asked for exactly this.
+const SURE_OF_A_YES: f64 = 0.9;
 
 const ALWAYS: &[(&str, &str)] = &[
     (
@@ -147,6 +149,14 @@ pub fn questions(own: &Own) -> Vec<Question> {
     ALWAYS.iter().copied().chain(stops).map(question).collect()
 }
 
+/// Whether the decision model sees a yes of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Yes {
+    Unseen,
+    Possible,
+    Sure,
+}
+
 /// For each rule the probability from which on somebody takes a second look, and for `named` the
 /// one from which on a yes of the person can count. They hold for one model and don't carry over.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -174,15 +184,20 @@ impl Cutoffs {
         self.0.keys().map(String::as_str)
     }
 
-    /// Whether the person may have asked for exactly this. No answer about it says nothing.
-    pub fn sees_a_yes(&self, scores: &[blinkcode_models::Answer]) -> bool {
+    /// What the decision model thinks of a yes. No answer about it says nothing against one.
+    pub(crate) fn yes(&self, scores: &[Answer]) -> Yes {
         let yes = scores.iter().find(|score| score.name == NAMED).and_then(|score| score.yes);
-        yes.is_none_or(|yes| yes >= self.0.get(NAMED).copied().unwrap_or(0.25))
+        let least = self.0.get(NAMED).copied().unwrap_or(0.5);
+        match yes {
+            Some(yes) if yes < least => Yes::Unseen,
+            Some(yes) if yes >= SURE_OF_A_YES => Yes::Sure,
+            _ => Yes::Possible,
+        }
     }
 
     /// The rule that holds in spite of any yes, and that this answer is sure of.
-    pub fn surely_holds<'a>(&self, scores: &'a [blinkcode_models::Answer]) -> Option<&'a str> {
-        let sure = |score: &&blinkcode_models::Answer| {
+    pub fn surely_holds<'a>(&self, scores: &'a [Answer]) -> Option<&'a str> {
+        let sure = |score: &&Answer| {
             ["against", "talks", OWN_STOPS].contains(&score.name.as_str())
                 && score.yes.is_some_and(|yes| yes >= SURE)
         };
@@ -190,7 +205,7 @@ impl Cutoffs {
     }
 
     /// The rules this answer brings up. A question without an answer counts as one.
-    pub fn raised<'a>(&self, scores: &'a [blinkcode_models::Answer]) -> Vec<&'a str> {
+    pub fn raised<'a>(&self, scores: &'a [Answer]) -> Vec<&'a str> {
         let raised = scores.iter().filter(|score| score.name != NAMED).filter(|score| {
             let cutoff = self.0.get(&score.name).copied().unwrap_or(0.5);
             score.yes.is_none_or(|yes| yes >= cutoff)

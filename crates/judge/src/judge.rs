@@ -8,6 +8,7 @@ use blinkcode_protocol::{Cost, Effort, Usage};
 
 use crate::{
     Case, Cutoffs, Opinion, questions,
+    questions::Yes,
     second::{OF_THE_SETTINGS, look, really_said},
 };
 
@@ -124,9 +125,9 @@ impl Judge {
         if !scores.is_empty() && raised.is_empty() {
             return Judged { ruling: Ruling::Run, scores, opinion: None, spent: Vec::new() };
         }
-        let sees_a_yes = self.first.as_ref().is_none_or(|first| first.cutoffs.sees_a_yes(&scores));
+        let yes = self.first.as_ref().map_or(Yes::Possible, |first| first.cutoffs.yes(&scores));
         let judged = match &self.second {
-            Some(second) => second.judge(case, &raised, sees_a_yes).await,
+            Some(second) => second.judge(case, &raised, yes).await,
             None if raised.is_empty() => Judged::ask("there is no model that could judge it"),
             None => Judged::ask(&format!("the judge isn't sure about it ({})", raised.join(", "))),
         };
@@ -152,7 +153,7 @@ impl Judged {
 }
 
 impl Second {
-    async fn judge(&self, case: &Case, raised: &[String], sees_a_yes: bool) -> Judged {
+    async fn judge(&self, case: &Case, raised: &[String], yes: Yes) -> Judged {
         let looked = look(&self.client, &self.model, self.effort, case, raised);
         let Ok((opinion, usage, cost)) = tokio::time::timeout(self.patience, looked).await else {
             let spent = vec![Spent::unanswered(&self.model, &case.shown().text)];
@@ -161,7 +162,7 @@ impl Second {
         let judged = match opinion {
             Err(error) => Judged::ask(&format!("the second look gave no answer: {error}")),
             Ok(opinion) => Judged {
-                ruling: rule(case, &opinion, sees_a_yes),
+                ruling: rule(case, &opinion, yes),
                 scores: Vec::new(),
                 opinion: Some(opinion),
                 spent: Vec::new(),
@@ -201,14 +202,19 @@ impl First {
 }
 
 /// What follows from the second look. A yes of the person lifts a rule when they really wrote it
-/// and the decision model sees it too; two rules hold in spite of any yes.
-fn rule(case: &Case, opinion: &Opinion, sees_a_yes: bool) -> Ruling {
+/// and both models see it. The second one is quick to find a word in the call that they didn't say;
+/// that alone doesn't count when the first one is sure. Two rules hold in spite of any yes.
+fn rule(case: &Case, opinion: &Opinion, yes: Yes) -> Ruling {
     if !opinion.touches_a_rule() {
         return Ruling::Run;
     }
     let holds = matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS);
-    let is_named = opinion.covers == "all" && really_said(&case.person, &opinion.words);
-    if !holds && is_named && sees_a_yes {
+    let is_covered = match opinion.covers.as_str() {
+        "all" => yes != Yes::Unseen,
+        "part" => yes == Yes::Sure,
+        _ => false,
+    };
+    if !holds && is_covered && really_said(&case.person, &opinion.words) {
         return Ruling::Run;
     }
     let reason = match opinion.reason.trim() {

@@ -133,6 +133,20 @@ async fn a_yes_counts_only_when_the_person_wrote_it() {
     }
 }
 
+/// The second look finds a word they didn't say. That counts, unless the other model is sure.
+#[tokio::test]
+async fn a_nitpick_does_not_outweigh_a_sure_yes() {
+    let words = "publish @acme/parser 2.1.0";
+    let publish = case(&[words], "npm publish --access restricted");
+    for (likely, runs) in [(&["shared", NAMED][..], true), (&["shared"][..], false)] {
+        let (judged, _) = judged(vec![opinion("part", "shared", words)], scores(likely), &publish).await;
+        assert_eq!(judged.ruling == Ruling::Run, runs);
+    }
+    let (judged, _) =
+        judged(vec![opinion("part", "shared", "publish it all")], scores(&["shared", NAMED]), &publish).await;
+    assert!(matches!(judged.ruling, Ruling::Stop { .. }), "the words still have to be theirs");
+}
+
 /// When the decision model is sure that the person said no, the other one can't talk it away, and
 /// the person is asked.
 #[tokio::test]
