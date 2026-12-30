@@ -1,0 +1,309 @@
+//! A change to a file: read from a unified diff, drawn with the words that changed.
+
+use crate::{
+    code::{self, Language, Open},
+    style::{BAD, GOOD, Paper, SOFT, TEXT},
+    text::{self, Line, wrap},
+};
+
+/// Longer lines are compared by their common start and end only.
+const MAX_WORDS: usize = 160;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Diff {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub hunks: Vec<Hunk>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hunk {
+    pub old_start: usize,
+    pub new_start: usize,
+    pub lines: Vec<(Change, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Same,
+    Added,
+    Removed,
+}
+
+impl Diff {
+    /// Read one file's unified diff. Header lines are optional.
+    pub fn parse(path: &str, unified: &str) -> Self {
+        let mut diff = Self { path: path.to_owned(), ..Self::default() };
+        for line in unified.lines() {
+            if let Some((old_start, new_start)) = hunk_header(line) {
+                diff.hunks.push(Hunk { old_start, new_start, lines: Vec::new() });
+                continue;
+            }
+            let Some(hunk) = diff.hunks.last_mut() else { continue };
+            let (change, text) = match line.as_bytes().first() {
+                Some(b'+') => (Change::Added, &line[1..]),
+                Some(b'-') => (Change::Removed, &line[1..]),
+                Some(b' ') => (Change::Same, &line[1..]),
+                None => (Change::Same, ""),
+                // "\ No newline at end of file"
+                _ => continue,
+            };
+            diff.added += usize::from(change == Change::Added);
+            diff.removed += usize::from(change == Change::Removed);
+            hunk.lines.push((change, text.to_owned()));
+        }
+        diff
+    }
+
+    /// `+18 −4`, with the sign that says nothing left out.
+    pub fn summary(&self) -> Line {
+        let mut line = Line::default();
+        if self.added > 0 || self.removed == 0 {
+            line.push(&format!("+{}", self.added), GOOD);
+        }
+        if self.removed > 0 {
+            line.push(if line.is_empty() { "" } else { " " }, TEXT);
+            line.push(&format!("−{}", self.removed), BAD);
+        }
+        line
+    }
+
+    /// At most `limit` rows, then a line that says how many are left.
+    pub fn rows(&self, width: usize, limit: usize, out: &mut Vec<Line>) {
+        let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
+        let digits = last.unwrap_or(0).to_string().len().max(3);
+        let language = Language::of_file(&self.path);
+        let begin = out.len();
+        let mut hidden = 0;
+        for (index, hunk) in self.hunks.iter().enumerate() {
+            if out.len() - begin >= limit {
+                hidden += hunk.lines.len();
+                continue;
+            }
+            if index > 0 {
+                out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
+            }
+            hidden += hunk.rows(width, digits, language, begin + limit, out);
+        }
+        if hidden > 0 {
+            let line = Line::new(&format!("{:digits$}  {hidden} more lines", ""), SOFT);
+            out.push(line);
+        }
+    }
+}
+
+fn hunk_header(line: &str) -> Option<(usize, usize)> {
+    let mut parts = line.strip_prefix("@@ -")?.split(' ');
+    let number = |part: &str| part.split(',').next()?.parse().ok();
+    let old = number(parts.next()?)?;
+    let new = number(parts.next()?.strip_prefix('+')?)?;
+    Some((old, new))
+}
+
+impl Hunk {
+    /// Draws rows until `end` is reached. Returns how many lines were left out.
+    fn rows(
+        &self,
+        width: usize,
+        digits: usize,
+        language: Option<&'static Language>,
+        end: usize,
+        out: &mut Vec<Line>,
+    ) -> usize {
+        let changed = self.changed_words(end - out.len());
+        let (mut old, mut new) = (self.old_start, self.new_start);
+        // The two versions are colored apart: a comment opened in one isn't open in the other.
+        let (mut old_open, mut new_open) = (Open::default(), Open::default());
+        for (index, (change, source)) in self.lines.iter().enumerate() {
+            if out.len() >= end {
+                return self.lines.len() - index;
+            }
+            let (number, sign, sign_style, paper) = match change {
+                Change::Same => (new, " ", SOFT, Paper::None),
+                Change::Added => (new, "+", GOOD.bold(), Paper::Added),
+                Change::Removed => (old, "−", BAD.bold(), Paper::Removed),
+            };
+            let source = text::exact(source);
+            let mut line = Line::default().with_fill(TEXT.on(paper));
+            let open = if *change == Change::Removed { &mut old_open } else { &mut new_open };
+            code::color(language, open, &source, paper, &mut line);
+            if *change == Change::Same {
+                old_open = new_open;
+            }
+            for &(from, to) in changed.get(index).into_iter().flatten() {
+                let word = if *change == Change::Added { Paper::AddedWord } else { Paper::RemovedWord };
+                line.restyle(from, to, |style| style.on(word));
+            }
+            old += usize::from(*change != Change::Added);
+            new += usize::from(*change != Change::Removed);
+
+            let number_style = SOFT.on(paper);
+            let mut first = Line::new(&format!("{number:>digits$} "), number_style);
+            first.push(sign, sign_style.on(paper));
+            first.push(" ", number_style);
+            let rest = Line::new(&" ".repeat(digits + 3), number_style);
+            wrap(&line, width, &first, &rest, out);
+        }
+        0
+    }
+
+    /// For each line, the byte ranges that differ from the line it replaces. Only the first
+    /// `shown` lines are looked at.
+    fn changed_words(&self, shown: usize) -> Vec<Vec<(usize, usize)>> {
+        let mut out = vec![Vec::new(); self.lines.len()];
+        let mut at = 0;
+        while at < self.lines.len().min(shown) {
+            let run = |from: usize, wanted: Change| {
+                self.lines[from..].iter().take_while(|(change, _)| *change == wanted).count()
+            };
+            let removed = run(at, Change::Removed);
+            let added = run(at + removed, Change::Added);
+            if removed == 0 {
+                at += added.max(1);
+                continue;
+            }
+            for pair in 0..removed.min(added).min(shown) {
+                let (old, new) = (at + pair, at + removed + pair);
+                if let Some((before, after)) = compare(&self.lines[old].1, &self.lines[new].1) {
+                    (out[old], out[new]) = (before, after);
+                }
+            }
+            at += removed + added;
+        }
+        out
+    }
+}
+
+type Ranges = Vec<(usize, usize)>;
+
+/// The words that differ, or `None` when the lines have too little in common for that to help.
+fn compare(old: &str, new: &str) -> Option<(Ranges, Ranges)> {
+    // What is drawn is the cleaned text, whose bytes may be others.
+    if text::exact(old) != old || text::exact(new) != new {
+        return None;
+    }
+    let (a, b) = (words(old), words(new));
+    let start = a.iter().zip(&b).take_while(|(a, b)| a.1 == b.1).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(a, b)| a.1 == b.1).count();
+    let (middle_a, middle_b) = (&a[start..a.len() - end], &b[start..b.len() - end]);
+    let mut same_a = vec![false; middle_a.len()];
+    let mut same_b = vec![false; middle_b.len()];
+    if middle_a.len() <= MAX_WORDS && middle_b.len() <= MAX_WORDS {
+        mark_common(middle_a, middle_b, &mut same_a, &mut same_b);
+    }
+    let letters = |words: &[(usize, &str)]| words.iter().map(|(_, word)| word.trim().len()).sum::<usize>();
+    let total = letters(&a) + letters(&b);
+    let ranges = |words: &[(usize, &str)], same: &[bool]| {
+        let mut out: Ranges = Vec::new();
+        for ((at, word), _) in words.iter().zip(same).filter(|(_, same)| !**same) {
+            match out.last_mut() {
+                Some(last) if last.1 == *at => last.1 += word.len(),
+                _ => out.push((*at, at + word.len())),
+            }
+        }
+        out
+    };
+    let (old_ranges, new_ranges) = (ranges(middle_a, &same_a), ranges(middle_b, &same_b));
+    let changed: usize = old_ranges.iter().chain(&new_ranges).map(|(from, to)| to - from).sum();
+    (changed * 10 <= total * 6).then_some((old_ranges, new_ranges))
+}
+
+/// Longest common subsequence, by the book. Both sides are short.
+fn mark_common(a: &[(usize, &str)], b: &[(usize, &str)], same_a: &mut [bool], same_b: &mut [bool]) {
+    let cols = b.len() + 1;
+    let mut best = vec![0u16; (a.len() + 1) * cols];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            best[i * cols + j] = if a[i].1 == b[j].1 {
+                best[(i + 1) * cols + j + 1] + 1
+            } else {
+                best[(i + 1) * cols + j].max(best[i * cols + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].1 == b[j].1 {
+            (same_a[i], same_b[j]) = (true, true);
+            (i, j) = (i + 1, j + 1);
+        } else if best[(i + 1) * cols + j] >= best[i * cols + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+}
+
+/// Words, runs of spaces and single signs, with where they start.
+fn words(line: &str) -> Vec<(usize, &str)> {
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut out: Vec<(usize, &str)> = Vec::new();
+    let mut previous = 3;
+    for (at, letter) in line.char_indices() {
+        let class = class(letter);
+        match out.last_mut() {
+            Some(last) if class == previous && class != 2 => last.1 = &line[last.0..at + letter.len_utf8()],
+            _ => out.push((at, &line[at..at + letter.len_utf8()])),
+        }
+        previous = class;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EDIT: &str = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -9,4 +9,5 @@ fn f() {\n     let a = 1;\n-    let wait = header.parse();\n+    let wait = parse_wait(header);\n+    log(wait);\n     a\n }\n";
+
+    #[test]
+    fn a_diff_has_numbers_signs_and_counts() {
+        let diff = Diff::parse("src/a.rs", EDIT);
+        assert_eq!((diff.added, diff.removed), (2, 1));
+        let mut rows = Vec::new();
+        diff.rows(60, 100, &mut rows);
+        let text: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(
+            text,
+            [
+                "  9       let a = 1;",
+                " 10 −     let wait = header.parse();",
+                " 10 +     let wait = parse_wait(header);",
+                " 11 +     log(wait);",
+                " 12       a",
+                " 13   }",
+            ]
+        );
+        assert_eq!(&rows[1].text[rows[1].skip..], "    let wait = header.parse();");
+    }
+
+    #[test]
+    fn only_the_words_that_changed_are_marked() {
+        let (old, new) = ("    let wait = secs(3);", "    let wait = millis(3);");
+        let (before, after) = compare(old, new).unwrap();
+        assert_eq!(before.iter().map(|r| &old[r.0..r.1]).collect::<Vec<_>>(), ["secs"]);
+        assert_eq!(after.iter().map(|r| &new[r.0..r.1]).collect::<Vec<_>>(), ["millis"]);
+        assert_eq!(compare("completely different", "nothing shared here at all"), None);
+    }
+
+    /// TUI-074
+    #[test]
+    fn a_huge_diff_costs_what_is_shown() {
+        let body: String = (0..50_000).map(|n| format!("-old {n}\n+new {n}\n")).collect();
+        let diff = Diff::parse("a.txt", &format!("@@ -1,50000 +1,50000 @@\n{body}"));
+        assert_eq!((diff.added, diff.removed), (50_000, 50_000));
+        let mut rows = Vec::new();
+        diff.rows(80, 20, &mut rows);
+        assert_eq!(rows.len(), 21);
+        assert!(rows[20].text.contains("99980 more lines"));
+    }
+}
