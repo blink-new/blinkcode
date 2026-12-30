@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
+    history::Earlier,
     trust::{HeldBack, Trusted},
 };
 
@@ -44,7 +45,11 @@ pub enum Message {
         sessions: Vec<Choice>,
     },
     /// Earlier prompts have been read.
-    History(Vec<String>),
+    History(Earlier),
+    Paths {
+        asked: u64,
+        paths: Vec<String>,
+    },
     /// With true when better ones are on their way.
     Models(Vec<Choice>, bool),
     Look(Look),

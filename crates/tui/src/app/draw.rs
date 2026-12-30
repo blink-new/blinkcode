@@ -5,8 +5,8 @@ use crate::{
     areas::Hit,
     quiet::QUIET_MS,
     search,
-    style::{GOOD, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted, ledger},
+    style::{GOOD, OWN, Paper},
+    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line},
 };
 
 impl App {
@@ -209,7 +209,9 @@ impl App {
                 .as_deref()
                 .and_then(|id| self.agents.get(id))
                 .map(|agent| agent.name.clone());
-            let hint = if let Some(name) = &agent {
+            let hint = if self.draft.is_own() {
+                "A command of your own, outside the sandbox. esc goes back"
+            } else if let Some(name) = &agent {
                 &format!("Tell {} something, esc goes back", text::exact(name))
             } else if self.panel.is_some() {
                 "Or ask for something else"
@@ -228,7 +230,8 @@ impl App {
         }
         // Only the place that has the keyboard carries the accent.
         let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
-        screen.put(place.mark, top, place.left, "›", if has_keyboard { ACCENT } else { FAINT });
+        let (sign, style) = if self.draft.is_own() { ("!", OWN) } else { ("›", ACCENT) };
+        screen.put(place.mark, top, place.left, sign, if has_keyboard { style } else { FAINT });
         self.places.prompt = (top, count, place.left);
         self.places.prompt_skipped = skipped;
         screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
@@ -270,7 +273,9 @@ impl App {
             // What was typed meanwhile isn't lost, and isn't an answer.
             let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
             let mut line = Line::new(&format!("{:<VERBS$}", "Draft"), SOFT);
-            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS)), TEXT);
+            let sign = if self.draft.is_own() { "! " } else { "" };
+            line.push(sign, OWN);
+            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS + sign.len())), TEXT);
             panel.rows.extend([Line::default(), line]);
         }
         let top = bottom.saturating_sub(panel.rows.len() + 1);
@@ -313,11 +318,20 @@ impl App {
         }
         let agent = self.agent_in_view();
         let asks = !self.questions.is_empty();
-        let (state, heard) = match (agent, &self.turn) {
-            (Some(agent), _) if agent.ended.is_none() => {
+        let own = self.own.last().filter(|_| agent.is_none());
+        let (state, heard) = match (agent, own, &self.turn) {
+            (None, Some(own), _) => {
+                let what = if own.is_stopping { "Stopping" } else { "Running" };
+                // The clock and the keys that end it stand beside it.
+                let room = place.width.saturating_sub(if place.width < 70 { 32 } else { 60 }).max(8);
+                let command = one_line(&own.command);
+                let command = text::shorten(&command, room);
+                ((format!("{what} {command}"), Some(own.since)), own.heard)
+            }
+            (Some(agent), ..) if agent.ended.is_none() => {
                 (self.state(agent.started, agent.heard), agent.heard)
             }
-            (None, Some(turn)) => (self.doing(turn), turn.heard),
+            (None, None, Some(turn)) => (self.doing(turn), turn.heard),
             // A row less than while it works: nothing is said here when nothing goes on.
             _ if !asks => return row,
             _ => ((String::new(), None), 0),
@@ -329,7 +343,7 @@ impl App {
         let mut line = Line::new(&text::shorten(&what, place.width), TEXT);
         if let Some(since) = since {
             line.push(&format!("  {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
-            if self.tokens_this_turn > 0 && agent.is_none() {
+            if self.tokens_this_turn > 0 && agent.is_none() && own.is_none() {
                 line.push(&format!("  {} tokens written", format::count(self.tokens_this_turn)), SOFT);
             }
         }
@@ -342,6 +356,11 @@ impl App {
         let hint_at = place.right.saturating_sub(hint.len());
         if !asks && hint_at > end + 2 {
             screen.put_hint(hint_at, row, place.right, hint, Code::Escape.into());
+            let other = "ctrl+b to the background   ";
+            if own.is_some() && hint_at > end + 2 + other.len() {
+                let key = Key { ctrl: true, ..Key::new(Code::Char('b')) };
+                screen.put_hint(hint_at - other.len(), row, hint_at, other.trim_end(), key);
+            }
         }
         row
     }

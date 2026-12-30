@@ -1,16 +1,20 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
+use std::path::PathBuf;
+
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    ToolContent, event::TurnOutcome,
 };
 use serde::Deserialize;
+use serde_json::Value;
 
 mod agent_keys;
 mod clicking;
 mod draw;
 mod keys;
+mod own_keys;
 mod reading;
 mod selecting;
 
@@ -181,6 +185,8 @@ pub struct App {
     asked: u64,
     /// Earlier prompts, newest last, and which of them is in the editor.
     history: Vec<String>,
+    /// The same for what the person ran after `!`.
+    own_history: Vec<String>,
     browsing: Option<usize>,
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
@@ -210,6 +216,12 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    /// Commands of the person that run, the newest last.
+    own: Vec<own_keys::Running>,
+    own_count: u64,
+    completing: Option<own_keys::Completing>,
+    /// Where commands run now, once one of them went elsewhere.
+    command_folder: Option<PathBuf>,
 }
 
 /// What only the terminal can do.
@@ -236,8 +248,18 @@ pub enum Effect {
     },
     /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
     TakeClipboard,
-    /// Keep a prompt for the next time.
-    Remember(String),
+    /// Find files that begin with this word, for a command line in that folder or the first
+    /// one; answer with [`App::found_paths`].
+    FindPaths {
+        asked: u64,
+        folder: Option<PathBuf>,
+        word: String,
+    },
+    /// Keep a prompt, or a command of the person's own, for the next time.
+    Remember {
+        text: String,
+        is_own: bool,
+    },
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
     Edit(String),
     /// Tell somebody who looks elsewhere.
@@ -367,6 +389,7 @@ impl App {
             menu: None,
             asked: 0,
             history: Vec::new(),
+            own_history: Vec::new(),
             browsing: None,
             unsent: None,
             covered: None,
@@ -385,6 +408,10 @@ impl App {
             receipt: None,
             redo: None,
             panel: None,
+            own: Vec::new(),
+            own_count: 0,
+            completing: None,
+            command_folder: None,
         }
     }
 
@@ -597,9 +624,22 @@ impl App {
                 self.transcript_of(None).tool_started(&call, &access, &title, now);
             }
             EventBody::ToolOutputDelta { call_id, text } => {
+                if let Some(own) = self.own.iter_mut().find(|own| own.id == call_id) {
+                    own.heard = now;
+                }
                 self.transcript_of(None).tool_output(&call_id, &text)
             }
+            EventBody::OwnStarted { id, command } => self.own_started(id, command),
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
+                self.own_finished(&id, how, exit_code, &output, duration_ms);
+            }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
+                let kind = display.as_ref().and_then(|display| display.get("kind")).and_then(Value::as_str);
+                for content in result.content.iter().filter(|_| kind == Some("command")) {
+                    if let ToolContent::Text { text } = content {
+                        self.went_to(text);
+                    }
+                }
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
@@ -914,6 +954,10 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some(own) = self.own.last() {
+            times.push(after(own.heard + BEAT_MS));
+            times.push(after(self.now + 1_000 - self.now.saturating_sub(own.since) % 1_000));
         }
         times.push(self.selecting_wakes_at());
         if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {

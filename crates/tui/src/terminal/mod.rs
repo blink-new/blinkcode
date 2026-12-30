@@ -17,7 +17,7 @@ mod windows;
 use std::{
     collections::VecDeque,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -40,7 +40,7 @@ use windows as system;
 
 use crate::{
     Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
-    shortcuts, theme::Wish,
+    own, shortcuts, theme::Wish,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -328,7 +328,16 @@ impl Window<'_> {
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
                     Effect::Drop { text, paths } => self.read_dropped(text, paths),
-                    Effect::Remember(text) => self.remember(app, text),
+                    Effect::FindPaths { asked, folder, word } => {
+                        let inbox = self.inbox.clone();
+                        thread::spawn(move || {
+                            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+                            let folder = folder.unwrap_or_else(|| ".".into());
+                            let paths = own::paths(&folder, home.as_deref().map(Path::new), &word);
+                            inbox.system(Message::Paths { asked, paths });
+                        });
+                    }
+                    Effect::Remember { text, is_own } => self.remember(app, text, is_own),
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
@@ -459,8 +468,12 @@ impl Window<'_> {
                     app.found_sessions(asked, sessions);
                     self.is_dirty = true;
                 }
-                Message::History(prompts) => {
-                    app.set_history(prompts);
+                Message::Paths { asked, paths } => {
+                    app.found_paths(asked, paths);
+                    self.is_dirty = true;
+                }
+                Message::History(earlier) => {
+                    app.set_history(earlier);
                     self.is_dirty = true;
                 }
                 Message::Models(models, more_come) => {
@@ -674,11 +687,11 @@ impl Window<'_> {
         thread::spawn(move || inbox.system(Message::History(history::read(&path, &folder))));
     }
 
-    fn remember(&self, app: &App, text: String) {
+    fn remember(&self, app: &App, text: String, is_own: bool) {
         let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
         // A full disk costs the history, not the work.
-        thread::spawn(move || history::add(&path, &folder, &text));
+        thread::spawn(move || history::add(&path, &folder, &text, is_own));
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {

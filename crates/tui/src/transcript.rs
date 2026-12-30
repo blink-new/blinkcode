@@ -4,7 +4,7 @@
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
 use blinkcode_protocol::{
-    Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
+    Access, Message, OwnEnd, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
     message::PROGRAM_MARKS,
     report::FileCount,
@@ -17,7 +17,7 @@ use crate::{
     format,
     markdown::Document,
     receipt, search,
-    style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT},
+    style::{ACCENT, BAD, GOOD, OWN, SOFT, Style, TEXT, WARN},
     terminal::keep_end,
     text::{self, Line, wrap},
 };
@@ -30,6 +30,8 @@ const DIFF_PREVIEW: usize = 24;
 const FAILURE_PREVIEW: usize = 6;
 /// Rows of what a running command prints that are shown under it.
 const LIVE_PREVIEW: usize = 3;
+/// Of a command that the person ran.
+const OWN_PREVIEW: usize = 16;
 /// Bytes of a running command's output that are kept. Its result has the whole.
 const MAX_LIVE: usize = 64 * 1024;
 /// Bytes of output that all commands together may keep. After that the oldest keep only what
@@ -112,6 +114,8 @@ struct Tool {
     refused: Option<String>,
     /// The person's choice; without one, changes and failures are open.
     open: Option<bool>,
+    /// The person ran it, so its output is what they want to see.
+    is_own: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -469,6 +473,56 @@ impl Transcript {
         }
     }
 
+    /// The person runs something. It stands before an answer that is being written.
+    pub fn own_started(&mut self, id: &str, command: &str, now: u64) {
+        self.add(Body::Tool(Box::new(Tool {
+            call_id: id.to_owned(),
+            verb: "!".to_owned(),
+            object: one_line(command),
+            state: State::Running { since: now },
+            result: Line::default(),
+            detail: Detail::None,
+            refused: None,
+            open: None,
+            is_own: true,
+        })));
+    }
+
+    pub fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
+        let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(id) else { return };
+        let before = tool.detail.size();
+        tool.state = State::Done;
+        tool.result = match (how, code) {
+            (OwnEnd::InBackground, _) => Line::new("in the background", SOFT),
+            (OwnEnd::Stopped, _) => Line::new(&format!("stopped after {}", format::took(ms)), WARN),
+            (OwnEnd::Ended, Some(0)) => Line::new(&format::took(ms), SOFT),
+            (OwnEnd::Ended, Some(code)) => {
+                let mut line = Line::new(&format!("exit {code}"), BAD);
+                line.push(&format!("  {}", format::took(ms)), SOFT);
+                line
+            }
+            (OwnEnd::Ended, None) => Line::new("could not start", BAD),
+        };
+        // What the row says already isn't said again below it.
+        let is_said = |line: &&str| !(line.starts_with("[exit code ") || *line == "(no output)");
+        let output = output.lines().filter(is_said).collect::<Vec<_>>().join("\n");
+        tool.detail = if output.trim().is_empty() { Detail::None } else { Detail::output(&output) };
+        let after = tool.detail.size();
+        *rows = None;
+        self.output.0 = (self.output.0 + after).saturating_sub(before);
+        self.forget_old_output();
+    }
+
+    /// A command or an agent that the turn waits for, and that can go on without it.
+    pub fn can_go_on(&self) -> Option<String> {
+        self.items.iter().rev().take(256).find_map(|item| match &item.body {
+            Body::Tool(tool) if tool.is_running() && matches!(&*tool.verb, "Run" | "Agent") => {
+                Some(tool.call_id.clone())
+            }
+            _ => None,
+        })
+    }
+
     pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
@@ -498,7 +552,7 @@ impl Transcript {
     }
 
     pub fn doing(&self) -> Doing {
-        let runs = |item: &Item| matches!(&item.body, Body::Tool(tool) if matches!(tool.state, State::Running { .. }));
+        let runs = |item: &Item| matches!(&item.body, Body::Tool(tool) if tool.is_running() && !tool.is_own);
         if self.items.iter().rev().take(256).any(runs) {
             return Doing::Working;
         }
@@ -769,6 +823,7 @@ impl Transcript {
                 detail,
                 refused: None,
                 open: Some(is_open),
+                is_own: false,
             })));
         }
         first
@@ -844,6 +899,7 @@ impl Transcript {
                 tool.open = Some(match tool.detail {
                     // A change that is shown in part opens all the way first.
                     Detail::Diff(ref diff) if tool.open.is_none() => diff.len() > DIFF_PREVIEW,
+                    Detail::Output { lines, .. } if tool.open.is_none() && tool.is_own => lines > OWN_PREVIEW,
                     _ => !tool.is_open(),
                 });
             }
@@ -1247,11 +1303,17 @@ impl Tool {
             detail: Detail::None,
             refused: None,
             open: None,
+            is_own: false,
         }
     }
 
+    fn is_running(&self) -> bool {
+        matches!(self.state, State::Running { .. })
+    }
+
     fn is_open(&self) -> bool {
-        self.open.unwrap_or(matches!(self.detail, Detail::Diff(_)) || self.state == State::Failed)
+        self.open
+            .unwrap_or(self.is_own || matches!(self.detail, Detail::Diff(_)) || self.state == State::Failed)
     }
 
     fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
@@ -1297,15 +1359,25 @@ impl Tool {
         Line::new(&what, SOFT)
     }
 
+    /// How many rows are shown until somebody opens it all the way.
+    fn limit(&self, usual: usize) -> usize {
+        match self.open {
+            Some(true) => MAX_OPEN,
+            _ if self.is_own => OWN_PREVIEW,
+            _ => usual,
+        }
+    }
+
     fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let verb_style = match self.state {
+            _ if self.is_own => OWN,
             State::Running { .. } => ACCENT,
             State::Failed => BAD,
             State::Waiting | State::Done => SOFT,
         };
         out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
         if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
-            let limit = if self.open == Some(true) { MAX_OPEN } else { LIVE_PREVIEW };
+            let limit = self.limit(LIVE_PREVIEW);
             return output_rows(text, *lines, width, limit, false, out);
         }
         if !self.is_open() {
@@ -1315,12 +1387,14 @@ impl Tool {
             Detail::None => {}
             Detail::Diff(diff) => {
                 out.push(Line::default());
-                let limit = if self.open == Some(true) { MAX_OPEN } else { DIFF_PREVIEW };
+                let limit = self.limit(DIFF_PREVIEW);
                 diff.rows(width, limit, out);
             }
             Detail::Output { text, lines } => {
-                let limit = if self.open == Some(true) { MAX_OPEN } else { FAILURE_PREVIEW };
-                out.push(Line::default());
+                let limit = self.limit(FAILURE_PREVIEW);
+                if !self.is_own {
+                    out.push(Line::default());
+                }
                 output_rows(text, *lines, width, limit, true, out);
             }
         }
