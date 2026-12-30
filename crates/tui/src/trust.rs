@@ -180,7 +180,7 @@ impl Question {
 }
 
 impl Held {
-    pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
+    fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let name = Line::new(&text::shorten(&text::exact(&self.name), width / 3), SOFT);
         let indent = Line::new(&" ".repeat(VERBS), TEXT);
         // The whole command, however long: what is cut off is what could hurt.
@@ -202,7 +202,7 @@ impl Held {
 }
 
 impl HeldFile {
-    pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
+    fn rows(&self, width: usize, out: &mut Vec<Line>) {
         let diff = self.change.as_deref().map(|change| Diff::parse(&self.path, change));
         let mut result = Line::new(if self.is_new { "new  " } else { "changed since your yes  " }, SOFT);
         match &diff {

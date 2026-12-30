@@ -169,16 +169,15 @@ impl App {
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
         let page = self.places.transcript.1.saturating_sub(2).max(1) as isize;
-        let scroll = self.panel.as_mut().and_then(|panel| match &mut panel.what {
-            What::Trust(question) => Some(&mut question.scroll),
-            What::Server(_, scroll) => Some(scroll),
+        let trust = self.panel.as_mut().and_then(|panel| match &mut panel.what {
+            What::Trust(question) => Some(question),
             _ => None,
         });
-        if let Some(scroll) = scroll.filter(|_| self.questions.is_empty() && !key.shift)
+        if let Some(question) = trust.filter(|_| self.questions.is_empty() && !key.shift)
             && matches!(key.code, Code::PageUp | Code::PageDown)
         {
             let by = if key.code == Code::PageUp { -5 } else { 5 };
-            *scroll = scroll.saturating_add_signed(by);
+            question.scroll = question.scroll.saturating_add_signed(by);
             return true;
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
@@ -474,22 +473,6 @@ impl App {
                 self.rekeying = Some(action);
                 self.say(&format!("Press the new key for {action}. esc leaves it as it is"));
             }
-            Asked::Server(_) if self.servers.is_empty() => {
-                self.say("There are no servers here. blinkcode mcp add brings one");
-            }
-            Asked::Server(name) => match self.servers.iter().find(|server| server.name == name) {
-                Some(server) => {
-                    let leaves = server.choices().1;
-                    self.open(What::Server(name, 0));
-                    if let Some(panel) = self.panel.as_mut().filter(|_| leaves == 0) {
-                        panel.selected = 0;
-                    }
-                }
-                None => {
-                    let names: Vec<_> = self.servers.iter().map(|server| server.name.as_str()).collect();
-                    self.say(&format!("Which server? There are {}", names.join(", ")));
-                }
-            },
             Asked::Copy => self.copy_answer(),
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -624,7 +607,6 @@ impl App {
         let is_one_word = !rest.contains(char::is_whitespace);
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
-            || (is("mcp", name) && !self.servers.is_empty())
             || (is("model", name) && !self.models.is_empty());
         // Sessions are found by what was said in them, so by any number of words.
         ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
@@ -644,10 +626,6 @@ impl App {
                 Item::new(*name, format!("{:<16} {what}", if keys.is_empty() { "no key" } else { &keys }))
             };
             return shortcuts::ACTIONS.iter().map(row).collect();
-        }
-        if is("mcp", name) {
-            let row = |server: &Server| Item::new(&server.name, server.summary());
-            return self.servers.iter().map(row).collect();
         }
         if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
@@ -730,14 +708,10 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            let is_mcp = builtin.name == "mcp" && !self.servers.is_empty();
-            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(
-                is_mcp
-                    || matches!(
-                        builtin.name,
-                        "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
-                    ),
-            )
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
+                builtin.name,
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff" | "keys"
+            ))
         });
         let custom =
             self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));
@@ -927,11 +901,7 @@ impl App {
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
-            let was = self.panel.take().map(|panel| panel.what);
-            if matches!(was, Some(What::Server(..))) {
-                return;
-            }
-            let was_undo = matches!(was, Some(What::Undo(_)));
+            let was_undo = self.panel.take().is_some_and(|panel| matches!(panel.what, What::Undo(_)));
             if self.asked_with_u {
                 // Somebody writes a word that begins with it, and never asked for anything.
                 return;
@@ -954,11 +924,6 @@ impl App {
             What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
             // What runs something never stands where Esc goes.
             What::Trust(question) => (question.choices().len(), 0, true),
-            What::Server(name, _) => {
-                let server = self.servers.iter().find(|server| server.name == *name);
-                let (choices, leaves) = server.map(Server::choices).unwrap_or_default();
-                (choices.len(), leaves, leaves == 0)
-            }
         };
         let answer = match key.code {
             Code::Up => return panel.selected = panel.selected.saturating_sub(1),
@@ -999,12 +964,6 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
-            (What::Server(name, _), choice) => {
-                let server = self.servers.iter().find(|server| server.name == name);
-                if let Some(order) = server.and_then(|server| server.order(choice)) {
-                    self.effects.push(Effect::Server { name, order });
-                }
-            }
             (What::Undo(plan), choice) => {
                 let has_conflicts = !plan.conflicts.is_empty();
                 let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };

@@ -204,40 +204,6 @@ fn a_theme_is_seen_before_it_is_chosen() {
     assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
-/// The servers are a list with their state. One that is chosen shows its tools and what can be
-/// done, and Esc does nothing to it.
-#[test]
-fn a_server_is_looked_at_and_started_again() {
-    let servers = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions/servers.json");
-    let played = play("first-start", &["--servers", servers], light());
-    let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.type_text("/mcp").unwrap();
-    terminal.wait_for("› /mcp").unwrap();
-    terminal.press(Key::Enter).unwrap();
-    for state in ["needs a sign-in", "works, 3 tools", "doesn't work"] {
-        terminal.wait_for(state).unwrap();
-    }
-    let open = |name: &str| {
-        terminal.type_text(name).unwrap();
-        terminal.wait_for(&format!("› {name}")).unwrap();
-        terminal.press(Key::Enter).unwrap();
-        // The key stands on the row once it counts.
-        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
-        terminal.wait_until("the view to take keys", is_ready).unwrap();
-    };
-    open("linear");
-    terminal.wait_for("mcp__linear__create_issue").unwrap();
-    terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.type_text("/mcp ").unwrap();
-    terminal.wait_for("› github").unwrap();
-    open("orders-db");
-    terminal.wait_for("DATABASE_URL is not set").unwrap();
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("orders-db: Restart").unwrap();
-}
-
 /// CC-005: found by its words, opened with Enter; the screen of the old one closes first.
 #[test]
 fn an_earlier_session_is_found_and_opened() {

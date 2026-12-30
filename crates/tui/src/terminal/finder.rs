@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, servers::ServerOrder, trust::Trusted};
+use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, trust::Trusted};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -49,11 +49,6 @@ pub trait Host: Send + Sync {
     /// Keep that file.
     fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
         Err("there is no place for them here".into())
-    }
-
-    /// Do this with a server of the session. Says what came of it.
-    fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
-        Err("There are no servers here".into())
     }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
