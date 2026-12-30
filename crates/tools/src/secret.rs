@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use blinkcode_api::{SecretWish, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
