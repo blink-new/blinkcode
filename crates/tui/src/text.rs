@@ -165,10 +165,17 @@ fn control_picture(letter: char) -> char {
     char::from_u32(0x2400 + letter as u32).unwrap_or('\u{fffd}')
 }
 
+/// Languages that are written without spaces use an invisible one to say where a line may end.
+/// Between other letters it only hides something.
+fn may_break_here(previous: char) -> bool {
+    matches!(previous, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{9fff}')
+}
+
 fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
         '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
-        '\u{200b}' | '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{180e}' | '\u{ad}' => exact,
+        '\u{200b}' => exact || !may_break_here(previous),
+        '\u{2060}'..='\u{2064}' | '\u{feff}' | '\u{180e}' | '\u{ad}' => exact,
         '\u{200c}' | '\u{200d}' => exact && previous.is_ascii(),
         '\u{e0000}'..='\u{e007f}' => exact && previous != '\u{1f3f4}' && !is_tag(previous),
         _ => false,
@@ -227,7 +234,7 @@ fn overstrike(line: &str) -> Cow<'_, str> {
 }
 
 /// Bytes of the escape code `text` starts with. One that never ends is given up at the line end.
-fn escape_length(text: &str) -> usize {
+pub fn escape_length(text: &str) -> usize {
     let mut chars = text.char_indices();
     let Some((_, first)) = chars.next() else { return 0 };
     let kind = match first {

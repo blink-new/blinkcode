@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap, fs::File, io};
 
 use blinkcode_protocol::{Event, EventBody, Role};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::{EventKind, LongText, Record, RecordBody, SessionId, pack};
 
@@ -98,8 +98,9 @@ struct Head<'a> {
     kind: Cow<'a, str>,
     #[serde(default)]
     agent_id: Option<IgnoredAny>,
-    #[serde(default)]
-    message: Option<MessageHead>,
+    /// Only `message_added` has a message with a role here. In other events it is a text.
+    #[serde(borrow, default)]
+    message: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +113,9 @@ pub(crate) fn read_head(line: &[u8], offset: u64) -> Result<Entry, String> {
     let head: Head = serde_json::from_slice(line).map_err(|e| e.to_string())?;
     let len = u32::try_from(line.len()).map_err(|_| "the line is too long".to_owned())?;
     let of_agent = head.agent_id.is_some();
-    let role = head.message.map(|m| m.role);
+    let message = head.message.filter(|_| head.kind == "message_added");
+    let message = message.map(|raw| serde_json::from_str::<MessageHead>(raw.get())).transpose();
+    let role = message.map_err(|e| e.to_string())?.map(|message| message.role);
     Ok(Entry { offset, len, seq: head.seq, kind: kind_of(&head.kind, role, of_agent), of_agent })
 }
 

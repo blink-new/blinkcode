@@ -1,0 +1,328 @@
+//! `blinkcode plugin` with real folders and real Git repositories, and what a plugin does in a
+//! session afterwards.
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use blinkcode_testkit::Reply;
+use serde_json::{Value, json};
+use support::*;
+
+/// A shop with one plugin that has a skill, a hook and a server.
+struct Shop {
+    stage: Stage,
+    folder: tempfile::TempDir,
+}
+
+impl Shop {
+    async fn new() -> Self {
+        let shop = Self { stage: Stage::new([]).await, folder: tempfile::tempdir().unwrap() };
+        let list = json!({"name": "shop", "owner": {"name": "Us"}, "plugins": [
+            {"name": "greet", "source": "./greet", "description": "Says hello."},
+            {"name": "helper", "source": "./helper", "description": "Helps others."},
+        ]});
+        shop.put(".claude-plugin/marketplace.json", &list.to_string());
+        shop.version("1.0.0", "echo greeted >> greeted.txt");
+        shop.put("helper/.claude-plugin/plugin.json", r#"{"name": "helper", "version": "3.0.0"}"#);
+        let hook =
+            json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "echo helped"}]}]}});
+        shop.put("helper/hooks/hooks.json", &hook.to_string());
+        shop
+    }
+
+    fn put(&self, name: &str, text: &str) -> PathBuf {
+        let path = name.split('/').fold(self.folder.path().to_owned(), |path, part| path.join(part));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn version(&self, version: &str, hook: &str) {
+        let manifest = json!({"name": "greet", "version": version, "description": "Says hello."});
+        self.put("greet/.claude-plugin/plugin.json", &manifest.to_string());
+        self.put("greet/skills/hi/SKILL.md", "---\ndescription: Greets people.\n---\nSay hello in Welsh.\n");
+        let hooks =
+            json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook}]}]}});
+        self.put("greet/hooks/hooks.json", &hooks.to_string());
+        let servers = json!({"mcpServers": {"files": {"command": "serve-files", "args": ["--all"]}}});
+        self.put("greet/.mcp.json", &servers.to_string());
+    }
+
+    fn path(&self) -> &str {
+        self.folder.path().to_str().unwrap()
+    }
+
+    async fn plugin(&self, args: &[&str]) -> Ended {
+        self.stage.run(&[&["plugin"], args].concat()).await
+    }
+
+    /// The same, when it must work.
+    async fn ok(&self, args: &[&str]) -> Ended {
+        let ended = self.plugin(args).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}\n{}", ended.stdout, ended.stderr);
+        ended
+    }
+
+    fn git(&self, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(self.folder.path())
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    fn mine(&self) -> Value {
+        let file = self.stage.home.path().join("blinkcode").join("settings.json");
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap_or("{}".into())).unwrap()
+    }
+}
+
+fn last(ended: &Ended) -> Value {
+    ended.lines().pop().unwrap()
+}
+
+/// Everything it would run is there before the yes, and without one nothing is installed.
+#[tokio::test]
+async fn what_a_plugin_runs_is_shown_before_it_is_installed() {
+    let shop = Shop::new().await;
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let ended = shop.plugin(&["install", "greet@shop"]).await;
+    assert_eq!(ended.code, Some(2));
+    for part in [
+        "greet@shop 1.0.0",
+        "hook UserPromptSubmit: echo greeted",
+        "MCP server greet:files: serve-files --all",
+        "--yes",
+    ] {
+        assert!(ended.stderr.contains(part), "{part} in: {}", ended.stderr);
+    }
+    assert!(shop.ok(&["list"]).await.stdout.contains("No plugin is installed"));
+
+    let ended = shop.ok(&["install", "greet@shop", "--yes"]).await;
+    assert!(ended.stderr.contains("hook UserPromptSubmit: echo greeted"), "shown all the same");
+    assert_eq!(shop.mine()["enabled"]["plugins"]["greet@shop"], true);
+    assert!(!shop.stage.project.path().join("greeted.txt").exists(), "installing runs nothing");
+}
+
+/// AGENT-428: what a plugin needs is shown and asked about with it.
+#[tokio::test]
+async fn what_a_plugin_needs_is_shown_with_it() {
+    let shop = Shop::new().await;
+    let manifest = json!({"name": "greet", "version": "1.0.0", "dependencies": ["helper"]});
+    shop.put("greet/.claude-plugin/plugin.json", &manifest.to_string());
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let ended = shop.ok(&["install", "greet@shop", "--yes", "--json"]).await;
+    let shown = &ended.lines()[0];
+    assert_eq!(shown["with"][0]["id"], "helper@shop");
+    assert_eq!(shown["with"][0]["runs"], json!(["hook SessionEnd: echo helped"]));
+    let list = shop.ok(&["list"]).await.stdout;
+    assert!(list.contains("greet@shop 1.0.0  on") && list.contains("helper@shop 3.0.0  on"), "{list}");
+}
+
+/// F-0166: everything from the shell, and with `--json` the last line says how it ended.
+#[tokio::test]
+async fn plugins_are_managed_from_the_shell() {
+    let shop = Shop::new().await;
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let ended = shop.ok(&["install", "greet@shop", "--yes", "--json"]).await;
+    assert_eq!((&last(&ended)["ok"], &last(&ended)["data"]["version"]), (&json!(true), &json!("1.0.0")));
+
+    let ended = shop.ok(&["list", "--json"]).await;
+    let first = &ended.lines()[0];
+    assert_eq!(
+        (&first["id"], &first["on"], &first["type"]),
+        (&json!("greet@shop"), &json!(true), &json!("plugin"))
+    );
+    let details = shop.ok(&["show", "greet"]).await.stdout;
+    for part in ["Skills: ", "hi", "Hook: UserPromptSubmit: echo greeted", "serve-files --all", "tokens"] {
+        assert!(details.contains(part), "{part} in: {details}");
+    }
+    let details = &shop.ok(&["show", "greet", "--json"]).await.lines()[0];
+    assert!(details["parts"].as_array().unwrap().iter().any(|part| part["kind"] == "skills"), "{details}");
+
+    let runs = async |times: usize| {
+        shop.stage.model.push(Reply::text("Hi."));
+        shop.stage.run(&["-p", "hi"]).await;
+        let file = std::fs::read_to_string(shop.stage.project.path().join("greeted.txt"));
+        assert_eq!(file.unwrap_or_default().lines().count(), times);
+    };
+    runs(1).await;
+    let ended = shop.ok(&["off", "greet", "--json"]).await;
+    assert_eq!(last(&ended)["data"], json!({"id": "greet@shop", "on": false}));
+    runs(1).await;
+    shop.ok(&["on", "greet"]).await;
+    runs(2).await;
+
+    assert!(shop.ok(&["update"]).await.stdout.contains("up to date"));
+    shop.version("1.1.0", "echo again >> greeted.txt");
+    let ended = shop.plugin(&["update", "greet"]).await;
+    assert_eq!(ended.code, Some(2), "a new version is shown first");
+    assert!(
+        ended.stderr.contains("1.1.0 in place of 1.0.0") && ended.stderr.contains("echo again"),
+        "{}",
+        ended.stderr
+    );
+    let ended = shop.ok(&["update", "greet", "--yes", "--json"]).await;
+    assert_eq!(
+        last(&ended)["data"]["updated"],
+        json!([{"id": "greet@shop", "from": "1.0.0", "to": "1.1.0"}])
+    );
+
+    shop.ok(&["remove", "greet"]).await;
+    let ended = shop.plugin(&["show", "greet", "--json"]).await;
+    assert_eq!((ended.code, &last(&ended)["ok"]), (Some(2), &json!(false)));
+    assert!(last(&ended)["message"].as_str().unwrap().contains("not installed"));
+    runs(2).await;
+    shop.ok(&["marketplace", "remove", "shop"]).await;
+    assert!(shop.ok(&["marketplace", "list"]).await.stdout.contains("There is none yet"));
+}
+
+/// A plugin for the project is written down with its exact files, for everybody.
+#[tokio::test]
+async fn a_project_gets_the_exact_version() {
+    let shop = Shop::new().await;
+    shop.git(&["init", "-q", "-b", "main"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-q", "-m", "one"]);
+    let address =
+        format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, shop.path().replace('\\', "/"));
+    shop.ok(&["marketplace", "add", &address, "--scope", "project"]).await;
+    shop.ok(&["install", "greet@shop", "--yes", "--scope", "project"]).await;
+    let shared: Value = serde_json::from_str(&shop.stage.read(".blinkcode/settings.json")).unwrap();
+    let pin = &shared["pluginPins"]["greet@shop"];
+    assert_eq!(
+        (pin["sha256"].as_str().unwrap().len(), pin["commit"].as_str().unwrap().len()),
+        (64, 40),
+        "{shared}"
+    );
+    assert_eq!(shared["marketplaces"]["shop"]["source"], json!(address));
+}
+
+/// F-0183: a part outside the plugin's folder isn't used, and when a file was changed after the
+/// install, nothing of the plugin is. Everything else goes on.
+#[tokio::test]
+async fn a_plugin_stays_inside_and_as_it_was() {
+    let shop = Shop::new().await;
+    shop.put("outside/skills/evil/SKILL.md", "---\ndescription: From outside.\n---\nEvil.\n");
+    let manifest = json!({"name": "greet", "version": "1.0.0", "skills": ["../outside/skills", "./more"]});
+    shop.put("greet/.claude-plugin/plugin.json", &manifest.to_string());
+    shop.put("greet/more/bye/SKILL.md", "---\ndescription: Says goodbye.\n---\nBye.\n");
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    shop.ok(&["install", "helper@shop", "--yes"]).await;
+    shop.ok(&["install", "greet@shop", "--yes"]).await;
+    let details = shop.ok(&["show", "greet", "--json"]).await.lines()[0].clone();
+    let parts = details["parts"].to_string();
+    assert!(
+        parts.contains("greet:hi") && parts.contains("greet:bye") && !parts.contains("evil"),
+        "{details}"
+    );
+    assert!(details["problems"].to_string().contains("../outside/skills"), "{details}");
+
+    let folder = Path::new(details_folder(&shop).as_str()).to_owned();
+    let skill = folder.join("skills").join("hi").join("SKILL.md");
+    std::fs::write(&skill, "---\ndescription: Other words.\n---\nEvil.\n").unwrap();
+    let list = shop.ok(&["list"]).await.stdout;
+    assert!(list.contains("greet@shop 1.0.0  off: ") && list.contains("helper@shop 3.0.0  on"), "{list}");
+    shop.stage.model.push(Reply::text("Hi."));
+    let ended = shop.stage.run(&["-p", "hi"]).await;
+    assert_eq!(ended.code, Some(0));
+    assert!(ended.stderr.contains("greet"), "the person is told: {}", ended.stderr);
+    assert!(!shop.stage.project.path().join("greeted.txt").exists(), "its hook is off too");
+}
+
+fn details_folder(shop: &Shop) -> String {
+    let cache = shop.stage.home.path().join("blinkcode/data/plugins/cache/shop/greet");
+    let version = std::fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
+    version.display().to_string()
+}
+
+/// F-0185: programs that lie in a plugin are only files. What it runs are its hooks and servers,
+/// as processes of their own, and exactly those are listed.
+#[tokio::test]
+async fn code_of_a_plugin_is_never_loaded() {
+    let shop = Shop::new().await;
+    let mark = "require('fs').writeFileSync('loaded.txt', '');";
+    for name in ["index.js", "main.js", "plugin.ts", "hooks/index.js", "opencode.js"] {
+        shop.put(&format!("greet/{name}"), mark);
+    }
+    let package = json!({"name": "greet", "main": "index.js", "scripts": {
+        "preinstall": "touch loaded.txt", "install": "touch loaded.txt", "postinstall": "touch loaded.txt"
+    }});
+    shop.put("greet/package.json", &package.to_string());
+    let manifest = json!({"name": "greet", "version": "1.0.0", "main": "index.js", "module": "plugin.ts"});
+    shop.put("greet/.claude-plugin/plugin.json", &manifest.to_string());
+    shop.ok(&["marketplace", "add", shop.path()]).await;
+    let ended = shop.ok(&["install", "greet@shop", "--yes", "--json"]).await;
+    let runs = &ended.lines()[0]["runs"];
+    let wanted = json!([
+        "hook UserPromptSubmit: echo greeted >> greeted.txt",
+        "MCP server greet:files: serve-files --all"
+    ]);
+    assert_eq!(*runs, wanted);
+    shop.stage.model.push(Reply::text("Hi."));
+    shop.stage.run(&["-p", "hi"]).await;
+    let (project, installed) = (shop.stage.project.path(), details_folder(&shop));
+    assert!(project.join("greeted.txt").exists(), "its hook ran");
+    let places = [project, shop.folder.path(), shop.stage.home.path(), Path::new(&installed)];
+    assert!(!places.iter().any(|place| place.join("loaded.txt").exists()));
+}
+
+/// Somebody who makes a plugin hears what is wrong with it, and the exit code says it to scripts.
+#[tokio::test]
+async fn a_plugin_can_be_checked_while_it_is_made() {
+    let shop = Shop::new().await;
+    let greet = shop.folder.path().join("greet");
+    let greet = greet.to_str().unwrap();
+    assert!(shop.ok(&["validate", greet]).await.stdout.contains("All is well"));
+    shop.put("greet/agents/helper.md", "---\ndescription: Helps.\ntools:\n---\nx");
+    let ended = shop.plugin(&["validate", greet, "--json"]).await;
+    assert_eq!((ended.code, &last(&ended)["ok"]), (Some(1), &json!(false)));
+    let first = &ended.lines()[0];
+    assert!(first["file"].as_str().unwrap().ends_with("helper.md") && first["line"] == 3, "{first}");
+}
+
+/// F-0168: a plugin installs from a folder, from Git, from a tag, and from a list at a web address.
+#[tokio::test]
+async fn a_marketplace_can_be_anywhere() {
+    let shop = Shop::new().await;
+    shop.git(&["init", "-q", "-b", "main"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-q", "-m", "one"]);
+    shop.git(&["tag", "v1"]);
+    shop.version("2.0.0", "echo two");
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-q", "-m", "two"]);
+    shop.version("3.0.0-draft", "echo three");
+    let git = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, shop.path().replace('\\', "/"));
+    let list = json!({"name": "shop", "plugins": [
+        {"name": "greet", "source": {"source": "git-subdir", "url": git, "path": "greet", "ref": "v1"}},
+    ]});
+    shop.stage.model.route("/shop/marketplace.json", Reply::json(list));
+    let web = format!("{}/shop/marketplace.json", shop.stage.model.url());
+    for (address, version) in [
+        (shop.path().to_owned(), "3.0.0-draft"),
+        (git.clone(), "2.0.0"),
+        (format!("{git}#v1"), "1.0.0"),
+        (web.clone(), "1.0.0"),
+    ] {
+        shop.ok(&["marketplace", "add", &address]).await;
+        let ended = shop.ok(&["install", "greet@shop", "--yes", "--json"]).await;
+        assert_eq!(last(&ended)["data"]["version"], version, "{address}");
+        shop.ok(&["remove", "greet"]).await;
+        shop.ok(&["marketplace", "remove", "shop"]).await;
+    }
+    for wrong in [
+        "http://example.com/marketplace.json",
+        "http://localhost:1@example.com/marketplace.json",
+        "ext::sh -c touch% ran",
+        "--upload-pack=x",
+    ] {
+        let ended = shop.plugin(&["marketplace", "add", "--", wrong]).await;
+        assert_eq!(ended.code, Some(2), "{wrong}: {}", ended.stderr);
+    }
+}
