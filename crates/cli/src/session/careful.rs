@@ -25,6 +25,8 @@ impl CommandRunner for NoCommands {
 /// rules, so it lets only reads inside the project through and asks about the rest. **No
 /// command runs, in no mode**: without the sandbox there would be nothing around it.
 pub struct CarefulPermissions {
+    /// Resolved once, by [`as_they_are`]. A command can put a link in the place of a folder later, so
+    /// what lies there is never asked for again.
     pub roots: Vec<PathBuf>,
     /// Folders of skills and plugins that are on. Only to read, and no key or login in them.
     pub readable: Vec<PathBuf>,
@@ -92,8 +94,13 @@ impl CarefulPermissions {
     }
 }
 
+/// The real folders at this moment.
+pub fn as_they_are(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect()
+}
+
 fn is_in(folders: &[PathBuf], real: &Path) -> bool {
-    folders.iter().filter_map(|folder| folder.canonicalize().ok()).any(|folder| real.starts_with(folder))
+    folders.iter().any(|folder| real.starts_with(folder))
 }
 
 /// Follows links in the part of the path that exists, so a link can't lead outside.
@@ -124,7 +131,7 @@ mod tests {
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
         let permissions =
-            CarefulPermissions { roots: vec![root.to_path_buf()], readable: Vec::new(), cautious };
+            CarefulPermissions { roots: as_they_are(vec![root.into()]), readable: Vec::new(), cautious };
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })

@@ -42,7 +42,7 @@ use crate::{
     out,
 };
 use around::Around;
-use careful::{CarefulPermissions, NoCommands};
+use careful::{CarefulPermissions, NoCommands, as_they_are};
 use files::ProjectFiles;
 use parts::{Log, Models};
 use stand_ins::StandIns;
@@ -214,10 +214,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
-    let readable = config.readable_folders(&found);
     let permissions = CarefulPermissions {
-        roots,
-        readable,
+        roots: as_they_are(roots),
+        readable: as_they_are(config.readable_folders(&found)),
         cautious: config.cautious() || rules_are_ignored(&config, &notes),
     };
     let parts = Parts {

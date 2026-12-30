@@ -168,6 +168,59 @@ async fn a_skill_reads_the_files_it_brings_and_nothing_else() {
     assert!(std::fs::read_to_string(own.join("release/SKILL.md")).unwrap().contains("See references."));
 }
 
+/// F-0125: what lay there at the start is what may be read. Commands can write where people keep
+/// the skills they work on, so a folder can turn into a link to something else.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_became_a_link_opens_nothing() {
+    let stage = Stage::new([]).await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path().canonicalize().unwrap();
+    let put = |name: &str, text: &str| {
+        let path = elsewhere.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    for folder in ["skill", "added"] {
+        put(&format!("{folder}/SKILL.md"), "---\ndescription: A skill.\n---\nHi.\n");
+        put(&format!("{folder}/notes.md"), "Tag it, then rest.");
+    }
+    put("private/SKILL.md", "Mine.");
+    put("private/notes.md", "Dear diary");
+    let own = stage.home.path().join(".claude/skills/mine");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("skill"), &own).unwrap();
+    let places = [own.join("notes.md"), elsewhere.join("skill/notes.md"), elsewhere.join("added/notes.md")];
+
+    let added = elsewhere.join("added");
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .args([std::path::Path::new("--add-dir"), &added])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    for is_swapped in [false, true] {
+        if is_swapped {
+            for folder in ["skill", "added"] {
+                std::fs::remove_dir_all(elsewhere.join(folder)).unwrap();
+                std::os::unix::fs::symlink(elsewhere.join("private"), elsewhere.join(folder)).unwrap();
+            }
+        }
+        for path in &places {
+            stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+            stage.model.push(Reply::text("Done."));
+            talk.say(&said("go")).await;
+            talk.until("turn_finished").await;
+            let answer = last_text(stage.asked().last().unwrap());
+            assert_eq!(answer.contains("Tag it, then rest."), !is_swapped, "{}: {answer}", path.display());
+            assert_eq!(answer.contains("Not allowed"), is_swapped, "{}: {answer}", path.display());
+        }
+    }
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+}
+
 /// Without a skill the model is not offered the tool for them.
 #[tokio::test]
 async fn no_skills_cost_nothing() {
