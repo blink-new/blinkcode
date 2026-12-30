@@ -454,3 +454,30 @@ async fn new_hooks_count_at_once() {
     assert_eq!(scene.stage.tools[0].count(), 1);
     assert_eq!(scene.stage.mode, PermissionMode::Default);
 }
+
+/// CX-059: Esc while a hook reads the prompt.
+#[tokio::test]
+async fn an_interrupt_during_a_hook_loses_no_words() {
+    let scene = Scene::new([say("never")], |folder| {
+        let waits = format!("cat >> {}/told; sleep 5", folder.display());
+        vec![hook("UserPromptSubmit", "", &waits)]
+    });
+    let session = scene.stage.start();
+    session.send(prompt_of("first")).await;
+    session.send(prompt_of("second")).await;
+    let started = |body: &EventBody| matches!(body, EventBody::HookStarted { .. });
+    wait_for(&session, "the hook", started).await;
+    session.send(Command::Interrupt).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(outcome(&events), TurnOutcome::Interrupted);
+    let returned: Vec<String> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::PromptsReturned { prompts } => Some(format!("{prompts:?}")),
+            _ => None,
+        })
+        .collect();
+    let all = returned.join(" ");
+    assert!(all.contains("first") && all.contains("second"), "{all}");
+    assert!(scene.stage.requests().is_empty());
+}

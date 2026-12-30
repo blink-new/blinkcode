@@ -323,6 +323,19 @@ impl AgentHost {
         take_prompts(&mut inbox)
     }
 
+    /// What was taken and not used: prompts go back to the person, notices wait.
+    pub fn put_back(&self, unread: impl Iterator<Item = Input>) {
+        let (prompts, notices): (Vec<_>, Vec<_>) =
+            unread.partition(|input| matches!(input, Input::Prompt(_)));
+        let mut inbox = lock(&self.inbox);
+        for notice in notices.into_iter().rev() {
+            inbox.push_front(notice);
+        }
+        drop(inbox);
+        let prompts = take_prompts(&mut prompts.into());
+        self.emit(EventBody::PromptsReturned { prompts });
+    }
+
     pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
         take_prompts(&mut lock(&self.inbox))
     }

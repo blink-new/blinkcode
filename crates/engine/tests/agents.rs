@@ -5,7 +5,7 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::{AgentRequest, ModelError, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_engine::{AgentDefinition, CrewLimits, Limits, Price, RetryPolicy};
+use blinkcode_engine::{AgentDefinition, CrewLimits, Limits, Price, Resume, RetryPolicy};
 use blinkcode_protocol::{
     Access, Command, Decision, Event, EventBody, FinishReason, ModelRequest, PermissionMode, Role, ToolSpec,
     TurnOutcome,
@@ -136,13 +136,19 @@ async fn two_hundred_agents_wait_for_a_place_and_all_finish() {
     let jobs: Vec<(String, String)> =
         (0..200).map(|n| (format!("t{n}"), format!("{{\"prompt\":\"piece {n}.\"}}"))).collect();
     let calls: Vec<_> = jobs.iter().map(|(id, input)| (id.as_str(), "Task", input.as_str())).collect();
-    let mut stage = stage([call(&calls), say("all")]);
+    let mut stage = stage([call(&calls), say("all")])
+        .with(FakeTool::echo("Read").reads().takes(Duration::from_millis(30)));
     stage.agents.limits = CrewLimits { parallel: 50, ..CrewLimits::default() };
-    stage.model.answer_all_else(say("ok"));
+    for (_, input) in &jobs {
+        let words = serde_json::from_str::<Value>(input).unwrap()["prompt"].as_str().unwrap().to_owned();
+        when(&stage, &words, [call(&[("r", "Read", "{}")]), say("ok")]);
+    }
     let events = stage.play("go").await;
+    let together = stage.tools[0].most_together.load(std::sync::atomic::Ordering::SeqCst);
+    assert!((30..=50).contains(&together), "{together} at the same time");
     assert_eq!(outcome(&events), TurnOutcome::Done);
     assert_eq!(count(&events, |body| matches!(body, EventBody::AgentFinished { ok: true, .. })), 200);
-    assert_eq!(results(&stage.requests().into_iter().find(|r| r.messages.len() == 3).unwrap()).len(), 200);
+    assert_eq!(results(stage.requests().last().unwrap()).len(), 200);
 }
 
 /// CC-691, CC-692, AGENT-015, AGENT-116, AGENT-117
@@ -542,4 +548,48 @@ async fn when_a_provider_asks_for_quiet_all_agents_wait() {
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
     assert!(began.elapsed() >= quiet);
+}
+
+/// AGENT-021, AGENT-082
+#[tokio::test]
+async fn a_resumed_session_starts_no_old_agent_and_gives_new_names() {
+    let mut stage = stage([
+        task(json!({"prompt": "again", "resume": "a3"})),
+        task(json!({"prompt": "fresh"})),
+        say("done"),
+    ]);
+    stage.resume = Some(Resume { agents: 3, turn: 2, ..Resume::default() });
+    when(&stage, "fresh", [say("ok")]);
+    let events = stage.play("go").await;
+    assert_eq!(started(&events), [(None, "a4".into(), "main".into())]);
+    let first = text_of(&results(&stage.requests()[1])[0]);
+    assert!(first.contains("There is no agent a3 to go on with"), "{first}");
+}
+
+/// CX-088: the end of the session is the end of its agents, and their commands end in order.
+#[tokio::test]
+async fn no_agent_outlives_the_session() {
+    let gate = Arc::new(Notify::new());
+    let stage = stage([task(json!({"prompt": "long job", "run_in_background": true})), say("started")])
+        .with(FakeTool::echo("Bash").waits_for(&gate));
+    when(&stage, "long job", [call(&[("r", "Bash", "{}")]), say("never")]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let is_bash =
+        |body: &EventBody| matches!(body, EventBody::ToolStarted { call, .. } if call.name == "Bash");
+    wait_for(&session, "the command", is_bash).await;
+    session.send(Command::Shutdown).await;
+    let mut last = Vec::new();
+    while let Some(event) = session.next_event().await {
+        last.push(event);
+    }
+    assert_eq!(count(&last, |body| matches!(body, EventBody::AgentFinished { ok: false, .. })), 1);
+    drop(session);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while Arc::strong_count(&stage.model) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("nothing holds the session any more");
 }

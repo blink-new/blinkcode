@@ -85,6 +85,8 @@ pub struct Resume {
     pub turn: u64,
     /// Limits go on counting from here.
     pub spent: Spent,
+    /// How many agents it had started.
+    pub agents: u64,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -99,7 +101,8 @@ impl Session {
     /// the first prompt.
     pub fn start(mut parts: Parts, options: SessionOptions) -> Self {
         let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
-        let crew = Crew::new(options.agents.definitions, options.agents.limits);
+        let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
+        let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
         // The model learns the kinds of agents here, and the tool list stays the same.
         let has_task = parts.tools.iter().any(|tool| tool.spec().name == "Task");
         let kinds = has_task.then(|| crew.describe());
@@ -202,7 +205,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.outbox.reader_gone();
-        self.shared.crew.stop("*");
+        self.shared.crew.let_go();
         self.task.abort();
     }
 }
@@ -382,7 +385,7 @@ impl Desk {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
-        self.host.shared.crew.stop("*");
+        self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
         self.host.shared.outbox.finish();
     }

@@ -271,7 +271,8 @@ impl Agent {
             return Ok(inputs);
         }
         let mut allowed = Vec::with_capacity(inputs.len());
-        for input in inputs {
+        let mut inputs = inputs.into_iter();
+        while let Some(input) = inputs.next() {
             let Input::Prompt(parts) = input else {
                 allowed.push(input);
                 continue;
@@ -280,7 +281,9 @@ impl Agent {
             let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
             let said = self.host.hooks(moment, cancel).await;
             if cancel.is_cancelled() {
-                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
+                // Nothing was sent, so all of it goes back, in the order it came.
+                let unread = allowed.into_iter().chain([Input::Prompt(parts)]).chain(inputs);
+                self.host.put_back(unread);
                 return Err(Stop::Interrupted);
             }
             if let Some(reason) = said.block.or(said.stop) {

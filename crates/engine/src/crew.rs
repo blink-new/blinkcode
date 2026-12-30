@@ -10,13 +10,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Effort, EventBody, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -29,7 +30,7 @@ use crate::{
 
 const NOTE: &str = include_str!("agent-note.md");
 /// The tool that starts agents.
-const TASK: &str = "Task";
+pub(crate) const TASK: &str = "Task";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
 /// What a report may add to the conversation of the one who asked, in characters.
@@ -120,7 +121,11 @@ pub(crate) struct Crew {
     definitions: Vec<AgentDefinition>,
     limits: CrewLimits,
     places: Semaphore,
+    /// The number in the name of the last one.
+    last: AtomicU64,
     started: AtomicU64,
+    /// Told each time one comes to rest.
+    rested: Notify,
     members: Mutex<BTreeMap<String, Member>>,
 }
 
@@ -156,7 +161,8 @@ struct Report {
 }
 
 impl Crew {
-    pub fn new(own: Vec<AgentDefinition>, limits: CrewLimits) -> Self {
+    /// `earlier` agents were started before the session was resumed.
+    pub fn new(own: Vec<AgentDefinition>, limits: CrewLimits, earlier: u64) -> Self {
         let mut definitions = own;
         for built_in in AgentDefinition::built_in() {
             if !definitions.iter().any(|own| own.name == built_in.name) {
@@ -167,7 +173,9 @@ impl Crew {
             definitions,
             limits,
             places: Semaphore::new(limits.parallel.max(1)),
+            last: AtomicU64::new(earlier),
             started: AtomicU64::new(0),
+            rested: Notify::new(),
             members: Mutex::default(),
         }
     }
@@ -203,6 +211,31 @@ impl Crew {
             found = true;
         }
         found
+    }
+
+    /// Stops all and lets go of them. Each gets a moment to end its commands in order.
+    pub async fn end(&self, patience: Duration) {
+        let all_rest = async {
+            loop {
+                let rested = self.rested.notified();
+                tokio::pin!(rested);
+                rested.as_mut().enable();
+                self.stop("*");
+                if !lock(&self.members).values().any(|member| member.busy) {
+                    return;
+                }
+                rested.await;
+            }
+        };
+        tokio::time::timeout(patience, all_rest).await.ok();
+        self.let_go();
+    }
+
+    /// Stops all without waiting. Each holds the session, which holds them, so they have to
+    /// be taken out for anything to be freed.
+    pub fn let_go(&self) {
+        self.stop("*");
+        lock(&self.members).clear();
     }
 
     /// Words of the person for one agent. Returns the agent when it rests and has to be
@@ -308,7 +341,7 @@ impl AgentHost {
                 crew.limits.total
             ));
         }
-        let id = format!("a{}", crew.started.load(Ordering::Relaxed));
+        let id = format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1);
         let effort = kind.effort.or(using.effort);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
@@ -408,7 +441,10 @@ impl AgentHost {
         let mut members = lock(&self.shared.crew.members);
         let Some(member) = members.get_mut(id) else {
             let known: Vec<&str> = members.keys().map(String::as_str).collect();
-            return Err(format!("There is no agent {id} to go on with. There are: {}.", known.join(", ")));
+            let known = if known.is_empty() { "none".into() } else { known.join(", ") };
+            return Err(format!(
+                "There is no agent {id} to go on with. There are: {known}. Start a new one and tell it what it needs."
+            ));
         };
         member.host.deliver(Input::Prompt(vec![Part::Text { text: words.to_owned() }]));
         if !member.begin() {
@@ -466,6 +502,7 @@ impl AgentHost {
             member.resting = Some(agent);
             member.busy = false;
         }
+        crew.rested.notify_waiters();
         report
     }
 
@@ -639,7 +676,7 @@ mod tests {
     fn kinds_of_the_person_win_and_names_of_other_tools_work() {
         let own =
             AgentDefinition { name: "explore".into(), description: "Mine.".into(), ..Default::default() };
-        let crew = Crew::new(vec![own], CrewLimits::default());
+        let crew = Crew::new(vec![own], CrewLimits::default(), 0);
         assert_eq!(crew.definition(Some("Explore")).unwrap().description, "Mine.");
         assert_eq!(crew.definition(Some("general-purpose")).unwrap().name, "general");
         assert_eq!(crew.definition(None).unwrap().name, "general");

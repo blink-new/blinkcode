@@ -462,7 +462,7 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent })
+    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
 }
 
 /// A bare name in a deny rule takes the tool away; `--tools` names the only ones to offer.

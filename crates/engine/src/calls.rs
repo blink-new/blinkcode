@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     PermissionCheck, Verdict,
     arguments::parse_arguments,
+    crew::TASK,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
     lock,
@@ -162,7 +163,8 @@ impl AgentHost {
             let (host, ready, cancel) = (Arc::clone(self), ready.clone(), cancel.clone());
             let places = Arc::clone(&places);
             running.spawn(async move {
-                let _place = places.acquire().await;
+                // Agents have a limit of their own, for all of them together.
+                let _place = if ready.call.name == TASK { None } else { places.acquire().await.ok() };
                 (at, host.run_one(ready, cancel).await)
             });
         }
