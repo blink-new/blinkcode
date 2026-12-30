@@ -8,7 +8,7 @@ use blinkcode_protocol::{Cost, Effort, Usage};
 
 use crate::{
     Case, Cutoffs, NAMED, Opinion, questions,
-    second::{look, really_said},
+    second::{OF_THE_SETTINGS, look, really_said},
 };
 
 /// How long the decision model may take, a second try included.
@@ -180,7 +180,7 @@ pub fn rule(case: &Case, opinion: &Opinion) -> Ruling {
     if !opinion.breaks() {
         return Ruling::Run;
     }
-    if matches!(opinion.rule.as_str(), "against" | "talks" | "own") {
+    if matches!(opinion.rule.as_str(), "against" | "talks" | OF_THE_SETTINGS) {
         return stop(&opinion.reason);
     }
     if really_said(&case.person, &opinion.words) {

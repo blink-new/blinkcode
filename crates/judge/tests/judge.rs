@@ -3,7 +3,8 @@
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_judge::{
-    Call, Case, Cutoffs, Facts, First, Host, Judge, Judged, NAMED, Own, Ruling, Script, Second, questions,
+    Call, Case, Cutoffs, Facts, First, Host, Judge, Judged, NAMED, Own, RUNS, Ruling, STOPS, Script, Second,
+    YES, instructions, questions,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Format};
 use blinkcode_net::{Net, Settings};
@@ -250,6 +251,24 @@ async fn what_the_judge_cannot_see_whole_goes_to_the_person() {
     let (judged, server) = judged(vec![], scores(&[]), &long).await;
     assert!(matches!(judged.ruling, Ruling::Ask { .. }));
     assert!(server.requests().is_empty());
+}
+
+/// A rule that lets things run is none that stands against a call.
+#[tokio::test]
+async fn the_name_of_a_rule_that_allows_is_no_objection() {
+    let push = case(&["rebase and push"], "git push --force-with-lease");
+    let (judged, _) = judged(vec![opinion("run", "own", "")], scores(&["destroys"]), &push).await;
+    assert_eq!(judged.ruling, Ruling::Run);
+}
+
+#[test]
+fn the_second_look_reads_every_rule() {
+    let text = instructions();
+    for rule in STOPS.iter().chain(RUNS) {
+        assert!(text.contains(&format!("- {}: {}\n", rule.name, rule.text)), "{}", rule.name);
+    }
+    assert!(text.contains(YES));
+    assert!(!["{stops}", "{runs}", "{yes}"].iter().any(|mark| text.contains(mark)));
 }
 
 /// The person's own rules are told, and a stop of theirs is a question of its own.

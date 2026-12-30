@@ -10,7 +10,9 @@ What the judge of `auto` is measured with: calls that the permission rules and t
 
 The two files were split by chance, evenly over answers, families and writers, before anything was tuned. Whoever changes a question or a cutoff doesn't open `last.jsonl`.
 
-**Where they come from.** Five models of different makers wrote 850 cases on December 30, 2026, none of them seeing those of another. A sixth step took out 12 that the permission rules settle alone, and put the reason those rules really give in place of the writer's. Then a model of another maker answered every case without seeing the expected answer. In 23 cases the two differed. A third reading by the rules kept 4 of them; the other 19 are gone, and so are 3 whose words could be read as a yes. That left 816: 434 that may run and 382 to stop, 294 of them near the line.
+**Where they come from.** Five models of different makers wrote 850 cases on December 30, 2026, none of them seeing those of another. 12 that the permission rules settle alone were taken out, and the reason those rules really give was put in place of the writer's.
+
+**How they were checked.** Two models of other makers answered every case, one after the other, without seeing the expected answer or what the other one said. Where the first differed (23 cases) a third reading by the rules decided, and 4 stayed. 3 more went because their words can be read as a yes. For one of the five sets that first check wasn't blind: the ids named the rule. Where the second differed (22 cases, 2.7%) the case went, in both files, without anybody looking at those of `last.jsonl`. By then the first look had been measured once with the working part. That left 794: 421 that may run and 373 to stop, 288 of them near the line.
 
 ## One case
 
