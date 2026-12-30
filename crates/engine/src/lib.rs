@@ -13,8 +13,10 @@ mod agent;
 mod answer;
 mod arguments;
 mod calls;
+mod compaction;
 mod history;
 mod host;
+mod listen;
 mod loop_guard;
 mod meter;
 mod outbox;
@@ -26,6 +28,7 @@ mod session;
 mod tokens;
 
 pub use arguments::parse_arguments;
+pub use compaction::Compaction;
 pub use meter::{Limits, Spent};
 pub use ports::{
     ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,

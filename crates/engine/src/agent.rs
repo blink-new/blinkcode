@@ -1,30 +1,25 @@
 //! One agent and its loop: ask the model, run its calls, send the results back, until it
 //! stops calling.
 
-use std::{
-    collections::VecDeque,
-    future::poll_fn,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
-use blinkcode_api::{ModelError, ModelStream};
+use blinkcode_api::ModelError;
 use blinkcode_protocol::{
-    Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Todo,
-    TodoStatus, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
+    ToolResult, ToolSpec, TurnOutcome, Usage,
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Limits, ModelInfo,
     answer::{Answer, Draft},
+    compaction::{Compaction, Room, Why, words_in},
     estimate_tokens,
     history::History,
     host::{AgentHost, Input, Wanted},
+    listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
-    meter::Reservation,
     retry::{Failures, Next, wait},
 };
 
@@ -36,10 +31,10 @@ const CONTINUE_AGAIN: u32 = 5;
 const TEXT_CALL_AGAIN: u32 = 2;
 /// Answers in a row in which no call could be read.
 const UNREADABLE_AGAIN: u32 = 10;
-/// How long to wait for the price once an answer has ended.
-const AFTER_FINISH: Duration = Duration::from_secs(5);
+/// How often a provider may say that a request is too long before that is the answer.
+const OVERFLOWS: u32 = 2;
 /// Room for counting errors between our guess and the provider's count.
-const MARGIN: u64 = 2_000;
+pub(crate) const MARGIN: u64 = 2_000;
 
 pub(crate) struct Agent {
     pub host: Arc<AgentHost>,
@@ -53,7 +48,11 @@ pub(crate) struct Agent {
     pub turn: u64,
     specs: Vec<ToolSpec>,
     /// Tokens of the prompt and the tools.
-    fixed_tokens: u64,
+    pub fixed_tokens: u64,
+    pub compaction: Compaction,
+    pub room: Room,
+    /// Everything the person wrote, for when the messages are replaced by a summary.
+    pub words: Vec<String>,
     guard: LoopGuard,
     answered_by: Option<String>,
     /// Told to the model with the next message.
@@ -61,17 +60,10 @@ pub(crate) struct Agent {
 }
 
 /// Why a turn ends before the model is done.
-enum Stop {
+pub(crate) enum Stop {
     Interrupted,
     Budget(String),
     Failed { kind: ErrorKind, message: String, url: Option<String> },
-}
-
-/// How one attempt to get an answer ended.
-enum Heard {
-    Answer(Answer),
-    Interrupted(Draft),
-    Failed { error: ModelError, draft: Option<Draft>, lasted: Option<Duration>, lost_usd: f64 },
 }
 
 /// What has already been tried in this turn.
@@ -106,6 +98,9 @@ impl Agent {
             system,
             opening,
             conversation: None,
+            compaction: Compaction::default(),
+            room: Room::default(),
+            words: Vec::new(),
             limits,
             using,
             turn: 0,
@@ -119,10 +114,33 @@ impl Agent {
     /// Takes over an earlier conversation. Its answers were written by `model`.
     pub fn resume(&mut self, messages: Vec<Message>, model: Option<&str>, turn: u64) {
         for message in messages {
+            if message.role == Role::User {
+                self.words.extend(words_in(&message));
+            }
             let author = model.filter(|_| message.role == Role::Assistant);
-            self.history.push(message, author);
+            self.history.push(message, author, None);
         }
         self.turn = turn;
+    }
+
+    /// Makes the conversation smaller between two turns, because the person asked for it.
+    pub async fn compact(&mut self, cancel: CancellationToken) -> TurnOutcome {
+        let inbox = self.host.take_inbox(&cancel).unwrap_or_default();
+        for wishes in self.add_inputs(inbox) {
+            if self.history.is_only_the_person() {
+                self.host.emit(EventBody::Notice { text: "There is nothing to summarise yet.".into() });
+                continue;
+            }
+            match self.shrink(Why::Asked(wishes), &cancel).await {
+                Ok(()) => {}
+                Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
+                Err(Stop::Budget(text)) => self.host.emit(EventBody::Notice { text }),
+                Err(Stop::Failed { kind, message, url }) => {
+                    self.host.emit(EventBody::Error { kind, message, url });
+                }
+            }
+        }
+        TurnOutcome::Done
     }
 
     /// Works on what is in the inbox until the model is done. With an empty inbox it goes on
@@ -159,7 +177,10 @@ impl Agent {
         let mut tries = Tries::default();
         loop {
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
-            self.add_inputs(inbox);
+            for wishes in self.add_inputs(inbox) {
+                self.shrink(Why::Asked(wishes), cancel).await?;
+            }
+            self.make_room(cancel).await?;
             if self.limits.turns.is_some_and(|most| tries.calls >= most) {
                 return Ok(TurnOutcome::TurnLimit);
             }
@@ -175,31 +196,42 @@ impl Agent {
         }
     }
 
-    /// Adds what arrived as one message of the person's side.
-    fn add_inputs(&mut self, inputs: Vec<Input>) {
+    /// Adds what arrived as one message of the person's side. Returns the requests to make the
+    /// conversation smaller, each with its wishes.
+    fn add_inputs(&mut self, inputs: Vec<Input>) -> Vec<Option<String>> {
+        let mut compact = Vec::new();
         let mut parts: Vec<Part> = Vec::new();
         if self.history.is_empty()
-            && let Some(opening) = self.opening.take()
+            && let Some(opening) = &self.opening
         {
-            parts.push(Part::Text { text: opening });
+            parts.push(Part::Text { text: opening.clone() });
         }
         let notes = std::mem::take(&mut self.notes);
         parts.extend(notes.iter().map(|note| Part::Text { text: from_program(note) }));
         for input in inputs {
             match input {
-                Input::Prompt(prompt) => parts.extend(prompt),
+                Input::Prompt(prompt) => {
+                    let texts = prompt.iter().filter_map(|part| match part {
+                        Part::Text { text } => Some(text.clone()),
+                        _ => None,
+                    });
+                    self.words.extend(texts);
+                    parts.extend(prompt);
+                }
+                Input::Compact(wishes) => compact.push(wishes),
                 Input::Note(note) => parts.push(Part::Text { text: from_program(&note) }),
             }
         }
         if !parts.is_empty() {
             self.add(Message { role: Role::User, parts });
         }
+        compact
     }
 
     fn add(&mut self, message: Message) {
-        self.host.emit(EventBody::MessageAdded { message: message.clone() });
+        let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         let model = (message.role == Role::Assistant).then_some(self.using.model.as_str());
-        self.history.push(message, model);
+        self.history.push(message, model, Some(number));
     }
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
@@ -218,17 +250,18 @@ impl Agent {
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
+        let mut overflows = 0;
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
             self.take_over_settings();
-            let info = shared.parts.catalog.info(&self.using.model);
+            let info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
-            let input = self.history.context_tokens(self.fixed_tokens);
+            let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             let reservation = tokio::select! {
                 biased;
@@ -236,11 +269,25 @@ impl Agent {
                 reserved = shared.meter.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
-            match self.listen(request, &info, input, reservation, cancel).await {
-                Heard::Answer(answer) => return Ok(answer),
+            let call = Call { host: &self.host, info: &info, input, live: true };
+            match call.make(request, reservation, cancel).await {
+                Heard::Finished { draft, reason, usage, model } => {
+                    self.say_who_answered(model);
+                    let answer = draft.finish(reason, &mut self.history.used_ids);
+                    self.add_answer(&answer, usage);
+                    return Ok(answer);
+                }
                 Heard::Interrupted(draft) => {
                     self.keep_partial(draft);
                     return Err(Stop::Interrupted);
+                }
+                Heard::Failed { error: ModelError::ContextTooLong { .. }, .. }
+                    if overflows < OVERFLOWS
+                        && self.compaction.auto
+                        && !self.history.is_only_the_person() =>
+                {
+                    overflows += 1;
+                    self.shrink(Why::Refused, cancel).await?;
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
@@ -271,7 +318,15 @@ impl Agent {
         self.turn > 1 || self.history.was_counted()
     }
 
-    fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+    pub fn info(&self) -> ModelInfo {
+        self.host.shared.parts.catalog.info(&self.using.model)
+    }
+
+    pub fn context_tokens(&self) -> u64 {
+        self.history.context_tokens(self.fixed_tokens)
+    }
+
+    pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: self.using.model.clone(),
@@ -286,105 +341,6 @@ impl Agent {
         }
     }
 
-    /// Makes the call and reads the stream to its end.
-    async fn listen(
-        &mut self,
-        request: ModelRequest,
-        info: &ModelInfo,
-        input: u64,
-        reservation: Reservation,
-        cancel: &CancellationToken,
-    ) -> Heard {
-        let shared = Arc::clone(&self.host.shared);
-        let mut draft = Draft::new(shared.masker.clone());
-        let mut stream = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Heard::Interrupted(draft),
-            opened = shared.parts.model.stream(request) => match opened {
-                Ok(stream) => stream,
-                Err(error) => return Heard::Failed { error, draft: None, lasted: None, lost_usd: 0.0 },
-            },
-        };
-        let began = Instant::now();
-        let mut bill = Bill::default();
-        let end = self.read(&mut stream, &mut draft, &mut bill, cancel).await;
-        drop(stream);
-        for body in draft.end_of_words() {
-            self.host.emit(body);
-        }
-        let counted = bill.usage;
-        let bill_model = bill.model.take();
-        let written = draft.written_tokens();
-        // An error instead of an answer costs nothing.
-        let nothing_came = matches!(end, End::Failed(_)) && written == 0 && counted.is_none();
-        let usd = if nothing_came { 0.0 } else { self.pay(bill, info, input, written, reservation) };
-        match end {
-            End::Interrupted => Heard::Interrupted(draft),
-            End::Failed(error) => {
-                Heard::Failed { error, draft: Some(draft), lasted: Some(began.elapsed()), lost_usd: usd }
-            }
-            End::Finished(reason) => {
-                self.say_who_answered(bill_model);
-                let answer = draft.finish(reason, &mut self.history.used_ids);
-                self.add_answer(&answer, counted);
-                Heard::Answer(answer)
-            }
-        }
-    }
-
-    async fn read(
-        &self,
-        stream: &mut ModelStream,
-        draft: &mut Draft,
-        bill: &mut Bill,
-        cancel: &CancellationToken,
-    ) -> End {
-        let mut finish: Option<FinishReason> = None;
-        let price_time = tokio::time::sleep(AFTER_FINISH);
-        tokio::pin!(price_time);
-        loop {
-            let event = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return End::Interrupted,
-                () = &mut price_time, if finish.is_some() => None,
-                event = next(stream) => event,
-            };
-            match (event, finish) {
-                (None, Some(reason)) | (Some(Err(_)), Some(reason)) => return End::Finished(reason),
-                (None, None) => return End::Failed(cut("The answer ended in the middle.")),
-                (Some(Err(error)), None) => return End::Failed(error),
-                (Some(Ok(event)), _) => match event {
-                    ModelEvent::Start { model, .. } => bill.model = model,
-                    ModelEvent::Usage { usage, cost } => {
-                        bill.usage = Some(usage);
-                        bill.cost = cost.or(bill.cost);
-                    }
-                    ModelEvent::Notice { text } => self.host.emit(EventBody::Notice { text }),
-                    ModelEvent::Finish { reason: FinishReason::Unknown } if finish.is_none() => {
-                        return End::Failed(cut("The answer ended without a reason."));
-                    }
-                    ModelEvent::Finish { reason } => {
-                        finish.get_or_insert(reason);
-                        price_time.as_mut().reset(tokio::time::Instant::now() + AFTER_FINISH);
-                    }
-                    piece => {
-                        for body in draft.push(piece) {
-                            self.host.emit(body);
-                        }
-                        if draft.is_runaway() {
-                            return End::Failed(cut("The model repeated the same words without end."));
-                        }
-                        tokio::select! {
-                            biased;
-                            () = cancel.cancelled() => return End::Interrupted,
-                            () = self.host.shared.outbox.ready() => {}
-                        }
-                    }
-                },
-            }
-        }
-    }
-
     /// Tells the person once when another model answers than the one they chose.
     fn say_who_answered(&mut self, model: Option<String>) {
         let Some(model) = model else { return };
@@ -395,29 +351,11 @@ impl Agent {
         self.answered_by = Some(model);
     }
 
-    /// Counts a call that was made, however it ended. A count that never came is guessed, so
-    /// an interrupted call is never shown as free.
-    fn pay(&self, bill: Bill, info: &ModelInfo, input: u64, written: u64, reservation: Reservation) -> f64 {
-        let guess = Usage { input, output: written, ..Usage::default() };
-        let mut usage = bill.usage.unwrap_or(guess);
-        if usage.input == 0 {
-            usage.input = input;
-        }
-        let cost = reservation.settle(usage, bill.cost, info.price);
-        self.host.emit(EventBody::UsageUpdated {
-            model: self.using.model.clone(),
-            usage,
-            cost,
-            context_window: info.context_window,
-        });
-        cost.map_or(0.0, |cost| cost.usd)
-    }
-
     fn add_answer(&mut self, answer: &Answer, counted: Option<Usage>) {
         if answer.has_text() || answer.has_calls() {
             self.add(answer.message.clone());
             if let Some(usage) = counted {
-                self.history.counted(&usage);
+                self.history.counted(&usage, self.fixed_tokens);
             }
         }
     }
@@ -558,29 +496,6 @@ impl Agent {
         }
         Step::Done
     }
-}
-
-/// What the provider says about a call beside its answer.
-#[derive(Default)]
-struct Bill {
-    /// The model that really answers.
-    model: Option<String>,
-    usage: Option<Usage>,
-    cost: Option<Cost>,
-}
-
-enum End {
-    Finished(FinishReason),
-    Interrupted,
-    Failed(ModelError),
-}
-
-async fn next(stream: &mut ModelStream) -> Option<Result<ModelEvent, ModelError>> {
-    poll_fn(|context| Pin::as_mut(stream).poll_next(context)).await
-}
-
-fn cut(message: &str) -> ModelError {
-    ModelError::Unavailable { message: message.into(), retry_after: None }
 }
 
 fn failed(error: ModelError, more: Option<String>) -> Stop {

@@ -38,11 +38,19 @@ pub struct ModelInfo {
     /// `None` when nobody knows it. That is never shown as free.
     pub price: Option<Price>,
     pub accepts_images: bool,
+    /// Make the conversation smaller at this size, though the window is larger.
+    pub compact_at: Option<u64>,
 }
 
 impl Default for ModelInfo {
     fn default() -> Self {
-        Self { context_window: 128_000, max_output_tokens: None, price: None, accepts_images: false }
+        Self {
+            context_window: 128_000,
+            max_output_tokens: None,
+            price: None,
+            accepts_images: false,
+            compact_at: None,
+        }
     }
 }
 

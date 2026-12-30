@@ -17,7 +17,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, Parts, RetryPolicy, Spent,
+    Compaction, Limits, Parts, RetryPolicy, Spent,
     agent::Agent,
     host::{AgentHost, Input, Shared, Wanted},
     lock,
@@ -46,6 +46,7 @@ pub struct SessionOptions {
     /// front of the first prompt.
     pub opening: Option<String>,
     pub limits: Limits,
+    pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
     pub retry: RetryPolicy,
@@ -123,6 +124,7 @@ impl Session {
         });
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
         agent.conversation = options.conversation;
+        agent.compaction = options.compaction;
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             agent.resume(resume.messages, resume.model.as_deref(), resume.turn);
@@ -249,8 +251,11 @@ impl Desk {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();
             }
-            Command::Compact { .. }
-            | Command::Rewind { .. }
+            Command::Compact { instructions } => {
+                self.host.deliver(Input::Compact(instructions));
+                self.start_if_needed();
+            }
+            Command::Rewind { .. }
             | Command::PlanRewind { .. }
             | Command::TakeOver { .. }
             | Command::AgentMessage { .. }
@@ -280,8 +285,13 @@ impl Desk {
         self.held = false;
         let cancel = CancellationToken::new();
         *lock(&self.host.turn) = cancel.clone();
+        // Between two turns a wish to make room is no turn of its own.
+        let only_compact = {
+            let inbox = lock(&self.host.inbox);
+            !inbox.is_empty() && inbox.iter().all(|input| matches!(input, Input::Compact(_)))
+        };
         let task = tokio::spawn(async move {
-            let outcome = agent.turn(cancel).await;
+            let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
             (agent, outcome)
         });
         self.running = Some(Running { task });

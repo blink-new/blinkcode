@@ -2,11 +2,14 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod exit;
+mod headless;
 mod interactive;
 mod out;
+mod session;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
+use headless::args::RunArgs;
 
 /// An open-source coding agent for your terminal.
 #[derive(Parser)]
@@ -14,9 +17,12 @@ use exit::Exit;
     name = "blinkcode",
     version,
     disable_help_subcommand = true,
-    args_conflicts_with_subcommands = true
+    args_conflicts_with_subcommands = true,
+    after_help = headless::args::EXIT_CODES
 )]
 struct Arguments {
+    #[command(flatten)]
+    run: RunArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -27,7 +33,9 @@ enum Command {}
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
-    match Arguments::parse().command {
+    let arguments = Arguments::parse();
+    match arguments.command {
+        None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(),
         Some(command) => match command {},
     }

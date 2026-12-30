@@ -20,8 +20,8 @@ use blinkcode_api::{
     ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy,
-    Session, SessionLog, SessionOptions, Unrecorded, Verdict,
+    Compaction, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, Resume,
+    RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -91,6 +91,16 @@ impl Script {
         self
     }
 
+    /// What the provider counted for this call.
+    pub fn counts(mut self, input: u64) -> Self {
+        for event in &mut self.events {
+            if let ModelEvent::Usage { usage, .. } = event {
+                usage.input = input;
+            }
+        }
+        self
+    }
+
     pub fn costs(mut self, usd: f64) -> Self {
         self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
         let usage = Usage { input: 1_000, output: 100, ..Usage::default() };
@@ -117,6 +127,9 @@ pub fn busy(message: &str) -> ModelError {
 pub struct FakeModel {
     scripts: Mutex<VecDeque<Script>>,
     pub requests: Mutex<Vec<ModelRequest>>,
+    /// Answers to requests for a summary, which can come beside the others.
+    pub summaries: Mutex<VecDeque<Script>>,
+    pub summary_requests: Mutex<Vec<ModelRequest>>,
     pub asked_at: Mutex<Vec<Instant>>,
     /// Streams that were opened and not dropped yet.
     pub open_streams: Arc<AtomicUsize>,
@@ -126,8 +139,17 @@ pub struct FakeModel {
 impl ModelClient for FakeModel {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
         self.asked_at.lock().unwrap().push(Instant::now());
-        self.requests.lock().unwrap().push(request);
-        let script = self.scripts.lock().unwrap().pop_front();
+        let for_summary = request
+            .messages
+            .last()
+            .is_some_and(|message| message.plain_text().contains("Stop working for a moment."));
+        let (requests, scripts) = if for_summary {
+            (&self.summary_requests, &self.summaries)
+        } else {
+            (&self.requests, &self.scripts)
+        };
+        requests.lock().unwrap().push(request);
+        let script = scripts.lock().unwrap().pop_front();
         let script = script.ok_or_else(|| ModelError::BadRequest { message: "no answer left".into() })?;
         if let (true, Then::Fail(error)) = (script.events.is_empty(), &script.then) {
             return Err(error.clone());
@@ -379,6 +401,7 @@ pub struct Stage {
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
     pub resume: Option<Resume>,
+    pub compaction: Compaction,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -397,6 +420,7 @@ impl Stage {
                 max_output_tokens: Some(8_000),
                 price: Some(PRICE),
                 accepts_images: true,
+                compact_at: None,
             },
             limits: Limits::default(),
             attended: true,
@@ -409,11 +433,17 @@ impl Stage {
             },
             mode: PermissionMode::Default,
             resume: None,
+            compaction: Compaction::default(),
         }
     }
 
     pub fn with(mut self, tool: FakeTool) -> Self {
         self.tools.push(Arc::new(tool));
+        self
+    }
+
+    pub fn summarises(self, scripts: impl IntoIterator<Item = Script>) -> Self {
+        *self.model.summaries.lock().unwrap() = scripts.into_iter().collect();
         self
     }
 
@@ -444,6 +474,7 @@ impl Stage {
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
                 limits: self.limits,
+                compaction: self.compaction.clone(),
                 attended: self.attended,
                 retry: self.retry,
                 masker: Masker::default(),
