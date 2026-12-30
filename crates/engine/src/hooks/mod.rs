@@ -298,7 +298,8 @@ impl AgentHost {
             },
         };
         let exit_code = done.exit_code;
-        let said = read(done, hook);
+        let mut said = read(done, hook);
+        said.mask(&self.shared.masker);
         let outcome = match (&said.block, &said.trouble) {
             (Some(_), _) => HookOutcome::Blocked,
             (None, Some(_)) => HookOutcome::Failed,

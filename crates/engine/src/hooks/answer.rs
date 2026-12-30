@@ -1,5 +1,6 @@
 //! What a hook says: its exit code, its output, and the JSON in it.
 
+use blinkcode_protocol::Masker;
 use serde_json::Value;
 
 use super::{Hook, run::Done};
@@ -31,6 +32,15 @@ pub(crate) enum Permission {
 }
 
 impl Said {
+    /// A hook can print anything, also a key of ours it found somewhere.
+    pub fn mask(&mut self, masker: &Masker) {
+        let all = [&mut self.block, &mut self.stop, &mut self.updated_output, &mut self.trouble];
+        let one = all.into_iter().filter_map(Option::as_mut);
+        for text in one.chain(&mut self.context).chain(&mut self.messages) {
+            *text = masker.mask(text).into_owned();
+        }
+    }
+
     /// Joins what another hook said. The stricter word wins: no before ask before yes.
     pub fn add(&mut self, other: Self) {
         join(&mut self.block, other.block);

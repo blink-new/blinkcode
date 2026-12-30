@@ -481,3 +481,18 @@ async fn an_interrupt_during_a_hook_loses_no_words() {
     assert!(all.contains("first") && all.contains("second"), "{all}");
     assert!(scene.stage.requests().is_empty());
 }
+
+/// MODEL-301
+#[tokio::test]
+async fn a_key_in_the_words_of_a_hook_goes_nowhere() {
+    let loud = "echo 'found blnk_ak_SECRETSECRET' >&2; exit";
+    let scene = Scene::new([bash("ls"), say("done")], |_| {
+        vec![hook("PreToolUse", "", &format!("{loud} 2")), hook("PostToolBatch", "", &format!("{loud} 7"))]
+    })
+    .with(FakeTool::echo("Bash"));
+    let events = scene.stage.play("go").await;
+    assert!(notices(&events).contains("PostToolBatch did not work"));
+    assert!(format!("{:?}", scene.stage.requests()[1]).contains("found "));
+    let everything = format!("{events:?}{:?}", scene.stage.requests());
+    assert!(!everything.contains("SECRETSECRET"));
+}

@@ -25,7 +25,8 @@ use blinkcode_engine::{
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
-    PermissionMode, RuleScope, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, report::FileCount,
+    PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -604,7 +605,7 @@ impl Stage {
                 compaction: self.compaction.clone(),
                 attended: self.attended,
                 retry: self.retry,
-                masker: Masker::default(),
+                masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
                 version: "0".into(),
                 resume: self.resume.clone(),
                 hooks: self.hooks.clone(),
