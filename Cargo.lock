@@ -286,12 +286,14 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-store",
  "blinkcode-testkit",
  "blinkcode-tools",
  "blinkcode-tui",
  "blinkcode-update",
  "clap",
+ "clap_complete",
  "crossterm",
  "flate2",
  "ignore",
@@ -381,6 +383,7 @@ dependencies = [
  "blinkcode-protocol",
  "blinkcode-testkit",
  "futures-core",
+ "jiff",
  "regex",
  "rustix",
  "serde",
@@ -452,6 +455,9 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "bytes",
+ "h2",
+ "http",
  "openssl-probe",
  "rcgen",
  "reqwest",
@@ -550,6 +556,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -559,7 +566,6 @@ dependencies = [
  "htmd",
  "ignore",
  "image",
- "libc",
  "memchr",
  "regex",
  "serde",
@@ -838,6 +844,15 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
 ]
 
 [[package]]

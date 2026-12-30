@@ -1,9 +1,7 @@
 //! The places a person gets models from besides Blink, as their settings describe them.
 
-use std::collections::BTreeMap;
-
 use blinkcode_config::{Config, Protocol, Provider};
-use blinkcode_models::{Endpoint, Format, Key};
+use blinkcode_models::{Dialect, Endpoint, Format, Key, ReasoningStyle};
 
 /// The conversation itself, which no setting replaces.
 const OURS: [&str; 7] = ["model", "stream", "messages", "input", "instructions", "system", "tools"];
@@ -45,12 +43,33 @@ fn adjust(endpoint: &mut Endpoint, own: &Provider) {
     endpoint.headers.extend(own.headers.clone());
     let fields = own.extra_fields.iter().filter(|(name, _)| !OURS.contains(&name.as_str()));
     endpoint.dialect.body.extend(fields.map(|(name, value)| (name.clone(), value.clone())));
+    endpoint.query.extend(own.query.clone());
+    if let Some(line) = &own.headers_helper {
+        endpoint.headers_command = shell(line);
+    }
+    // A server we know nothing about isn't told how hard to think, unless somebody says it can be.
+    let has_efforts =
+        own.models.values().any(|model| model.efforts.as_ref().is_some_and(|all| !all.is_empty()));
+    if has_efforts && endpoint.dialect.reasoning == ReasoningStyle::None {
+        endpoint.dialect.reasoning = ReasoningStyle::Effort;
+    }
+    endpoint.dialect.change(&own.compatibility.clone().into_iter().collect());
     if own.list_models == Some(false) {
         endpoint.models_url = Some(String::new());
     }
     if let Some(wait) = own.start_timeout_ms {
         endpoint.first_byte_seconds = wait.div_ceil(1000).max(1);
     }
+    if let Some(silence) = own.idle_timeout_ms {
+        endpoint.idle_seconds = silence.div_ceil(1000).max(1);
+    }
+    endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
+}
+
+/// A line of a person's settings, as their shell runs it.
+fn shell(line: &str) -> Vec<String> {
+    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
+    start.into_iter().chain([line]).map(str::to_owned).collect()
 }
 
 /// Why a provider of the settings can't be used at all.
@@ -61,40 +80,18 @@ pub fn complaint(config: &Config, name: &str) -> Option<String> {
     })
 }
 
-/// What a person calls the models of a provider, and what the provider calls them.
-pub fn names(config: &Config, provider: &str) -> BTreeMap<String, String> {
-    let own = config.settings().providers.get(provider);
-    let models = own.into_iter().flat_map(|own| &own.models);
-    models.filter_map(|(name, model)| Some((name.clone(), model.id.clone()?))).collect()
-}
-
-pub fn at_provider(config: &Config, provider: &str, model: &str) -> String {
-    names(config, provider).remove(model).unwrap_or_else(|| model.to_owned())
-}
-
 /// What a person wrote about their providers and this version doesn't do, one line each.
 pub fn problems(config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for (name, own) in &config.settings().providers {
         found.extend(complaint(config, name));
-        let models: Vec<_> = own.models.values().collect();
-        let not_yet = [
-            ("headersHelper", own.headers_helper.is_some()),
-            ("query", !own.query.is_empty()),
-            ("compatibility", !own.compatibility.is_empty()),
-            ("models.name", models.iter().any(|model| model.name.is_some())),
-            ("models.efforts", models.iter().any(|model| model.efforts.is_some())),
-            ("models.images", models.iter().any(|model| model.images.is_some())),
-            ("models.pdfs", models.iter().any(|model| model.pdfs.is_some())),
-            ("models.tools", models.iter().any(|model| model.tools.is_some())),
-        ];
-        let not_yet: Vec<_> = not_yet.iter().filter(|(_, is_set)| *is_set).map(|(key, _)| *key).collect();
-        if !not_yet.is_empty() {
-            found.push(format!(
-                "This version doesn't use these settings of the provider `{name}` yet: {}.",
-                not_yet.join(", ")
-            ));
+        if own.api_key_helper.is_some() {
+            found.push(format!("This version doesn't use `apiKeyHelper` of the provider `{name}` yet."));
         }
+        let wrong = Dialect::default().change(&own.compatibility.clone().into_iter().collect());
+        found.extend(
+            wrong.into_iter().map(|text| format!("`compatibility` of the provider `{name}`: {text}")),
+        );
         let ours: Vec<_> = own.extra_fields.keys().filter(|field| OURS.contains(&field.as_str())).collect();
         if !ours.is_empty() {
             let ours: Vec<_> = ours.into_iter().map(String::as_str).collect();

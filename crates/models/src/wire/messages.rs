@@ -156,7 +156,17 @@ fn messages(call: &Call) -> Vec<Value> {
             Turn::System(text) => ("system", vec![json!({"type": "text", "text": text})]),
             Turn::User(shown) => ("user", shown.iter().map(block).collect()),
             Turn::Results(outcomes) => ("user", outcomes.iter().map(result).collect()),
-            Turn::Assistant(pieces) => ("assistant", pieces.iter().filter_map(piece).collect::<Vec<_>>()),
+            Turn::Assistant(pieces) => {
+                let signed = |piece: &&Piece| match piece {
+                    Piece::Reasoning { opaque, .. } => {
+                        opaque.get("signature").is_some() || opaque.get("redacted").is_some()
+                    }
+                    _ => true,
+                };
+                let all = !call.endpoint.dialect.signature_required;
+                let pieces = pieces.iter().filter(|piece| all || signed(piece));
+                ("assistant", pieces.filter_map(piece).collect::<Vec<_>>())
+            }
         };
         // All results of an answer share one message, and what the person says next joins them.
         match messages.last_mut().filter(|last| last.text("role") == Some(role)) {
@@ -347,7 +357,7 @@ fn stop(word: &str, details: Option<&Value>, to: &mut Emitter) -> Result<(), Tro
     if word == "pause_turn" {
         // Only a tool at the provider pauses an answer, and we never ask for one.
         let message = "The provider paused its answer, which we can't take up again.".to_owned();
-        return Err(Trouble::Sorted(ModelError::Unavailable { message, retry_after: None }));
+        return Err(Trouble::Sorted(ModelError::Unavailable { message, retry_after: None, status: None }));
     }
     if word == "refusal"
         && let Some(why) = details.and_then(|details| details.text("explanation"))

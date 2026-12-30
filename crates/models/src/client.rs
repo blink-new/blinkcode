@@ -13,15 +13,16 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
 use serde_json::{Map, Value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
-    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Profile, ReasoningStyle,
-    Temperature,
+    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
+    ReasoningStyle, Temperature,
     endpoint::safe_address,
     estimate_request,
-    failure::{Place, Refusal, is_no_model, retry_after, window_in},
+    failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
     history::Origin,
     json::Read,
@@ -48,6 +49,7 @@ const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
 /// How long a server on this machine may take to list its models.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
+const COMMAND_HEADERS_LAST: Duration = Duration::from_secs(5 * 60);
 
 /// Where values of the environment come from.
 pub type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -62,6 +64,8 @@ pub struct ClientOptions {
     pub variables: Variables,
     /// For requests that name no effort, when nothing is set for their model either.
     pub effort: Option<Effort>,
+    /// Nobody gets more than this, whatever they ask for.
+    pub max_effort: Option<Effort>,
     /// What the person set for single models, by the name this endpoint knows them by.
     pub own: Arc<BTreeMap<String, Own>>,
 }
@@ -73,6 +77,7 @@ impl Default for ClientOptions {
             cache_for_an_hour: false,
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
+            max_effort: None,
             own: Arc::default(),
         }
     }
@@ -105,6 +110,13 @@ struct Inner {
     signed_in: Mutex<Option<SignedIn>>,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+    /// Headers a program gave us, and when.
+    headers: Mutex<BTreeMap<String, String>>,
+    headers_asked: tokio::sync::Mutex<Option<Instant>>,
+    /// A place for each request that may run at the same time, where there is a limit.
+    places: Option<Arc<Semaphore>>,
+    /// See [`Endpoint::is_ones_own`].
+    is_ones_own: bool,
 }
 
 #[derive(Clone)]
@@ -140,6 +152,9 @@ impl Client {
     /// Does no work: no file is read and no connection is made before the first request.
     pub fn new(mut endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
         let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        let places = endpoint.parallel.map(|most| Arc::new(Semaphore::new(most.max(1))));
+        // Asked before the key moves to its place.
+        let is_ones_own = endpoint.is_ones_own();
         let signed_in = match std::mem::take(&mut endpoint.key) {
             Key::Value(key) => Some(SignedIn { key, account: endpoint.account.take() }),
             other => {
@@ -148,6 +163,8 @@ impl Client {
             }
         };
         Self(Arc::new(Inner {
+            places,
+            is_ones_own,
             endpoint,
             net,
             options,
@@ -155,6 +172,8 @@ impl Client {
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             command_key: tokio::sync::Mutex::default(),
+            headers: Mutex::default(),
+            headers_asked: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -217,17 +236,36 @@ impl Client {
 
     /// What is known about a model, with the person's own settings before all else.
     pub fn model(&self, id: &str) -> Arc<ModelInfo> {
-        let mut known = self.0.catalog.get(id);
-        if let Some(own) = self.own(id).filter(|own| own.context_window.is_some() || own.prices.is_some()) {
+        let mut known = self.0.catalog.get(self.name_there(id));
+        if let Some(own) = self.own(id) {
             let model = Arc::make_mut(&mut known);
             model.context_window = own.context_window.or(model.context_window);
+            model.max_output = own.max_output.or(model.max_output);
+            model.images = own.images.or(model.images);
+            model.pdfs = own.pdfs.or(model.pdfs);
+            model.tools = own.tools.or(model.tools);
+            model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
+        }
+        if known.prices.is_none() && self.0.is_ones_own {
+            Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
     }
 
+    /// It runs on this computer and wants no key, so nothing it does has a price.
+    pub fn is_ones_own(&self) -> bool {
+        self.0.is_ones_own
+    }
+
     fn own(&self, model: &str) -> Option<&Own> {
         self.0.options.own.get(model)
+    }
+
+    /// What the provider calls this model. Rules about models are about this name, or anybody could
+    /// get around them with a name of their own.
+    pub fn name_there<'a>(&'a self, model: &'a str) -> &'a str {
+        self.own(model).and_then(|own| own.name.as_deref()).unwrap_or(model)
     }
 
     /// A short name such as `kimi` in full. Only the Blink gateway has every maker.
@@ -238,7 +276,21 @@ impl Client {
 
     /// The effort somebody wants: what they chose, or their settings.
     fn wanted_effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
-        chosen.or_else(|| self.own(model)?.effort).or(self.0.options.effort)
+        let wanted = chosen.or_else(|| self.own(model)?.effort).or(self.0.options.effort);
+        let Some(most) = self.0.options.max_effort else { return wanted };
+        // Without a wish the maker's choice could be more than is allowed, and a level the model
+        // doesn't have can stand for a higher one.
+        let (profile, known) = (self.profile(model), self.model(model));
+        let holds = |level: &Effort| {
+            let real = profile.choose_effort(Some(*level), known.efforts.as_deref()).level();
+            real.is_none_or(|real| real <= most)
+        };
+        let wanted = wanted.map_or(most, |wanted| wanted.min(most));
+        let lower = [Effort::Xhigh, Effort::High, Effort::Medium, Effort::Low, Effort::Minimal];
+        std::iter::once(wanted)
+            .chain(lower.into_iter().filter(|level| *level < wanted))
+            .find(holds)
+            .or(Some(wanted))
     }
 
     /// The effort a model really works at when this one is chosen, or none.
@@ -256,7 +308,7 @@ impl Client {
 
     pub fn profile(&self, model: &str) -> Profile {
         let info = self.model(model);
-        Profile::of(info.alias_of.as_deref().unwrap_or(model))
+        Profile::of(info.alias_of.as_deref().unwrap_or(self.name_there(model)))
     }
 
     /// Fetches the model list and keeps it on disk. Returns how many models there are.
@@ -269,7 +321,7 @@ impl Client {
             Err(CatalogError::NotSaved(_)) => Ok(self.0.catalog.list().len()),
             Err(error) => {
                 let message = format!("{}: {error}.", self.0.endpoint.title());
-                Err(ModelError::Unavailable { message, retry_after: None })
+                Err(ModelError::Unavailable { message, retry_after: None, status: None })
             }
         }
     }
@@ -307,6 +359,7 @@ impl Client {
 
     async fn get_json(&self, url: &str, needs_key: bool) -> Result<Value, ModelError> {
         let url = self.resolve(url, "")?;
+        self.fetch_headers(false).await?;
         let key = match self.key(false).await {
             Ok(key) => key,
             Err(error) if needs_key => return Err(error),
@@ -344,7 +397,9 @@ impl Client {
             url: safe_address(url),
             model: model.to_owned(),
             sign_in: self.how_to_sign_in(key.is_some()),
-            masker: Masker::new(key.cloned()),
+            masker: Masker::new(
+                key.cloned().into_iter().chain(self.fetched_headers().values().map(Secret::new)),
+            ),
         }
     }
 
@@ -399,28 +454,69 @@ impl Client {
         {
             return Ok(key.clone());
         }
-        let name = command.first().cloned().unwrap_or_default();
-        let failed = |why: String| ModelError::SignIn {
-            message: format!("`{name}` gave no key for {}: {why}.", self.0.endpoint.title()),
-        };
-        let run = tokio::process::Command::new(&name)
+        let printed = self.printed_by(command, "key").await?;
+        let key = printed.trim();
+        // What it printed is not shown, because it may be half a key.
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            return Err(self.gave_none(command, "key", "it did not print one word"));
+        }
+        let key = Secret::new(key);
+        *held = Some((key.clone(), Instant::now()));
+        Ok(key)
+    }
+
+    fn gave_none(&self, command: &[String], what: &str, why: &str) -> ModelError {
+        let name = command.first().map(String::as_str).unwrap_or_default();
+        ModelError::SignIn {
+            message: format!("`{name}` gave no {what} for {}: {why}.", self.0.endpoint.title()),
+        }
+    }
+
+    /// What a program of the person prints.
+    async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
+        let failed = |why: &str| self.gave_none(command, what, why);
+        let run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default())
             .args(command.iter().skip(1))
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
-            .map_err(|_| failed("it took longer than 30 seconds".into()))?
-            .map_err(|error| failed(error.to_string()))?;
-        let printed = String::from_utf8_lossy(&output.stdout);
-        let key = printed.trim();
-        // What it printed is not shown, because it may be half a key.
-        if !output.status.success() || key.is_empty() || key.contains(char::is_whitespace) {
-            return Err(failed(format!("it ended with {} and did not print one word", output.status)));
+            .map_err(|_| failed("it took longer than 30 seconds"))?
+            .map_err(|error| failed(&error.to_string()))?;
+        if !output.status.success() {
+            return Err(failed(&format!("it ended with {}", output.status)));
         }
-        let key = Secret::new(key);
-        *held = Some((key.clone(), Instant::now()));
-        Ok(key)
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Asks the program for headers where there is one, and keeps what it said.
+    async fn fetch_headers(&self, renew: bool) -> Result<(), ModelError> {
+        let command = &self.0.endpoint.headers_command;
+        if command.is_empty() {
+            return Ok(());
+        }
+        // Held while the program runs, so many agents ask it once.
+        let mut asked = self.0.headers_asked.lock().await;
+        let lasts = if renew { Duration::from_secs(5) } else { COMMAND_HEADERS_LAST };
+        if asked.is_some_and(|since| since.elapsed() < lasts) {
+            return Ok(());
+        }
+        let printed = self.printed_by(command, "headers").await?;
+        let headers: BTreeMap<String, String> = serde_json::from_str(&printed).map_err(|_| {
+            self.gave_none(
+                command,
+                "headers",
+                "it has to print a JSON object with texts, such as {\"X-Token\": \"…\"}",
+            )
+        })?;
+        *self.fetched_headers() = headers;
+        *asked = Some(Instant::now());
+        Ok(())
+    }
+
+    fn fetched_headers(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
+        self.0.headers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn with_headers(
@@ -453,6 +549,12 @@ impl Client {
             let value = self.0.expand(value)?;
             let header = HeaderName::try_from(name.as_str()).map_err(|_| wrong(name))?;
             request = request.header(header, HeaderValue::try_from(value).map_err(|_| wrong(name))?);
+        }
+        for (name, value) in &*self.fetched_headers() {
+            let header = HeaderName::try_from(name.as_str()).map_err(|_| wrong(name))?;
+            let mut value = HeaderValue::try_from(value).map_err(|_| wrong(name))?;
+            value.set_sensitive(true);
+            request = request.header(header, value);
         }
         Ok(request)
     }
@@ -491,8 +593,12 @@ impl Client {
             reasoning_from,
             cache_for_an_hour: self.0.options.cache_for_an_hour,
         };
-        let body = call.body();
-        let url = self.resolve(&endpoint.url(format), &request.model)?;
+        let mut body = call.body();
+        let name = self.name_there(&request.model);
+        if let Some(sent) = body.get_mut("model") {
+            *sent = Value::from(name);
+        }
+        let url = self.resolve(&endpoint.url(format), name)?;
         let size = usize::try_from(rough_size(request)).unwrap_or(0);
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
@@ -524,20 +630,25 @@ impl Client {
         let response = match tokio::time::timeout(patience, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
+                self.0.net.renew().await;
                 let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
                 tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
                 return Err(error.into());
             }
             Err(_) => {
+                self.0.net.renew().await;
                 let message = format!(
                     "{} did not begin to answer in {} seconds ({}).",
                     endpoint.title(),
                     patience.as_secs(),
                     place.url
                 );
-                return Err(
-                    ModelError::Unavailable { message: place.clean(&message), retry_after: None }.into()
-                );
+                return Err(ModelError::Unavailable {
+                    message: place.clean(&message),
+                    retry_after: None,
+                    status: None,
+                }
+                .into());
             }
         };
         let status = response.status().as_u16();
@@ -551,11 +662,32 @@ impl Client {
         }
         let mut refusal = refusal(&response);
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
+        refusal.sent = bytes;
+        let mut error = place.refused(&refusal);
+        if is_without_tools(&refusal) {
+            error = self.needs_tools(&place.model);
+        }
         Err(Refused {
-            error: place.refused(&refusal),
+            error,
             no_such_model: is_no_model(&refusal),
+            unreadable_call: unreadable_call(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
         })
+    }
+
+    /// Every step of the work is a tool call, so a model without them can't do anything here.
+    fn needs_tools(&self, model: &str) -> ModelError {
+        let mut others: Vec<_> =
+            self.catalog().list().into_iter().filter(|other| other.tools == Some(true)).collect();
+        others.sort_by_key(|other| std::cmp::Reverse(other.released));
+        let names: Vec<&str> = others.iter().take(3).map(|other| other.id.as_str()).collect();
+        let instead = match names.is_empty() {
+            true => "Choose another one with /model or --model.".to_owned(),
+            false => format!("These can: {}.", names.join(", ")),
+        };
+        ModelError::BadRequest {
+            message: format!("{model} can't use tools, and nothing works here without them. {instead}"),
+        }
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns
@@ -593,6 +725,15 @@ impl Client {
         request.effort = self.wanted_effort(&request.model, request.effort);
         request.temperature =
             request.temperature.or_else(|| self.own(&request.model).and_then(|own| own.temperature));
+        if !request.tools.is_empty() && self.model(&request.model).tools == Some(false) {
+            return Err(self.needs_tools(&request.model).into());
+        }
+        // Waiting here counts for no time limit: nothing was sent yet.
+        let seat = match &self.0.places {
+            Some(places) => Arc::clone(places).acquire_owned().await.ok(),
+            None => None,
+        };
+        self.fetch_headers(false).await?;
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -600,14 +741,21 @@ impl Client {
             let prepared = self.prepare(&request)?;
             let place = self.place(&prepared.url, &request.model, key.as_ref());
             match self.send(&prepared, key.as_ref(), &place).await {
-                Ok(response) => return Ok(self.read(&request, prepared, place, response, notices)),
+                Ok(response) => {
+                    return Ok(self.read(&request, prepared, place, response, notices, seat));
+                }
+                Err(Refused { unreadable_call: Some(raw), .. }) => {
+                    return Ok(written_as_text(raw, &request.model));
+                }
                 Err(refused) => {
                     // Somebody may have signed in while this call was on its way.
                     let has_another =
                         self.signed_in().as_ref().is_some_and(|now| Some(&now.key) != key.as_ref())
-                            || matches!(self.0.endpoint.key, Key::Command(_));
+                            || matches!(self.0.endpoint.key, Key::Command(_))
+                            || !self.0.endpoint.headers_command.is_empty();
                     let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
+                        self.fetch_headers(true).await?;
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
@@ -630,6 +778,7 @@ impl Client {
         place: Place,
         response: Response,
         mut notices: Vec<String>,
+        seat: Option<OwnedSemaphorePermit>,
     ) -> ModelStream {
         let Prepared { format, names, origin, profile, model, .. } = prepared;
         if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
@@ -650,8 +799,10 @@ impl Client {
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
         // Only servers people run themselves cut a prompt without a word.
         let local = self.0.endpoint.is_local();
+        let mut reading = Reading::new(format, &profile, to, place.clone());
+        reading.ends_without_reason = self.0.endpoint.dialect.ends_without_reason;
         let live = Live {
-            reading: Reading::new(format, &profile, to, place.clone()),
+            reading,
             response,
             place,
             idle: Duration::from_secs(self.0.endpoint.idle_seconds.max(1)),
@@ -662,6 +813,7 @@ impl Client {
             model: request.model.clone(),
             conversation: request.conversation.clone(),
             client: self.clone(),
+            _seat: seat,
         };
         Box::pin(futures_util::stream::unfold(live, |mut live| async move {
             let item = live.next().await?;
@@ -692,14 +844,27 @@ pub(crate) struct Refused {
     pub error: ModelError,
     /// The provider doesn't have it, or not for this account.
     pub no_such_model: bool,
+    /// The server failed on the call its own model wrote, which was this.
+    unreadable_call: Option<String>,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, no_such_model: false, body: String::new() }
+        Self { error, no_such_model: false, unreadable_call: None, body: String::new() }
     }
+}
+
+/// The call as the model wrote it, with a mark by which the engine knows it: it tells the model
+/// that nothing was run, and how to do it right.
+fn written_as_text(raw: String, model: &str) -> ModelStream {
+    let events = [
+        ModelEvent::Start { model: Some(model.to_owned()), id: None },
+        ModelEvent::TextDelta { text: format!("<tool_call>\n{raw}") },
+        ModelEvent::Finish { reason: FinishReason::Stop },
+    ];
+    Box::pin(futures_util::stream::iter(events.map(Ok)))
 }
 
 fn is_about_old_reasoning(said: &str) -> bool {
@@ -830,6 +995,7 @@ fn refusal(response: &Response) -> Refusal {
             .find_map(|n| header(response, n)),
         retry_after: retry_after(|name| header(response, name)),
         body: Vec::new(),
+        sent: 0,
     }
 }
 
@@ -862,6 +1028,8 @@ struct Live {
     model: String,
     conversation: Option<String>,
     client: Client,
+    /// Whoever waits for a place gets it when this answer is over.
+    _seat: Option<OwnedSemaphorePermit>,
 }
 
 impl Live {
@@ -908,6 +1076,12 @@ impl Live {
 
     fn look_at(&mut self, item: Result<ModelEvent, ModelError>) -> Result<ModelEvent, ModelError> {
         match &item {
+            // It is the one that was asked, under the name it has there.
+            Ok(ModelEvent::Start { model: Some(name), id })
+                if *name != self.model && name == self.client.name_there(&self.model) =>
+            {
+                return Ok(ModelEvent::Start { model: Some(self.model.clone()), id: id.clone() });
+            }
             Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
                 let text = format!(
                     "{} read only {} of about {} tokens. It cut off the rest, which can hold your \
@@ -945,20 +1119,18 @@ impl Live {
                 }
                 Ok(Err(error)) => {
                     let why = blinkcode_net::describe(&error);
+                    self.client.0.net.renew().await;
                     return Err(self.place.interrupted(&why));
                 }
                 Err(_) => {}
             }
-            self.silent += step;
-            // One of the clocks may stand still while the computer sleeps, the other doesn't.
             let passed = clock.elapsed().max(wall.elapsed().unwrap_or_default());
-            if passed > step + Duration::from_secs(20) {
-                self.silent = self.silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
-            }
+            self.silent = silent_after(self.silent, step, passed, limit);
             if self.silent >= limit {
+                self.client.0.net.renew().await;
                 let why = format!(
                     "nothing came for {} seconds. If this happens often, a proxy may hold the stream back; \
-                     raise `idle_seconds` of this endpoint",
+                     raise `idleTimeoutMs` of this provider in the settings",
                     limit.as_secs()
                 );
                 return Err(self.place.interrupted(&why));
@@ -967,11 +1139,31 @@ impl Live {
     }
 }
 
+/// How long nothing came, after one more step without a word. `passed` is that step by the clock
+/// that goes on while the computer sleeps: whoever just woke up has to notice a dead connection
+/// soon, and not after the rest of a long limit.
+fn silent_after(silent: Duration, step: Duration, passed: Duration, limit: Duration) -> Duration {
+    let silent = silent + step;
+    if passed > step + Duration::from_secs(20) {
+        return silent.max(limit.saturating_sub(WAIT_AFTER_SLEEP));
+    }
+    silent
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// MODEL-053
+    #[test]
+    fn after_a_sleep_ten_seconds_are_left() {
+        let s = Duration::from_secs;
+        assert_eq!(silent_after(s(5), s(5), s(5), s(300)), s(10));
+        assert_eq!(silent_after(s(5), s(5), s(600), s(300)), s(290));
+        assert_eq!(silent_after(s(292), s(5), s(600), s(300)), s(297), "never more than there was");
+    }
 
     /// MODEL-141, MODEL-176, MODEL-138
     #[test]

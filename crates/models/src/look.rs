@@ -1,0 +1,693 @@
+//! Finds out what is behind an address, for somebody who adds a provider.
+//!
+//! [`look_at`] costs nothing: it reads the list of models, and asks each of the three forms with an
+//! empty request, which a server refuses before any model sees it. [`try_answer`] and
+//! [`try_tool`] are real requests to a model. Make them only after a yes; [`price_of_a_try`] says
+//! what one costs at most.
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use blinkcode_api::{ModelClient, ModelError};
+use blinkcode_net::{
+    FailureKind, Net,
+    reqwest::{
+        StatusCode, Url,
+        header::{HeaderMap, HeaderName, HeaderValue},
+    },
+};
+use blinkcode_protocol::{Cost, Masker, Message, ModelEvent, ModelRequest, Secret, ToolSpec, Usage};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+
+use crate::{
+    Client, Endpoint, Format, ModelInfo, catalog::models_in, endpoint::safe_address, failure::is_failure,
+};
+
+/// How long one question may take. A server that is slower is told apart from one that is gone.
+const PATIENCE: Duration = Duration::from_secs(15);
+const LARGEST_LIST: usize = 32 * 1024 * 1024;
+/// What an answer to a try may be at most. Models that think need room for it.
+const TRY_OUTPUT: u32 = 1_000;
+/// More than a try sends, with the description of its tool.
+const TRY_INPUT: u64 = 400;
+
+/// What somebody gave us. [`read_address`] makes the address from what they typed.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    /// With or without `/v1`, or with the route of a request behind it.
+    pub base_url: Url,
+    /// It goes to the host of this address and nowhere else, and never unprotected over a network.
+    pub key: Option<Secret>,
+    /// The header for the key, when somebody knows it, such as Azure's `api-key`. Absent, it is
+    /// found by trying.
+    pub key_header: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    /// For every request, such as Azure's `api-version`. What stands behind the address counts too.
+    pub query: BTreeMap<String, String>,
+    /// The form it is said to speak, if anybody said so.
+    pub format: Option<Format>,
+}
+
+/// What is there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    /// Ready for a [`Client`], but for its key and its id. Its `key_header` is the one that worked:
+    /// `None` for `Authorization: Bearer`.
+    pub endpoint: Endpoint,
+    /// `/v1` was added, or a route taken off.
+    pub address_changed: bool,
+    /// One of the built-in endpoints, when the address is known.
+    pub known: Option<String>,
+    /// As the server lists them. Windows and prices are there when it says them.
+    pub models: Vec<ModelInfo>,
+    /// What was not as it was typed or said. All of it is dealt with in `endpoint`, as far as that
+    /// goes, and worth a sentence.
+    pub notes: Vec<Trouble>,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{message}")]
+pub struct Trouble {
+    pub kind: Kind,
+    /// A sentence or two for a person, without any key.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// What was typed is no address.
+    NoAddress,
+    WrongKey,
+    /// It wants a key, and there was none.
+    NeedsKey,
+    /// The address of the provider is this one.
+    WrongPath {
+        right: String,
+    },
+    /// Nobody answers there.
+    NobodyThere,
+    /// There is no host of this name.
+    UnknownName,
+    /// Somebody is there and takes too long.
+    Slow,
+    /// This computer has no network.
+    Offline,
+    Certificate,
+    /// The proxy, or a page that wants a sign-in, stands in between.
+    InBetween,
+    /// It works, but doesn't say which models it has.
+    NoList,
+    /// Something answers, but it is no server of models.
+    NoModels,
+    /// It speaks these, and not what was said.
+    OtherForm {
+        speaks: Vec<Format>,
+    },
+    /// The model answered and called no tool, or the server refuses tools.
+    NoTools,
+    /// The key is right and may not do this, or there is no money.
+    NotAllowed,
+    /// The server failed on its own.
+    ServerFailed,
+}
+
+impl Trouble {
+    fn is_about_the_key(&self) -> bool {
+        matches!(self.kind, Kind::WrongKey | Kind::NeedsKey)
+    }
+
+    fn new(kind: Kind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
+    }
+}
+
+/// Looks at an address. Free of charge, and nothing is saved.
+pub async fn look_at(asked: &Asked, net: &Net) -> Result<Seen, Trouble> {
+    let visitor = Visitor { net, asked, masker: Masker::new(asked.key.clone()) };
+    let typed = without_route(&asked.base_url);
+    if typed.scheme() == "http" && !is_near(&typed) && asked.key.is_some() {
+        return Err(Trouble::new(
+            Kind::NoAddress,
+            format!(
+                "{} has no protection, so everybody on the way could read your key. Use https://.",
+                shown(&typed)
+            ),
+        ));
+    }
+    if let Some(found) = visitor.known(&typed).await? {
+        return Ok(found);
+    }
+    let mut last = None;
+    for base in candidates(&typed) {
+        match visitor.visit(&base).await? {
+            // With a refusal behind us, only a list is a proof. Whatever else answers there may be a
+            // gateway that has something to say about every address.
+            Visit::Here { models: None, .. } if last.is_some() => {}
+            Visit::Here { endpoint, models } => return Ok(visitor.found(&typed, *endpoint, models)),
+            // This is the address they meant, and the key is what's wrong with it.
+            Visit::Refused(problem) if problem.is_about_the_key() && has_version(&base) && base == typed => {
+                return Err(problem);
+            }
+            Visit::Refused(problem) => last = last.or(Some(problem)),
+            Visit::Nothing => {}
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        Trouble::new(
+            Kind::NoModels,
+            format!("Something answers at {}, but it is no server of language models.", shown(&typed)),
+        )
+    }))
+}
+
+enum Visit {
+    Here {
+        endpoint: Box<Endpoint>,
+        models: Option<Vec<ModelInfo>>,
+    },
+    /// Nothing can be said about this place without the right key, or while it fails.
+    Refused(Trouble),
+    Nothing,
+}
+
+/// How the key goes along. Servers that speak Messages want their own header.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyIn {
+    /// Where the caller said.
+    Named,
+    Bearer,
+    Header,
+}
+
+struct Heard {
+    status: StatusCode,
+    /// `None` for a page or anything else that isn't JSON.
+    body: Option<Value>,
+}
+
+/// An address as somebody typed it: with or without a scheme, with the route of a request or not.
+/// Nothing is sent.
+pub fn read_address(text: &str) -> Result<Url, Trouble> {
+    let text = text.trim().trim_matches(['"', '\'', '`']);
+    let no_address = || {
+        Trouble::new(
+            Kind::NoAddress,
+            "That is no address. It looks like https://llm.example.com/v1 or localhost:8000.",
+        )
+    };
+    let with_scheme = if text.contains("://") {
+        text.to_owned()
+    } else {
+        // Without a scheme a server on this machine has none of the protection others need.
+        let guess = Url::parse(&format!("http://{text}")).map_err(|_| no_address())?;
+        format!("{}://{text}", if is_near(&guess) { "http" } else { "https" })
+    };
+    let url = Url::parse(&with_scheme).map_err(|_| no_address())?;
+    let is_host = url
+        .host_str()
+        .is_some_and(|host| host == "localhost" || host.contains(['.', ':']) || url.port().is_some());
+    if !matches!(url.scheme(), "http" | "https") || !is_host || text.contains(char::is_whitespace) {
+        return Err(no_address());
+    }
+    // A password in an address would end up in the settings.
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Trouble::new(
+            Kind::NoAddress,
+            "There is a password in this address. Give it as the key.",
+        ));
+    }
+    Ok(url)
+}
+
+fn as_given(url: &Url) -> &str {
+    url.as_str().trim_end_matches('/')
+}
+
+/// Without the route of a request, a slash at the end, or a part of a page.
+fn without_route(url: &Url) -> Url {
+    let mut url = url.clone();
+    let path = url.path().trim_end_matches('/').to_owned();
+    let routes = ["/chat/completions", "/responses", "/messages", "/models", "/completions"];
+    let path = routes.iter().find_map(|route| path.strip_suffix(route)).unwrap_or(&path).to_owned();
+    url.set_path(&path);
+    url.set_fragment(None);
+    url.set_query(None);
+    url
+}
+
+struct Visitor<'a> {
+    net: &'a Net,
+    asked: &'a Asked,
+    masker: Masker,
+}
+
+impl Visitor<'_> {
+    /// The maker of an address we know by heart. Only the key is left to check.
+    async fn known(&self, typed: &Url) -> Result<Option<Seen>, Trouble> {
+        let host = |url: &str| {
+            Url::parse(url)
+                .ok()
+                .and_then(|url| Some((url.host_str()?.to_owned(), url.port_or_known_default())))
+        };
+        let here = (typed.host_str().unwrap_or_default().to_owned(), typed.port_or_known_default());
+        let matching =
+            Endpoint::presets().iter().filter(|preset| host(&preset.base_url).as_ref() == Some(&here));
+        // Two plans of one maker can share a host.
+        let Some(preset) = matching.max_by_key(|preset| {
+            let path = Url::parse(&preset.base_url).map(|url| url.path().to_owned()).unwrap_or_default();
+            typed.path().starts_with(path.trim_end_matches('/')).then_some(path.len())
+        }) else {
+            return Ok(None);
+        };
+        if preset.is_local() {
+            // A usual port says what might be there, and only looking says what is.
+            return Ok(None);
+        }
+        let mut endpoint = preset.clone();
+        endpoint.headers.extend(self.asked.headers.clone());
+        endpoint.query.extend(self.query());
+        if self.asked.key_header.is_some() {
+            endpoint.key_header.clone_from(&self.asked.key_header);
+        }
+        let mut notes = Vec::new();
+        let models = match endpoint.list_url() {
+            None => None,
+            Some(url) => {
+                let key_in = match (&self.asked.key_header, &endpoint.key_header) {
+                    (Some(_), _) => KeyIn::Named,
+                    (None, Some(_)) => KeyIn::Header,
+                    (None, None) => KeyIn::Bearer,
+                };
+                let heard = self.get(&url, key_in).await?;
+                match self.judge(&heard) {
+                    Some(problem) => return Err(problem),
+                    None => heard.body.as_ref().and_then(models_in),
+                }
+            }
+        };
+        if models.is_none() {
+            notes.push(no_list(typed));
+        }
+        notes.extend(self.other_form(&endpoint));
+        Ok(Some(Seen {
+            known: Some(endpoint.id.clone()),
+            address_changed: endpoint.base_url != as_given(&self.asked.base_url),
+            endpoint,
+            models: models.unwrap_or_default(),
+            notes,
+        }))
+    }
+
+    /// Looks for models and forms below one base address.
+    async fn visit(&self, base: &Url) -> Result<Visit, Trouble> {
+        let base = base.as_str().trim_end_matches('/').to_owned();
+        let is_named = self.asked.key_header.is_some();
+        let mut key_in = if is_named { KeyIn::Named } else { KeyIn::Bearer };
+        let mut heard = self.get(&format!("{base}/models"), key_in).await?;
+        if self.asked.key.is_some() && !is_named && is_about_the_key(heard.status) {
+            let other = self.get(&format!("{base}/models"), KeyIn::Header).await?;
+            if !is_about_the_key(other.status) {
+                (heard, key_in) = (other, KeyIn::Header);
+            }
+        }
+        let models = heard.body.as_ref().filter(|_| heard.status.is_success()).and_then(models_in);
+        let refusal = self.judge(&heard);
+        if models.is_none() && refusal.as_ref().is_some_and(Trouble::is_about_the_key) {
+            // The forms would only say the same.
+            return Ok(Visit::Refused(refusal.unwrap_or_else(|| no_list_at(&base))));
+        }
+        let mut endpoint = Endpoint { base_url: base.clone(), formats: Vec::new(), ..Endpoint::default() };
+        let origin = Url::parse(&base).map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+        let form_of = |format: Format| {
+            let mut alone = endpoint.clone();
+            alone.formats = vec![format];
+            alone.url(format)
+        };
+        let mut places = vec![
+            (Format::Chat, form_of(Format::Chat)),
+            (Format::Responses, form_of(Format::Responses)),
+            (Format::Messages, form_of(Format::Messages)),
+        ];
+        // Several makers keep Anthropic's form in a place of its own.
+        places.push((Format::Messages, format!("{origin}/anthropic/v1/messages")));
+        let answers =
+            futures_util::future::join_all(places.iter().map(|(_, url)| self.knock(url, key_in))).await;
+        for ((format, url), is_there) in places.into_iter().zip(answers) {
+            if !is_there? || endpoint.formats.contains(&format) || endpoint.urls.contains_key(&format) {
+                continue;
+            }
+            let mut alone = endpoint.clone();
+            alone.formats = vec![format];
+            if alone.url(format) == url {
+                endpoint.formats.push(format)
+            } else {
+                drop(endpoint.urls.insert(format, url))
+            }
+        }
+        if endpoint.formats.is_empty() && endpoint.urls.is_empty() {
+            return Ok(refusal.map_or(Visit::Nothing, Visit::Refused));
+        }
+        endpoint.key_header = match key_in {
+            KeyIn::Bearer => None,
+            KeyIn::Header => Some("x-api-key".into()),
+            KeyIn::Named => self.asked.key_header.clone(),
+        };
+        endpoint.query = self.query();
+        endpoint.headers.clone_from(&self.asked.headers);
+        let mut models = models;
+        if models.as_ref().is_some_and(|all| {
+            all.iter().all(|model| model.context_window.is_none() && model.prices.is_none())
+        }) {
+            models = self.told_more(&base, key_in).await.or(models);
+        }
+        Ok(Visit::Here { endpoint: Box::new(endpoint), models })
+    }
+
+    /// LiteLLM keeps windows and prices in a list of its own beside the usual one.
+    async fn told_more(&self, base: &str, key_in: KeyIn) -> Option<Vec<ModelInfo>> {
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        let heard = self.get(&format!("{root}/model/info"), key_in).await.ok()?;
+        let models = models_in(&heard.body.filter(|_| heard.status.is_success())?)?;
+        (!models.is_empty()).then_some(models)
+    }
+
+    fn found(&self, typed: &Url, endpoint: Endpoint, models: Option<Vec<ModelInfo>>) -> Seen {
+        let mut notes = Vec::new();
+        let right = &endpoint.base_url;
+        if right != typed.as_str().trim_end_matches('/') {
+            let message = format!("The address is {}, not {}.", safe_address(right), shown(typed));
+            notes.push(Trouble::new(Kind::WrongPath { right: right.clone() }, message));
+        }
+        if models.is_none() {
+            notes.push(no_list(typed));
+        }
+        notes.extend(self.other_form(&endpoint));
+        let address_changed = endpoint.base_url != as_given(&self.asked.base_url);
+        Seen { endpoint, address_changed, known: None, models: models.unwrap_or_default(), notes }
+    }
+
+    fn other_form(&self, endpoint: &Endpoint) -> Option<Trouble> {
+        let said = self.asked.format?;
+        let speaks: Vec<Format> = endpoint.formats.iter().chain(endpoint.urls.keys()).copied().collect();
+        if speaks.contains(&said) {
+            return None;
+        }
+        let names: Vec<&str> = speaks.iter().map(|format| title(*format)).collect();
+        let message = format!("It speaks {}, and not {}.", names.join(" and "), title(said));
+        Some(Trouble::new(Kind::OtherForm { speaks }, message))
+    }
+
+    async fn get(&self, url: &str, key_in: KeyIn) -> Result<Heard, Trouble> {
+        self.ask(url, key_in, None).await
+    }
+
+    /// Whether somebody takes requests of this form there. An empty one has no model and no words,
+    /// so there is nothing to pay for: the server says what is missing, or that there is no such
+    /// place.
+    async fn knock(&self, url: &str, key_in: KeyIn) -> Result<bool, Trouble> {
+        let heard = self.ask(url, key_in, Some("{}")).await?;
+        let Some(body) = heard.body else { return Ok(false) };
+        let says = body.to_string().to_lowercase();
+        // LM Studio answers everything with 200, and says so in its words.
+        let no_such_place =
+            ["unexpected endpoint", "no route", "not found", "unknown url", "invalid url", "cannot post"];
+        let is_told = match heard.status.as_u16() {
+            401 | 403 | 404 | 405 | 429 => false,
+            400..500 => true,
+            // A gateway fails like this for every address. Older llama.cpp does it for a request
+            // without messages, and names them.
+            500.. => ["messages", "`input`", "'input'"].iter().any(|field| says.contains(field)),
+            _ => is_failure("", &body),
+        };
+        Ok(is_told && !no_such_place.iter().any(|words| says.contains(words)))
+    }
+
+    async fn ask(&self, url: &str, key_in: KeyIn, body: Option<&'static str>) -> Result<Heard, Trouble> {
+        let place = safe_address(url);
+        let told = |error: blinkcode_net::NetError| {
+            let kind = match error.kind {
+                FailureKind::Offline => Kind::Offline,
+                FailureKind::Certificate => Kind::Certificate,
+                FailureKind::Proxy | FailureKind::Redirect => Kind::InBetween,
+                FailureKind::Settings => Kind::NoAddress,
+                FailureKind::UnknownName => Kind::UnknownName,
+                FailureKind::Network | FailureKind::Unreachable => Kind::NobodyThere,
+            };
+            Trouble::new(kind, self.masker.mask(&error.message))
+        };
+        let http = self.net.client(url).await.map_err(told)?;
+        let query = self.query();
+        let mut full = Url::parse(url).map_err(|_| Trouble::new(Kind::NoAddress, "That is no address."))?;
+        if !query.is_empty() {
+            full.query_pairs_mut().extend_pairs(&query);
+        }
+        let request = match body {
+            Some(body) => http.post(full).header("content-type", "application/json").body(body),
+            None => http.get(full),
+        };
+        let slow =
+            || Trouble::new(Kind::Slow, format!("{place} did not answer in {} seconds.", PATIENCE.as_secs()));
+        let answered = async {
+            let response = request.headers(self.headers(key_in)?).send().await;
+            let response = response.map_err(|error| told(self.net.explain(url, &error)))?;
+            if let Some(error) = self.net.redirected(&response) {
+                return Err(told(error));
+            }
+            let status = response.status();
+            Ok(Heard { status, body: serde_json::from_slice(&read(response).await).ok() })
+        };
+        tokio::time::timeout(PATIENCE, answered).await.map_err(|_| slow())?
+    }
+
+    /// What was said and what stands behind the address.
+    fn query(&self) -> BTreeMap<String, String> {
+        let behind = self.asked.base_url.query_pairs().into_owned();
+        behind.chain(self.asked.query.clone()).collect()
+    }
+
+    fn headers(&self, key_in: KeyIn) -> Result<HeaderMap, Trouble> {
+        let mut headers = HeaderMap::new();
+        let bad =
+            |name: &str| Trouble::new(Kind::NoAddress, format!("The header {name} can't be sent as it is."));
+        if let Some(key) = &self.asked.key {
+            let (name, value) = match key_in {
+                KeyIn::Bearer => ("authorization", format!("Bearer {}", key.expose().trim())),
+                KeyIn::Header => ("x-api-key", key.expose().trim().to_owned()),
+                KeyIn::Named => {
+                    (self.asked.key_header.as_deref().unwrap_or_default(), key.expose().trim().to_owned())
+                }
+            };
+            let mut value = HeaderValue::try_from(value)
+                .map_err(|_| Trouble::new(Kind::WrongKey, "The key has letters a key can't have."))?;
+            value.set_sensitive(true);
+            headers.insert(HeaderName::try_from(name).map_err(|_| bad(name))?, value);
+        }
+        if key_in == KeyIn::Header {
+            headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        }
+        for (name, value) in &self.asked.headers {
+            let known = HeaderName::try_from(name.as_str()).map_err(|_| bad(name))?;
+            headers.insert(known, HeaderValue::try_from(value.as_str()).map_err(|_| bad(name))?);
+        }
+        Ok(headers)
+    }
+
+    /// What an answer other than a list means. `None` when it says nothing against the place.
+    fn judge(&self, heard: &Heard) -> Option<Trouble> {
+        let words = heard.body.as_ref().and_then(|body| {
+            let error = body.get("error").unwrap_or(body);
+            error.as_str().or_else(|| error.get("message")?.as_str())
+        });
+        let words = words.map(|words| self.masker.mask(words).chars().take(200).collect::<String>());
+        let says = words.map(|words| format!(" It says: {words}")).unwrap_or_default();
+        match heard.status.as_u16() {
+            401 if self.asked.key.is_none() => {
+                Some(Trouble::new(Kind::NeedsKey, format!("It wants a key.{says}")))
+            }
+            401 => Some(Trouble::new(Kind::WrongKey, format!("It doesn't take this key.{says}"))),
+            402 | 403 => Some(Trouble::new(Kind::NotAllowed, format!("This key may not do that.{says}"))),
+            407 => Some(Trouble::new(Kind::InBetween, "The proxy wants a name and password.")),
+            429 | 500..=599 => Some(Trouble::new(
+                Kind::ServerFailed,
+                format!("The server is there and has trouble of its own ({}).{says}", heard.status.as_u16()),
+            )),
+            _ => None,
+        }
+    }
+}
+
+async fn read(mut response: blinkcode_net::reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    // What broke off is no JSON, and that is what counts here.
+    while let Ok(Some(piece)) = response.chunk().await {
+        if body.len() + piece.len() > LARGEST_LIST {
+            break;
+        }
+        body.extend_from_slice(&piece);
+    }
+    body
+}
+
+fn is_about_the_key(status: StatusCode) -> bool {
+    matches!(status.as_u16(), 401 | 403)
+}
+
+fn no_list(typed: &Url) -> Trouble {
+    no_list_at(&shown(typed))
+}
+
+fn no_list_at(place: &str) -> Trouble {
+    Trouble::new(
+        Kind::NoList,
+        format!("{place} doesn't say which models it has. Take the name of one from its documentation."),
+    )
+}
+
+fn has_version(url: &Url) -> bool {
+    let last = url.path().trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    last.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Where the base address can be, likeliest first. All of them are on the host that was named.
+fn candidates(typed: &Url) -> Vec<Url> {
+    let path = typed.path().trim_end_matches('/').to_owned();
+    let paths: Vec<String> = if path.is_empty() {
+        ["/v1", "", "/api/v1", "/openai/v1"].map(str::to_owned).to_vec()
+    } else if has_version(typed) {
+        vec![path, "/v1".into(), "/api/v1".into()]
+    } else {
+        vec![path.clone(), format!("{path}/v1"), "/v1".into()]
+    };
+    let mut all: Vec<Url> = Vec::new();
+    for path in paths {
+        let mut url = typed.clone();
+        url.set_path(&path);
+        if !all.contains(&url) {
+            all.push(url);
+        }
+    }
+    all
+}
+
+/// On this machine or in the network around it, where servers seldom have a certificate.
+fn is_near(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    host == "localhost"
+        || [".localhost", ".local", ".internal", ".lan"].iter().any(|end| host.ends_with(end))
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| !blinkcode_net::is_public(ip))
+}
+
+fn shown(url: &Url) -> String {
+    safe_address(url.as_str()).trim_end_matches('/').to_owned()
+}
+
+fn title(format: Format) -> &'static str {
+    match format {
+        Format::Chat => "Chat Completions",
+        Format::Responses => "Responses",
+        Format::Messages => "Messages",
+    }
+}
+
+/// What came of a real request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tried {
+    /// What the model said, or the arguments of its call.
+    pub answer: String,
+    pub usage: Option<Usage>,
+    /// `None` when nobody knows the price.
+    pub cost: Option<Cost>,
+}
+
+/// The most one try can cost, for the button that starts it. `None` when nobody knows.
+pub fn price_of_a_try(model: &ModelInfo) -> Option<f64> {
+    let usage = Usage { input: TRY_INPUT, output: TRY_OUTPUT.into(), ..Usage::default() };
+    Some(model.prices.as_ref()?.cost(&usage).usd)
+}
+
+/// One short real request. It costs money: ask first.
+pub async fn try_answer(client: &Client, model: &str) -> Result<Tried, Trouble> {
+    let (events, tried) =
+        one_try(client, model, "Answer with the word ready and nothing else.", false).await?;
+    if tried.answer.trim().is_empty()
+        && !events.iter().any(|event| matches!(event, ModelEvent::ReasoningDelta { .. }))
+    {
+        return Err(Trouble::new(Kind::ServerFailed, format!("{model} gave an empty answer.")));
+    }
+    Ok(tried)
+}
+
+/// One short real request that asks for a call of a tool, without which no work gets done here.
+/// It costs money: ask first.
+pub async fn try_tool(client: &Client, model: &str) -> Result<Tried, Trouble> {
+    let task = "Call the tool `note` once with the word heron. Don't answer in words.";
+    let (events, mut tried) = one_try(client, model, task, true).await?;
+    let mut arguments = String::new();
+    let mut is_whole = false;
+    for event in &events {
+        match event {
+            ModelEvent::ToolCallDelta { index: 0, arguments: piece } => arguments.push_str(piece),
+            ModelEvent::ToolCallEnd { index: 0 } => is_whole = true,
+            _ => {}
+        }
+    }
+    let word = serde_json::from_str::<Value>(&arguments)
+        .ok()
+        .and_then(|all| Some(all.get("word")?.as_str()?.to_lowercase()));
+    if !is_whole || word.is_none_or(|word| !word.contains("heron")) {
+        let message =
+            format!("{model} answered and used no tool, or not as asked. Work here needs one that does.");
+        return Err(Trouble::new(Kind::NoTools, message));
+    }
+    tried.answer = arguments;
+    Ok(tried)
+}
+
+async fn one_try(
+    client: &Client,
+    model: &str,
+    task: &str,
+    tool: bool,
+) -> Result<(Vec<ModelEvent>, Tried), Trouble> {
+    let note = ToolSpec {
+        name: "note".into(),
+        description: "Writes down one word.".into(),
+        input_schema: json!({"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}),
+    };
+    let request = ModelRequest {
+        model: model.to_owned(),
+        conversation: None,
+        system: String::new(),
+        messages: vec![Arc::new(Message::user(task))],
+        tools: if tool { vec![note] } else { Vec::new() },
+        effort: None,
+        temperature: None,
+        max_output_tokens: Some(TRY_OUTPUT),
+        output_schema: None,
+    };
+    let mut stream = client.stream(request).await.map_err(|error| of_a_try(error, tool))?;
+    let mut events = Vec::new();
+    let mut tried = Tried { answer: String::new(), usage: None, cost: None };
+    while let Some(event) = stream.next().await {
+        let event = event.map_err(|error| of_a_try(error, tool))?;
+        match &event {
+            ModelEvent::TextDelta { text } => tried.answer.push_str(text),
+            ModelEvent::Usage { usage, cost } => (tried.usage, tried.cost) = (Some(*usage), *cost),
+            _ => {}
+        }
+        events.push(event);
+    }
+    Ok((events, tried))
+}
+
+fn of_a_try(error: ModelError, tool: bool) -> Trouble {
+    let message = error.to_string();
+    let kind = match error {
+        ModelError::SignIn { .. } => Kind::WrongKey,
+        ModelError::Payment { .. } | ModelError::Refused { .. } => Kind::NotAllowed,
+        ModelError::BadRequest { .. } if tool && message.to_lowercase().contains("tool") => Kind::NoTools,
+        ModelError::Offline { .. } => Kind::Offline,
+        _ => Kind::ServerFailed,
+    };
+    Trouble::new(kind, message)
+}

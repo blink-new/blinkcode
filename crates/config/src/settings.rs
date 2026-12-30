@@ -22,6 +22,8 @@ settings! {
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
+        /// The most a model may think, whoever asks for more.
+        max_effort "maxEffort": Option<Effort> = Replace, Person;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -45,6 +47,9 @@ settings! {
         env "env": BTreeMap<String, String> = Join, Trusted;
         /// How shell commands run.
         commands "commands": Commands = Join, Anyone;
+        /// What lays out a file after an edit, by its ending, such as `"py": "black -q -"`. It gets
+        /// the text on its input and prints it laid out. `$FILE` is the path. Empty is off.
+        formatters "formatters": BTreeMap<String, String> = Join, Person;
 
         /// MCP servers, by name.
         mcp_servers "mcpServers": BTreeMap<String, McpEntry> = Join, Trusted;
@@ -164,13 +169,17 @@ settings! {
         models "models": IndexMap<String, ProviderModel> = Join, Person;
         /// Milliseconds to wait for the first sign of an answer. A slow computer needs more.
         start_timeout_ms "startTimeoutMs": Option<u64> = Replace, Person;
+        /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
+        parallel "parallel": Option<u64> = Replace, Person;
+        /// How many milliseconds an answer may be silent before it is asked for again.
+        idle_timeout_ms "idleTimeoutMs": Option<u64> = Replace, Person;
     }
 
     /// What is known about a model of a provider. What is absent is asked of the provider.
     pub struct ProviderModel {
         /// The name you see for it.
         name "name": Option<String> = Replace, Person;
-        /// Its name at the provider, when that is another one.
+        /// What its provider calls it. Everywhere else it keeps the name it has here.
         id "id": Option<String> = Replace, Person;
         /// The size of the context window in tokens.
         context_window "contextWindow": Option<u64> = Replace, Person;

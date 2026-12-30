@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use blinkcode_config::{Config, ModelSettings, Price};
 use blinkcode_models::{ClientOptions, Own, Prices, Rates};
+use blinkcode_protocol::Effort;
+use serde_json::Value;
 
 use super::{Notes, own_providers};
 use crate::headless::args::RunArgs;
@@ -30,7 +32,7 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     }
 }
 
-/// The settings of single models by the names this provider has for them. What stands under
+/// The settings of the models of one provider, by the names they have here. What stands under
 /// `models` counts more than what the provider's own entry says.
 pub fn settings(config: &Config, provider: &str) -> BTreeMap<String, ModelSettings> {
     let settings = config.settings();
@@ -43,11 +45,11 @@ pub fn settings(config: &Config, provider: &str) -> BTreeMap<String, ModelSettin
             extra_fields: model.extra_fields.clone(),
             ..ModelSettings::default()
         };
-        all.insert(model.id.clone().unwrap_or_else(|| name.clone()), known);
+        all.insert(name.clone(), known);
     }
     for (name, model) in &settings.models {
         let name = name.strip_prefix(provider).and_then(|rest| rest.strip_prefix(':')).unwrap_or(name);
-        let known = all.entry(own_providers::at_provider(config, provider, name)).or_default();
+        let known = all.entry(name.to_owned()).or_default();
         let mut extra_fields = std::mem::take(&mut known.extra_fields);
         extra_fields.extend(model.extra_fields.clone());
         *known = ModelSettings {
@@ -62,13 +64,21 @@ pub fn settings(config: &Config, provider: &str) -> BTreeMap<String, ModelSettin
 }
 
 pub fn options(cli: &RunArgs, config: &Config, provider: &str) -> ClientOptions {
-    let own: BTreeMap<String, Own> =
+    let mut own: BTreeMap<String, Own> =
         settings(config, provider).iter().map(|(name, model)| (name.clone(), own(model))).collect();
     let settings = config.settings();
+    for (name, model) in settings.providers.get(provider).into_iter().flat_map(|own| &own.models) {
+        let own = own.entry(name.clone()).or_default();
+        own.name.clone_from(&model.id);
+        own.max_output = model.max_output_tokens;
+        own.efforts = model.efforts.as_ref().map(|all| all.iter().map(word).collect());
+        (own.images, own.pdfs, own.tools) = (model.images, model.pdfs, model.tools);
+    }
     ClientOptions {
         // A session that leaves nothing behind keeps no list of models either.
         cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
+        max_effort: settings.max_effort,
         own: Arc::new(own),
         ..ClientOptions::default()
     }
@@ -81,6 +91,15 @@ fn own(model: &ModelSettings) -> Own {
         temperature: model.temperature.map(|temperature| temperature as f32),
         prices: prices(&model.price),
         fields: model.extra_fields.clone().into_iter().collect(),
+        ..Own::default()
+    }
+}
+
+/// As providers write it.
+fn word(effort: &Effort) -> String {
+    match serde_json::to_value(effort) {
+        Ok(Value::String(word)) if word != "off" => word,
+        _ => "none".into(),
     }
 }
 

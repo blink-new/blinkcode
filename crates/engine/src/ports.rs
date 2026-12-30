@@ -16,7 +16,7 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::Resume;
+use crate::{Hook, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -88,6 +88,11 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// The names of all files this session has changed.
+    fn changed_files(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The same as a diff, for a reader who has not seen the files. Very long ones are cut, with
     /// the names of what is left out.
     fn diff_since(&self, _event: u64) -> String {
@@ -135,9 +140,35 @@ pub trait Surroundings: Send + Sync {
     /// What changed in the instruction files since this agent was told.
     fn changed(&self, agent_id: Option<&str>) -> Option<String>;
 
+    /// The hooks that count from now on, when the settings changed since the last look. Asked
+    /// before calls run, so it only looks at file dates when nothing changed.
+    fn hooks(&self) -> Option<HooksNow> {
+        None
+    }
+
+    /// What a conversation begins with, as the files are now: facts, instructions, notes, skills.
+    /// `None` leaves it as it was at the start of the session.
+    fn opening(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether the person should hear that their own set-up adds so much to every request. It
+    /// remembers the answer: once is enough, until it has grown.
+    fn tells_setup(&self, _tokens: u64) -> bool {
+        false
+    }
+
     /// The conversation of this agent was summarised: it no longer knows what it was told on
     /// the way.
     fn forgotten(&self, agent_id: Option<&str>);
+}
+
+/// What a change of the settings means for hooks.
+#[derive(Debug, Clone, Default)]
+pub struct HooksNow {
+    pub list: Vec<Hook>,
+    /// What the person should know, such as one that waits for their yes.
+    pub notes: Vec<String>,
 }
 
 /// The tools of other people's servers. All agents of a session share the connections.
@@ -174,6 +205,7 @@ pub trait ToolSource: Send + Sync {
 /// A skill, ready for the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillText {
+    /// Begins with `<skill name="…"` and ends with `</skill>`, so that it outlives a summary.
     pub text: String,
     /// It wants an agent of its own, of this kind.
     pub fork: Option<Option<String>>,

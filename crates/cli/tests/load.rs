@@ -48,18 +48,22 @@ fn repository(stage: &Stage) {
 async fn the_first_request_leaves_within_30_ms() {
     let stage = Stage::new([]).await;
     repository(&stage);
-    let mut times = Vec::new();
-    for _ in 0..21 {
-        stage.model.push(Reply::text("Hi."));
-        let start = Instant::now();
-        let ended = stage.run(&["-p", "hi"]).await;
-        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-        let asked = stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
-        times.push(asked.unwrap().at - start);
+    // The mode depends on the sandbox, which is tried out beside the rest and remembered.
+    for args in [&["-p", "hi"][..], &["-p", "hi", "--permission-mode", "default"]] {
+        let mut times = Vec::new();
+        for _ in 0..21 {
+            stage.model.push(Reply::text("Hi."));
+            let start = Instant::now();
+            let ended = stage.run(args).await;
+            assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+            let asked =
+                stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
+            times.push(asked.unwrap().at - start);
+        }
+        let middle = middle(times);
+        println!("start to first request with {args:?}: {middle:?} in the middle");
+        assert!(middle < Duration::from_millis(30), "{middle:?}");
     }
-    let middle = middle(times);
-    println!("start to first request: {middle:?} in the middle");
-    assert!(middle < Duration::from_millis(30), "{middle:?}");
 }
 
 /// From one request to the next, with a file read or changed in between.
@@ -156,4 +160,34 @@ async fn a_released_program_takes_the_companys_folder_from_nobody() {
     command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
     let ended = stage.end(command, None).await;
     assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
+}
+
+/// MODEL-041: a server says nothing for ten seconds in the middle of its answer. The limit is 1% of
+/// a core.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn waiting_for_a_silent_server_takes_no_processor() {
+    let stage = Stage::new([Reply::text("one two three").hangs_after(1)]).await;
+    let mut child = stage.command(&["-p", "go"]).spawn().unwrap();
+    while stage.asked().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // What the start itself took is not what is measured.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let stat = format!("/proc/{}/stat", child.id().unwrap());
+    let used = || {
+        let stat = std::fs::read_to_string(&stat).unwrap();
+        // Behind the name of the program, which can hold anything: user and system time are fields
+        // 14 and 15 of all, in hundredths of a second.
+        let rest = stat.rsplit_once(") ").unwrap().1;
+        rest.split(' ').skip(11).take(2).map(|field| field.parse::<u64>().unwrap()).sum::<u64>()
+    };
+    let before = used();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let hundredths = used() - before;
+    println!("silent server: {hundredths} hundredths of a second in ten seconds");
+    assert!(child.try_wait().unwrap().is_none(), "it still waits");
+    child.kill().await.unwrap();
+    assert!(hundredths <= 10, "{hundredths}");
 }

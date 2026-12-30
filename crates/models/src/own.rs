@@ -8,8 +8,16 @@ use crate::Prices;
 /// Settings for one model. What is absent is up to the model's profile and its provider.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Own {
+    /// What the provider calls it, where that differs.
+    pub name: Option<String>,
     pub effort: Option<Effort>,
     pub context_window: Option<u64>,
+    pub max_output: Option<u64>,
+    /// The words for effort it takes.
+    pub efforts: Option<Vec<String>>,
+    pub images: Option<bool>,
+    pub pdfs: Option<bool>,
+    pub tools: Option<bool>,
     pub temperature: Option<f32>,
     /// They replace those of the list, and what the provider says a call cost: a contract can
     /// have other prices than either.

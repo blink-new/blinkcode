@@ -10,10 +10,7 @@ use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
 
-use super::{
-    Notes, connect,
-    own_providers::{at_provider, names},
-};
+use super::{Notes, connect};
 use crate::{exit::Exit, headless::args::RunArgs};
 
 const BLINK: &str = "blink";
@@ -24,6 +21,8 @@ pub struct Offered {
     pub provider: String,
     /// What `--model` takes, and what is known about it.
     pub models: Vec<(String, ModelInfo)>,
+    /// They run on this computer, where nothing has a price.
+    pub is_local: bool,
     /// Why the list is empty or may be old.
     pub problem: Option<String>,
 }
@@ -54,12 +53,17 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
     // What is said about a key is for a session, not for a list.
-    let notes = Notes { attended: true, kept: Mutex::default() };
+    let notes = Notes { has_screen: true, kept: Mutex::default() };
     let client = match connect(cli, config, &prefix, &notes).await {
         Ok(connected) => connected.client,
         Err(failure) if failure.exit == Exit::SignIn => return None,
         Err(failure) => {
-            return Some(Offered { provider, models: Vec::new(), problem: Some(failure.message) });
+            return Some(Offered {
+                provider,
+                models: Vec::new(),
+                is_local: false,
+                problem: Some(failure.message),
+            });
         }
     };
     let asked = client.refresh_models();
@@ -78,29 +82,26 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
-    for name in own.iter().flat_map(|own| own.models.keys()) {
-        let id = at_provider(config, &provider, name);
-        if !refused && !known.iter().any(|model| model.id == id) {
-            known.push((*client.model(&id)).clone());
-        }
+    for (name, own) in own.iter().flat_map(|own| &own.models).filter(|_| !refused) {
+        // It is there once, under the name the person gave it.
+        known.retain(|model| model.id != *name && model.id != client.name_there(name));
+        let mut model = (*client.model(name)).clone();
+        model.id.clone_from(name);
+        model.name.clone_from(own.name.as_ref().unwrap_or(name));
+        known.push(model);
     }
     let now = SystemTime::now();
     known.retain(|model| {
         model.tools != Some(false)
             && model.unavailable.is_none()
             && !model.is_retired(now)
-            && config.policy().model(&provider, &model.id).is_ok()
+            && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
     let problem = problem.map(|error| error.to_string());
+    let is_local = client.is_ones_own();
     if known.is_empty() && problem.is_none() {
         return None;
     }
-    // A model goes by the name the person gave it.
-    let given = names(config, &provider);
-    let name = |model: &ModelInfo| {
-        let given = given.iter().find(|(_, id)| **id == model.id).map(|(name, _)| name);
-        format!("{prefix}{}", given.unwrap_or(&model.id))
-    };
-    let models = known.into_iter().map(|model| (name(&model), model)).collect();
-    Some(Offered { provider, models, problem })
+    let models = known.into_iter().map(|model| (format!("{prefix}{}", model.id), model)).collect();
+    Some(Offered { provider, models, is_local, problem })
 }

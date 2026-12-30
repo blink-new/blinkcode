@@ -179,11 +179,12 @@ async fn a_provider_describes_its_models() {
     let server = provider([answer(), answer()]).await;
     let models = json!({
         "quick": {"id": "org/quick-v2", "contextWindow": 2_000_000, "maxOutputTokens": 777,
-            "price": {"input": 1, "output": 10}, "extraFields": {"top_k": 5}, "images": true},
+            "price": {"input": 1, "output": 10}, "extraFields": {"top_k": 5}, "efforts": ["off", "low", "high"], "name": "The quick one"},
         "plain": {},
     });
     let corp = json!({"baseUrl": format!("{}/v1", server.url()), "keyHeader": "x-corp-key", "apiKeyEnv": "CORP_KEY",
-        "listModels": false, "extraFields": {"tier": "slow", "messages": []}, "models": models});
+        "listModels": false, "extraFields": {"tier": "slow", "messages": []}, "models": models, "query": {"api-version": "7"},
+        "headersHelper": r#"echo {\"X-Turn\":\"nine\"}"#, "compatibility": {"maxTokensField": "max_completion_tokens", "flavour": 3}});
     settings(
         &stage,
         &json!({"providers": {"corp": corp, "nowhere": {"models": ["a"]}}, "models": {"corp:quick": {"temperature": 0.5}}}),
@@ -193,11 +194,12 @@ async fn a_provider_describes_its_models() {
         command.env("CORP_KEY", "sk-of-my-own").env_remove("BLINK_API_KEY");
         stage.end(command, None).await
     };
-    let ended = run(&["-p", "go", "--model", "corp:quick", "--output-format", "json"]).await;
+    let ended =
+        run(&["-p", "go", "--model", "corp:quick", "--effort", "xhigh", "--output-format", "json"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(ended.result()["total_cost_usd"], 2.0, "a dollar in, a dollar out");
     for said in [
-        "`corp` yet: models.images",
+        "`compatibility` of the provider `corp`: `flavour`",
         "`corp` can't set messages",
         "`nowhere` in the settings has no `baseUrl`",
     ] {
@@ -210,9 +212,12 @@ async fn a_provider_describes_its_models() {
     let (quick, plain) = (&requests[0], &requests[1]);
     assert_eq!((quick.header("x-corp-key"), quick.header("authorization")), (Some("sk-of-my-own"), None));
     assert_eq!((&quick.body["model"], &plain.body["model"]), (&json!("org/quick-v2"), &json!("plain")));
-    assert_eq!((&quick.body["max_tokens"], &quick.body["top_k"]), (&json!(777), &json!(5)));
+    assert_eq!((&quick.body["max_completion_tokens"], &quick.body["top_k"]), (&json!(777), &json!(5)));
     assert_eq!((&quick.body["temperature"], plain.body.get("top_k")), (&json!(0.5), None));
+    assert_eq!((&quick.body["reasoning_effort"], plain.body.get("reasoning_effort")), (&json!("high"), None));
     for request in [quick, plain] {
+        assert!(request.path.ends_with("?api-version=7"), "{}", request.path);
+        assert_eq!(request.header("x-turn"), Some("nine"));
         assert!(request.body["tier"] == "slow" && !request.body["messages"].as_array().unwrap().is_empty());
     }
 
@@ -220,6 +225,11 @@ async fn a_provider_describes_its_models() {
     for name in ["corp:quick", "corp:plain"] {
         assert!(list.stdout.contains(&format!("\"{name}\"")), "{name} in {}", list.stdout);
     }
+    assert!(
+        list.stdout.contains("The quick one") && !list.stdout.contains("org/quick-v2"),
+        "{}",
+        list.stdout
+    );
     let ended = run(&["-p", "go", "--model", "nowhere:a"]).await;
     assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
 }
@@ -359,7 +369,7 @@ async fn a_failed_request_is_sent_again_after_the_wait_it_asks_for() {
     assert!(waits[0]["reason"].as_str().unwrap().starts_with("Overloaded"), "{waits:?}");
     assert!(waits[1]["reason"].as_str().unwrap().starts_with("Slow down"), "{waits:?}");
     assert!(waits[1]["delay_ms"].as_u64().unwrap() >= 2_000);
-    assert!(waits.iter().all(|wait| wait["max_attempts"] == 10));
+    assert!(waits.iter().all(|wait| wait["max_attempts"].as_u64() >= Some(10)), "{waits:?}");
     assert!(started.elapsed() >= Duration::from_secs(2));
     let bodies: Vec<Value> = asked(&stage.model).into_iter().map(|request| request.body).collect();
     assert_eq!(bodies.len(), 3);

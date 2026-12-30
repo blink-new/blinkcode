@@ -1,7 +1,16 @@
 //! A company that checks traffic signs every connection with a certificate of its own.
 #![allow(clippy::unwrap_used)]
 
-use std::{process::Command, sync::Arc};
+mod support;
+
+use std::{
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+use blinkcode_testkit::Reply;
+use serde_json::json;
+use support::Stage;
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -130,4 +139,79 @@ async fn sign_in_and_updates_trust_the_company_certificate_too() {
         assert_eq!(code, Some(1), "{command:?}: {text}");
         assert!(text.contains("The certificate of localhost"), "{command:?}: {text}");
     }
+}
+
+/// F-0401: a gateway that wants to know who asks gets the certificate that was named, and the new
+/// one as soon as the file was renewed, in the same session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_certificate_is_shown_also_after_it_was_renewed() {
+    let stage = Stage::new([]).await;
+    let note = stage.write("note.txt", "heron\n");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": note}))]));
+    stage.model.push(Reply::text("It is heron."));
+
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut ca = rcgen::CertificateParams::new(Vec::new()).unwrap();
+    ca.distinguished_name.push(rcgen::DnType::CommonName, "A company nobody knows");
+    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let root = ca.self_signed(&key).unwrap();
+    let issuer = rcgen::Issuer::new(ca, key);
+    let signed = |name: &str| {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+        (params.signed_by(&key, &issuer).unwrap(), key)
+    };
+    let (server, server_key) = signed("localhost");
+    let (first, renewed) = (signed("person.example"), signed("person.example"));
+    let pem = |(cert, key): &(rcgen::Certificate, rcgen::KeyPair)| cert.pem() + &key.serialize_pem();
+    let (authority, own) = (stage.home.path().join("ca.pem"), stage.home.path().join("own.pem"));
+    std::fs::write(&authority, root.pem()).unwrap();
+    std::fs::write(&own, pem(&first)).unwrap();
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(root.der().clone()).unwrap();
+    let verifier =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider));
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_client_cert_verifier(verifier.build().unwrap())
+        .with_single_cert(vec![server.der().clone()], server_key.serialize_der().try_into().unwrap())
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("https://localhost:{}", listener.local_addr().unwrap().port());
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let (model, seen) = (stage.model.url().replace("http://", ""), Arc::clone(&shown));
+    let (file, new) = (own.clone(), pem(&renewed));
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // Whoever shows no certificate ends here.
+            let Ok(mut stream) = acceptor.accept(stream).await else { continue };
+            let certificate = stream.get_ref().1.peer_certificates().unwrap()[0].to_vec();
+            let (model, seen, file, new) = (model.clone(), Arc::clone(&seen), file.clone(), new.clone());
+            tokio::spawn(async move {
+                let mut start = vec![0; 1_024];
+                let size = stream.read(&mut start).await.unwrap();
+                if start.starts_with(b"POST") {
+                    seen.lock().unwrap().push(certificate);
+                    // The company renews it while the model works.
+                    std::fs::write(file, new).unwrap();
+                }
+                let mut behind = tokio::net::TcpStream::connect(model).await.unwrap();
+                behind.write_all(&start[..size]).await.unwrap();
+                // Either side may hang up first.
+                tokio::io::copy_bidirectional(&mut stream, &mut behind).await.ok();
+            });
+        }
+    });
+
+    let mut command = stage.command(&["-p", "What is the word?"]);
+    command.env("BLINK_APIS_URL", &gateway).env("BLINKCODE_CA_CERTS", &authority);
+    command.env("BLINKCODE_CLIENT_CERT", &own);
+    let ended = stage.end(command, None).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "It is heron."), "{}", ended.stderr);
+    let expected = [first.0.der().to_vec(), renewed.0.der().to_vec()];
+    assert_eq!(*shown.lock().unwrap(), expected, "first the old one, then the new one");
 }

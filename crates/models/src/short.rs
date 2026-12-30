@@ -28,7 +28,7 @@ mod tests {
         for (short, full) in NAMES {
             assert_eq!(full_name(short), Some(full));
             let model = list.get(full);
-            assert!(model.tools == Some(true) && model.prices.is_some(), "{full} is not on the list");
+            assert!(model.tools == Some(true) && !model.window().1, "{full} is not on the list");
         }
         assert_eq!(full_name(" Kimi"), Some("moonshotai/kimi-k3.2-flash"));
         assert_eq!(full_name("kimi-k3.2-flash"), None);
