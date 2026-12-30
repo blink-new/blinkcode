@@ -42,6 +42,11 @@ impl Profiles {
         Self { path: path.into() }
     }
 
+    /// Whether a sign-in can have this name. Ask before the person goes to the browser.
+    pub fn check_name(name: &str) -> Result<(), AccountError> {
+        check_name(name)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
