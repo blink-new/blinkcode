@@ -36,6 +36,15 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 
 **No migration.** Where another tool's public format exists, we read it as it is: `AGENTS.md`, `CLAUDE.md`, `.claude/{settings.json,agents,skills,commands,rules}`, `.agents/skills`, `.mcp.json`. Our own file wins over a foreign one with the same name. The `/context` screen shows which file each instruction came from.
 
+**Instruction files**, in the order the model gets them, where a later one counts more: the company's; yours (`~/.config/blinkcode/AGENTS.md`, `~/.claude/CLAUDE.md`, and `rules/`); then each folder from the root of the repository down to where you work: `AGENTS.md`, `CLAUDE.md`, the same in `.blinkcode` and `.claude`, their `rules/*.md`, and `AGENTS.local.md` and `CLAUDE.local.md`.
+- Nothing above the repository is read. A deeper folder's files are read when work gets there, except in folders of dependencies such as `node_modules` and `vendor`.
+- `@path` imports a file, five steps deep at most, each file once. A project can import a file outside itself only after you said yes to that file. Keys, logins and `.env` files are never read, and neither is an address.
+- One file gives at most 64 KB and all together 160 KB. What was cut is told to you and to the model.
+- Characters nobody can see are written out, so you can read everything the model gets.
+- A change during a session is added at the end of the conversation, so the cache stays.
+
+**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
+
 ## Parts
 
 ```
