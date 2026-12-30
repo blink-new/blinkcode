@@ -1,9 +1,0 @@
-[project]
-name = "blinkcode-bench"
-version = "0.1.0"
-description = "Repeatable same-model harness benchmark for Blink Code"
-requires-python = ">=3.11"
-dependencies = []
-
-[project.scripts]
-blinkcode-bench = "bench.cli:main"
