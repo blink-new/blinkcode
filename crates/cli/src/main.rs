@@ -3,6 +3,7 @@
 
 mod account;
 mod auth;
+mod debug_log;
 mod doctor;
 mod exit;
 mod headless;
@@ -83,6 +84,10 @@ fn main() -> Exit {
         && let Err(error) = std::env::set_current_dir(folder)
     {
         out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
+    if let Err(problem) = debug_log::start_if_asked(&arguments.run) {
+        out::error(&format!("--debug: {problem}"));
         return Exit::Usage;
     }
     match arguments.command {

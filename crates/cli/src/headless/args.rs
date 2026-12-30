@@ -149,6 +149,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
 
+    /// Write down what the program does. For some parts only: --debug=model,hooks or --debug=!model
+    #[arg(long, value_parser = crate::debug_log::wanted, value_name = "PARTS", num_args = 0..=1, require_equals = true, default_missing_value = "all")]
+    pub debug: Option<crate::debug_log::Wanted>,
+
+    /// The same, into this file
+    #[arg(long, value_name = "FILE")]
+    pub debug_file: Option<PathBuf>,
+
     /// Say on stderr what happens
     #[arg(long)]
     pub verbose: bool,
