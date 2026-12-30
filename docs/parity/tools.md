@@ -22,7 +22,7 @@ How to read this list: [parity.md](../parity.md).
 |---|---|---|---|---|
 | F-0531 | The agent reads files with line numbers, page by page | A file of 10,000 lines gives its first page and says how to go on; one of 1 GB is read without loading it whole | core | CC-256 CC-1165 OC-061 |
 | F-0532 | The agent can look at pictures | A PNG arrives as a picture, made smaller when it is too large; a model that can't see says so | core | CC-257 CX-129 |
-| F-0533 | The agent can read PDFs, all or some pages | Pages 1 to 5 of 12 arrive; a long one without pages gives an error that says how | common | CC-258 |
+| F-0533 | The agent can read PDFs, all or some pages | Pages 1 to 5 of 12 arrive; a long one without pages gives its first ten and says how to go on | common | CC-258 |
 | F-0534 | The agent reads notebooks with their outputs | Cells and results are in the text | common | CC-259 |
 | F-0535 | A file that isn't text is named instead of printed | A `.zip` gives an error with a hint, and no bytes | common | CC-260 |
 | F-0536 | The agent changes an exact piece of a file, and an unclear change fails without touching it | The named piece changes and no other byte does; two places that fit without `replace_all` change nothing, and the error says what would make it clear | core | CC-261 OC-062 |
@@ -35,7 +35,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0543 | Files are formatted after an edit, with the project's formatter or one you name | A `.go` file is as `gofmt` leaves it before the model reads it again; another ending isn't touched | common | CX-214 OC-138 OC-139 |
 | F-0544 | In a project under Perforce, the agent asks for a file to be opened instead of forcing a change | A write-protected file gives an error that names the command, and the file stays as it is | niche | CC-1224 |
 | F-0545 | The agent finds files by name | `**/*.ts` gives a sorted list, leaves out what Git ignores and stops at a limit it names | core | CC-266 CC-1176 CC-1177 OC-065 |
-| F-0546 | The agent searches in files without needing another program | Text with special signs is found as written; counts, context and file kinds work; a million files take under the limit | core | CC-267 CC-268 CC-511 CC-1178 CC-1391 OC-066 |
+| F-0546 | The agent searches in files without needing another program | Text with special signs is found as written; counts, context and file kinds work. How long a million files take is a limit in [performance.md](../performance.md) | core | CC-267 CC-268 CC-511 CC-1178 CC-1391 OC-066 |
 
 ## Code intelligence
 

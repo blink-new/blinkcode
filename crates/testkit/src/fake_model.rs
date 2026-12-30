@@ -198,9 +198,12 @@ impl FakeModel {
         lock(&self.state).replies.push_back(reply);
     }
 
-    /// Always answer this path the same way, without using up the scripted replies.
+    /// Always answer this path the same way, without using up the scripted replies. The last
+    /// answer given for a path counts.
     pub fn route(&self, path: &str, reply: Reply) {
-        lock(&self.state).routes.push((path.into(), reply));
+        let routes = &mut lock(&self.state).routes;
+        routes.retain(|(known, _)| known != path);
+        routes.push((path.into(), reply));
     }
 
     /// Always answer like this when the last message holds `text`, for conversations that go on
