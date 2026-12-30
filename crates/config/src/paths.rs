@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::Managed;
+
 /// The folders outside the project. Tests make their own; the program uses [`Paths::from_env`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -14,8 +16,11 @@ pub struct Paths {
     pub data: PathBuf,
     /// For `~`, and for the `.claude` and `.agents` folders of other tools.
     pub home: Option<PathBuf>,
-    /// The company's files, first the one of the system. More folders can only add rules.
+    /// The company's files, first the folder of the system. More folders can only add limits:
+    /// what else they say counts like an environment variable.
     pub company: Vec<PathBuf>,
+    /// Where device management puts the company's settings.
+    pub managed: Vec<Managed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -56,7 +61,7 @@ impl Paths {
             };
             (place(config, usual.0).ok_or(NoHome)?, place(data, usual.1).ok_or(NoHome)?)
         };
-        Ok(Self { config, data, home, company })
+        Ok(Self { config, data, home, company, managed: Managed::of_system() })
     }
 
     pub fn user_settings(&self) -> PathBuf {

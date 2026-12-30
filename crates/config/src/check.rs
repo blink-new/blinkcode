@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The parts of the settings that hold refusals and limits.
-const GUARDS: &[&str] = &["permissions", "sandbox", "budget", "policy"];
+pub(crate) const GUARDS: &[&str] = &["permissions", "sandbox", "budget", "policy"];
 
 pub(crate) struct Check<'a> {
     pub origin: Origin,
