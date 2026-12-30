@@ -1,12 +1,20 @@
 //! A tool of a server, as the engine sees it.
 
-use std::sync::{Arc, Weak};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::{Access, ToolContent, ToolSpec};
 use serde_json::{Value, json};
+use tokio::{sync::mpsc::UnboundedSender, time::Instant};
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-use crate::{connection::CallError, manager::Inner, offer::ToolDef, schema::check_arguments, text::one_line};
+use crate::{
+    connection::CallError, manager::Inner, offer::ToolDef, schema::check_arguments, server::Server,
+    text::one_line,
+};
 
 pub(crate) struct McpTool {
     spec: ToolSpec,
@@ -52,17 +60,85 @@ impl Tool for McpTool {
         let gone = || ToolError::Failed(format!("the MCP server {:?} is no longer there", self.def.server));
         let mcp = self.mcp.upgrade().ok_or_else(gone)?;
         let server = mcp.by_part(&self.def.server).ok_or_else(gone)?;
-        let live = context.live.clone();
-        // Nobody may be looking any more.
-        let progress = move |text: &str| drop(live.send(format!("{text}\n")));
-        let answer = server.call(&self.def, input, &context.cancel, &progress).await;
-        let result = answer.map_err(|error| failed(&server.entry.name, error))?;
-        let id = format!("{}{}", context.call_id, self.def.part);
-        let (content, is_error) = mcp.shelf.result(&id, result, self.def.result_limit);
+        let title = self.title(&input);
+        // Its own, because a call that goes on in the background outlives the turn.
+        let cancel = CancellationToken::new();
+        let work = Work {
+            id: format!("{}{}", context.call_id, self.def.part),
+            def: Arc::clone(&self.def),
+            cancel: cancel.clone(),
+            live: context.live.clone(),
+            background_after: mcp.background_after,
+            server,
+            mcp,
+        };
+        let background_after = work.background_after;
+        let mut call = AbortOnDropHandle::new(tokio::spawn(work.run(input)));
+        let stopped = |_| ToolError::Failed("the call ended without an answer".into());
+        tokio::select! {
+            biased;
+            () = context.cancel.cancelled() => {
+                cancel.cancel();
+                call.await.map_err(stopped)?
+            }
+            result = &mut call => result.map_err(stopped)?,
+            () = after(background_after) => {
+                let id = format!("mcp_{}", context.call_id);
+                let session = Arc::clone(&context.session);
+                session.background_started(&id, &title);
+                let note_id = id.clone();
+                // Ends with the call, which ends with its server at the latest.
+                tokio::spawn(async move {
+                    let note = match call.await.map_err(stopped) {
+                        Ok(Ok(output)) => format!("The call {title} is done. Its result:\n{}", plain(&output.content)),
+                        Ok(Err(error)) | Err(error) => format!("The call {title} failed: {error}"),
+                    };
+                    session.background_event(&note_id, note, true);
+                });
+                Ok(ToolOutput::text(format!(
+                    "This takes long, so it goes on in the background as {id}. You will be told when it is done. Go on \
+                     with other work and don't call it again."
+                )))
+            }
+        }
+    }
+}
+
+/// One call with all it needs, so that it can go on without the turn that began it.
+struct Work {
+    id: String,
+    def: Arc<ToolDef>,
+    server: Arc<Server>,
+    mcp: Arc<Inner>,
+    cancel: CancellationToken,
+    live: UnboundedSender<String>,
+    background_after: Option<Duration>,
+}
+
+impl Work {
+    async fn run(self, input: Value) -> Result<ToolOutput, ToolError> {
+        let start = Instant::now();
+        let progress = |text: &str| {
+            // In the background there is no place on the screen for it any more.
+            if self.background_after.is_none_or(|limit| start.elapsed() < limit) {
+                // Nobody may be looking.
+                self.live.send(format!("{text}\n")).ok();
+            }
+        };
+        let answer = self.server.call(&self.def, input, &self.cancel, &progress).await;
+        let result = answer.map_err(|error| failed(&self.server.entry.name, error))?;
+        let (content, is_error) = self.mcp.shelf.result(&self.id, result, self.def.result_limit);
         if is_error {
             return Err(ToolError::Failed(plain(&content)));
         }
         Ok(ToolOutput { content, ..ToolOutput::default() })
+    }
+}
+
+async fn after(limit: Option<Duration>) {
+    match limit {
+        Some(limit) => tokio::time::sleep(limit).await,
+        None => std::future::pending().await,
     }
 }
 

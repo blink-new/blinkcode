@@ -1,6 +1,7 @@
 //! One living connection to one server.
 
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
@@ -10,11 +11,12 @@ use blinkcode_net::Net;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
     model::{
-        CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, GetPromptRequest,
-        GetPromptRequestParams, GetPromptResult, InputRequest, InputRequiredResult, InputResponses,
-        JsonObject, ListPromptsRequest, ListResourcesRequest, ListToolsRequest, PaginatedRequestParams,
-        ProtocolVersion, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult, ServerResult,
-        SubscriptionFilter,
+        CallToolRequest, CallToolRequestParams, CallToolResult, CancelTaskParams, ClientRequest,
+        GetPromptRequest, GetPromptRequestParams, GetPromptResult, GetTaskParams, InputRequest,
+        InputRequests, InputRequiredResult, InputResponses, JsonObject, ListPromptsRequest,
+        ListResourcesRequest, ListToolsRequest, PaginatedRequestParams, ProtocolVersion, ReadResourceRequest,
+        ReadResourceRequestParams, ReadResourceResult, ServerResult, SubscriptionFilter, Task, TaskPayload,
+        UpdateTaskParams,
     },
     service::{ClientInitializeError, PeerRequestOptions},
 };
@@ -39,6 +41,8 @@ use crate::{
 const MAX_ROUNDS: usize = 10;
 /// How long a server has to show that it still answers, after a call went wrong.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+/// How often to ask about a job of the server, whatever it proposes.
+const POLL: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(30));
 /// How often progress is passed on.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
@@ -398,9 +402,13 @@ impl Connection {
         arguments: JsonObject,
         limits: Limits<'_>,
     ) -> Result<CallToolResult, CallError> {
+        enum Said {
+            Result(CallToolResult),
+            Task(Task),
+        }
         let mut params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
-        self.rounds(
-            limits,
+        let said = self.rounds(
+            &limits,
             |more| {
                 if let Some((responses, state)) = more {
                     params.input_responses = responses;
@@ -409,13 +417,77 @@ impl Connection {
                 ClientRequest::CallToolRequest(CallToolRequest::new(params.clone()))
             },
             |result| match result {
-                ServerResult::CallToolResult(result) => Some(result),
+                ServerResult::CallToolResult(result) => Some(Said::Result(result)),
+                ServerResult::CreateTaskResult(created) => Some(Said::Task(created.task)),
                 // A tool with nothing to say.
-                ServerResult::EmptyResult(_) => Some(CallToolResult::success(Vec::new())),
+                ServerResult::EmptyResult(_) => Some(Said::Result(CallToolResult::success(Vec::new()))),
                 _ => None,
             },
-        )
-        .await
+        );
+        match said.await? {
+            Said::Result(result) => Ok(result),
+            Said::Task(task) => self.follow_task(task, &limits).await,
+        }
+    }
+
+    /// The server does the work as a job of its own and we ask how far it is.
+    async fn follow_task(&self, task: Task, limits: &Limits<'_>) -> Result<CallToolResult, CallError> {
+        let id = task.task_id.clone();
+        let mut wait = task.poll_interval_ms;
+        let mut answered = BTreeSet::new();
+        loop {
+            let pause = Duration::from_millis(wait.unwrap_or(1000)).clamp(POLL.0, POLL.1);
+            let stopped = tokio::select! {
+                () = tokio::time::sleep(pause) => None,
+                () = limits.cancel.cancelled() => Some(CallError::Cancelled),
+                () = until(limits.deadline) => {
+                    Some(CallError::Broken("it took longer than the time limit in its settings".into()))
+                }
+            };
+            if let Some(error) = stopped {
+                let (peer, id) = (self.peer.clone(), id.clone());
+                // It works on for itself if it doesn't hear this.
+                tokio::spawn(async move {
+                    tokio::time::timeout(SIGN_OF_LIFE, peer.cancel_task(CancelTaskParams::new(id))).await.ok()
+                });
+                return Err(error);
+            }
+            let asked = self.peer.get_task(GetTaskParams::new(id.clone()));
+            let now = match tokio::time::timeout(self.silence_timeout, asked).await {
+                Ok(Ok(now)) => now.task,
+                Ok(Err(ServiceError::McpError(error))) => return Err(self.refused(error)),
+                Ok(Err(error)) => return Err(self.why(&error).await),
+                Err(_) => return Err(CallError::Broken("it no longer says how far its job is".into())),
+            };
+            wait = now.task.poll_interval_ms;
+            if let Some(message) = &now.task.status_message {
+                (limits.progress)(&one_line(message, 200));
+            }
+            match now.payload {
+                TaskPayload::Working => {}
+                TaskPayload::InputRequired { mut input_requests } => {
+                    // It may ask again before it has read our answer.
+                    input_requests.retain(|key, _| answered.insert(key.clone()));
+                    if !input_requests.is_empty() {
+                        let responses = self.respond(input_requests, limits.cancel).await?;
+                        let update = self.peer.update_task(UpdateTaskParams::new(id.clone(), responses));
+                        if let Err(error) = update.await {
+                            return Err(self.why(&error).await);
+                        }
+                    }
+                }
+                TaskPayload::Completed { result } => {
+                    return serde_json::from_value(Value::Object(result))
+                        .map_err(|_| CallError::Broken("its answer is not in the form MCP asks for".into()));
+                }
+                TaskPayload::Failed { error } => {
+                    let message =
+                        error.get("message").and_then(Value::as_str).unwrap_or("it doesn't say why");
+                    return Err(CallError::Refused(format!("its job failed: {}", one_line(message, 1_000))));
+                }
+                _ => return Err(CallError::Refused("the server stopped its job".into())),
+            }
+        }
     }
 
     pub(crate) async fn read_resource(
@@ -425,7 +497,7 @@ impl Connection {
     ) -> Result<ReadResourceResult, CallError> {
         let mut params = ReadResourceRequestParams::new(uri);
         self.rounds(
-            limits,
+            &limits,
             |more| {
                 if let Some((responses, state)) = more {
                     params.input_responses = responses;
@@ -449,7 +521,7 @@ impl Connection {
     ) -> Result<GetPromptResult, CallError> {
         let mut params = GetPromptRequestParams::new(name).with_arguments(arguments);
         self.rounds(
-            limits,
+            &limits,
             |more| {
                 if let Some((responses, state)) = more {
                     params.input_responses = responses;
@@ -468,13 +540,13 @@ impl Connection {
     /// Send a request, answer what the server asks in between, and send it again with that.
     async fn rounds<T>(
         &self,
-        limits: Limits<'_>,
+        limits: &Limits<'_>,
         mut request: impl FnMut(Option<(Option<InputResponses>, Option<String>)>) -> ClientRequest,
         read: impl Fn(ServerResult) -> Option<T>,
     ) -> Result<T, CallError> {
         let mut more = None;
         for _ in 0..MAX_ROUNDS {
-            match self.request(request(more.take()), &limits).await? {
+            match self.request(request(more.take()), limits).await? {
                 ServerResult::InputRequiredResult(asked) => {
                     more = Some(self.answer(asked, limits.cancel).await?)
                 }
@@ -493,8 +565,21 @@ impl Connection {
         asked: InputRequiredResult,
         cancel: &CancellationToken,
     ) -> Result<(Option<InputResponses>, Option<String>), CallError> {
+        let responses = self.respond(asked.input_requests.unwrap_or_default(), cancel).await?;
+        if responses.is_empty() {
+            // It only wants us to come back later.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Ok(((!responses.is_empty()).then_some(responses), asked.request_state))
+    }
+
+    async fn respond(
+        &self,
+        requests: InputRequests,
+        cancel: &CancellationToken,
+    ) -> Result<InputResponses, CallError> {
         let mut responses = InputResponses::new();
-        for (key, request) in asked.input_requests.unwrap_or_default() {
+        for (key, request) in requests {
             let cancel = cancel.child_token();
             let response = match request {
                 InputRequest::Elicitation(request) => {
@@ -514,11 +599,7 @@ impl Connection {
         if cancel.is_cancelled() {
             return Err(CallError::Cancelled);
         }
-        if responses.is_empty() {
-            // It only wants us to come back later.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        Ok(((!responses.is_empty()).then_some(responses), asked.request_state))
+        Ok(responses)
     }
 
     async fn request(&self, request: ClientRequest, limits: &Limits<'_>) -> Result<ServerResult, CallError> {

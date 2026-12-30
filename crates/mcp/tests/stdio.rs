@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use support::{Bench, is_running, text, until};
 use tokio::sync::mpsc;
 
-/// CC-786, CX-191, OC-114, CC-815
+/// CC-786, CX-191, OC-114, CC-813, CC-815
 #[tokio::test]
 async fn a_server_gives_its_tools() {
     let bench = Bench::new(&["good"]);
@@ -317,7 +317,7 @@ async fn a_changed_description_waits_for_the_person() {
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
 }
 
-/// CX-194: known tools are there at once, and the server starts when one is used.
+/// CX-194, CC-817: known tools are there at once, and the server starts when one is used.
 #[tokio::test]
 async fn the_second_time_a_server_waits_for_its_first_use() {
     let mut bench = Bench::new(&["good"]);
@@ -359,7 +359,7 @@ async fn servers_and_tools_are_switched_off_and_on_while_running() {
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
 }
 
-/// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-125, CC-792
+/// SAFE-124, SAFE-209, SAFE-210, AGENT-325, AGENT-395, STATE-005, STATE-125, CC-792
 #[tokio::test]
 async fn a_project_server_waits_for_trust_and_approval() {
     let bench = Bench::idle(|_| {});
@@ -441,7 +441,7 @@ async fn the_strongest_scope_wins_and_close_names_stay_apart() {
     assert!(tool.title(&json!({})).starts_with("a_b"));
 }
 
-/// Its whole process group ends with the session.
+/// MODEL-309: its whole process group ends with the session, and quickly.
 #[tokio::test]
 async fn nothing_is_left_after_the_end() {
     let bench = Bench::new(&["good", "stubborn"]);
@@ -463,6 +463,29 @@ async fn nothing_is_left_after_the_end() {
     }
 }
 
+/// AGENT-011: an agent with a server of its own ends it together with itself.
+#[tokio::test]
+async fn twenty_agents_with_their_own_server_leave_none_behind() {
+    let mut pids = Vec::new();
+    for _ in 0..20 {
+        let agent = Bench::new(&["good"]);
+        agent.connected("good").await;
+        pids.push(agent.log("good").lines().next().unwrap().replace("start ", ""));
+        agent.mcp.shutdown().await;
+    }
+    for pid in pids {
+        until("every server is gone", || !is_running(&pid)).await;
+    }
+}
+
+/// SAFE-196, SAFE-197
+#[tokio::test]
+async fn an_answer_nobody_asked_for_is_not_taken() {
+    let bench = Bench::new(&["good"]);
+    bench.connected("good").await;
+    assert_eq!(bench.ok("mcp__good__confused", json!({})).await, "right");
+}
+
 #[tokio::test]
 async fn dropping_everything_ends_the_servers_too() {
     let bench = Bench::new(&["good"]);
@@ -472,7 +495,7 @@ async fn dropping_everything_ends_the_servers_too() {
     until("the child is gone", || !is_running(&child)).await;
 }
 
-/// AGENT-010: agents share the servers.
+/// AGENT-010, OC-117: agents share the servers.
 #[tokio::test]
 async fn twenty_five_agents_use_one_process() {
     let bench = Bench::new(&["good"]);

@@ -171,7 +171,7 @@ impl Server {
                 return Err(ServerState::Off);
             }
             let approved = choices.approved_servers.get(&self.entry.name);
-            if approved != Some(&self.fingerprint) {
+            if !self.entry.approved && approved != Some(&self.fingerprint) {
                 return Err(ServerState::NeedsApproval { review: self.review(approved.is_some()) });
             }
         }
