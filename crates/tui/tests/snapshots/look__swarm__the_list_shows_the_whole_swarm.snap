@@ -1,0 +1,33 @@
+---
+source: crates/tui/tests/look.rs
+expression: shown
+---
+
+    Move the six API handlers to the new validator
+    2 of 7 landed   $0.28 of $3.00
+    7 agents   4 working   1 waiting   3 done
+
+    Working
+  ▸ orders            tries again: its check, `npx vitest run tests/api/order…   1m 32s   $0.055
+  ▸ products          Move src/api/products.ts                                   1m 31s   $0.094
+  ▸ auth              Move src/api/auth.ts                                          49s   $0.061
+  ▸ invoices          Reading the errors that invoices gives today.                 24s    $0.00
+
+    Waiting
+  · docs              waits for 4 parts
+
+    Done
+  ✓ lead              makes the plan                                                19s   $0.031
+  ✓ users             landed, +41 −18                                            1m 08s   $0.021
+  ✓ health            landed, +6 −2                                                 38s   $0.018
+
+
+
+
+
+
+  ──────────────────────────────────────────────────────────────────────────────────────────────
+
+  › Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back
+
+    Edits freely   glm-5   4 agents   2 of 7 landed                           90% cached   $0.28

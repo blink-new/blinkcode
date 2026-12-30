@@ -1,0 +1,51 @@
+---
+source: crates/tui/tests/look.rs
+expression: "picture(&mut app, 100, 48)"
+---
+
+
+
+
+
+  ▍ Blink Code   0.1.0
+    ~/code/orders
+
+    Model    glm-5
+
+    Screen reader? Start with --plain
+
+    The lead reads the project and makes a plan. Go on with other work.
+
+
+
+  ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    A plan of 7 parts, up to 4 at the same time
+    Move the six API handlers to the new validator
+
+    users    src/api/users.ts, tests/api/users.test.ts
+             check npx vitest run tests/api/users.test.ts
+    orders   src/api/orders.ts, tests/api/orders.test.ts
+             check npx vitest run tests/api/orders.test.ts
+    products src/api/products.ts, tests/api/products.test.ts
+             check npx vitest run tests/api/products.test.ts
+    health   src/api/health.ts, tests/api/health.test.ts
+             check npx vitest run tests/api/health.test.ts
+    auth     src/api/auth.ts, tests/api/auth.test.ts
+             check npx vitest run tests/api/auth.test.ts
+    invoices src/api/invoices.ts, tests/api/invoices.test.ts
+             check npx vitest run tests/api/invoices.test.ts
+    docs     docs/api/**
+             check npm run docs:check
+             after users, orders, products, health, auth, invoices
+
+    Check    npm test
+    Lead     glm-5
+    Workers  deepseek-v4.1-flash
+    Cost     perhaps $0.60 to $1.10, nobody has measured it yet
+
+  › 1  Start 7 agents, at most $3.00                                                       enter
+    2  Change the plan                                                                         e
+    3  No                                                                                    esc
+
+    Edits freely   glm-5   1 agent   swarm: a plan waits                     90% cached   $0.031

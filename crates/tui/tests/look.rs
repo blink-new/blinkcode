@@ -113,7 +113,9 @@ fn a_notice_leaves_the_first_screen_there() {
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {
-    for session in ["first-start", "working-turn", "permission", "takeover", "undo", "receipt"] {
+    for session in
+        ["first-start", "working-turn", "permission", "takeover", "undo", "receipt", "swarm-plan", "swarm"]
+    {
         for (cols, rows) in [(80, 24), (60, 16), (40, 12), (20, 10), (5, 3), (1, 1), (200, 1), (1, 200)] {
             let text = screen(session, cols, rows);
             assert!(text.lines().count() <= rows, "{session} at {cols}x{rows}\n{text}");
@@ -472,5 +474,136 @@ mod answering {
         press(&mut app, Code::Enter, 9_200);
         assert_eq!(app.take_commands(), []);
         assert!(draw(&mut app).contains("Draft    y1y 1"));
+    }
+}
+
+fn play(session: &str) -> App {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let mut app = App::new(blinkcode_tui::Options { folder: "~/code/orders".into(), ..Default::default() });
+    for line in fs::read_to_string(format!("{folder}/{session}.jsonl")).unwrap().lines() {
+        app.event(serde_json::from_str::<Event>(line).unwrap());
+    }
+    app
+}
+
+fn picture(app: &mut App, cols: usize, rows: usize) -> String {
+    let mut screen = Screen::new(cols, rows);
+    app.settle_for_picture(&mut screen);
+    screen.text()
+}
+
+mod swarm {
+    use super::*;
+    use blinkcode_protocol::{Command, SwarmOrder};
+    use blinkcode_tui::{Code, Input, Key};
+
+    fn press(app: &mut App, code: Code) {
+        app.input(Input::Key(Key::new(code)));
+    }
+
+    fn write(app: &mut App, words: &str) {
+        words.chars().for_each(|letter| press(app, Code::Char(letter)));
+        press(app, Code::Enter);
+    }
+
+    fn orders(app: &mut App) -> Vec<SwarmOrder> {
+        let orders = app.take_commands().into_iter();
+        orders
+            .filter_map(|command| if let Command::Swarm(order) = command { Some(order) } else { None })
+            .collect()
+    }
+
+    /// The plan with its files, checks, models, likely cost and limit, before anything starts.
+    #[test]
+    fn a_plan_asks_before_it_starts() {
+        let mut app = play("swarm-plan");
+        insta::assert_snapshot!(picture(&mut app, 100, 48));
+        // Drawn just now, no key counts as an answer.
+        let mut early = play("swarm-plan");
+        early.draw(&mut Screen::new(100, 48));
+        early.shown();
+        press(&mut early, Code::Enter);
+        assert!(orders(&mut early).is_empty());
+
+        press(&mut app, Code::Enter);
+        assert!(matches!(&orders(&mut app)[..], [SwarmOrder::Start { plan }] if plan.tasks.len() == 7));
+        let mut app = play("swarm-plan");
+        picture(&mut app, 100, 48);
+        press(&mut app, Code::Escape);
+        assert_eq!(orders(&mut app), [SwarmOrder::Dismiss]);
+    }
+
+    /// Changed as text in the prompt, the plan starts as the person left it.
+    #[test]
+    fn a_plan_can_be_changed_before_it_starts() {
+        let mut app = play("swarm-plan");
+        picture(&mut app, 100, 48);
+        press(&mut app, Code::Char('e'));
+        assert!(orders(&mut app).is_empty());
+        let shown = picture(&mut app, 100, 60);
+        assert!(shown.contains("/swarm start") || shown.contains("== docs"), "{shown}");
+        press(&mut app, Code::Enter);
+        assert!(matches!(&orders(&mut app)[..], [SwarmOrder::Start { plan }] if plan.budget_usd == 3.0));
+    }
+
+    /// Who needs the person stands first, a part that nobody works on yet has a row too, and two
+    /// lines on top say how far all of it is.
+    #[test]
+    fn the_list_shows_the_whole_swarm() {
+        let mut app = play("swarm");
+        assert!(picture(&mut app, 100, 30).contains("npm install zod"), "the question comes first");
+        press(&mut app, Code::Char('3'));
+        app.take_commands();
+        let mut app = play("swarm");
+        // The question is answered by somebody else.
+        let answered = r#"{"seq":99,"at":1798000123000,"agent_id":"a6","type":"permission_resolved","request_id":"1","allowed":true,"by":"person"}"#;
+        app.event(serde_json::from_str::<Event>(answered).unwrap());
+        write(&mut app, "/swarm");
+        let shown = picture(&mut app, 100, 30);
+        insta::assert_snapshot!(shown);
+        insta::assert_snapshot!("the_same_on_a_small_terminal", picture(&mut app, 40, 16));
+        // The first of the list is at work: stopped after the second press only.
+        let stop = || Input::Key(Key { ctrl: true, ..Key::new(Code::Char('x')) });
+        app.input(stop());
+        assert!(orders(&mut app).is_empty());
+        app.input(stop());
+        assert!(matches!(&orders(&mut app)[..], [SwarmOrder::Stop { task: Some(_) }]));
+        "docs".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+        press(&mut app, Code::Enter);
+        assert!(picture(&mut app, 100, 30).contains("Nobody works on docs yet"));
+    }
+
+    /// F-0235's words in the screen: they go to one part, and to nobody when there is none.
+    #[test]
+    fn words_go_to_the_part_they_name() {
+        let mut app = play("swarm");
+        let answered = r#"{"seq":99,"at":1798000123000,"agent_id":"a6","type":"permission_resolved","request_id":"1","allowed":true,"by":"person"}"#;
+        app.event(serde_json::from_str::<Event>(answered).unwrap());
+        write(&mut app, "@orders stop using mocks");
+        let tell = SwarmOrder::Tell { task: "orders".into(), text: "stop using mocks".into() };
+        assert_eq!(orders(&mut app), [tell]);
+        write(&mut app, "@nobody hello");
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+    }
+
+    /// Nothing is thrown away by the key that says yes to other things.
+    #[test]
+    fn a_loss_is_asked_about_and_enter_keeps_it() {
+        let lose = r#"{"seq":100,"at":1798000130000,"type":"swarm","step":"would_lose","what":["the result (7 changes to files)","orders (3 files)"]}"#;
+        let ask = || {
+            let mut app = play("swarm-plan");
+            press(&mut app, Code::Escape);
+            app.event(serde_json::from_str::<Event>(lose).unwrap());
+            picture(&mut app, 80, 24);
+            app.take_commands();
+            app
+        };
+        let mut app = ask();
+        insta::assert_snapshot!(picture(&mut app, 80, 24));
+        press(&mut app, Code::Enter);
+        assert!(orders(&mut app).is_empty());
+        let mut app = ask();
+        press(&mut app, Code::Char('y'));
+        assert_eq!(orders(&mut app), [SwarmOrder::Discard { sure: true }]);
     }
 }

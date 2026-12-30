@@ -351,6 +351,11 @@ impl App {
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
+        if let Some(order) = self.words_for_a_part(&text) {
+            self.draft.take();
+            self.say("They read it before their next step");
+            return self.commands.push(Command::Swarm(order));
+        }
         self.commands.push(Command::Prompt { parts: self.draft.take() });
     }
 
@@ -427,6 +432,7 @@ impl App {
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
             Asked::Agents => self.open_agents(),
+            Asked::Swarm(wish) => self.swarm_wish(wish),
             Asked::Trust if self.held.things.is_empty() => {
                 self.say("This project brings nothing that waits for a yes")
             }
@@ -833,12 +839,13 @@ impl App {
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
-            let was_undo = self.panel.take().is_some_and(|panel| matches!(panel.what, What::Undo(_)));
-            self.say(if was_undo {
-                "Nothing was undone. /undo asks again"
-            } else {
-                "Still off. /trust asks again"
-            });
+            let words = match self.panel.take().map(|panel| panel.what) {
+                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Swarm(_)) => "The plan waits. /swarm shows it again",
+                Some(What::Loss(_)) => "Nothing was deleted. /swarm discard asks again",
+                _ => "Still off. /trust asks again",
+            };
+            self.say(words);
         }
     }
 
@@ -852,6 +859,8 @@ impl App {
             What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
             // What runs something never stands where Esc goes.
             What::Trust(question) => (question.choices().len(), 0, true),
+            What::Swarm(plan) => (swarm::choices(plan).len(), 2, false),
+            What::Loss(_) => (swarm::loss_choices().len(), 0, true),
         };
         let answer = match key.code {
             Code::Up => return panel.selected = panel.selected.saturating_sub(1),
@@ -859,6 +868,7 @@ impl App {
             Code::Enter => Some(panel.selected),
             Code::Escape => Some(leaves),
             Code::Char('y') if trusts => Some(1),
+            Code::Char('e') if matches!(panel.what, What::Swarm(_)) => Some(1),
             Code::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize).filter(|at| *at < count),
             _ => None,
         };
@@ -891,6 +901,14 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
+            (What::Swarm(plan), 0) => self.commands.push(Command::Swarm(SwarmOrder::Start { plan })),
+            (What::Swarm(plan), 1) => {
+                self.draft.set(&swarm::to_text(&plan));
+                self.is_command = true;
+            }
+            (What::Swarm(_), _) => self.commands.push(Command::Swarm(SwarmOrder::Dismiss)),
+            (What::Loss(_), 1) => self.commands.push(Command::Swarm(SwarmOrder::Discard { sure: true })),
+            (What::Loss(_), _) => {}
             (What::Undo(plan), choice) => {
                 let has_conflicts = !plan.conflicts.is_empty();
                 let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };

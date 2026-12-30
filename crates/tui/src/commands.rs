@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::theme;
+use crate::{swarm, theme};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("swarm", &[], "job", "Split a large job between several agents, and get one checked result"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -89,6 +90,12 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("auto", "Works in the sandbox by itself, asks to leave it"),
             ("dont-ask", "Never asks, and refuses what no rule allows"),
         ],
+        Some("swarm") => &[
+            ("apply", "Puts the result into your folder. /undo takes it back"),
+            ("stop", "Stops all of it, or one part: stop orders"),
+            ("go-on", "Goes on after a stop or a limit, perhaps with more money: go-on 5"),
+            ("discard", "Throws the result away, after a yes"),
+        ],
         _ => &[],
     }
 }
@@ -107,6 +114,7 @@ pub enum Asked {
     Exit,
     Redo,
     Agents,
+    Swarm(swarm::Wish),
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -132,6 +140,7 @@ pub fn read(line: &str) -> Asked {
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
+        "swarm" => Asked::Swarm(swarm::read(rest)),
         "trust" => Asked::Trust,
         "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),
         "theme" => {

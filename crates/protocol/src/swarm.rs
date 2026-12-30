@@ -507,6 +507,11 @@ impl Swarm {
         self.plan.tasks.iter().zip(&self.progress)
     }
 
+    /// Whether this agent belongs to the swarm: the lead, a worker or the reviewer.
+    pub fn has(&self, agent_id: &str) -> bool {
+        self.agents.contains_key(agent_id)
+    }
+
     /// The task an agent works on, or worked on.
     pub fn task_of(&self, agent_id: &str) -> Option<&SwarmTask> {
         self.plan.tasks.get((*self.agents.get(agent_id)?)?)

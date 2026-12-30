@@ -29,6 +29,7 @@ mod receipt;
 mod screen;
 mod search;
 mod style;
+mod swarm;
 mod takeover;
 mod terminal;
 mod text;

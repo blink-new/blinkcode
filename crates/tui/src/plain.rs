@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, Part, Role,
+    Command, Decision, Event, EventBody, Message, Part, Role, Swarm, SwarmOrder, SwarmStep,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
@@ -19,6 +19,7 @@ use crate::{
     commands::{self, Asked, BUILTINS},
     format,
     question::{Asker, Permission},
+    swarm,
     terminal::{Arrived, Ended, Inbox},
     text,
     transcript::{describe, one_line},
@@ -45,6 +46,7 @@ pub struct Plain {
     dollars: f64,
     last_answer: String,
     is_done: bool,
+    swarm: Option<Swarm>,
 }
 
 impl Plain {
@@ -53,6 +55,7 @@ impl Plain {
     }
 
     pub fn event(&mut self, event: &Event, now: u64) {
+        Swarm::follow(&mut self.swarm, event);
         let who =
             event.agent_id.as_deref().map(|id| format!("Agent {}: ", text::exact(id))).unwrap_or_default();
         match &event.body {
@@ -120,6 +123,7 @@ impl Plain {
                 let how = if *ok { "is done" } else { "failed" };
                 self.say(format!("Agent {} {how}: {}", text::exact(id), text::prose(summary)));
             }
+            EventBody::Swarm(step) => self.swarm_step(step),
             EventBody::Notice { text } => self.say(text::prose(text)),
             EventBody::Error { message, url, .. } => {
                 let more = url.as_ref().map(|url| format!(" {url}")).unwrap_or_default();
@@ -163,6 +167,51 @@ impl Plain {
                 self.say(format!("{how} after {took}. {spent} so far. Your turn."));
             }
             _ => {}
+        }
+    }
+
+    fn swarm_wish(&mut self, wish: swarm::Wish) {
+        let plan = self.swarm.as_ref().map(|swarm| swarm.plan.clone()).unwrap_or_default();
+        match wish {
+            swarm::Wish::Order(order) => self.commands.push(Command::Swarm(order)),
+            swarm::Wish::Start(text) => match swarm::from_text(&text, &plan) {
+                Ok(plan) => self.commands.push(Command::Swarm(SwarmOrder::Start { plan })),
+                Err(why) => self.say(why),
+            },
+            swarm::Wish::Look => {
+                let state = self.swarm.as_ref().and_then(swarm::in_short).map(|(words, _)| words);
+                self.say(state.unwrap_or_else(|| "No swarm is open. /swarm and a job plans one.".into()));
+            }
+            swarm::Wish::Wrong(why) => self.say(why),
+        }
+    }
+
+    /// Every part is told here, because there is no list to look at.
+    fn swarm_step(&mut self, step: &SwarmStep) {
+        let Some(swarm) = &self.swarm else { return };
+        let words = match step {
+            SwarmStep::Proposed { plan } => {
+                let text = swarm::to_text(plan);
+                let plan = text.lines().skip(2).collect::<Vec<_>>().join("\n");
+                Some(format!(
+                    "A plan for the swarm waits for you.\n{plan}\n/swarm start starts it, /swarm discard leaves it."
+                ))
+            }
+            SwarmStep::TaskLanded { task, .. } => {
+                let landed = swarm.count(blinkcode_protocol::swarm::TaskState::Landed);
+                Some(format!("{task} has landed, {landed} of {}.", swarm.plan.tasks.len()))
+            }
+            SwarmStep::TaskReturned { task, reason, .. } => {
+                Some(format!("{task} did not land: {}.", text::prose(reason)))
+            }
+            SwarmStep::WouldLose { what } => Some(format!(
+                "This would be lost: {}. /swarm discard yes deletes it.",
+                text::exact(&what.join(", "))
+            )),
+            step => swarm::told(step, swarm).map(|(words, _)| words),
+        };
+        if let Some(words) = words {
+            self.say(words);
         }
     }
 
@@ -251,6 +300,7 @@ impl Plain {
                     return;
                 }
                 Asked::Usage => return self.say(format!("{} so far.", format::dollars(self.dollars))),
+                Asked::Swarm(wish) => return self.swarm_wish(wish),
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Copy
                 | Asked::Redo

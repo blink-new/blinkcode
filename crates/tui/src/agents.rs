@@ -1,9 +1,12 @@
 //! The agents that work beside the main one, up to hundreds of them.
 
+use blinkcode_protocol::Swarm;
+
 use crate::{
     composer::Composer,
     format, search,
     style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
+    swarm::{self, Standing},
     text::{self, Line},
     transcript::Transcript,
 };
@@ -12,6 +15,8 @@ use crate::{
 pub enum Group {
     NeedsYou,
     Working,
+    /// Parts of a swarm that nobody works on now.
+    Waiting,
     Failed,
     Done,
 }
@@ -21,6 +26,7 @@ impl Group {
         match self {
             Self::NeedsYou => "Needs you",
             Self::Working => "Working",
+            Self::Waiting => "Waiting",
             Self::Failed => "Failed",
             Self::Done => "Done",
         }
@@ -30,6 +36,7 @@ impl Group {
         match self {
             Self::NeedsYou => ("!", WARN),
             Self::Working => ("▸", ACCENT),
+            Self::Waiting => swarm::WAITS,
             Self::Failed => ("✗", BAD),
             Self::Done => ("✓", GOOD),
         }
@@ -70,7 +77,11 @@ impl Agents {
     pub fn add(&mut self, agent: Agent) {
         match self.get(&agent.id) {
             // It was seen before it was introduced.
-            Some(known) => (known.name, known.model, known.task) = (agent.name, agent.model, agent.task),
+            // Or it goes on after it had ended.
+            Some(known) => {
+                (known.name, known.model, known.task) = (agent.name, agent.model, agent.task);
+                known.ended = None;
+            }
             None => self.all.push(agent),
         }
     }
@@ -88,43 +99,72 @@ impl Agents {
         self.all.is_empty()
     }
 
-    fn group(agent: &Agent, waiting: &[String]) -> Group {
-        match &agent.ended {
+    fn group(agent: &Agent, waiting: &[String], swarm: Option<&Swarm>) -> Group {
+        let standing = swarm.and_then(|swarm| swarm::standing(swarm, &agent.id, agent.ended.is_some()));
+        match (&agent.ended, standing) {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
-            None => Group::Working,
-            Some((_, false, _)) => Group::Failed,
-            Some((_, true, _)) => Group::Done,
+            (_, Some(Standing::Working)) | (None, None) => Group::Working,
+            (_, Some(Standing::Waiting)) => Group::Waiting,
+            (_, Some(Standing::Failed)) | (Some((_, false, _)), None) => Group::Failed,
+            (_, Some(Standing::Done)) | (Some(_), None) => Group::Done,
         }
     }
 
-    /// The agents that fit the filter: who needs the person first, then by when they started.
-    fn listed(&self, list: &AgentList, waiting: &[String]) -> Vec<(Group, &Agent)> {
+    /// Everybody, and the parts of a swarm that nobody works on yet.
+    fn entries<'a>(
+        &'a self,
+        waiting: &'a [String],
+        swarm: Option<&'a Swarm>,
+    ) -> impl Iterator<Item = (Group, Entry<'a>)> {
+        let agents =
+            self.all.iter().map(move |agent| (Self::group(agent, waiting, swarm), Entry::Agent(agent)));
+        let parts = swarm.into_iter().flat_map(swarm::waiting);
+        agents.chain(parts.map(|(name, waits)| (Group::Waiting, Entry::Part { name, waits })))
+    }
+
+    /// Those that fit the filter: who needs the person first, then by when they started.
+    fn listed<'a>(
+        &'a self,
+        list: &AgentList,
+        waiting: &'a [String],
+        swarm: Option<&'a Swarm>,
+    ) -> Vec<(Group, Entry<'a>)> {
         let wanted = search::query(&list.filter.full_text());
-        let fits = |agent: &&Agent| {
-            wanted.is_empty()
-                || [&agent.name, &agent.task, &agent.model].iter().any(|text| search::contains(text, &wanted))
+        let fits = |entry: &Entry<'_>| {
+            let texts = match entry {
+                Entry::Agent(agent) => [agent.name.as_str(), &agent.task, &agent.model],
+                Entry::Part { name, waits } => [*name, waits.as_str(), ""],
+            };
+            wanted.is_empty() || texts.iter().any(|text| search::contains(text, &wanted))
         };
-        let mut listed: Vec<_> =
-            self.all.iter().filter(fits).map(|agent| (Self::group(agent, waiting), agent)).collect();
+        let mut listed: Vec<_> = self.entries(waiting, swarm).filter(|(_, entry)| fits(entry)).collect();
         listed.sort_by_key(|(group, _)| *group);
         listed
     }
 
     /// Move the mark by rows, or put it on the first agent when it has none.
-    pub fn step(&self, list: &mut AgentList, waiting: &[String], by: isize) {
-        let listed = self.listed(list, waiting);
-        let at = list.marked.as_ref().and_then(|id| listed.iter().position(|(_, agent)| agent.id == *id));
+    pub fn step(&self, list: &mut AgentList, waiting: &[String], swarm: Option<&Swarm>, by: isize) {
+        let listed = self.listed(list, waiting, swarm);
+        let at = list.marked.as_ref().and_then(|id| listed.iter().position(|(_, entry)| entry.is(id)));
         let at = at.map_or(0, |at| at.saturating_add_signed(by).min(listed.len().saturating_sub(1)));
-        list.marked = listed.get(at).map(|(_, agent)| agent.id.clone());
+        list.marked = listed.get(at).map(|(_, entry)| entry.id());
     }
 
-    pub fn rows(&self, list: &AgentList, waiting: &[String], width: usize, height: usize, now: u64) -> Rows {
-        let listed = self.listed(list, waiting);
-        let count =
-            |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
+    pub fn rows(
+        &self,
+        list: &AgentList,
+        waiting: &[String],
+        swarm: Option<&Swarm>,
+        width: usize,
+        height: usize,
+        now: u64,
+    ) -> Rows {
+        let listed = self.listed(list, waiting, swarm);
+        let mut counts = [0; 5];
+        self.entries(waiting, swarm).for_each(|(group, _)| counts[group as usize] += 1);
         let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
-        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
-            let count = count(group);
+        for group in [Group::NeedsYou, Group::Working, Group::Waiting, Group::Failed, Group::Done] {
+            let count = counts[group as usize];
             if count > 0 {
                 title.push(
                     &format!("   {count} {}", group.name().to_lowercase()),
@@ -132,27 +172,34 @@ impl Agents {
                 );
             }
         }
-        let mut rows = vec![title, Line::default()];
-        // A row, the agent on it, and its mark.
-        type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
-        let mut body: Vec<Row<'_>> = Vec::new();
+        let mut rows: Vec<Line> = swarm.into_iter().flat_map(|swarm| swarm::head(swarm, width)).collect();
+        rows.extend([title, Line::default()]);
+        // A row, whether it carries the mark of the person, and the mark of its state.
+        type Row = (Line, bool, Option<(&'static str, Style)>);
+        let mut body: Vec<Row> = Vec::new();
         let mut last = None;
-        for (group, agent) in &listed {
+        for (group, entry) in &listed {
             if last != Some(*group) {
                 if last.is_some() {
-                    body.push((Line::default(), None, None));
+                    body.push((Line::default(), false, None));
                 }
-                body.push((Line::new(group.name(), SOFT), None, None));
+                body.push((Line::new(group.name(), SOFT), false, None));
                 last = Some(*group);
             }
-            body.push((agent.line(*group, width, now), Some(agent), Some(group.mark())));
+            let is_marked = list.marked.as_ref().is_some_and(|id| entry.is(id));
+            let line = match entry {
+                Entry::Agent(agent) => {
+                    let state = swarm.and_then(|swarm| swarm::state_of(swarm, &agent.id, &agent.name));
+                    agent.line(*group, state, width, now)
+                }
+                Entry::Part { name, waits } => row(name, waits, "", width),
+            };
+            body.push((line, is_marked, Some(group.mark())));
         }
         if listed.is_empty() {
-            body.push((Line::new("No agent fits", SOFT), None, None));
+            body.push((Line::new("No agent fits", SOFT), false, None));
         }
-        let marked = body
-            .iter()
-            .position(|(_, agent, _)| agent.is_some_and(|agent| Some(&agent.id) == list.marked.as_ref()));
+        let marked = body.iter().position(|(_, is_marked, _)| *is_marked);
         let room = height.saturating_sub(rows.len()).max(1);
         // The mark stays in the middle third, so that what comes next can be seen.
         let last_start = body.len().saturating_sub(room);
@@ -167,6 +214,40 @@ impl Agents {
         }
         Rows { rows, marks, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
     }
+}
+
+/// One row of the list.
+enum Entry<'a> {
+    Agent(&'a Agent),
+    /// A part of a swarm without an agent, and what it waits for.
+    Part {
+        name: &'a str,
+        waits: String,
+    },
+}
+
+/// Stands before the name of a part where the id of an agent would be.
+const PART: &str = "part:";
+
+impl Entry<'_> {
+    fn id(&self) -> String {
+        match self {
+            Self::Agent(agent) => agent.id.clone(),
+            Self::Part { name, .. } => format!("{PART}{name}"),
+        }
+    }
+
+    fn is(&self, id: &str) -> bool {
+        match self {
+            Self::Agent(agent) => agent.id == id,
+            Self::Part { name, .. } => id.strip_prefix(PART) == Some(name),
+        }
+    }
+}
+
+/// The part of a swarm that this mark in the list stands for, when it has no agent.
+pub fn part_of(id: &str) -> Option<&str> {
+    id.strip_prefix(PART)
 }
 
 #[derive(Debug, Default)]
@@ -192,34 +273,41 @@ impl Agent {
         }
     }
 
-    /// Name, what it does or did, how long, what it cost.
-    fn line(&self, group: Group, width: usize, now: u64) -> Line {
-        const NAME: usize = 18;
+    /// Name, what it does or did, how long, what it cost. `state` is that of its part of a swarm.
+    fn line(&self, group: Group, state: Option<String>, width: usize, now: u64) -> Line {
         let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
-        let right = if width < 40 {
+        let right = if width < NARROW {
             format!(" {}", format::elapsed(took))
         } else {
             format!("{:>8}{:>9}", format::elapsed(took), format::dollars(self.dollars))
         };
-        let name = if width < 40 { width.saturating_sub(right.len()) } else { NAME - 2 };
-        let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
-        if width < 40 {
-            line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
-            line.push(&right, SOFT);
-            return line;
-        }
-        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
         let what = match (&self.ended, group) {
+            _ if state.is_some() => state.unwrap_or_default(),
             (Some((_, _, said)), _) if !said.trim().is_empty() => said.clone(),
             (None, _) => self.transcript.last_line().unwrap_or_else(|| self.task.clone()),
             _ => self.task.clone(),
         };
+        row(&self.name, &what, &right, width)
+    }
+}
+
+/// Below this there is only room for a name.
+const NARROW: usize = 40;
+
+/// A name, words that take the room there is, and what stands at the right edge.
+fn row(name: &str, what: &str, right: &str, width: usize) -> Line {
+    const NAME: usize = 18;
+    let is_narrow = width < NARROW;
+    let room = if is_narrow { width.saturating_sub(right.len()) } else { NAME - 2 };
+    let mut line = Line::new(&text::shorten(&text::exact(name).replace('\n', " "), room), TEXT);
+    if !is_narrow {
+        line.push(&" ".repeat(NAME.min(width / 3).saturating_sub(line.width()).max(1)), TEXT);
         let room = width.saturating_sub(line.width() + right.len() + 1);
         line.push(&text::shorten(&text::prose(what.trim()).replace('\n', " "), room), SOFT);
-        line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
-        line.push(&right, SOFT);
-        line
     }
+    line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
+    line.push(right, SOFT);
+    line
 }
 
 #[cfg(test)]
@@ -244,19 +332,19 @@ mod tests {
     fn the_mark_stays_on_its_agent() {
         let mut agents = agents(5);
         let mut list = AgentList::default();
-        agents.step(&mut list, &[], 0);
-        agents.step(&mut list, &[], 1);
+        agents.step(&mut list, &[], None, 0);
+        agents.step(&mut list, &[], None, 1);
         assert_eq!(list.marked.as_deref(), Some("a2"));
         agents.add(Agent::new("new".into(), "new".into(), "m".into(), "t".into(), 5));
         let waiting = ["new".to_owned()];
         assert_eq!(list.marked.as_deref(), Some("a2"));
-        let rows = agents.rows(&list, &waiting, 80, 20, 60_000);
+        let rows = agents.rows(&list, &waiting, None, 80, 20, 60_000);
         assert!(rows.rows[3].text.starts_with("new"), "who needs the person comes first");
         assert!(rows.rows[rows.marked.unwrap()].text.starts_with("agent 2"));
         list.filter.type_text("zzz");
-        agents.step(&mut list, &waiting, 1);
+        agents.step(&mut list, &waiting, None, 1);
         assert_eq!(list.marked, None);
-        assert_eq!(agents.rows(&list, &waiting, 80, 20, 0).rows.len(), 3);
+        assert_eq!(agents.rows(&list, &waiting, None, 80, 20, 0).rows.len(), 3);
     }
 
     #[test]
@@ -264,12 +352,12 @@ mod tests {
         let agents = agents(200);
         for (width, height) in [(100, 40), (40, 10), (20, 5)] {
             let mut list = AgentList::default();
-            agents.step(&mut list, &[], 0);
+            agents.step(&mut list, &[], None, 0);
             for _ in 0..199 {
-                let rows = agents.rows(&list, &[], width, height, 60_000);
+                let rows = agents.rows(&list, &[], None, width, height, 60_000);
                 assert!(rows.rows.len() <= height && rows.marked.is_some());
                 assert!(rows.rows.iter().skip(1).all(|row| row.width() <= width), "{width}x{height}");
-                agents.step(&mut list, &[], 1);
+                agents.step(&mut list, &[], None, 1);
             }
             assert_eq!(list.marked.as_deref(), Some("a198"));
         }

@@ -1,0 +1,27 @@
+---
+source: crates/tui/tests/look.rs
+expression: "picture(&mut app, 80, 24)"
+---
+
+
+  ▍ Blink Code   0.1.0
+    ~/code/orders
+
+    Model    glm-5
+
+    Screen reader? Start with --plain
+
+    The lead reads the project and makes a plan. Go on with other work.
+
+
+
+  ──────────────────────────────────────────────────────────────────────────
+
+    Throw the swarm away? This is nowhere else
+    the result (7 changes to files)
+    orders (3 files)
+
+  › 1  Keep it                                                         enter
+    2  Delete it for good                                                  y
+
+    Edits freely   glm-5   1 agent   swarm: a plan waits              $0.031

@@ -1,54 +1,69 @@
 //! The list of agents, and the way into one of them and back.
 
 use super::{draw::Place, *};
+use crate::swarm::Standing;
 
 impl App {
     pub(super) fn open_agents(&mut self) {
-        if self.agents.is_empty() {
+        if self.agents.is_empty() && self.open_swarm().is_none() {
             return self.say("No other agents have worked here");
         }
         let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
-        self.agents.step(&mut list, &self.questions.agents(), 0);
+        self.agents.step(&mut list, &self.questions.agents(), self.open_swarm(), 0);
         self.agent_list = Some(list);
     }
 
     pub(super) fn agents_key(&mut self, key: Key) {
         let waiting = self.questions.agents();
+        let swarm = self.swarm.as_ref().filter(|swarm| super::swarming::is_shown(swarm));
         let Some(list) = &mut self.agent_list else { return };
         let stopping = list.stopping.take();
         match key.code {
             // First the filter goes, then the list.
             Code::Escape if !list.filter.is_empty() => {
                 list.filter.clear();
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, swarm, 0);
             }
             Code::Escape => self.agent_list = None,
-            Code::Up => self.agents.step(list, &waiting, -1),
-            Code::Down => self.agents.step(list, &waiting, 1),
-            Code::PageUp => self.agents.step(list, &waiting, -10),
-            Code::PageDown => self.agents.step(list, &waiting, 10),
+            Code::Up => self.agents.step(list, &waiting, swarm, -1),
+            Code::Down => self.agents.step(list, &waiting, swarm, 1),
+            Code::PageUp => self.agents.step(list, &waiting, swarm, -10),
+            Code::PageDown => self.agents.step(list, &waiting, swarm, 10),
             Code::Enter => {
-                if let Some(id) = list.marked.clone() {
+                if let Some(part) = list.marked.as_deref().and_then(part_of) {
+                    let said = format!("Nobody works on {part} yet");
+                    self.say(&said);
+                } else if let Some(id) = list.marked.clone() {
                     self.agent_list = None;
                     self.show_agent(Some(id));
                 }
             }
             Code::Char('x') if key.ctrl => {
                 let Some(id) = list.marked.clone() else { return };
-                let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
+                // A part of a swarm is stopped by its name, whoever works on it and whether
+                // anybody does.
+                let part = part_of(&id).or_else(|| Some(&swarm?.task_of(&id)?.name)).map(str::to_owned);
+                let agent = self.agents.get(&id);
+                let has_ended = agent.as_ref().is_some_and(|agent| agent.ended.is_some());
+                let standing = swarm.and_then(|swarm| swarm::standing(swarm, &id, has_ended));
+                let is_over = matches!(standing, Some(Standing::Done | Standing::Failed));
+                if is_over || has_ended && standing.is_none() {
                     return self.say("It has already ended");
-                };
+                }
                 if stopping.as_ref() == Some(&id) {
-                    self.commands.push(Command::AgentStop { agent_id: id });
+                    self.commands.push(match part {
+                        Some(task) => Command::Swarm(SwarmOrder::Stop { task: Some(task) }),
+                        None => Command::AgentStop { agent_id: id },
+                    });
                 } else {
-                    let name = agent.name.clone();
+                    let name = part.or_else(|| agent.map(|agent| agent.name.clone())).unwrap_or_default();
                     list.stopping = Some(id);
                     self.say(&format!("ctrl+x again stops {name}. What it did stays"));
                 }
             }
             _ => {
                 list.filter.key(key);
-                self.agents.step(list, &waiting, 0);
+                self.agents.step(list, &waiting, swarm, 0);
             }
         }
     }
@@ -78,7 +93,8 @@ impl App {
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, height: usize) {
         let waiting = self.questions.agents();
         let Some(list) = &self.agent_list else { return };
-        let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
+        let swarm = self.open_swarm();
+        let rows = self.agents.rows(list, &waiting, swarm, place.width, height.saturating_sub(1), self.now);
         for (at, line) in rows.rows.iter().enumerate() {
             screen.put_line(place.left, 1 + at, place.right, line);
         }

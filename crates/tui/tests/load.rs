@@ -11,7 +11,8 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Access, Event, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult,
+    Access, Event, EventBody, Message, Part, PermissionMode, Role, SwarmPlan, SwarmStep, SwarmTask, ToolCall,
+    ToolResult, swarm::Attempt,
 };
 use blinkcode_tui::{Abilities, App, Code, Depth, Ground, Input, Key, Options, Screen, Theme};
 
@@ -227,6 +228,72 @@ fn a_frame_allocates_and_writes_little() {
     println!("allocations for a frame: {same}; bytes when a clock moves: {}", stage.bytes.len());
     assert!(same < 60, "{same} allocations");
     assert!(stage.bytes.len() < 260, "{} bytes", stage.bytes.len());
+}
+
+/// 200 parts, 64 agents at work, 32 of them writing at the same time: the list takes a key at
+/// once, also on the smallest screen it is made for.
+#[test]
+#[ignore = "a limit: run with --release"]
+fn a_swarm_of_200_parts_takes_a_key_at_once() {
+    let mut stage = Stage::new();
+    let tasks: Vec<SwarmTask> = (0..200)
+        .map(|n| SwarmTask {
+            name: format!("part-{n}"),
+            goal: format!("Move handler {n} to the new validator."),
+            files: vec![format!("src/api/{n}/**")],
+            check: Some(format!("cargo test -p api-{n}")),
+            ..SwarmTask::default()
+        })
+        .collect();
+    let plan = SwarmPlan { job: "Move them all".into(), tasks, budget_usd: 30.0, ..SwarmPlan::default() };
+    let step = |step: SwarmStep| EventBody::Swarm(step);
+    stage.send(step(SwarmStep::Planning {
+        id: "s1".into(),
+        job: "Move them all".into(),
+        agent: "a0".into(),
+    }));
+    stage.send(step(SwarmStep::Proposed { plan: plan.clone() }));
+    within("the plan", stage.frame(), 16);
+    let (home, base) = ("/copies".into(), "b0".into());
+    stage.send(step(SwarmStep::Started { plan, home, base, left_out: Vec::new() }));
+    for n in 0..64 {
+        let (id, task) = (format!("a{}", n + 1), format!("part-{n}"));
+        stage.send(EventBody::AgentStarted {
+            id: id.clone(),
+            name: task.clone(),
+            model: "m".into(),
+            task: "t".into(),
+        });
+        stage.send(step(SwarmStep::TaskStarted {
+            task,
+            agent: id,
+            model: "m".into(),
+            attempt: Attempt::First,
+        }));
+    }
+    for (cols, rows) in [(120, 40), (80, 24)] {
+        stage.screen.resize(cols, rows);
+        for letter in "/agents".chars() {
+            stage.key(Code::Char(letter));
+        }
+        stage.key(Code::Enter);
+        let mut keys = Vec::new();
+        for round in 0..200 {
+            for n in 0..32 {
+                stage.seq += 1;
+                let body = EventBody::TextDelta { text: format!("word {round} ") };
+                stage.app.event(Event {
+                    seq: stage.seq,
+                    at: stage.seq,
+                    agent_id: Some(format!("a{}", n + 1)),
+                    body,
+                });
+            }
+            keys.push(stage.key(if round % 40 < 20 { Code::Down } else { Code::Up }));
+        }
+        within("a key in the list while 32 write", slowest(keys), 16);
+        stage.key(Code::Escape);
+    }
 }
 
 /// The real program in a real terminal.

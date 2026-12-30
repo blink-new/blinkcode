@@ -42,6 +42,15 @@ impl App {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            Some(Panel { what: What::Swarm(plan), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = swarm::plan_rows(plan, *selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
+            Some(Panel { what: What::Loss(what), selected, .. }) => {
+                let rows = swarm::loss_rows(what, *selected, self.panel_is_armed(), place.width);
+                draw_rows(screen, &place, bottom, rows)
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
@@ -83,6 +92,12 @@ impl App {
         if agents > 0 {
             left.push("   ", TEXT);
             left.push(&format::plural(agents, "agent", "agents"), TEXT);
+        }
+        if let Some((words, style)) = self.swarm.as_ref().and_then(swarm::in_short)
+            // Half of it would say something else.
+            && left.width() + words.len() + 3 <= place.width
+        {
+            left.push(&format!("   {words}"), style);
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = self.meter.line(room);

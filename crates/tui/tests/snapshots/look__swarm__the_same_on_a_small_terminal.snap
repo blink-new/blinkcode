@@ -1,0 +1,20 @@
+---
+source: crates/tui/tests/look.rs
+expression: "picture(&mut app, 40, 16)"
+---
+
+  Move the six API handlers to the ne…
+  2 of 7 landed   $0.28 of $3.00
+  7 agents   4 working   1 waiting   3
+
+  Working
+▸ orders                        1m 32s
+▸ products                      1m 31s
+▸ auth                             49s
+
+
+──────────────────────────────────────
+
+› Type to filter   ↑↓ move   enter op…
+
+  Edits freely   glm-5   4 agents $0.2
