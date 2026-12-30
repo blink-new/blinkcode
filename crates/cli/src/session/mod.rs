@@ -6,6 +6,7 @@ mod careful;
 mod extensions;
 mod facts;
 mod files;
+pub mod offered;
 mod parts;
 mod stand_ins;
 
@@ -393,8 +394,9 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
+    // A session that leaves nothing behind keeps no list of models either.
+    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
+    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
