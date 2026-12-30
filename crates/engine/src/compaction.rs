@@ -37,9 +37,10 @@ const PREPARE_PERCENT: u64 = 85;
 const WORDS_PERCENT: u64 = 25;
 /// How often a summary is asked for again when a provider fails.
 const SUMMARY_TRIES: u32 = 3;
-/// Making room this often within so few calls means something fills it again each time.
+/// When it is full again so few calls after making room, this often in a row, something fills
+/// it each time and nothing gets done. Every few calls is normal for a small window.
 const OFTEN: usize = 3;
-const WITHIN_CALLS: u64 = 10;
+const AT_ONCE: u64 = 2;
 
 /// When and how a conversation is made smaller.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +79,13 @@ pub(crate) struct Room {
     at_calls: Vec<u64>,
     pub calls: u64,
     last_summary: String,
+}
+
+impl Room {
+    /// How often it was made with hardly a call in between, up to now.
+    fn in_a_row(&self) -> usize {
+        1 + self.at_calls.windows(2).rev().take_while(|pair| pair[1] - pair[0] <= AT_ONCE).count()
+    }
 }
 
 /// Why the conversation has to get smaller.
@@ -178,8 +186,8 @@ impl Agent {
     fn check_that_it_helped(&mut self, limit: u64) -> Result<(), Stop> {
         let used = self.context_tokens();
         self.room.at_calls.push(self.room.calls);
-        let recent = self.room.at_calls.iter().filter(|at| **at + WITHIN_CALLS > self.room.calls).count();
-        if used <= limit && recent < OFTEN {
+        let in_a_row = self.room.in_a_row();
+        if used <= limit && in_a_row < OFTEN {
             return Ok(());
         }
         self.room.at_calls.clear();
@@ -190,7 +198,7 @@ impl Agent {
             )
         } else {
             format!(
-                "The context filled up {recent} times in a few steps. The largest part is {what}. Ask for a smaller piece of it."
+                "The context was full again right after making room, {in_a_row} times in a row. The largest part is {what}. Ask for a smaller piece of it."
             )
         }))
     }

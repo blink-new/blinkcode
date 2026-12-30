@@ -212,7 +212,7 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
     assert_eq!(ended(child).await.code, Some(0));
 }
 
-/// F-0216, F-0218: one meter and one limit for all.
+/// F-0056, F-0216, F-0218: one meter and one limit for all.
 #[tokio::test]
 async fn agents_spend_from_the_same_budget() {
     let stage = Stage::new([]).await;

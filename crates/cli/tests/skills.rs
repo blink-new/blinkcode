@@ -57,7 +57,7 @@ async fn no_skills_cost_nothing() {
     assert!(!first.contains("\"Skill\"") && !first.contains("Skills, loaded"), "{first}");
 }
 
-/// F-0110, F-0112
+/// F-0112
 #[tokio::test]
 async fn a_folder_speaks_when_work_gets_there() {
     let stage = Stage::new([]).await;
@@ -169,4 +169,27 @@ async fn the_last_prompt_can_be_taken_back_and_brought_back() {
     assert!(sent.contains("Change it") && !sent.contains("What did you do?"), "{sent}");
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));
+}
+
+/// F-0110: from the home folder, the root of the project, and each folder down to here.
+#[tokio::test]
+async fn instructions_are_read_from_the_root_down_to_here() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    let made =
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(made.unwrap().success());
+    home_file(&stage, ".claude/CLAUDE.md", "I live in Lisbon.");
+    stage.write("AGENTS.md", "Root, for agents.");
+    stage.write("CLAUDE.md", "Root, for Claude.");
+    stage.write("api/AGENTS.md", "The api, for agents.");
+    stage.write("api/CLAUDE.md", "The api, for Claude.");
+    let folder = stage.project.path().join("api");
+    stage.run(&["-C", folder.to_str().unwrap(), "-p", "go"]).await;
+    let sent = last_text(&stage.asked()[0]);
+    let places: Vec<usize> =
+        ["Lisbon", "Root, for agents", "Root, for Claude", "The api, for agents", "The api, for Claude"]
+            .iter()
+            .map(|words| sent.find(words).unwrap_or_else(|| panic!("no {words:?} in {sent}")))
+            .collect();
+    assert!(places.is_sorted(), "{places:?}");
 }
