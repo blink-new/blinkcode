@@ -281,9 +281,10 @@ def _open(job: dict, result: dict) -> Terminal:
     return terminal
 
 
-def _ask(job: dict, terminal: Terminal) -> None:
+def _ask(job: dict, terminal: Terminal, result: dict) -> None:
     terminal.type(job["prompt"])
     time.sleep(0.5)
+    result["entered_at"] = time.monotonic_ns()
     terminal.send(b"\r")
 
 
@@ -299,7 +300,7 @@ def session(job: dict, result: dict) -> None:
     result["idle_cpu_percent"] = (cpu_end - cpu) / result["idle_seconds"] * 100
     result["idle_bytes"] = terminal.bytes_between(begin, end)
     result["asked_at"] = time.monotonic_ns()
-    _ask(job, terminal)
+    _ask(job, terminal, result)
     wait_for_turn(job, terminal, job["work_limit"], "answered_at")
     time.sleep(2)
     result["memory_after_calls"] = memory()
@@ -310,7 +311,7 @@ def stream(job: dict, result: dict) -> None:
     terminal = _open(job, result)
     time.sleep(job["settle"])
     result["asked_at"] = time.monotonic_ns()
-    _ask(job, terminal)
+    _ask(job, terminal, result)
     wait_for_turn(job, terminal, 60, "streaming")
     time.sleep(1)
     begin, cpu = time.monotonic_ns(), cpu_seconds()
@@ -328,7 +329,7 @@ def ask(job: dict, result: dict) -> None:
     """One question, for the server to record what comes with it."""
     terminal = _open(job, result)
     result["asked_at"] = time.monotonic_ns()
-    _ask(job, terminal)
+    _ask(job, terminal, result)
     wait_for_turn(job, terminal, 60, "answered_at")
 
 

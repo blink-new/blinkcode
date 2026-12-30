@@ -287,8 +287,12 @@ def read_stream(result: dict[str, Any], _: Program) -> dict[str, Any]:
 
 
 def read_empty(result: dict[str, Any], _: Program) -> dict[str, Any]:
-    first = _asked(_scene_requests(result)[0])
-    return {"tokens_in_an_empty_folder": tokens.count_request(first) - tokens.count(HELLO.when)}
+    """The first question, typed as soon as the prompt takes a key. Work put off until then shows here."""
+    record = _scene_requests(result)[0]
+    return {
+        "tokens_in_an_empty_folder": tokens.count_request(_asked(record)) - tokens.count(HELLO.when),
+        "first_request_after_ms": record["at"] * 1000 - result["entered_at"] / 1e6,
+    }
 
 
 READERS = {"version": read_version, "empty": read_empty, "session": read_session, "stream": read_stream}

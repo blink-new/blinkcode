@@ -25,6 +25,7 @@ EMPTY = "—"
 #: Name in the result file, what the reader is told, unit, digits.
 SPEED_ROWS = (
     ("prompt_takes_key_ms", "Start until the prompt takes a key", "ms", 0),
+    ("first_request_after_ms", "From Enter to the first request, right after start", "ms", 0),
     ("version_ms", "`--version`", "ms", 0),
     ("memory_after_start_mb", "Memory after start", "MB", 0),
     ("memory_after_calls_mb", "Memory after 24 tool calls", "MB", 0),
