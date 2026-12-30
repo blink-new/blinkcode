@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Start};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Refusal, Start};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -124,11 +124,17 @@ impl HookCommand for Checked {
     }
 
     async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
-        let cleared = self.config.clear_to_start(Start::Hook(&self.hook), &self.folder).map_err(|held| {
-            let files: Vec<String> = held.files.iter().map(|file| file.path.display().to_string()).collect();
-            let what = if files.is_empty() { held.what.clone() } else { files.join(", ") };
-            format!("it is new or changed, and waits for your yes: {what}")
-        })?;
+        let cleared = self.config.clear_to_start(Start::Hook(&self.hook), &self.folder).map_err(
+            |refusal| match refusal {
+                Refusal::Other(reason) => reason,
+                Refusal::Held(held) => {
+                    let files: Vec<String> =
+                        held.files.iter().map(|file| file.path.display().to_string()).collect();
+                    let what = if files.is_empty() { held.what } else { files.join(", ") };
+                    format!("it is new or changed, and waits for your yes: {what}")
+                }
+            },
+        )?;
         let run = |program: Program| async move {
             // No shell reads arguments, so the places are filled in here.
             let command = if program.args.is_some() {
