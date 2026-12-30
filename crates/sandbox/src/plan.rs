@@ -196,7 +196,6 @@ impl Plan {
             named: &named,
             found: Self::default(),
             closed: vec![],
-            bare: vec![],
             strict: true,
         };
         for root in roots.iter().filter(|root| root.is_dir()) {
@@ -214,13 +213,13 @@ impl Plan {
             missing.map(Path::to_owned).collect()
         };
         let around = opened.iter().flat_map(|(path, _)| around(path)).collect();
-        let Guard { found, closed, bare, .. } = guard;
-        let counts = |path: &PathBuf| !closed.contains(path) && !bare.contains(path);
-        plan.rules.retain(|(path, rule)| *rule != Rule::Writable || counts(path));
+        let Guard { found, closed, .. } = guard;
+        plan.rules.retain(|(path, rule)| *rule != Rule::Writable || !closed.contains(path));
         plan.rules.extend(found.rules);
         plan.missing = found.missing;
         (plan.opened, plan.around) = (opened, around);
         plan.sort();
+        plan.leave_out_needless();
         plan.pin();
         Ok(plan)
     }
@@ -247,6 +246,20 @@ impl Plan {
         self.opened.dedup();
         self.around.sort();
         self.around.dedup();
+    }
+
+    /// What lies in a writable folder is writable without a rule of its own. On Linux each rule is
+    /// a mount. A program that replaces a file, as Git does, can't replace a mount, and between
+    /// our look and the mount a command that still runs could put a link there.
+    fn leave_out_needless(&mut self) {
+        let mut needed: Vec<(PathBuf, Rule)> = Vec::new();
+        for (path, rule) in std::mem::take(&mut self.rules) {
+            let around = needed.iter().rev().find(|(outer, _)| path.starts_with(outer));
+            if rule != Rule::Writable || around.is_none_or(|(_, around)| *around != Rule::Writable) {
+                needed.push((path, rule));
+            }
+        }
+        self.rules = needed;
     }
 
     /// Every folder around a protected or a hidden place stays where it is. Somewhere else, the
@@ -280,8 +293,6 @@ struct Guard<'a> {
     found: Plan,
     /// Named places that stay closed.
     closed: Vec<PathBuf>,
-    /// Named places that are open without a rule of their own.
-    bare: Vec<PathBuf>,
     /// Whether a place that is missing or a link matters here.
     strict: bool,
 }
@@ -403,11 +414,6 @@ impl Guard<'_> {
                 self.closed.push(named.clone());
             } else if named == place {
                 is_open = true;
-                // In a writable folder it needs no rule of its own. On Linux that would be a mount,
-                // and a program that replaces the file, as Git does, can't replace a mount.
-                if place.parent().is_some_and(|folder| self.rule(folder) == Some(Rule::Writable)) {
-                    self.bare.push(named.clone());
-                }
             } else if self.is_missing(named) {
                 self.found.opened.push((named.clone(), *filler));
             }
@@ -418,8 +424,7 @@ impl Guard<'_> {
     /// What counts for a place without the ones that stay closed.
     fn rule(&self, place: &Path) -> Option<Rule> {
         let counts = |(path, rule): &&(PathBuf, Rule)| {
-            let is_out = || self.closed.contains(path) || self.bare.contains(path);
-            place.starts_with(path) && (*rule != Rule::Writable || !is_out())
+            place.starts_with(path) && (*rule != Rule::Writable || !self.closed.contains(path))
         };
         self.asked.rules.iter().rev().find(counts).map(|(_, rule)| *rule)
     }
@@ -760,6 +765,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(plan.rule(&root.join("cache/locks/made/x")), Some(Rule::ReadOnly));
+    }
+
+    /// A folder that was allowed is a project of its own, with places to protect, and stays put.
+    #[test]
+    fn a_file_in_a_writable_folder_needs_no_rule() {
+        let (_keep, root) = folder(&["p/out", "p/.claude/skills", "p/secret/open"]);
+        fs::write(root.join("p/file"), "").unwrap();
+        fs::write(root.join("p/.mcp.json"), "").unwrap();
+        let writable =
+            ["p", "p/out", "p/file", "p/.claude/skills", "p/.mcp.json", "p/secret/open", "p/secret"];
+        let plan = plan(&root, &writable, &["p/secret"]).unwrap();
+        let has_rule = |place: &str| plan.rules.iter().any(|(path, _)| *path == root.join(place));
+        for place in ["p", "p/out", "p/.claude", "p/.claude/skills", "p/secret", "p/secret/open"] {
+            assert!(has_rule(place), "{place}: {:?}", plan.rules);
+        }
+        for place in ["p/file", "p/.mcp.json"] {
+            assert!(!has_rule(place), "{place}: {:?}", plan.rules);
+            assert!(plan.rule(&root.join(place)) <= Some(Rule::Pinned), "{place}");
+        }
     }
 
     #[test]
