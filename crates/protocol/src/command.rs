@@ -36,7 +36,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instructions: Option<String>,
     },
-    /// Go back to just before an earlier prompt.
+    /// Go back to just before an earlier prompt, or, to redo, before the `Rewound` event.
     Rewind {
         to_event: u64,
         files: bool,
