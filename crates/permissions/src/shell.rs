@@ -227,6 +227,11 @@ fn facts_for_command(text: &str) -> CommandFacts {
                 facts.writes = false;
                 facts.read_only = true;
             }
+            if (name == "sed" && args.iter().any(|a| a == "-i" || a.starts_with("--in-place")))
+                || matches!(name.as_str(), "chmod" | "chown" | "chgrp")
+            {
+                facts.destructive = true;
+            }
         }
         "sort" => {
             facts.read_only = !args.iter().any(|a| a == "-o" || a.starts_with("--output="));

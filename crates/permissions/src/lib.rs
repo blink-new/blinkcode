@@ -425,6 +425,9 @@ impl PermissionEngine {
         {
             return (Action::Ask, "the command writes outside the project".into());
         }
+        if analysis.paths.iter().any(|path| !is_within(&normalize_path(path, cwd).0, &self.project_root)) {
+            return (Action::Ask, "the command reads or names a path outside the project".into());
+        }
         let outside = !is_within(&normalize_path(cwd, &self.project_root).0, &self.project_root);
         match self.mode {
             PermissionMode::Bypass => (Action::Allow, "commands are allowed in bypass mode".into()),
@@ -444,11 +447,12 @@ impl PermissionEngine {
 
     fn protected_access(&self, access: &Access, analysis: Option<&ShellAnalysis>) -> bool {
         match access {
-            Access::Read { paths } | Access::Write { paths } => {
-                paths.iter().any(|p| protected_path(&normalize_path(p, &self.project_root).0))
-            }
-            Access::Execute { cwd, .. } => analysis
-                .is_some_and(|parsed| parsed.paths.iter().any(|p| protected_path(&normalize_path(p, cwd).0))),
+            Access::Read { paths } | Access::Write { paths } => paths
+                .iter()
+                .any(|p| protected_path(p) || protected_path(&normalize_path(p, &self.project_root).0)),
+            Access::Execute { cwd, .. } => analysis.is_some_and(|parsed| {
+                parsed.paths.iter().any(|p| protected_path(p) || protected_path(&normalize_path(p, cwd).0))
+            }),
             _ => false,
         }
     }
