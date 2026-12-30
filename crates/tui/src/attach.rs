@@ -70,12 +70,13 @@ pub fn split(line: &str) -> Option<Vec<String>> {
     quote.is_none().then_some(words)
 }
 
+/// Terminals on Windows quote with either sign, or not at all.
 fn split_windows(line: &str) -> Option<Vec<String>> {
     let line = line.trim();
-    if !line.contains('"') {
+    let Some(quote) = line.chars().next().filter(|letter| matches!(letter, '"' | '\'')) else {
         return Some(vec![line.to_owned()]);
-    }
-    let parts: Vec<_> = line.split('"').collect();
+    };
+    let parts: Vec<_> = line.split(quote).collect();
     // Text outside the quotes is only the space between two files.
     let is_clean = parts.len() % 2 == 1 && parts.iter().step_by(2).all(|part| part.trim().is_empty());
     is_clean.then(|| parts.iter().skip(1).step_by(2).map(|part| (*part).to_owned()).collect())
@@ -175,11 +176,13 @@ mod tests {
     /// TUI-199, TUI-200, TUI-201
     #[test]
     fn dropped_paths_are_recognised() {
-        let cases: [(&str, &[&str]); 11] = [
+        let cases: [(&str, &[&str]); 13] = [
             (r"/tmp/My\ File\ (1).png", &["/tmp/My File (1).png"]),
             (r"'/tmp/it'\''s.png'", &["/tmp/it's.png"]),
             (r#""C:\a b.png""#, &[r"C:\a b.png"]),
             (r"C:\a b.png", &[r"C:\a b.png"]),
+            (r"'C:\a b.png'", &[r"C:\a b.png"]),
+            (r#""C:\a.png" "D:\b c.png""#, &[r"C:\a.png", r"D:\b c.png"]),
             ("file:///tmp/a%20b.png", &["/tmp/a b.png"]),
             ("/a.png /b.png\n'/c d.png' ", &["/a.png", "/b.png", "/c d.png"]),
             ("~/x.png", &["~/x.png"]),
