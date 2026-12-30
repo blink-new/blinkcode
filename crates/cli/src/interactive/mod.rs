@@ -3,6 +3,7 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod changes;
 mod earlier;
 mod first_start;
 mod folder;

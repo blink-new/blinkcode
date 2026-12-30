@@ -252,6 +252,13 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Changes(since) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let found = host.changes(&since);
+                            inbox.system(Message::Changes { since, found });
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -335,6 +342,10 @@ impl Window<'_> {
                 }
                 Message::Preview { request_id, path, change } => {
                     app.preview(request_id, &path, &change);
+                    self.is_dirty = true;
+                }
+                Message::Changes { since, found } => {
+                    app.show_changes(&since, found);
                     self.is_dirty = true;
                 }
                 Message::StatusLine(text) => {

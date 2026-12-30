@@ -416,6 +416,11 @@ impl App {
                 self.look.theme.clone_from(&name);
                 self.effects.push(Effect::Save { key: "screen.theme", value: name });
             }
+            Asked::Changes(Since::Turn(turn)) => match self.transcript.changes_of_turn(turn) {
+                Some(files) => self.show_files(&Since::Turn(turn), files),
+                None => self.say("There is no such turn in this session"),
+            },
+            Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
             Asked::Copy => self.copy_answer(),
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -642,8 +647,10 @@ impl App {
 
     fn all_commands(&self) -> Vec<Item> {
         let builtin = BUILTINS.iter().map(|builtin| {
-            Item::new(format!("/{}", builtin.name), builtin.description)
-                .that_wants_more(matches!(builtin.name, "model" | "effort" | "mode" | "resume" | "theme"))
+            Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
+                builtin.name,
+                "model" | "effort" | "mode" | "resume" | "theme" | "diff"
+            ))
         });
         let custom =
             self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));

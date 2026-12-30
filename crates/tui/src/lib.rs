@@ -10,6 +10,7 @@ mod ansi;
 mod app;
 mod ask;
 mod attach;
+mod changes;
 mod choices;
 mod code;
 mod commands;
@@ -38,6 +39,7 @@ mod trust;
 mod undo;
 
 pub use app::{App, Effect, Look, Options};
+pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;

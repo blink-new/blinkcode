@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::theme;
+use crate::{changes::Since, theme};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +34,12 @@ const fn builtin(
 pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
+    builtin(
+        "diff",
+        &["changes", "review"],
+        "since",
+        "What changed: since the last commit, on the branch, in a turn",
+    ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
@@ -73,6 +79,11 @@ pub struct Choice {
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
+        Some("diff") => &[
+            ("commit", "Since the last commit, with new files"),
+            ("branch", "Since the branch began, with what isn't committed"),
+            ("turn", "In the last turn that changed files. A number names another one"),
+        ],
         Some("effort") => &[
             ("off", "Answers at once"),
             ("minimal", "A moment"),
@@ -101,6 +112,7 @@ pub enum Asked {
     Usage,
     Trust,
     Theme(String),
+    Changes(Since),
     /// Leave this session for that one, or for a new one.
     Switch(Option<String>),
     Copy,
@@ -133,6 +145,10 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "diff" => Since::read(rest).map_or_else(
+            || Asked::Wrong("Changed since when? /diff commit, branch, turn, or turn 3".into()),
+            Asked::Changes,
+        ),
         "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),
         "theme" => {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();

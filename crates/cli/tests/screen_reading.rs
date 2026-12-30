@@ -430,3 +430,235 @@ async fn a_status_line_of_ones_own() {
     assert_eq!(told["context_window"]["used_tokens"], 110);
     assert!(told["cost"]["total_cost_usd"].as_f64().unwrap() > 0.0, "{told}");
 }
+
+/// F-0618: each view has its own changes, new files too, and none of the others'.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_changes_of_a_turn_a_commit_and_a_branch() {
+    let stage = Stage::new([]).await;
+    let git = "git -c user.name=t -c user.email=t@example.com";
+    let set_up = format!(
+        "git init -q -b main . && printf 'one\\ntwo\\n' > a.txt && echo kept > b.txt && git add a.txt b.txt \
+         && {git} commit -qm start && git switch -qc work && echo branch > on-branch.txt \
+         && git add on-branch.txt && {git} commit -qm more"
+    );
+    let done =
+        std::process::Command::new("sh").args(["-c", &set_up]).current_dir(stage.project.path()).status();
+    assert!(done.unwrap().success());
+    let path = |name: &str| stage.project.path().join(name);
+    for (id, name, old, new) in [("1", "a.txt", "one", "ONE"), ("2", "b.txt", "kept", "changed")] {
+        let arguments = json!({"file_path": path(name), "old_string": old, "new_string": new});
+        stage.model.push(Reply::tool_calls(&[(&format!("r{id}"), "Read", json!({"file_path": path(name)}))]));
+        stage.model.push(Reply::tool_calls(&[(&format!("e{id}"), "Edit", arguments)]));
+        stage.model.push(Reply::text(&format!("Turn {id} is done.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for turn in ["1", "2"] {
+        say(&terminal, &format!("change number {turn}"));
+        terminal.wait_for(&format!("Turn {turn} is done.")).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    stage.write("not-known.txt", "brand new\n");
+    let view = |what: &str, title: &str| {
+        terminal.type_text(&format!("/diff {what}")).unwrap();
+        terminal.wait_for(&format!("› /diff {what}")).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.wait_for(title).unwrap();
+        terminal.wait_for("▸").unwrap();
+        let screen = terminal.screen();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the prompt again", |screen| !screen.contains("▸")).unwrap();
+        screen[screen.find(title).unwrap()..].to_owned()
+    };
+    let turn = view("turn 1", "Changed in turn 1: 1 file, +1 −1");
+    assert!(turn.contains("+ ONE") && !turn.contains("b.txt"), "{turn}");
+    let commit = view("commit", "Changed since the last commit: 3 files, +3 −2");
+    assert!(commit.contains("+ brand new") && commit.contains("+ changed"), "{commit}");
+    assert!(!commit.contains("on-branch.txt"), "{commit}");
+    let branch = view("branch", "Changed on this branch: 4 files, +4 −2");
+    assert!(branch.contains("on-branch.txt") && branch.contains("+ ONE"), "{branch}");
+}
+
+/// F-0577: one press doesn't end it. Afterwards the terminal is as it was, and the line that is
+/// left opens the session again.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn leaving_restores_the_terminal_and_says_how_to_go_on() {
+    let stage = Stage::new([]).await;
+    // macOS sets `pendin` by itself while keys are waiting.
+    let script = "settings() { stty -a | sed 's/-*pendin//'; }; settings > before; echo earlier text; \
+                  \"$BLINKCODE\" \"$@\"; echo \"code=$?\"; settings > after; diff before after && echo same settings; \
+                  read go_on; \"$BLINKCODE\" --resume \"$go_on\"";
+    let ways: [&dyn Fn(&Terminal); 3] = [
+        &|terminal| {
+            terminal.type_text("/exit").unwrap();
+            terminal.wait_for("› /exit").unwrap();
+            terminal.press(Key::Enter).unwrap();
+        },
+        &|terminal| twice(terminal, 'd'),
+        &|terminal| twice(terminal, 'c'),
+    ];
+    for leave in ways {
+        stage.model.push(Reply::text("The answer is 42."));
+        let terminal = open_shell(&stage, script, &[]);
+        terminal.wait_for("Model    model").unwrap();
+        say(&terminal, "what is it?");
+        terminal.wait_for("The answer is 42.").unwrap();
+        wait_for_the_end(&terminal);
+        leave(&terminal);
+        terminal.wait_for("code=0").unwrap();
+        terminal.wait_for("same settings").unwrap();
+        let screen = terminal.screen();
+        assert!(screen.contains("earlier text") && !screen.contains("Ask for anything"), "{screen}");
+        let seen = raw(&terminal);
+        let end = &seen[seen.rfind("\x1b[?1049l").unwrap() - 200..];
+        for code in ["?2004l", "?1006l", "?1004l", "?25h", "<u"] {
+            assert!(end.contains(&format!("\x1b[{code}")), "{code} is missing in {end:?}");
+        }
+        let line = screen.lines().find(|line| line.contains("--resume")).unwrap();
+        terminal.type_text(&format!("{}\r", line.split_whitespace().last().unwrap())).unwrap();
+        terminal.wait_for("The answer is 42.").unwrap();
+        terminal.wait_for("› what is it?").unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn twice(terminal: &Terminal, letter: char) {
+    terminal.press(Key::Ctrl(letter)).unwrap();
+    terminal.wait_for(&format!("ctrl+{letter} again leaves")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!terminal.screen().contains("code="), "one press doesn't end it");
+    terminal.press(Key::Ctrl(letter)).unwrap();
+}
+
+/// F-0610: by block, by prompt, to both ends, and each block is opened or copied with a key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn every_block_is_reached_and_copied_with_the_keyboard() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "the content\n");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text("The first answer."));
+    stage.model.push(Reply::text("The second answer."));
+    let terminal = ready(&stage, &[("SSH_CONNECTION", "1 2 3 4"), ("SSH_TTY", "/dev/pts/1")]);
+    for (prompt, answer) in
+        [("first question", "The first answer."), ("second question", "The second answer.")]
+    {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        wait_for_the_end(&terminal);
+    }
+    let copied = || {
+        let seen = raw(&terminal);
+        let codes = seen.split("\x1b]52;c;").skip(1);
+        codes.map(|code| decoded(&code[..code.find(['\x07', '\x1b']).unwrap()])).collect::<Vec<_>>()
+    };
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("▸").unwrap();
+    // To the start, then block by block to the end, each one copied.
+    terminal.type_text("g").unwrap();
+    for block in 0..8 {
+        terminal.type_text("c").unwrap();
+        terminal.wait_until("a copy", |_| copied().len() > block).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        terminal.type_text("j").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    let all = copied();
+    for block in
+        ["first question", "the content", "The first answer.", "second question", "The second answer."]
+    {
+        assert!(all.iter().any(|text| text.contains(block)), "{block} is missing in {all:?}");
+    }
+    for (key, block) in [("{", "second question"), ("{", "first question"), ("}", "second question")] {
+        let before = copied().len();
+        terminal.type_text(key).unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        terminal.type_text("c").unwrap();
+        terminal.wait_until("a copy", |_| copied().len() > before).unwrap();
+        assert_eq!(copied().last().unwrap(), block);
+    }
+    terminal.press(Key::Escape).unwrap();
+    terminal.type_text("and on").unwrap();
+    terminal.wait_for("› and on").unwrap();
+}
+
+/// F-0639: one for a question and one for the end, while the window is in the back; none while
+/// it is in front.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_notice_only_while_somebody_looks_elsewhere() {
+    for is_away in [true, false] {
+        let stage = Stage::new([]).await;
+        let path = stage.write("a.txt", "one\n");
+        let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+        stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+        stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]).with_pause(Duration::from_millis(100)));
+        stage.model.push(Reply::text("Done.").with_pause(Duration::from_millis(300)));
+        let terminal = ready(&stage, &[("TERM_PROGRAM", "iTerm.app")]);
+        say(&terminal, "go");
+        let elsewhere = || {
+            if is_away {
+                terminal.send(b"\x1b[O").unwrap();
+            }
+        };
+        elsewhere();
+        terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+        let notices = || raw(&terminal).matches("\x1b]9;").count();
+        assert_eq!(notices(), usize::from(is_away), "the question");
+        terminal.send(b"\x1b[I").unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        terminal.press(Key::Enter).unwrap();
+        elsewhere();
+        terminal.wait_for("Done.").unwrap();
+        wait_for_the_end(&terminal);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(notices(), 2 * usize::from(is_away), "the question and the end");
+    }
+}
+
+/// F-0650: into every screen and back, and the prompt is there each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_screen_opens_and_closes_with_the_keyboard() {
+    let stage = Stage::new([Reply::text("An answer.")]).await;
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "hello");
+    terminal.wait_for("An answer.").unwrap();
+    wait_for_the_end(&terminal);
+    let screens: [(&[u8], &str); 14] = [
+        (b"?", "Search earlier prompts"),
+        (b"\x10", "› /help"),
+        (b"\x12", "› hello"),
+        (b"\x14", "agents"),
+        (b"\x0f", "▸"),
+        (b"\x1b[112;3u", "context"),
+        (b"\x1b[116;3u", "For hard problems"),
+        (b"/theme ", "› auto"),
+        (b"/mode ", "› default"),
+        (b"/resume ", "/resume"),
+        (b"/usage\r", "Written by the model"),
+        (b"/status\r", "This session"),
+        (b"/trust\r", "nothing that waits"),
+        (b"/diff turn\r", "Nothing changed"),
+    ];
+    for (keys, shows) in screens {
+        // A person takes a moment before Enter, or it would be part of a paste.
+        let (typed, enter) = keys.split_at(keys.len() - usize::from(keys.ends_with(b"\r")));
+        terminal.send(typed).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        if !enter.is_empty() {
+            terminal.send(enter).unwrap();
+        }
+        terminal.wait_for(shows).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        terminal.press(Key::Ctrl('u')).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        terminal.type_text("still here").unwrap();
+        terminal.wait_for("› still here").unwrap_or_else(|error| panic!("after {shows}: {error}"));
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("an empty prompt", |screen| !screen.contains("still here")).unwrap();
+    }
+    assert_eq!(stage.asked().len(), 1);
+}

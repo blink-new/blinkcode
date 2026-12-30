@@ -299,13 +299,16 @@ impl App {
         is_welcome &= top > 8;
         let marked = self.reading.as_ref().map(|reading| reading.item);
         let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
+        let mut has_mark = false;
         for (at, row) in rows.iter().enumerate() {
             if row.is_prompt {
                 screen.put(place.mark, top + at, place.left, "›", ACCENT);
             }
             screen.put_line(place.left, top + at, place.right, row.line);
             if marked == Some(row.item) && row.line.width() > 0 {
-                screen.put(place.mark, top + at, place.left, if row.is_first { "▸" } else { " " }, ACCENT);
+                // Of a block that begins above the window, the first row that can be seen.
+                let is_mark = !std::mem::replace(&mut has_mark, true);
+                screen.put(place.mark, top + at, place.left, if is_mark { "▸" } else { " " }, ACCENT);
             }
             for (from, to) in find_words(&row.line.text, wanted) {
                 let paper = if marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };

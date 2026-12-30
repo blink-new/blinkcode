@@ -3,7 +3,7 @@
 
 mod careful;
 mod extensions;
-mod facts;
+pub mod facts;
 mod files;
 mod parts;
 

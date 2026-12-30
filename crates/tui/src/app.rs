@@ -20,6 +20,7 @@ use crate::{
     ansi,
     ask::Ask,
     attach::{self, Dropped},
+    changes::{self, Since},
     commands::{self, CustomCommand},
     composer::Composer,
     diff::Diff,
@@ -218,6 +219,8 @@ pub enum Effect {
         key: &'static str,
         value: String,
     },
+    /// Find out what changed in the folder; answer with [`App::show_changes`].
+    Changes(Since),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// The person said yes to these things that the project would run.
@@ -669,6 +672,24 @@ impl App {
         let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
         let name = marked.map_or(&self.look.theme, |item| &item.label);
         if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+    }
+
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
+    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
+        match found {
+            Ok(unified) => self.show_files(since, changes::read(&unified)),
+            Err(why) => self.say(&why),
+        }
+    }
+
+    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
+        if files.is_empty() {
+            let title = since.title();
+            return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
+        }
+        let first = self.transcript.changes(&since.title(), files);
+        // Open, close, copy and search work here as they do everywhere.
+        self.read_from(first);
     }
 
     /// What the session runs on, together with what only the outside knows.

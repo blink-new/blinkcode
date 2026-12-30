@@ -10,6 +10,7 @@ use blinkcode_protocol::{
 use serde_json::Value;
 
 use crate::{
+    changes::Changed,
     diff::Diff,
     format,
     markdown::Document,
@@ -33,6 +34,8 @@ const MAX_LIVE: usize = 64 * 1024;
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// Changed lines up to which a view of changes shows all of them at once.
+const MOST_OPEN: usize = 80;
 /// Rows of an opened block. Longer output has its own view.
 const MAX_OPEN: usize = 400;
 
@@ -626,6 +629,67 @@ impl Transcript {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
             _ => None,
         })
+    }
+
+    /// The edits of one turn, or of the last one that had any. `None` when there is no such turn.
+    pub fn changes_of_turn(&self, turn: Option<usize>) -> Option<Vec<Changed>> {
+        let mut turns: Vec<Vec<Changed>> = Vec::new();
+        for item in &self.items {
+            match (&item.body, turns.last_mut()) {
+                (Body::Prompt { .. }, _) => turns.push(Vec::new()),
+                (Body::Tool(tool), Some(turn)) if !tool.call_id.is_empty() => {
+                    if let Detail::Diff(diff) = &tool.detail {
+                        let verb = if diff.removed == 0 && tool.verb == "Write" { "New" } else { "Edit" };
+                        turn.push(Changed { verb, diff: diff.clone(), is_binary: false });
+                    }
+                }
+                _ => {}
+            }
+        }
+        match turn {
+            Some(turn) => turns.into_iter().nth(turn - 1),
+            None => Some(turns.into_iter().rfind(|turn| !turn.is_empty()).unwrap_or_default()),
+        }
+    }
+
+    /// A view of what changed. Gives the item that is its first file.
+    pub fn changes(&mut self, title: &str, files: Vec<Changed>) -> usize {
+        let sum = |count: fn(&Diff) -> usize| files.iter().map(|file| count(&file.diff)).sum::<usize>();
+        let (added, removed) = (sum(|diff| diff.added), sum(|diff| diff.removed));
+        let count = format::plural(files.len(), "file", "files");
+        self.note(&format!("{title}: {count}, +{added} −{removed}"), TEXT.bold());
+        let first = self.live_from;
+        // A few lines are read at once. Many are a list to choose from.
+        let is_open = added + removed <= MOST_OPEN;
+        for Changed { verb, diff, is_binary } in files {
+            let result = if is_binary { Line::new("not text", SOFT) } else { diff.summary() };
+            let detail = if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff.clone()) };
+            self.add(Body::Tool(Box::new(Tool {
+                call_id: String::new(),
+                verb: verb.to_owned(),
+                object: diff.path,
+                state: State::Done,
+                result,
+                detail,
+                refused: None,
+                open: Some(is_open),
+            })));
+        }
+        first
+    }
+
+    /// Put the item at the top of the view, with what stands right above it.
+    pub fn show_top(&mut self, item: usize) {
+        self.go_to_end();
+        let (width, height) = self.size;
+        let below: usize = if width == 0 {
+            0
+        } else {
+            (item.saturating_sub(1)..self.items.len()).map(|item| self.height(item)).sum()
+        };
+        if below > height {
+            self.anchor = Some(Anchor { item: item.saturating_sub(1), row: 0 });
+        }
     }
 
     /// Move the view as little as possible so that the item can be seen.

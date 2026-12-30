@@ -10,7 +10,7 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
+use crate::{app::RESULTS, changes::Since, commands::Choice, fuzzy, trust::Trusted};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -34,6 +34,11 @@ pub trait Host: Send + Sync {
     /// the network.
     fn status(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// What changed in the folder, as Git writes it. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<String, String> {
+        Err("There is no repository here".into())
     }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.

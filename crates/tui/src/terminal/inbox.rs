@@ -15,6 +15,7 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
+    changes::Since,
     commands::Choice,
     trust::{HeldBack, Trusted},
 };
@@ -47,6 +48,10 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    Changes {
+        since: Since,
+        found: Result<String, String>,
+    },
     /// The change that a question asks about.
     Preview {
         request_id: String,
