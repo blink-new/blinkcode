@@ -1,6 +1,9 @@
 //! A real folder, real files and a real shell for the tools, and a session that takes notes.
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
+#[cfg(unix)]
+mod shell;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -84,7 +87,7 @@ impl Bench {
             cwd: self.root(),
             cancel: self.cancel.clone(),
             live: mpsc::unbounded_channel().0,
-            commands: Arc::new(NoCommands),
+            commands: commands(),
             confinement: self.confinement.clone(),
             files: self.files.clone(),
             session: self.host.clone(),
@@ -248,6 +251,22 @@ impl FileJournal for Files {
         }
         Ok(())
     }
+}
+
+/// The session ends: its tools go, its folders stay a little longer.
+pub fn without_tools(mut bench: Bench) -> Bench {
+    bench.tools.clear();
+    bench
+}
+
+#[cfg(unix)]
+fn commands() -> Arc<dyn CommandRunner> {
+    Arc::new(shell::RealShell)
+}
+
+#[cfg(not(unix))]
+fn commands() -> Arc<dyn CommandRunner> {
+    Arc::new(NoCommands)
 }
 
 struct NoCommands;
