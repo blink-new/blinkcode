@@ -527,7 +527,8 @@ async fn a_length_without_content_moves_no_saved_output() {
     let long = old("c.txt", 1 << 40, 1);
     let got = call(&stage, &[run("for i in $(seq 1 5000); do echo \"row $i\"; done")]).await;
     assert!(got[0].contains("The whole output is in "), "{}", got[0]);
-    assert!(older.exists() && newer.exists() && long.exists());
+    let there = [&older, &newer, &long].map(|path| path.exists());
+    assert_eq!(there, [true; 3], "{:?}", older.parent().map(|folder| folder.read_dir().map(Iterator::count)));
 }
 
 /// A disk that is almost full: the saved part stops growing, and the result says so. The command
