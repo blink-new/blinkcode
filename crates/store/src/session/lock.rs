@@ -1,0 +1,77 @@
+//! One program writes a session at a time.
+//!
+//! The lock is one of the operating system on an open file. It ends with the program that
+//! holds it, however that ends, so there is no stale lock to judge by a process number.
+
+use std::{
+    fs::{File, TryLockError},
+    io::{self, Read, Seek, Write},
+    path::Path,
+};
+
+use crate::{Result, StoreError, fsio};
+
+#[derive(Debug)]
+pub(crate) struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    /// Take the lock, or say who has it.
+    pub fn take(path: &Path) -> Result<Self> {
+        let mut file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))
+            .map_err(StoreError::io(path))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let mut holder = String::new();
+                // Windows hides a locked file's content. The name of the holder is a courtesy.
+                let known = file.read_to_string(&mut holder).is_ok() && !holder.trim().is_empty();
+                return Err(StoreError::InUse {
+                    holder: known.then(|| holder.trim().chars().take(80).collect()),
+                });
+            }
+            Err(TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => {
+                return Err(StoreError::LockUnsupported);
+            }
+            Err(TryLockError::Error(e)) => return Err(StoreError::io(path)(e)),
+        }
+        // Only for the message above, so a full disk doesn't matter.
+        let _ = file
+            .set_len(0)
+            .and_then(|()| file.rewind())
+            .and_then(|()| write!(file, "process {}", std::process::id()));
+        Ok(Self { _file: file })
+    }
+
+    /// Wait for a lock that is only ever held for a moment.
+    pub fn wait(path: &Path) -> Result<Self> {
+        let file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))
+            .map_err(StoreError::io(path))?;
+        match file.lock() {
+            // Without locks two renames at the same moment could undo one of them. No more.
+            Err(e) if e.kind() != io::ErrorKind::Unsupported => Err(StoreError::io(path)(e)),
+            _ => Ok(Self { _file: file }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// STATE-013, STATE-014, STATE-015, STATE-159: held by an open file, never by a number.
+    #[test]
+    fn a_lock_ends_with_its_holder_and_ignores_what_a_dead_one_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        std::fs::write(&path, "process 1").unwrap();
+        let held = Lock::take(&path).unwrap();
+        let refused = Lock::take(&path).unwrap_err();
+        assert!(matches!(refused, StoreError::InUse { .. }), "{refused}");
+        #[cfg(unix)]
+        assert!(refused.to_string().contains(&format!("process {}", std::process::id())), "{refused}");
+        drop(held);
+        Lock::take(&path).unwrap();
+    }
+}

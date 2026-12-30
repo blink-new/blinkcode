@@ -10,6 +10,10 @@ pub enum StoreError {
     Io { path: PathBuf, source: io::Error },
     #[error("no session {0}")]
     NoSuchSession(String),
+    #[error("session {0} was deleted; it can still be brought back")]
+    Deleted(String),
+    #[error("no project {0}")]
+    NoSuchProject(String),
     #[error("more than one session is called \"{0}\"; use its id")]
     AmbiguousName(String),
     #[error("\"{0}\" can't be a session id: use 1 to 64 letters, digits, - and _")]
@@ -41,4 +45,11 @@ pub enum StoreError {
     Foreign { path: PathBuf, reason: String },
     #[error("{0} is not built yet")]
     Unfinished(&'static str),
+}
+
+impl StoreError {
+    pub(crate) fn io(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Self {
+        let path = path.into();
+        move |source| Self::Io { path, source }
+    }
 }

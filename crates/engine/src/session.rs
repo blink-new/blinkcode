@@ -1,0 +1,332 @@
+//! A running session: commands in, events out.
+
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, atomic::AtomicU64},
+    time::Duration,
+};
+
+use blinkcode_protocol::{
+    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+};
+use tokio::{
+    sync::{Notify, mpsc, oneshot},
+    task::JoinHandle,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    Limits, Parts, RetryPolicy, Spent,
+    agent::Agent,
+    host::{AgentHost, Input, Shared, Wanted},
+    lock,
+    meter::Meter,
+    outbox::Outbox,
+};
+
+/// Commands a front end can send ahead before it has to wait.
+const COMMAND_QUEUE: usize = 64;
+/// How long a session may take to end its running tools.
+const SHUTDOWN: Duration = Duration::from_secs(5);
+
+pub struct SessionOptions {
+    pub session_id: String,
+    /// One random value for the conversation, also after a resume. It keeps a provider's
+    /// cache warm.
+    pub conversation: Option<String>,
+    pub cwd: PathBuf,
+    pub model: String,
+    /// `None` leaves the choice to the model's own default.
+    pub effort: Option<Effort>,
+    pub permission_mode: PermissionMode,
+    /// The same for the whole session, so that providers can cache it.
+    pub system_prompt: String,
+    /// What is only true now, such as the date and the state of the repository. It goes in
+    /// front of the first prompt.
+    pub opening: Option<String>,
+    pub limits: Limits,
+    /// Whether a person can answer questions. Without one, what needs a question is refused.
+    pub attended: bool,
+    pub retry: RetryPolicy,
+    /// Takes keys out of everything that is shown, saved or sent.
+    pub masker: Masker,
+    /// The program's version, for the session file.
+    pub version: String,
+    /// Go on with an earlier session instead of starting one.
+    pub resume: Option<Resume>,
+}
+
+/// Where an earlier session stopped, as its file tells it.
+#[derive(Debug, Clone, Default)]
+pub struct Resume {
+    /// The conversation, with a result for every call.
+    pub messages: Vec<Message>,
+    /// The model that wrote its answers.
+    pub model: Option<String>,
+    pub todos: Vec<Todo>,
+    /// The number of the last turn.
+    pub turn: u64,
+    /// Limits go on counting from here.
+    pub spent: Spent,
+}
+
+/// One conversation with its agents. Dropping it stops all of them.
+pub struct Session {
+    orders: mpsc::Sender<Order>,
+    shared: Arc<Shared>,
+    task: JoinHandle<()>,
+}
+
+impl Session {
+    /// Starts the session on the running Tokio runtime. Nothing is sent to a model before
+    /// the first prompt.
+    pub fn start(parts: Parts, options: SessionOptions) -> Self {
+        let resume = options.resume;
+        let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
+        let shared = Arc::new(Shared {
+            outbox: Outbox::new(Arc::clone(&parts.log)),
+            meter: Meter::new(options.limits, spent),
+            masker: options.masker,
+            retry: options.retry,
+            cwd: options.cwd.clone(),
+            attended: options.attended,
+            mode: Mutex::new(options.permission_mode),
+            retry_now: Notify::new(),
+            open: Mutex::new(BTreeMap::new()),
+            last_request: AtomicU64::new(0),
+            parts,
+        });
+        if resume.is_none() {
+            shared.outbox.emit(
+                None,
+                EventBody::SessionStarted {
+                    session_id: options.session_id,
+                    cwd: options.cwd.display().to_string(),
+                    model: options.model.clone(),
+                    permission_mode: options.permission_mode,
+                    version: options.version,
+                    forked_from: None,
+                },
+            );
+        }
+        let host = Arc::new(AgentHost {
+            id: None,
+            tools: shared.parts.tools.clone(),
+            shared: Arc::clone(&shared),
+            inbox: Mutex::default(),
+            woken: Notify::new(),
+            todos: Mutex::default(),
+            wanted: Mutex::new(Wanted { model: options.model, effort: options.effort }),
+            background: Mutex::default(),
+            turn: Mutex::new(CancellationToken::new()),
+        });
+        let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, options.opening, options.limits);
+        agent.conversation = options.conversation;
+        if let Some(resume) = resume {
+            *lock(&host.todos) = resume.todos;
+            agent.resume(resume.messages, resume.model.as_deref(), resume.turn);
+        }
+        let (orders, received) = mpsc::channel(COMMAND_QUEUE);
+        let desk =
+            Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
+        Self { orders, shared, task: tokio::spawn(desk.run()) }
+    }
+
+    /// False when the session has ended.
+    pub async fn send(&self, command: Command) -> bool {
+        self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// Returns when no turn runs and nothing is left that would start one, or when the
+    /// session has ended. Background commands may still be running.
+    pub async fn idle(&self) {
+        let (tell, told) = oneshot::channel();
+        if self.orders.send(Order::TellWhenIdle(tell)).await.is_ok() {
+            told.await.ok();
+        }
+    }
+
+    /// The next event, or `None` after the session has ended. Can be dropped and called again
+    /// without losing one.
+    pub async fn next_event(&self) -> Option<Event> {
+        self.shared.outbox.next().await
+    }
+
+    /// The next event, if one is waiting to be read.
+    pub fn try_next_event(&self) -> Option<Event> {
+        self.shared.outbox.take()
+    }
+
+    /// What the session has used, over all agents and helper calls.
+    pub fn spent(&self) -> Spent {
+        self.shared.meter.spent()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.shared.outbox.reader_gone();
+        self.task.abort();
+    }
+}
+
+enum Order {
+    Command(Command),
+    /// Answer when nothing runs and nothing waits to be read.
+    TellWhenIdle(oneshot::Sender<()>),
+}
+
+/// Takes the commands of the front end while an agent works.
+struct Desk {
+    host: Arc<AgentHost>,
+    received: mpsc::Receiver<Order>,
+    running: Option<Running>,
+    resting: Option<Agent>,
+    idle: Vec<oneshot::Sender<()>>,
+    /// A turn was stopped or failed. Notices wait until the person says something.
+    held: bool,
+}
+
+struct Running {
+    task: JoinHandle<(Agent, TurnOutcome)>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Desk {
+    async fn run(mut self) {
+        loop {
+            if self.running.is_none() && (self.held || lock(&self.host.inbox).is_empty()) {
+                for waiting in self.idle.drain(..) {
+                    // Whoever asked may have stopped waiting.
+                    waiting.send(()).ok();
+                }
+            }
+            tokio::select! {
+                order = self.received.recv() => match order {
+                    None | Some(Order::Command(Command::Shutdown)) => break,
+                    Some(Order::Command(command)) => self.handle(command),
+                    Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
+                },
+                done = finished(&mut self.running) => self.rest(done),
+                () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
+                    self.start_if_needed();
+                }
+            }
+        }
+        self.end().await;
+    }
+
+    fn handle(&mut self, command: Command) {
+        let shared = &self.host.shared;
+        match command {
+            Command::Prompt { parts } if parts.is_empty() => self.start(),
+            Command::Prompt { parts } => {
+                self.host.deliver(Input::Prompt(parts));
+                self.start_if_needed();
+            }
+            Command::Interrupt if self.running.is_some() => {
+                let prompts = self.host.interrupt();
+                self.give_back(prompts);
+            }
+            Command::Interrupt => {}
+            Command::RetryNow => shared.retry_now.notify_waiters(),
+            Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
+            Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
+            Command::SetPermissionMode { mode } => shared.set_mode(mode),
+            Command::SetModel { model } => {
+                lock(&self.host.wanted).model = model;
+                self.take_over_settings();
+                // A call that waits to be sent again goes to the new model now.
+                self.host.shared.retry_now.notify_waiters();
+            }
+            Command::SetEffort { effort } => {
+                lock(&self.host.wanted).effort = Some(effort);
+                self.take_over_settings();
+            }
+            Command::Compact { .. }
+            | Command::Rewind { .. }
+            | Command::PlanRewind { .. }
+            | Command::TakeOver { .. }
+            | Command::AgentMessage { .. }
+            | Command::AgentStop { .. } => {
+                let text = "This is not part of this version yet.".into();
+                self.host.emit(EventBody::Notice { text });
+            }
+            Command::Shutdown => {}
+        }
+    }
+
+    /// Between turns a change counts at once; in a turn it waits for the next model call.
+    fn take_over_settings(&mut self) {
+        if let Some(agent) = &mut self.resting {
+            agent.take_over_settings();
+        }
+    }
+
+    fn start_if_needed(&mut self) {
+        if !lock(&self.host.inbox).is_empty() {
+            self.start();
+        }
+    }
+
+    fn start(&mut self) {
+        let Some(mut agent) = self.resting.take() else { return };
+        self.held = false;
+        let cancel = CancellationToken::new();
+        *lock(&self.host.turn) = cancel.clone();
+        let task = tokio::spawn(async move {
+            let outcome = agent.turn(cancel).await;
+            (agent, outcome)
+        });
+        self.running = Some(Running { task });
+    }
+
+    fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
+        self.running = None;
+        self.resting = Some(agent);
+        self.held = outcome != TurnOutcome::Done;
+        match outcome {
+            TurnOutcome::Done => self.start_if_needed(),
+            // What was unread at the interrupt went back then. Words since are a new start.
+            TurnOutcome::Interrupted if self.host.has_prompt() => self.start(),
+            TurnOutcome::Interrupted => {}
+            // Sending more into a limit or an error would only repeat it.
+            TurnOutcome::Failed | TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
+                let prompts = self.host.take_back_prompts();
+                self.give_back(prompts);
+            }
+        }
+    }
+
+    /// Unread words belong to the person again.
+    fn give_back(&self, prompts: Vec<Vec<Part>>) {
+        if !prompts.is_empty() {
+            self.host.emit(EventBody::PromptsReturned { prompts });
+        }
+    }
+
+    async fn end(mut self) {
+        if let Some(running) = &mut self.running {
+            lock(&self.host.turn).cancel();
+            tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
+        }
+        self.host.shared.outbox.finish();
+    }
+}
+
+async fn finished(running: &mut Option<Running>) -> (Agent, TurnOutcome) {
+    match running {
+        Some(running) => match (&mut running.task).await {
+            Ok(done) => done,
+            // The turn panicked, which only a debug build survives. Say so instead of hanging.
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        },
+        None => std::future::pending().await,
+    }
+}
