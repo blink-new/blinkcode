@@ -1,0 +1,806 @@
+//! The client against a real server on this machine: what it sends, and what it makes of
+//! every way a server can misbehave.
+
+mod support;
+
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use blinkcode_api::{ModelClient, ModelError};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Format, Key, ModelInfo};
+use blinkcode_net::{Net, Settings};
+use blinkcode_protocol::{
+    Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
+    ToolResult, ToolSpec,
+};
+use blinkcode_testkit::{FakeModel, Reply};
+use serde_json::{Value, json};
+use support::Answer;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTEST";
+
+fn options(variables: &[(&str, &str)]) -> ClientOptions {
+    let variables: HashMap<String, String> =
+        variables.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+    ClientOptions {
+        variables: Arc::new(move |name| variables.get(name).cloned()),
+        ..ClientOptions::default()
+    }
+}
+
+fn client(endpoint: Endpoint) -> Client {
+    Client::new(endpoint, Net::new(Settings::default()), options(&[]))
+}
+
+/// A built-in endpoint, with everything about it as it is but the address and the key.
+fn preset(id: &str, url: &str) -> Endpoint {
+    let mut endpoint = Endpoint::preset(id).expect("a built-in endpoint").with_key(Secret::new(KEY));
+    endpoint.base_url = format!("{url}/v1");
+    endpoint.urls.clear();
+    endpoint.models_url = None;
+    endpoint
+}
+
+fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
+    ModelRequest {
+        model: model.into(),
+        conversation: Some("talk-1".into()),
+        system: "Be good.".into(),
+        messages: messages.into_iter().map(Into::into).collect(),
+        tools: vec![ToolSpec {
+            name: "Read".into(),
+            description: "Reads a file".into(),
+            input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}),
+        }],
+        effort: Some(Effort::High),
+        temperature: None,
+        max_output_tokens: None,
+        output_schema: None,
+    }
+}
+
+fn hello(model: &str) -> ModelRequest {
+    request(model, vec![Message::user("hi")])
+}
+
+async fn collect(client: &Client, request: ModelRequest) -> (Vec<ModelEvent>, Option<ModelError>) {
+    let mut stream = match client.stream(request).await {
+        Ok(stream) => stream,
+        Err(error) => return (Vec::new(), Some(error)),
+    };
+    let mut events = Vec::new();
+    while let Some(item) = std::future::poll_fn(|context| stream.as_mut().poll_next(context)).await {
+        match item {
+            Ok(event) => events.push(event),
+            Err(error) => return (events, Some(error)),
+        }
+    }
+    (events, None)
+}
+
+async fn ask(client: &Client, request: ModelRequest) -> Answer {
+    let (events, error) = collect(client, request).await;
+    assert_eq!(error, None);
+    let mut answer = Answer::default();
+    events.iter().for_each(|event| answer.push(event));
+    answer
+}
+
+async fn fail(client: &Client, request: ModelRequest) -> ModelError {
+    collect(client, request).await.1.expect("this has to fail")
+}
+
+fn result(id: &str, text: &str) -> Message {
+    Message { role: Role::Tool, parts: vec![Part::ToolResult(ToolResult::ok(id, text))] }
+}
+
+fn call(id: &str, name: &str, arguments: &str) -> Part {
+    Part::ToolCall(ToolCall { id: id.into(), name: name.into(), arguments: arguments.into() })
+}
+
+fn recorded(name: &str) -> Reply {
+    let path = format!("{}/tests/recorded/{name}.sse", env!("CARGO_MANIFEST_DIR"));
+    Reply::recorded(std::fs::read(path).expect("a recorded answer"))
+}
+
+/// Sends these bytes to everybody who asks, and then keeps the line open without a word.
+#[allow(clippy::unwrap_used)]
+async fn silent_after(bytes: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0; 65_536];
+            if stream.read(&mut request).await.is_ok() && stream.write_all(bytes.as_bytes()).await.is_ok() {
+                open.push(stream);
+            }
+        }
+    });
+    address
+}
+
+const STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+
+#[tokio::test]
+async fn a_turn_through_the_gateway_goes_out_and_comes_back_whole() {
+    let server = FakeModel::start([
+        recorded("deepseek-v4.1-flash-1214").split_every(7).with_header("x-generation-id", "gen-7"),
+        Reply::text("It is a file."),
+    ])
+    .await
+    .unwrap();
+    let client = client(preset("blink", server.url()));
+    let model = "deepseek/deepseek-v4.1-flash-1214";
+    let first = ask(&client, hello(model)).await;
+    assert_eq!((first.id(), first.model()), (Some("gen-7"), Some(model)));
+    let answer = first.into_message();
+
+    let id = answer.tool_calls().next().unwrap().id.clone();
+    let messages = vec![Message::user("hi"), answer.clone(), result(&id, "# Title")];
+    let second = ask(&client, request(model, messages)).await;
+    assert_eq!(second.into_message().plain_text(), "It is a file.");
+
+    let sent = &server.requests()[1];
+    assert_eq!((sent.method.as_str(), sent.path.as_str()), ("POST", "/v1/chat/completions"));
+    assert_eq!(sent.header("authorization"), Some(format!("Bearer {KEY}").as_str()));
+    assert_eq!(sent.header("x-title"), Some("Blink Code"));
+    assert_eq!(sent.header("accept-encoding"), Some("identity"));
+    assert_eq!(sent.header("content-encoding"), None, "MODEL-338");
+    let body = &sent.body;
+    assert_eq!((&body["session_id"], &body["stream"]), (&json!("talk-1"), &json!(true)));
+    assert_eq!(body["reasoning"], json!({"effort": "high"}));
+    assert_eq!(body.get("temperature"), None);
+    let Part::Reasoning { text, .. } = &answer.parts[0] else { panic!("{answer:?}") };
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "system", "content": "Be good."},
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "",
+             "reasoning_details": [{"type": "reasoning.text", "format": "unknown", "index": 0, "text": text}],
+             "tool_calls": [{"id": "call_recorded", "type": "function",
+                "function": {"name": "read_file", "arguments": "{\"path\": \"README.md\"}"}}]},
+            {"role": "tool", "tool_call_id": "call_recorded", "content": "# Title"}
+        ])
+    );
+}
+
+/// MODEL-138, MODEL-139
+#[tokio::test]
+async fn deepseek_gets_a_reasoning_field_on_every_answer() {
+    let events = vec![
+        json!({"choices": [{"index": 0, "delta": {"reasoning_content": "hm"}}]}),
+        json!({"choices": [{"index": 0, "delta": {"content": "one"}, "finish_reason": "stop"}]}),
+    ];
+    let server = FakeModel::start([Reply::chunks(events), Reply::text("two")]).await.unwrap();
+    let client = client(preset("deepseek", server.url()));
+    let first = ask(&client, hello("deepseek-v4.1-flash")).await.into_message();
+    let foreign = Message {
+        role: Role::Assistant,
+        parts: vec![
+            Part::Reasoning {
+                text: "secret".into(),
+                opaque: Some(json!({"form": "messages", "signature": "S"})),
+            },
+            call("t1", "Read", "{}"),
+        ],
+    };
+    let messages = vec![Message::user("hi"), first, Message::user("and"), foreign, result("t1", "x")];
+    ask(&client, request("deepseek-v4.1-flash", messages)).await;
+    let body = &server.requests()[1].body;
+    assert_eq!(body["thinking"], json!({"type": "enabled"}));
+    assert_eq!(body["reasoning_effort"], "high");
+    assert_eq!(body["messages"][2]["reasoning_content"], "hm");
+    assert_eq!(body["messages"][4]["reasoning_content"], "");
+    assert!(!body.to_string().contains("secret"));
+}
+
+/// MODEL-216, MODEL-333, MODEL-339, and what Claude wants to be told.
+#[tokio::test]
+async fn claude_gets_its_own_form_with_marks_for_the_cache() {
+    let end =
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}});
+    let events = vec![json!({"type": "message_start", "message": {}}), end];
+    let server = FakeModel::start([Reply::chunks(events)]).await.unwrap();
+    let mut endpoint = preset("anthropic", server.url());
+    endpoint.base_url = server.url().to_owned();
+    let client = client(endpoint);
+    let messages = vec![
+        Message::user("hi"),
+        Message {
+            role: Role::Assistant,
+            parts: vec![call("a", "Read", "{}"), call("b", "Read", "{\"path\":\"x\"}")],
+        },
+        result("b", "B"),
+        Message { role: Role::Tool, parts: vec![Part::ToolResult(ToolResult::error("a", "A"))] },
+        Message::user("go on"),
+    ];
+    ask(&client, request("claude-opus-5-6", messages)).await;
+    let sent = &server.requests()[0];
+    assert_eq!(sent.path, "/v1/messages");
+    assert_eq!((sent.header("x-api-key"), sent.header("authorization")), (Some(KEY), None));
+    assert_eq!(sent.header("anthropic-version"), Some("2023-06-01"));
+    let mark = json!({"type": "ephemeral"});
+    let body = &sent.body;
+    assert_eq!(body["system"], json!([{"type": "text", "text": "Be good.", "cache_control": mark}]));
+    assert_eq!(body["thinking"], json!({"type": "adaptive", "display": "summarized"}));
+    assert_eq!(body["output_config"], json!({"effort": "high"}));
+    assert_eq!(body["max_tokens"], 64_000);
+    assert_eq!(body["tools"][0]["eager_input_streaming"], true);
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": mark}]},
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "a", "name": "Read", "input": {}},
+                {"type": "tool_use", "id": "b", "name": "Read", "input": {"path": "x"}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": [{"type": "text", "text": "A"}], "is_error": true},
+                {"type": "tool_result", "tool_use_id": "b", "content": [{"type": "text", "text": "B"}]},
+                {"type": "text", "text": "go on", "cache_control": mark}]}
+        ])
+    );
+}
+
+/// MODEL-148
+#[tokio::test]
+async fn gpt_gets_its_reasoning_back_encrypted_and_without_an_id() {
+    let output = json!([
+        {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "E"},
+        {"type": "message", "id": "m", "role": "assistant", "phase": "commentary", "content": [{"type": "output_text", "text": "Now"}]},
+        {"type": "function_call", "id": "f", "call_id": "c1", "name": "Read", "arguments": "{}"}
+    ]);
+    let end = json!({"type": "response.completed", "response": {"status": "completed", "output": output}});
+    let server =
+        FakeModel::start([Reply::chunks(vec![end.clone()]), Reply::chunks(vec![end])]).await.unwrap();
+    let client = client(preset("openai", server.url()));
+    let first = ask(&client, hello("gpt-6.2-sol")).await.into_message();
+    let messages = vec![Message::user("hi"), first, result("c1", "x")];
+    ask(&client, request("gpt-6.2-sol", messages)).await;
+    let sent = &server.requests()[1];
+    assert_eq!(sent.path, "/v1/responses");
+    let body = &sent.body;
+    assert_eq!((&body["store"], &body["include"]), (&json!(false), &json!(["reasoning.encrypted_content"])));
+    assert_eq!((&body["instructions"], &body["prompt_cache_key"]), (&json!("Be good."), &json!("talk-1")));
+    assert_eq!(body["reasoning"], json!({"effort": "high", "summary": "auto"}));
+    assert_eq!(
+        body["input"],
+        json!([
+            {"role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "reasoning", "summary": [], "encrypted_content": "E"},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Now"}], "phase": "commentary"},
+            {"type": "function_call", "call_id": "c1", "name": "Read", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "x"}
+        ])
+    );
+}
+
+/// MODEL-210, MODEL-213, MODEL-217: each request begins with all bytes of the one before.
+#[tokio::test]
+async fn a_growing_conversation_keeps_its_beginning_byte_for_byte() {
+    for id in ["blink", "openai", "deepseek", "ollama"] {
+        let server = FakeModel::start([]).await.unwrap();
+        server.route("/v1/chat/completions", Reply::text("ok"));
+        let mut endpoint = preset(id, server.url());
+        endpoint.formats = vec![Format::Chat];
+        let mut messages = vec![Message::user("one")];
+        let mut before = String::new();
+        for turn in 0..5 {
+            // A new client each time, as after a resume.
+            let client = client(endpoint.clone());
+            let answer = ask(&client, request("zai/glm-5.4", messages.clone())).await.into_message();
+            let body = server.requests().last().unwrap().body.to_string();
+            let end = body.rfind(']').unwrap();
+            assert!(body.starts_with(&before), "{id} {turn}");
+            before = body[..end].to_owned();
+            messages.extend([
+                answer,
+                Message { role: Role::Assistant, parts: vec![call("same", "Read", "{}")] },
+                result("same", &format!("result {turn}")),
+                Message::user("more"),
+            ]);
+        }
+    }
+}
+
+/// MODEL-116, MODEL-222, MODEL-237
+#[tokio::test]
+async fn odd_tool_names_and_pictures_from_tools_find_their_way() {
+    let odd = "mcp__files.v2__read file";
+    let server = FakeModel::start([]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    let picture = ToolContent::Image { media_type: "image/png".into(), data: "AA==".into() };
+    let shot = Part::ToolResult(ToolResult { call_id: "a".into(), content: vec![picture], is_error: false });
+    let messages = vec![
+        Message::user("hi"),
+        Message { role: Role::Assistant, parts: vec![call("a", odd, "{}"), call("b", "Read", "{}")] },
+        Message { role: Role::Tool, parts: vec![shot] },
+        result("b", "text"),
+    ];
+    let ask_with = async |model: &str| {
+        let mut request = request(model, messages.clone());
+        request.tools[0].name = odd.into();
+        let sent = blinkcode_testkit::Reply::tool_calls(&[("c", "mcp__files_v2__read_file_0", json!({}))]);
+        server.push(sent);
+        ask(&client, request).await;
+        server.requests().last().unwrap().body.clone()
+    };
+    let body = ask_with("zai/glm-5.4").await;
+    let name = body["tools"][0]["function"]["name"].as_str().unwrap().to_owned();
+    assert!(name.starts_with("mcp__files_v2__read_file_") && name.len() <= 64, "{name}");
+    assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["name"], json!(name));
+    let roles: Vec<&str> =
+        body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "tool", "user"]);
+    assert_eq!(body["messages"][5]["content"][1]["image_url"]["url"], "data:image/png;base64,AA==");
+
+    server.push(Reply::tool_calls(&[("c", &name, json!({}))]));
+    let mut back = request("zai/glm-5.4", vec![Message::user("hi")]);
+    back.tools[0].name = odd.into();
+    assert_eq!(ask(&client, back).await.into_message().tool_calls().next().unwrap().name, odd);
+
+    let blind = ask_with("deepseek/deepseek-v4-pro-0813").await;
+    assert!(!blind.to_string().contains("AA==") && blind.to_string().contains("can't see pictures"));
+}
+
+/// MODEL-242, MODEL-245: this client never sends the same bytes twice.
+#[tokio::test]
+async fn an_error_is_reported_after_one_request() {
+    for status in [400, 401, 402, 403, 404, 413, 429, 500, 503, 529] {
+        let server = FakeModel::start([]).await.unwrap();
+        server.route("/v1/chat/completions", Reply::error(status, json!({"error": {"message": "no"}})));
+        let error = fail(&client(preset("blink", server.url())), hello("zai/glm-5.4")).await;
+        assert_eq!(error.may_retry(), matches!(status, 429 | 500 | 503 | 529), "{status} {error:?}");
+        assert_eq!(server.requests().len(), 1, "{status}");
+    }
+}
+
+/// MODEL-052, MODEL-240
+#[tokio::test]
+async fn an_error_has_the_wait_and_never_the_key() {
+    let body = json!({"error": {"message": format!("Slow down, {KEY}"), "code": "rate_limited"}});
+    let reply = Reply::error(429, body).with_header("retry-after", "7").with_header("x-request-id", "req-1");
+    let server = FakeModel::start([reply]).await.unwrap();
+    let error = fail(&client(preset("blink", server.url())), hello("zai/glm-5.4")).await;
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(7)));
+    let text = error.to_string();
+    assert!(text.starts_with("Slow down") && text.contains("req-1") && !text.contains("TESTTEST"), "{text}");
+}
+
+/// MODEL-141, MODEL-176
+#[tokio::test]
+async fn a_field_the_server_refuses_is_left_out_from_then_on() {
+    let refuse =
+        |field: &str| Reply::error(400, json!({"error": {"message": format!("Unknown field: {field}")}}));
+    let server = FakeModel::start([
+        refuse("stream_options"),
+        refuse("session_id"),
+        Reply::text("a"),
+        Reply::text("b"),
+    ])
+    .await
+    .unwrap();
+    let mut endpoint = preset("blink", server.url());
+    endpoint.dialect.ask_for_usage = true;
+    let client = client(endpoint);
+    let (events, error) = collect(&client, hello("zai/glm-5.4")).await;
+    assert_eq!(error, None);
+    let notices: Vec<_> = events.iter().filter(|event| matches!(event, ModelEvent::Notice { .. })).collect();
+    assert_eq!(notices.len(), 2, "{events:?}");
+    ask(&client, hello("zai/glm-5.4")).await;
+    let sent: Vec<(bool, bool)> = server
+        .requests()
+        .iter()
+        .map(|request| {
+            (request.body.get("stream_options").is_some(), request.body.get("session_id").is_some())
+        })
+        .collect();
+    assert_eq!(sent, [(true, true), (false, true), (false, false), (false, false)]);
+}
+
+/// MODEL-146
+#[tokio::test]
+async fn reasoning_the_server_can_no_longer_read_is_left_out_once() {
+    let events = vec![
+        json!({"choices": [{"index": 0, "delta": {"reasoning": "old"}}]}),
+        json!({"choices": [{"index": 0, "delta": {"content": "one"}, "finish_reason": "stop"}]}),
+    ];
+    let refusal = Reply::error(
+        400,
+        json!({"error": {"code": "invalid_encrypted_content", "message": "Can't be verified"}}),
+    );
+    let server =
+        FakeModel::start([Reply::chunks(events.clone()), refusal, Reply::chunks(events), Reply::text("x")])
+            .await
+            .unwrap();
+    let client = client(preset("blink", server.url()));
+    let mut messages = vec![Message::user("hi")];
+    messages.push(ask(&client, request("zai/glm-5.4", messages.clone())).await.into_message());
+    messages.push(Message::user("more"));
+    messages.push(ask(&client, request("zai/glm-5.4", messages.clone())).await.into_message());
+    messages.push(Message::user("again"));
+    ask(&client, request("zai/glm-5.4", messages)).await;
+    let old = |at: usize| server.requests()[at].body.to_string().matches("\"old\"").count();
+    assert_eq!((old(1), old(2), old(3)), (1, 0, 1), "only what came later goes back");
+}
+
+/// MODEL-171, MODEL-191
+#[tokio::test]
+async fn a_window_named_in_an_error_is_remembered() {
+    let message = "This model's maximum context length is 32768 tokens. However, you requested 200000 tokens";
+    let server =
+        FakeModel::start([Reply::error(400, json!({"error": {"message": message}})), Reply::text("a")])
+            .await
+            .unwrap();
+    let client = client(preset("blink", server.url()));
+    let error = fail(&client, hello("zai/glm-5.4")).await;
+    assert!(matches!(error, ModelError::ContextTooLong { .. }));
+    assert_eq!(client.model("zai/glm-5.4").window(), (32_768, false));
+    ask(&client, hello("zai/glm-5.4")).await;
+    let limit = |at: usize| server.requests()[at].body["max_tokens"].as_u64().unwrap();
+    assert_eq!(limit(0), 131_072);
+    assert!((30_000..32_768).contains(&limit(1)), "{}", limit(1));
+}
+
+/// MODEL-012, MODEL-016
+#[tokio::test]
+async fn a_server_that_does_not_stream_is_understood() {
+    let body = json!({"id": "x", "model": "m", "usage": {"prompt_tokens": 5, "completion_tokens": 2}, "choices": [{
+        "index": 0, "finish_reason": "tool_calls",
+        "message": {"role": "assistant", "content": "Now", "tool_calls": [
+            {"id": "a", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]}}]});
+    let listener = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n\n\n\n{body}",
+        body.to_string().len() + 3
+    );
+    let url = silent_after(listener.leak()).await;
+    let answer = ask(&client(preset("vllm", &url)), hello("m")).await;
+    assert_eq!((answer.finish_reason(), answer.usage().unwrap().input), (Some(FinishReason::ToolCalls), 5));
+    let message = answer.into_message();
+    assert_eq!((message.plain_text().as_str(), message.tool_calls().count()), ("Now", 1));
+
+    let server = FakeModel::start([Reply::error(200, json!({"detail": "no such route"}))]).await.unwrap();
+    let error = fail(&client(preset("vllm", server.url())), hello("m")).await;
+    assert!(error.to_string().starts_with("no such route"), "{error}");
+}
+
+/// MODEL-017, MODEL-050
+#[tokio::test]
+async fn packed_bytes_and_web_pages_are_never_an_answer() {
+    let packed = Reply::text("a").with_header("content-encoding", "br");
+    let server = FakeModel::start([packed]).await.unwrap();
+    let error = fail(&client(preset("blink", server.url())), hello("m")).await;
+    assert!(error.to_string().contains("packed with br"), "{error}");
+
+    let page =
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 21\r\n\r\n<html>Sign in</html>\n";
+    let error = fail(&client(preset("blink", &silent_after(page).await)), hello("m")).await;
+    assert!(error.to_string().contains("proxy or firewall") && !error.may_retry(), "{error}");
+}
+
+/// MODEL-021, MODEL-056, MODEL-182
+#[tokio::test]
+async fn a_connection_that_breaks_can_be_tried_again() {
+    let server = FakeModel::start([Reply::text("a b c d e f g").cut_after(6)]).await.unwrap();
+    let (events, error) = collect(&client(preset("blink", server.url())), hello("m")).await;
+    let error = error.unwrap();
+    assert!(error.may_retry() && error.to_string().contains("broke off"), "{error}");
+    assert_eq!(events.iter().filter(|event| matches!(event, ModelEvent::TextDelta { .. })).count(), 6);
+
+    let gone = server.url().to_owned();
+    drop(server);
+    let error = fail(&client(preset("ollama", &gone)), hello("m")).await;
+    assert!(error.may_retry() && error.to_string().contains("Is the server running?"), "{error}");
+}
+
+/// MODEL-033, MODEL-034, MODEL-077
+#[tokio::test]
+async fn silence_ends_with_an_error_that_names_it() {
+    let mut endpoint = preset(
+        "blink",
+        &silent_after(Box::leak(
+            format!("{STREAM}data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"a\"}}}}]}}\n\n")
+                .into_boxed_str(),
+        ))
+        .await,
+    );
+    endpoint.idle_seconds = 1;
+    let started = Instant::now();
+    let (events, error) = collect(&client(endpoint), hello("m")).await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    let error = error.unwrap();
+    assert!(error.may_retry() && error.to_string().contains("nothing came for 1 seconds"), "{error}");
+
+    let mut endpoint = preset("blink", &silent_after("").await);
+    endpoint.first_byte_seconds = 1;
+    let error = fail(&client(endpoint), hello("m")).await;
+    assert!(
+        error.may_retry() && error.to_string().contains("did not begin to answer in 1 seconds"),
+        "{error}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// MODEL-011, MODEL-035, MODEL-037
+#[tokio::test]
+async fn comments_count_as_life() {
+    let mut bytes = ": still working\n\n".repeat(8);
+    bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_millis(250));
+    let server = FakeModel::start([reply]).await.unwrap();
+    let mut endpoint = preset("blink", server.url());
+    endpoint.idle_seconds = 2;
+    let started = Instant::now();
+    assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
+    assert!(started.elapsed() > Duration::from_millis(2_500), "longer than the limit, and still alive");
+}
+
+/// MODEL-024
+#[tokio::test]
+async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
+    let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.1}}\n\n";
+    let url = silent_after(Box::leak(format!("{STREAM}{last}").into_boxed_str())).await;
+    let started = Instant::now();
+    let answer = ask(&client(preset("blink", &url)), hello("m")).await;
+    assert_eq!(answer.cost().unwrap().usd, 0.1);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// MODEL-039: letting go of the stream hangs up at once.
+#[tokio::test]
+async fn dropping_the_stream_hangs_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 65_536];
+        let read = stream.read(&mut request).await.unwrap();
+        assert!(read > 0);
+        stream.write_all(STREAM.as_bytes()).await.unwrap();
+        // Ends when the other side is gone.
+        while stream.read(&mut request).await.is_ok_and(|read| read > 0) {}
+    });
+    let stream = client(preset("blink", &url)).stream(hello("m")).await.unwrap();
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(5), server).await.expect("still connected").unwrap();
+}
+
+/// MODEL-298, MODEL-299, MODEL-300
+#[tokio::test]
+async fn a_key_comes_from_where_the_endpoint_says() {
+    let server = FakeModel::start([]).await.unwrap();
+    server.route("/v1/chat/completions", Reply::text("a"));
+    let mut endpoint = preset("blink", server.url());
+    endpoint.key = Key::Env(vec!["FIRST_KEY".into(), "SECOND_KEY".into()]);
+    let with = |variables: &[(&str, &str)]| {
+        Client::new(endpoint.clone(), Net::new(Settings::default()), options(variables))
+    };
+    ask(&with(&[("FIRST_KEY", " "), ("SECOND_KEY", " sk-2\n")]), hello("m")).await;
+    assert_eq!(server.requests()[0].header("authorization"), Some("Bearer sk-2"));
+    let error = fail(&with(&[("OTHER_KEY", "sk-other")]), hello("m")).await;
+    assert!(matches!(error, ModelError::SignIn { .. }), "{error:?}");
+    assert!(error.to_string().contains("FIRST_KEY or SECOND_KEY"), "{error}");
+    assert_eq!(server.requests().len(), 1, "nothing is sent without a key");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_key_from_a_program_is_kept_and_renewed_when_it_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let count = folder.path().join("count");
+    let script = format!("echo x >> {0}; echo token-$(wc -l < {0} | tr -d ' ')", count.display());
+    let expired = Reply::error(401, json!({"error": {"message": "expired"}}));
+    let server = FakeModel::start([Reply::text("a"), Reply::text("b")]).await.unwrap();
+    let mut endpoint = preset("vertex", server.url());
+    endpoint.formats = vec![Format::Chat];
+    endpoint.key = Key::Command(vec!["sh".into(), "-c".into(), script]);
+    let client = client(endpoint.clone());
+    ask(&client, hello("m")).await;
+    ask(&client, hello("m")).await;
+    let keys = || -> Vec<String> {
+        server.requests().iter().map(|request| request.header("authorization").unwrap().to_owned()).collect()
+    };
+    assert_eq!(keys(), ["Bearer token-1", "Bearer token-1"]);
+
+    // A token that was made a moment ago is not asked for again: the refusal is about the account.
+    server.push(expired.clone());
+    server.push(expired);
+    assert!(matches!(fail(&client, hello("m")).await, ModelError::SignIn { .. }));
+
+    endpoint.key = Key::Command(vec!["false".into()]);
+    let error = fail(&self::client(endpoint), hello("m")).await;
+    assert!(
+        matches!(error, ModelError::SignIn { .. }) && error.to_string().contains("`false` gave no key"),
+        "{error}"
+    );
+}
+
+/// Claude at Google: the address names the model, the body the version.
+#[tokio::test]
+async fn claude_on_vertex_is_addressed_by_url() {
+    let end = json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}});
+    let server = FakeModel::start([Reply::chunks(vec![end])]).await.unwrap();
+    let mut endpoint = Endpoint::preset("vertex").unwrap().with_key(Secret::new("token"));
+    for url in endpoint.urls.values_mut() {
+        *url = url.replace("https://aiplatform.googleapis.com", server.url());
+    }
+    let variables = options(&[("GOOGLE_CLOUD_PROJECT", "acme")]);
+    let client = Client::new(endpoint.clone(), Net::new(Settings::default()), variables);
+    ask(&client, hello("claude-opus-5-6")).await;
+    let sent = &server.requests()[0];
+    assert_eq!(
+        sent.path,
+        "/v1/projects/acme/locations/global/publishers/anthropic/models/claude-opus-5-6:streamRawPredict"
+    );
+    assert_eq!(
+        (sent.body.get("model"), &sent.body["anthropic_version"]),
+        (None, &json!("vertex-2023-10-16"))
+    );
+    let error = fail(&self::client(endpoint), hello("claude-opus-5-6")).await;
+    assert!(error.to_string().contains("GOOGLE_CLOUD_PROJECT"), "{error}");
+}
+
+/// MODEL-154, MODEL-156, MODEL-177, MODEL-225
+#[tokio::test]
+async fn settings_fit_the_model_they_go_to() {
+    let server = FakeModel::start([]).await.unwrap();
+    server.route("/v1/chat/completions", Reply::text("a"));
+    let end = json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}});
+    server.route("/v1/messages", Reply::chunks(vec![end]));
+    let body = async |id: &str, model: &str, change: fn(&mut ModelRequest)| {
+        let mut request = hello(model);
+        request.temperature = Some(0.5);
+        request.effort = Some(Effort::Max);
+        change(&mut request);
+        let (events, error) = collect(&client(preset(id, server.url())), request).await;
+        assert_eq!(error, None);
+        let noticed = events.iter().any(|event| matches!(event, ModelEvent::Notice { .. }));
+        (server.requests().last().unwrap().body.clone(), noticed)
+    };
+    let (kimi, noticed) = body("moonshot", "kimi-k3.2-flash", |_| {}).await;
+    assert_eq!(
+        (kimi.get("temperature"), kimi.get("thinking"), &kimi["reasoning_effort"]),
+        (None, None, &json!("max"))
+    );
+    assert!(noticed, "the person set a temperature that is not used");
+    let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
+    assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));
+    assert_eq!((&glm["reasoning_effort"], &glm["temperature"]), (&json!("high"), &json!(0.5)));
+    // A local server gets the common core and nothing it could refuse.
+    let (local, _) = body("ollama", "my-model", |_| {}).await;
+    let mut fields: Vec<&str> = local.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["messages", "model", "stream", "stream_options", "temperature", "tools"]);
+    let (old, _) =
+        body("anthropic", "claude-haiku-4-5", |request| request.max_output_tokens = Some(8_192)).await;
+    assert_eq!(old["thinking"], json!({"type": "enabled", "budget_tokens": 4_096}));
+    assert_eq!((old.get("temperature"), old.get("output_config")), (None, None));
+    let (tiny, _) =
+        body("anthropic", "claude-haiku-4-5", |request| request.max_output_tokens = Some(1_000)).await;
+    assert_eq!(tiny.get("thinking"), None);
+}
+
+/// MODEL-170
+#[tokio::test]
+async fn a_server_that_cuts_the_prompt_is_noticed() {
+    let events = vec![
+        json!({"choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": 4_096, "completion_tokens": 1}}),
+    ];
+    let server = FakeModel::start([Reply::chunks(events.clone()), Reply::chunks(events)]).await.unwrap();
+    let client = client(preset("ollama", server.url()));
+    let long = request("my-model", vec![Message::user("some words of a long file ".repeat(5_000))]);
+    let (events, _) = collect(&client, long).await;
+    let notice = events.iter().find_map(|event| match event {
+        ModelEvent::Notice { text } => Some(text.as_str()),
+        _ => None,
+    });
+    assert!(notice.unwrap().contains("read only 4096 of about"), "{notice:?}");
+    assert!(matches!(events.last(), Some(ModelEvent::Finish { .. })));
+    let (events, _) = collect(&client, hello("my-model")).await;
+    assert!(!events.iter().any(|event| matches!(event, ModelEvent::Notice { .. })));
+}
+
+/// MODEL-173, MODEL-226, MODEL-336
+#[tokio::test]
+async fn the_model_list_is_fetched_kept_and_not_needed() {
+    let folder = tempfile::tempdir().unwrap();
+    let options = || ClientOptions { cache_folder: Some(folder.path().to_owned()), ..options(&[]) };
+    let server = FakeModel::start([]).await.unwrap();
+    let rows = json!({"data": [{"id": "new/model", "context_window": 5000, "supported_parameters": ["tools"]},
+        {"id": "~new/latest", "alias_target": {"slug": "deepseek/deepseek-v9"}}]});
+    server.route("/v1/models", Reply::error(200, rows));
+    let mut endpoint = preset("blink", server.url());
+    endpoint.key = Key::Env(vec!["UNSET".into()]);
+    let first = Client::new(endpoint.clone(), Net::new(Settings::default()), options());
+    assert!(first.catalog().list().len() > 5, "the built-in list");
+    assert_eq!(first.refresh_models().await, Ok(2), "without a key");
+    assert_eq!(first.profile("~new/latest").family, "deepseek");
+    drop(server);
+
+    let second = Client::new(endpoint, Net::new(Settings::default()), options());
+    assert_eq!(second.model("new/model").window(), (5000, false));
+    assert!(second.refresh_models().await.unwrap_err().may_retry());
+    assert_eq!(second.catalog().list().len(), 2, "the old list stays");
+}
+
+/// MODEL-260
+#[tokio::test]
+async fn the_price_of_an_interrupted_call_can_be_asked_for() {
+    let server = FakeModel::start([]).await.unwrap();
+    server.route("/generation", Reply::error(200, json!({"data": {"id": "gen-1", "total_cost": 0.0123}})));
+    let mut endpoint = preset("blink", server.url());
+    endpoint.generation_url = Some(format!("{}/generation?id={{id}}", server.url()));
+    let client = client(endpoint);
+    let cost = client.price_of("gen-1").await.unwrap().unwrap();
+    assert!(cost.reported && cost.usd == 0.0123);
+    assert_eq!(server.requests()[0].path, "/generation?id=gen-1");
+    assert_eq!(client.price_of("x&key=1").await, Ok(None));
+    assert_eq!(server.requests().len(), 1);
+}
+
+/// MODEL-067, MODEL-175: many agents share one client.
+#[tokio::test]
+async fn fifty_calls_at_once_get_their_own_answers() {
+    let server = FakeModel::start([]).await.unwrap();
+    server.route("/v1/chat/completions", Reply::text("a b c"));
+    let client = client(preset("blink", server.url()));
+    let calls = (0..50).map(|n| {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let text = format!("{n} {}", "x".repeat(100_000));
+            ask(&client, request("m", vec![Message::user(text)])).await.into_message().plain_text()
+        })
+    });
+    for call in calls.collect::<Vec<_>>() {
+        assert_eq!(call.await.unwrap(), "a b c");
+    }
+    let requests = server.requests();
+    let whole = requests
+        .iter()
+        .filter(|r| r.body["messages"][1]["content"].as_str().is_some_and(|t| t.len() > 100_000));
+    assert_eq!(whole.count(), 50);
+}
+
+/// MODEL-272
+#[tokio::test]
+async fn a_notice_is_told_once_in_a_conversation() {
+    let server = FakeModel::start([]).await.unwrap();
+    server.route("/v1/chat/completions", recorded("glm-5.4"));
+    let client = client(preset("blink", server.url()));
+    let told = async |conversation: &str| {
+        let mut request = hello("zai/glm-5.4");
+        request.conversation = Some(conversation.into());
+        let (events, _) = collect(&client, request).await;
+        events.iter().filter(|event| matches!(event, ModelEvent::Notice { .. })).count()
+    };
+    assert_eq!((told("a").await, told("a").await, told("b").await), (1, 0, 1));
+}
+
+#[tokio::test]
+async fn an_answer_can_be_held_to_a_schema() {
+    let server = FakeModel::start([Reply::text("{}"), Reply::text("{}")]).await.unwrap();
+    let client = client(preset("blink", server.url()));
+    let schema = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    let mut with = hello("zai/glm-5.4");
+    with.output_schema = Some(schema.clone());
+    ask(&client, with.clone()).await;
+    let format = &server.requests()[0].body["response_format"];
+    assert_eq!(format["json_schema"], json!({"name": "answer", "schema": schema, "strict": true}));
+
+    client.catalog().define(ModelInfo {
+        id: "zai/glm-5.4".into(),
+        output_schema: Some(false),
+        ..ModelInfo::default()
+    });
+    ask(&client, with).await;
+    assert_eq!(server.requests()[1].body.get("response_format"), None::<&Value>);
+}
