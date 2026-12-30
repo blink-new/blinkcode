@@ -83,7 +83,7 @@ def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]
         reasons = Counter(sample["problem"] for sample in program["samples"] if "problem" in sample)
         for reason, times in reasons.items():
             runs = f"{times} of {len(program['samples'])} runs"
-            lines += [f"**{program['label']}, {runs} without a number:** {reason}", ""]
+            lines += [f"**{program['label']}, {runs} incomplete:** {reason}", ""]
     virtual = (
         ""
         if machine["virtual_machine"] == "none"

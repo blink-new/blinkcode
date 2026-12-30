@@ -45,7 +45,7 @@ def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
     assert "| Download for 64-bit Linux, MB | — | 5 |" in text
     assert text.count("it ended during start") == 1
     assert "**A:** It is young." in text
-    assert "**A, 2 of 3 runs without a number:**" in text
+    assert "**A, 2 of 3 runs incomplete:**" in text
 
 
 def test_the_document_is_made_from_the_newest_result():

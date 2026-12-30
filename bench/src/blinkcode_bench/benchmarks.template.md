@@ -21,7 +21,7 @@ Every run: {source}.
 - **CPU** comes from the kernel's clock of each process, ended ones included. The stream sends 1,000 short pieces of Markdown a second, about a token each, for 13 seconds; ten seconds in the middle count. Idle is a window of {idle} seconds with an empty prompt.
 - **Tokens before your first word** are those of the first request with the prompt in it: instructions, tool list and context, without the prompt. They are counted with the tokenizer of the model asked for ({tokenizer}).
 - **Download** is the size of the published package files, compressed.
-- **A run counts** only if the program did the work: every command ran and gave its output back, the last answer showed on the screen, and so did every heading of the stream. Otherwise the reason is printed above.
+- **A cell counts** only if the program did the work for it: every command ran and gave its output back, the last answer showed on the screen, and so did every heading of the stream. What was measured before a command failed still counts. The reason for an empty cell is printed above.
 
 ### Repeat it
 

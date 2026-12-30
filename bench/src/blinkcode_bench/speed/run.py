@@ -205,34 +205,39 @@ def _typed_letters_left(result: dict[str, Any]) -> bool:
 
 
 def read_session(result: dict[str, Any], _: Program) -> dict[str, Any]:
-    """Turns one session into numbers, after checking that the program really did the work."""
-    turns = _scene_requests(result)
-    problems = []
+    """Turns one session into numbers. What was measured before the work counts even if the work failed."""
     if _typed_letters_left(result):
-        problems.append("the letters typed during start were still in the prompt")
-    results = [item.text for item in _asked(turns[-1]).items if item.kind == "tool_result"]
-    ran = [f"note {number:02d} line 80" in text for number, text in enumerate(results, 1)]
-    if len(ran) != CALLS or not all(ran):
-        problems.append(f"{sum(ran)} of {CALLS} commands gave their output back to the model")
-    if result["screen"].until(shows(SCENES[0].say), result["asked_at"]) is None:
-        problems.append("the last answer never showed on the screen")
-    if problems:
-        return _failed(*problems)
+        return _failed("the letters typed during start were still in the prompt")
+    turns = _scene_requests(result)
     first = _asked(turns[0])
-    steps = [(after["at"] - before["answered_at"]) * 1000 for before, after in itertools.pairwise(turns)]
     return {
         "first_output_ms": result["first_output_ms"],
         "prompt_takes_key_ms": result["prompt_takes_key_ms"],
         "memory_after_start_mb": result["memory_after_start"]["pss_mb"],
-        "memory_after_calls_mb": result["memory_after_calls"]["pss_mb"],
         "idle_cpu_percent": result["idle_cpu_percent"],
         "idle_bytes_per_minute": result["idle_bytes"] / result["idle_seconds"] * 60,
-        "step_ms": statistics.median(steps),
         "tokens_before_first_word": tokens.count_request(first) - tokens.count(SCENES[0].when),
         "processes": [part["name"] for part in result["memory_after_start"]["processes"]],
         "rss_after_start_mb": result["memory_after_start"]["rss_mb"],
-        "rss_after_calls_mb": result["memory_after_calls"]["rss_mb"],
         "side_requests": len([r for r in result["requests"] if r.get("format") and not r.get("scene")]),
+        **_read_work(result, turns),
+    }
+
+
+def _read_work(result: dict[str, Any], turns: list[dict[str, Any]]) -> dict[str, Any]:
+    """The numbers of the 24 commands, after checking that each ran and gave its output back."""
+    results = [item.text for item in _asked(turns[-1]).items if item.kind == "tool_result"]
+    ran = [f"note {number:02d} line 80" in text for number, text in enumerate(results, 1)]
+    if len(ran) != CALLS or not all(ran):
+        said = f'. It said: "{results[-1][:200]}"' if results else ""
+        return _failed(f"{sum(ran)} of {CALLS} commands gave their output back to the model{said}")
+    if result["screen"].until(shows(SCENES[0].say), result["asked_at"]) is None:
+        return _failed("the last answer never showed on the screen")
+    steps = [(after["at"] - before["answered_at"]) * 1000 for before, after in itertools.pairwise(turns)]
+    return {
+        "memory_after_calls_mb": result["memory_after_calls"]["pss_mb"],
+        "rss_after_calls_mb": result["memory_after_calls"]["rss_mb"],
+        "step_ms": statistics.median(steps),
     }
 
 
