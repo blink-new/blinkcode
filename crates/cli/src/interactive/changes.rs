@@ -4,7 +4,7 @@ use std::{fs, path::Path, time::Duration};
 
 use blinkcode_tui::Since;
 
-use crate::session::facts;
+use crate::session::{brings_filters, run_git};
 
 /// A person waits for it, and a large repository may take a moment.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -29,7 +29,7 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
             "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
         );
     };
-    if facts::brings_filters(folder).await {
+    if brings_filters(folder).await {
         return Err(
             "This repository's own settings run programs on every file, so its changes aren't shown".into()
         );
@@ -55,7 +55,7 @@ async fn find(folder: &Path, since: &Since) -> Result<String, String> {
 }
 
 async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
-    facts::run_git(folder, arguments, PATIENCE).await
+    run_git(folder, arguments, PATIENCE).await
 }
 
 /// The last commit that the main branch has too.
