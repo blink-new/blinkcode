@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import dataclasses
 import json
 import re
@@ -63,16 +64,30 @@ def files_of(solution: str) -> tuple[tuple[str, str], ...]:
     return tuple((path if path.startswith("/") else f"/app/{path}", text) for path, text in found)
 
 
+#: Whether the internet can be reached, in one word. By bash alone: a missing `curl` would look like "closed".
+_INTERNET = (
+    "timeout 9 bash -c 'exec 3<>/dev/tcp/github.com/443' 2>/dev/null"
+    " && echo INTERNET-REACHED || echo INTERNET-CLOSED"
+)
+
+
 def scene(task: Path, solve: bool, by_writing: bool) -> Scene:
     """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
-    look = "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
+    look = _INTERNET + "; env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
     if not solve:
         return Scene(when=words, commands=(look,), say="Done.")
     solution = (task / "solution" / "solve.sh").read_text()
     if by_writing:
         return Scene(when=words, files=files_of(solution), say="Done.")
-    write = f"cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
+    # A solution may need the files beside it, such as a patch.
+    beside = [file for file in sorted((task / "solution").iterdir()) if file.name != "solve.sh"]
+    place = "".join(
+        f"mkdir -p /solution && base64 -d > /solution/{file.name} <<'END-OF-FILE'\n"
+        f"{base64.encodebytes(file.read_bytes()).decode()}END-OF-FILE\n"
+        for file in beside
+    )
+    write = f"{place}cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
     return Scene(when=words, commands=(look, write), say="Done.")
 
 
@@ -81,7 +96,7 @@ def holding(folder: Path, secret: str) -> list[Path]:
     return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
 
 
-def invalid_trajectories(folder: Path, shown: bool) -> list[str]:
+def invalid_trajectories(folder: Path, shown: bool, offline: bool) -> list[str]:
     """What Harbor's own validator says about the trajectories the adapters wrote."""
     from harbor.utils.trajectory_validator import TrajectoryValidator
 
@@ -90,7 +105,12 @@ def invalid_trajectories(folder: Path, shown: bool) -> list[str]:
         validator = TrajectoryValidator()
         if not validator.validate(file):
             problems.append(f"{file}: {validator.get_errors()}")
-        if shown and "HOME=" not in file.read_text():
+        # Both ways, so that the check itself is known to work: ordinary tasks do have the internet.
+        found, other = ("CLOSED", "REACHED") if offline else ("REACHED", "CLOSED")
+        text = file.read_text()
+        if shown and (f"INTERNET-{found}\\n" not in text or f"INTERNET-{other}\\n" in text):
+            problems.append(f"{file} doesn't show that the internet was {found.lower()}")
+        if shown and "HOME=" not in text:
             problems.append(
                 f"{file} doesn't show what the harness was given, so nothing is known about leaks"
             )
@@ -156,6 +176,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
     parser.add_argument("--by-writing", action="store_true", help="solve with the tool that writes files")
+    parser.add_argument("--offline", action="store_true", help="fail if a trial can reach the internet")
     parser.add_argument("--from-kits", action="store_true", help="install as in a task without internet")
     parser.add_argument(
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
@@ -184,7 +205,7 @@ def main() -> None:
         print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
     if leaks := holding(out, key):
         sys.exit(f"The key of the provider can be read in {leaks[0]}")
-    if problems := invalid_trajectories(out, shown=not options.by_writing):
+    if problems := invalid_trajectories(out, shown=not options.by_writing, offline=options.offline):
         sys.exit("\n".join(problems))
     good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
     # A machine that failed is tried again, and only the last word on a trial counts.
