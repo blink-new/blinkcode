@@ -169,24 +169,6 @@ pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) ->
     }
 }
 
-/// Tells the person when a model works at another effort than they asked for.
-pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) -> Option<String> {
-    let asked_word = name(asked);
-    match chosen {
-        ChosenEffort::Off => None,
-        ChosenEffort::Level(word) if word == asked_word => None,
-        ChosenEffort::Level(word) if asked == Effort::Off => {
-            Some(format!("{model} can't stop thinking. It thinks as little as it can: {word}."))
-        }
-        ChosenEffort::Level(word) => {
-            Some(format!("{model} has no effort level {asked_word}, so it works at {word}."))
-        }
-        ChosenEffort::Unset => {
-            Some(format!("{model} has no setting for effort that we know, so {asked_word} changes nothing."))
-        }
-    }
-}
-
 struct Family {
     patterns: Vec<String>,
     base: Map<String, Value>,

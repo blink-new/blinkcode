@@ -66,6 +66,38 @@
             "type": "number",
             "minimum": 0,
             "description": "How much answers vary. Zero is the least. In a project's file it counts once you trust it."
+          },
+          "price": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Tokens sent. In a project's file it counts once you trust it."
+              },
+              "output": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Tokens written by the model. In a project's file it counts once you trust it."
+              },
+              "cachedInput": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Tokens read from the provider's cache. Absent, they cost what others do. In a project's file it counts once you trust it."
+              },
+              "cacheWrite": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Tokens written to the provider's cache. Absent, they cost what others do. In a project's file it counts once you trust it."
+              }
+            },
+            "additionalProperties": false,
+            "description": "What it costs you. It counts in place of every price we know. In a project's file it counts once you trust it."
+          },
+          "extraFields": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Fields to add to each request, as the provider names them. One of ours with the same name is replaced. In a project's file it counts once you trust it."
           }
         },
         "additionalProperties": false

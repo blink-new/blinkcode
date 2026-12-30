@@ -53,6 +53,47 @@ async fn company_server() -> (String, String) {
     (format!("https://localhost:{port}"), pem)
 }
 
+/// F-0400: with an authority in the system's store nothing has to be set, and a private one
+/// counts once its file is named. The Linux libraries read the store's folder from
+/// `SSL_CERT_DIR`, so the store of the test machine stays as it is.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn an_authority_of_the_system_or_of_a_named_file_is_trusted() {
+    let (server, pem) = company_server().await;
+    let home = tempfile::tempdir().unwrap();
+    let (store, empty) = (home.path().join("store"), home.path().join("other"));
+    for folder in [&store, &empty] {
+        std::fs::create_dir(folder).unwrap();
+        // Not empty, or Mozilla's list would take its place.
+        std::fs::write(folder.join("README"), "Certificates").unwrap();
+    }
+    // Files in there are named by a hash of the authority.
+    std::fs::write(store.join("5ad8a5d6.0"), &pem).unwrap();
+    let file = home.path().join("company.pem");
+    std::fs::write(&file, &pem).unwrap();
+    let run = |folder: &std::path::Path, named: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_blinkcode"));
+        command.args(["auth", "status"]).current_dir(home.path()).env_clear();
+        command.env("HOME", home.path()).env("BLINKCODE_HOME", home.path());
+        command.env("BLINK_API_KEY", "blnk_ak_1111111111111111one1");
+        command.env("BLINK_APP_URL", &server).env("BLINK_APIS_URL", &server);
+        command.env("SSL_CERT_DIR", folder);
+        if let Some(name) = named {
+            command.env(name, &file);
+        }
+        let output = command.output().unwrap();
+        (output.status.code(), String::from_utf8([output.stdout, output.stderr].concat()).unwrap())
+    };
+    let (code, text) = run(&store, None);
+    assert!(code == Some(0) && text.contains("Plan: pro"), "in the system's store: {text}");
+    let (code, text) = run(&empty, None);
+    assert!(code == Some(1) && text.contains("The certificate of localhost"), "nowhere: {text}");
+    for name in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "BLINKCODE_CA_CERTS"] {
+        let (code, text) = run(&empty, Some(name));
+        assert!(code == Some(0) && text.contains("Plan: pro"), "{name}: {text}");
+    }
+}
+
 /// MODEL-072, MODEL-073
 #[tokio::test(flavor = "multi_thread")]
 async fn sign_in_and_updates_trust_the_company_certificate_too() {

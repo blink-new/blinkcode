@@ -77,6 +77,63 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// F-0359: of any two places that name a model, the one higher in the list of `docs/models.md`
+/// decides, and with none it is our choice.
+#[tokio::test]
+async fn one_order_decides_which_model_is_used() {
+    let office = Office::new([]).await;
+    office.stage.model.route("/api/v1/ai/chat/completions", Reply::text("Hi."));
+    let shared = office.stage.project.path().join(".blinkcode/settings.json");
+    let named = |model: &str| json!({"model": model}).to_string();
+    /// From the strongest on. A place is a file, options or a variable.
+    enum Place {
+        File(PathBuf),
+        Option(&'static str),
+        Variable,
+    }
+    let places = [
+        ("a/company", Place::File(office.at("company/managed.json"))),
+        ("a/option", Place::Option("--model")),
+        ("a/given", Place::Option("--settings")),
+        ("a/variable", Place::Variable),
+        ("a/private", Place::File(shared.with_file_name("settings.local.json"))),
+        ("a/project", Place::File(shared)),
+        ("a/user", Place::File(office.at("blinkcode/settings.json"))),
+    ];
+    let run = async |used: &[&(&str, Place)]| {
+        let mut args = vec!["-p".to_owned(), "hi".into(), "--trust".into()];
+        let mut env = Vec::new();
+        for (model, place) in used {
+            match place {
+                Place::File(file) => {
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(file, named(model)).unwrap();
+                }
+                Place::Option("--model") => args.extend(["--model".into(), (*model).to_owned()]),
+                Place::Option(option) => args.extend([(*option).to_owned(), named(model)]),
+                Place::Variable => env.push(("BLINKCODE_MODEL", Path::new(*model))),
+            }
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let ended = office.run_with(&args, &env).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        for (_, place) in used {
+            if let Place::File(file) = place {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        office.model()
+    };
+    for (index, stronger) in places.iter().enumerate() {
+        for weaker in &places[index + 1..] {
+            assert_eq!(run(&[weaker, stronger]).await, stronger.0, "{} is there too", weaker.0);
+        }
+    }
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/models.md");
+    let ours = run(&[]).await;
+    assert!(std::fs::read_to_string(page).unwrap().contains(&format!("our choice, `{ours}`")), "{ours}");
+}
+
 /// F-0092: each of the four files sets the model by itself, comments and all. With all of them the
 /// closer one counts, and the company's before every other.
 #[tokio::test]

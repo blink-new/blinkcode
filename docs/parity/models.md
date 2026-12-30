@@ -10,7 +10,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0359 | One documented order decides which model is used | For each pair of places a table test finds the documented one in the request | core | CC-430 CC-757 CC-1005 CC-1017 |
 | F-0360 | Use short names for models | `deepseek`, `kimi` and `glm` each reach the newest one we tested, and `/status` shows the full name | core | CC-755 CC-1003 CC-1004 CC-1006 CC-1007 CC-1109 |
 | F-0361 | Use another model for one prompt | That request goes to it and the next one to the session's | common | AG-063 |
-| F-0362 | Set how hard the model thinks with `/effort`, in steps the model knows | The next request has the level in the form of that provider; a level it doesn't know becomes the next lower one, and that is shown | core | CC-179 CC-391 CC-759 CC-1048 CX-220 OC-143 |
+| F-0362 | Set how hard the model thinks with `/effort`, in steps the model knows | The next request has the level in the form of that provider; a level it doesn't know becomes the next lower one, or the one its maker says it means (for DeepSeek `medium` is `high`), and the screen shows the level that is really used | core | CC-179 CC-391 CC-759 CC-1048 CX-220 OC-143 |
 | F-0363 | One documented order decides the effort, and a limit holds | With `medium` as the limit, `--effort high` sends medium | common | CC-427 CC-760 CC-1145 CC-1398 |
 | F-0364 | Ask for more thinking in one prompt with a word | Only that request has the higher level | niche | CC-761 CC-1137 |
 | F-0365 | Switch thinking on and off for models that can | Off sends the provider's own way of saying so, and no thinking comes back; on brings it back in the same session | core | CC-323 CC-763 CC-1078 CC-1135 CC-1360 |
