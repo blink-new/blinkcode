@@ -17,6 +17,7 @@ mod code;
 mod commands;
 mod composer;
 mod diff;
+#[allow(dead_code, reason = "the views for providers and secrets are its first users")]
 mod field;
 mod format;
 mod fuzzy;
@@ -25,6 +26,7 @@ mod input;
 mod markdown;
 mod menu;
 mod meter;
+#[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;
 pub mod picture;
 mod plain;
