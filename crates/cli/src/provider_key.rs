@@ -1,0 +1,90 @@
+//! `blinkcode login openai`: the key of a provider other than Blink.
+
+use std::io::{self, IsTerminal, Read};
+
+use blinkcode_account::{ProviderKeyError, ProviderKeys, usual_variable};
+use blinkcode_protocol::Secret;
+
+use crate::{
+    account::{Failure, Here},
+    exit::Exit,
+    out,
+    secret_field::{Input, SecretField},
+};
+
+const NOT_A_KEY: &str = "A key is one word without spaces. Copy it again.";
+
+fn keys(here: &Here) -> ProviderKeys {
+    ProviderKeys::new(here.environment.clone(), here.config.paths().config.join("provider-keys.json"))
+}
+
+pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -> Result<Exit, Failure> {
+    here.config.policy().provider(provider)?;
+    ProviderKeys::check_name(provider)?;
+    let key = if from_pipe { Some(from_input()?) } else { typed(provider).await? };
+    let Some(key) = key else {
+        out::error("Cancelled. Nothing was changed.");
+        return Ok(Exit::Failed);
+    };
+    let keys = keys(here);
+    if in_file {
+        keys.save_in_file(provider, &key)?;
+        out::line(&format!("Saved the key for {provider} in a file only you can read."));
+    } else {
+        match keys.save_in_keychain(provider, &key).await {
+            Ok(()) => out::line(&format!("Saved the key for {provider} in the system keychain.")),
+            Err(error @ (ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept)) => {
+                let words =
+                    format!("{error}\nTo keep it in a private file: blinkcode login {provider} --in-file");
+                return Err(Failure::new(words, Exit::Failed));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let variable = usual_variable(provider);
+    if here.environment.get(&variable).is_some() {
+        out::note(&format!("{variable} is set and wins over the saved key."));
+    }
+    Ok(Exit::Done)
+}
+
+pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
+    keys(here).forget(provider).await?;
+    out::line(&format!("Forgot the key for {provider}. It still works until you delete it at {provider}."));
+    let variable = usual_variable(provider);
+    if here.environment.get(&variable).is_some() {
+        out::note(&format!("{variable} is still set, and its key is used."));
+    }
+    Ok(Exit::Done)
+}
+
+fn from_input() -> Result<Secret, Failure> {
+    let mut text = String::new();
+    io::stdin().take(64 * 1024).read_to_string(&mut text)?;
+    one_word(&text).ok_or_else(|| Failure::new(NOT_A_KEY, Exit::Failed))
+}
+
+async fn typed(provider: &str) -> Result<Option<Secret>, Failure> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        let words =
+            format!("Give the key through a pipe: printenv KEY | blinkcode login {provider} --with-key");
+        return Err(Failure::new(words, Exit::Usage));
+    }
+    out::note(&format!("Paste your {provider} key. It is not shown."));
+    let mut field = SecretField::open()?;
+    loop {
+        match field.next().await {
+            Input::Cancel => return Ok(None),
+            Input::Text(text) => match one_word(&text) {
+                Some(key) => return Ok(Some(key)),
+                None => field.say(NOT_A_KEY),
+            },
+        }
+    }
+}
+
+fn one_word(text: &str) -> Option<Secret> {
+    let text = text.trim();
+    let plain = !text.is_empty() && !text.contains(|c: char| c.is_whitespace() || c.is_control());
+    plain.then(|| Secret::new(text))
+}

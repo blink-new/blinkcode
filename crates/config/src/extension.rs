@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use blinkcode_protocol::{PermissionMode, model::Effort};
 use serde_json::Value;
 
-use crate::{HookHandler, McpEntry, Origin, Transport};
+use crate::{HookHandler, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
 
 /// What skills, commands, agents and output styles have in common.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -145,6 +145,7 @@ pub struct Plugin {
     /// What switched it on.
     pub origin: Origin,
     pub state: State,
+    pub(crate) hashes: Hashes,
     /// Questions to ask the person, as the plugin's manifest has them. The answers go to
     /// `pluginOptions` in the settings.
     pub user_config: Option<Value>,
@@ -194,9 +195,16 @@ pub struct McpServer {
     pub origin: Origin,
     pub plugin: Option<String>,
     pub state: State,
+    /// The plugin's folder.
+    pub(crate) folder: Option<PathBuf>,
+    pub(crate) hashes: Hashes,
 }
 
 impl McpServer {
+    pub(crate) fn new(name: String, entry: McpEntry, origin: Origin) -> Self {
+        Self { name, entry, origin, plugin: None, state: State::On, folder: None, hashes: Hashes::default() }
+    }
+
     /// The entry in the form of `.mcp.json`, variables not filled in.
     pub fn definition(&self) -> Value {
         serde_json::to_value(&self.entry).unwrap_or_default()
@@ -234,6 +242,7 @@ pub struct Hook {
     pub origin: Origin,
     /// The plugin it came with, and the folder `${CLAUDE_PLUGIN_ROOT}` stands for.
     pub plugin: Option<(String, PathBuf)>,
+    pub(crate) hashes: Hashes,
 }
 
 /// One permission rule. Relative paths in it start at `origin.base()`.
@@ -253,7 +262,7 @@ pub enum Behavior {
 
 /// Something a project brings that can run, open or pay for something, and that the person
 /// has not said yes to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct HeldBack {
     /// The key it has in the file, such as `hooks` or `mcpServers`, or what it is.
     pub kind: String,
@@ -263,6 +272,12 @@ pub struct HeldBack {
     pub origin: Origin,
     /// Changes when the thing changes. This is what the person says yes to.
     pub fingerprint: String,
+    /// Files of the project it runs, new or changed since the last yes. The yes covers them with
+    /// the content shown here.
+    pub files: Vec<RunFile>,
+    /// What can't be told about what it runs. Say this in the question.
+    pub unclear: Vec<String>,
+    pub(crate) lines: Vec<Line>,
 }
 
 /// One value for one key, for the view that explains where a setting comes from.
