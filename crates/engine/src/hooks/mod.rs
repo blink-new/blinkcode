@@ -318,8 +318,11 @@ impl AgentHost {
     fn hook_env(&self, hook: &Hook) -> Vec<(String, String)> {
         let cwd = self.shared.cwd.display().to_string();
         let mut env = self.shared.hooks.setup.env.clone();
-        env.push(("CLAUDE_PROJECT_DIR".into(), cwd.clone()));
-        env.push(("BLINKCODE_PROJECT_DIR".into(), cwd));
+        for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
+            if !env.iter().any(|(known, _)| known == name) {
+                env.push((name.into(), cwd.clone()));
+            }
+        }
         env.extend(hook.env.iter().cloned());
         env
     }

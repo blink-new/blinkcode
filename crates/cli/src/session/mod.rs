@@ -1,6 +1,7 @@
 //! Puts a session together from the command line, the settings and the crates of the program.
 //! The screen and a run without it both start here.
 
+mod extensions;
 mod facts;
 mod parts;
 mod plain_files;
@@ -15,7 +16,7 @@ use blinkcode_account::{
 use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::{Config, Instructions, Options, Paths, Settings, Severity};
 use blinkcode_engine::{
-    Agents, Compaction, Hooks, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions,
     Spent, SystemPrompt, Unrecorded,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
@@ -108,8 +109,19 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     // Until rules can be asked, no file is refused here; imports of keys and logins are
     // refused by the reader itself.
     let instructions = Instructions::load(&config, &|_| false);
-    opening.more = vec![instructions.prompt(), config.memory_prompt()];
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
+    let facts = opening.text();
+    opening.more = vec![instructions.prompt(), config.memory_prompt()];
+    let found = config.find_extensions(&[]);
+    for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
+        note(&format!("{}: {}", problem.origin, problem.message));
+    }
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let mut hooks = extensions::hooks(&config, &found, net);
+    hooks.transcript = saved.path.clone();
+    hooks.scratch = config.paths().data.join("outputs").join(&session_id);
+    let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
+    agents.facts = Some(facts);
     let effort = settings
         .models
         .get(&model)
@@ -181,8 +193,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             masker: Masker::new(provider.key),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
-            hooks: Hooks::default(),
-            agents: Agents::default(),
+            hooks,
+            agents,
         },
     );
     Ok(Assembled { session, session_id, start })
@@ -355,6 +367,8 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
 
 struct Saved {
     id: String,
+    /// The session file, unless the person wants none.
+    path: Option<PathBuf>,
     log: Arc<dyn SessionLog>,
     resume: Option<Resume>,
 }
@@ -364,7 +378,7 @@ fn open_session(cli: &RunArgs, store: &Store, cwd: PathBuf) -> Result<Saved, Fai
     let new = NewSession { cwd: cwd.clone(), id, title: cli.name.clone() };
     if cli.no_session_persistence {
         let id = new.id.map_or_else(random_id, String::from);
-        return Ok(Saved { id, log: Arc::new(Unrecorded::default()), resume: None });
+        return Ok(Saved { id, path: None, log: Arc::new(Unrecorded::default()), resume: None });
     }
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
