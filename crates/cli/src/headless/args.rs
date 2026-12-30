@@ -83,7 +83,7 @@ pub struct RunArgs {
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// The same as --permission-mode bypass
+    /// The same as --permission-mode bypass: no questions. Commands stay in the sandbox
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
@@ -138,6 +138,11 @@ pub struct RunArgs {
     /// More settings for this run: a file, or JSON
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
+
+    /// Whose settings, instructions and skills count: user, project, local, or some of them with
+    /// commas. Refusals and limits of the others stay
+    #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
+    pub setting_sources: Option<blinkcode_config::Levels>,
 
     /// Attach a file, or a folder's list of names
     #[arg(short = 'f', long = "file", value_name = "FILE")]

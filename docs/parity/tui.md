@@ -85,7 +85,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0635 | See all your sessions in one place: which ones need you, work or are done | One that needs an answer moves to the top within two seconds; you can answer from there | core | CC-365 CC-424 CC-839 CX-026 AG-029 |
 | F-0636 | Look into a session from that list without opening it, and answer it | The last turn is shown without a request, and an answer given there reaches the session | common | AG-030 |
 | F-0637 | Filter that list by state, name, folder or pull request | `s:working` leaves only those | niche | CC-842 |
-| F-0638 | Keep several sessions open and switch between them | One that ended while you were away has a mark | niche | OC-037 |
+| F-0638 | Keep several sessions open and switch between them, with a key, in the list, and by clicking | One that ended while you were away has a mark | core | OC-037 |
 | F-0639 | Get a notice when a turn ends or a question waits, only while you look elsewhere | One notice for each, by the way your terminal knows, and none while the window is in front | core | CC-174 CC-457 CC-514 CX-087 OC-047 AG-034 |
 | F-0640 | Read messages again that went by | The list has each with its time | niche | CC-242 |
 | F-0641 | See the pull request of the branch and how its checks stand | With a scripted `gh`, `#1` appears, and is gone after the merge | common | CC-162 CC-463 CC-464 |
@@ -108,7 +108,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0653 | The window's title names the session and says when it needs you | The title changes after the first turn and while a question waits, and is put back at the end | common | CC-542 CC-543 CC-874 CC-1134 |
 | F-0654 | Use the whole window, or keep to the terminal's own scrollback with `--inline` | After the end of an inline session the whole conversation is in the scrollback | core | CC-170 CC-210 CC-547 CC-1081 CC-1212 CX-014 OC-007 |
 | F-0655 | Scroll with keys and the wheel, sideways in wide tables too, at your speed | Reading above while text arrives doesn't jump; a sideways wheel moves only the table | common | CC-342 CC-555 CC-1254 CC-1401 |
-| F-0656 | Click to place the cursor, open a block or choose an answer; it can be switched off | A click in the prompt puts the cursor there, and with the mouse off the terminal gets the clicks | common | CC-1114 CC-1115 |
+| F-0656 | Click whatever the keys can choose: the cursor, a block, a link, an answer, a row of a list, an agent, a session; it can be switched off | A test clicks through every screen the way another one walks through it with the keyboard; a permission needs a second click on the marked answer; with the mouse off the terminal gets the clicks | core | CC-1114 CC-1115 |
 | F-0657 | Keep the terminal's own cursor, for screen magnifiers and for a cursor you set up | The cursor stands where the next letter goes | niche | CC-1205 |
 | F-0658 | Draw the screen anew with Ctrl+L | After foreign text on the screen it is right again, and the draft is there | common | CC-149 CC-1168 |
 | F-0659 | Use it with a screen reader: `--plain` says everything in words and only adds lines | The output has no frames, no moving signs and nothing that is written over | common | CC-084 CC-349 CC-875 CC-1038 CC-1039 CC-1040 CC-1041 CC-1045 CX-089 |

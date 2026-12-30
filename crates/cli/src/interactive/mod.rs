@@ -98,6 +98,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        mode_comes: true,
         ..Options::default()
     });
     app.set_look(look.clone());

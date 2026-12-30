@@ -44,6 +44,8 @@ const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer.
 const OVERFLOWS: u32 = 2;
 const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
+/// Where no tool shows a plan.
+const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, end with the whole plan as your answer: the steps in order, the files of each, what could go wrong, and how you will check the result. The person switches the mode when it is to be carried out. A question that needs no change is simply answered.";
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
@@ -464,11 +466,12 @@ impl Agent {
         let is_planning = self.host.mode() == PermissionMode::Plan;
         if is_planning && !self.is_planning {
             self.host.tools.find(&format!("select:{PLAN}"));
-            self.notes.push(if self.host.id.is_none() {
-                PLAN_MODE.into()
-            } else {
-                PLAN_MODE_OF_AGENT.into()
-            });
+            let note = match self.host.id {
+                Some(_) => PLAN_MODE_OF_AGENT,
+                None if self.host.tools.has(PLAN) => PLAN_MODE,
+                None => PLAN_MODE_AS_ANSWER,
+            };
+            self.notes.push(note.into());
         } else if self.is_planning && !is_planning {
             self.notes.push("Plan mode is off. You may change files now.".into());
         }
