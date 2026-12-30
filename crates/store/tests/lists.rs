@@ -253,6 +253,40 @@ fn a_new_session_is_first_whatever_the_clock_says() {
     assert_eq!(titles(&place.store, &ListQuery::default()), ["new", "from the future"]);
 }
 
+/// What the program puts beside a prompt is no prompt, no title, not found and not exported.
+#[test]
+fn only_the_persons_own_words_count() {
+    let place = Place::new();
+    let session = place.start();
+    let say = |parts: &[&str]| {
+        let parts = parts.iter().map(|text| Part::Text { text: (*text).into() }).collect();
+        add(&session, EventBody::MessageAdded { message: Message { role: Role::User, parts } })
+    };
+    say(&["<environment>\nWorking folder: /secretfolder\n</environment>"]);
+    let asked = say(&["<environment>\nDate: today\n</environment>", "make it faster"]);
+    add(&session, assistant("done"));
+    let id = session.id().clone();
+    let prompts = session.reader().unwrap().prompts().unwrap();
+    assert_eq!(
+        prompts.iter().map(|p| (p.seq, p.text.as_str())).collect::<Vec<_>>(),
+        [(asked, "make it faster")]
+    );
+    drop(session);
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        assert_eq!(titles(&place.store, &ListQuery::default()), ["make it faster"]);
+    }
+    assert!(found(&place.store, "secretfolder").is_empty() && found(&place.store, "today").is_empty());
+    assert_eq!(found(&place.store, "faster").len(), 1);
+    let mut out = Vec::new();
+    place.store.export(&id, &ExportOptions::default(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("make it faster") && !text.contains("environment"), "{text}");
+    assert_eq!(text.matches("## You").count(), 1);
+}
+
 /// CC-006, CC-059, CX-022.
 #[test]
 fn a_session_is_found_by_id_name_or_file() {
@@ -437,6 +471,34 @@ fn cleaning_keeps_what_is_wanted() {
     assert!(matches!(store.resume(&old), Err(StoreError::Deleted(_))));
     assert_eq!(titles(store, &ListQuery::default()), ["kept"]);
     store.resume(&kept).unwrap();
+
+    // AGENT-487: the clock is wrong by a year, in either direction.
+    store.delete(&kept).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let year = 365 * 86_400_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let rules = CleanRules { keep_deleted: Duration::ZERO, ..CleanRules::default() };
+    for last in [now - year, now + year] {
+        fs::write(sessions.join(".cleaned"), last.to_string()).unwrap();
+        assert_eq!(store.clean(&rules).unwrap(), Default::default());
+        assert!(store.read(&kept).is_ok());
+    }
+    assert!(store.clean(&rules).unwrap().erased.contains(&kept), "and the next time it is clean again");
+}
+
+/// STATE-054: a project whose name is not Unicode is listed and searched like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_with_an_odd_name_is_found() {
+    use std::os::unix::ffi::OsStrExt;
+    let place = Place::new();
+    let odd = place.dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff"));
+    fs::create_dir(&odd).unwrap();
+    talk(&place, &odd, &["a question about it"]);
+    place.store.refresh_index().unwrap();
+    assert_eq!(found(&place.store, "question"), ["a question about it"]);
+    let project = place.store.project(&odd).unwrap().id;
+    assert!(place.store.latest(&project).unwrap().is_some());
 }
 
 /// STATE-176: files a fork still names stay as long as the fork.

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use blinkcode_api::ModelError;
-use blinkcode_models::estimate_tokens;
+use blinkcode_models::{estimate_message, estimate_tokens};
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus,
 };
@@ -248,6 +248,7 @@ impl Agent {
             opening: self.opening.as_deref().unwrap_or_default(),
             words: &words,
             summary: &summary,
+            plan: lock(&self.host.shared.plan).clone().filter(|_| self.host.id.is_none()),
             todos: &lock(&self.host.todos).clone(),
             background: background.iter().map(|(id, title)| format!("{id}: {title}")).collect(),
             in_the_middle,
@@ -371,22 +372,30 @@ async fn write_summary(
 /// Shortens a copy of the conversation until a model with a small window can read it: first
 /// the results go, then the oldest messages.
 fn fit(messages: &mut Vec<Arc<Message>>, room: u64) {
-    let size = |messages: &[Arc<Message>]| {
-        messages.iter().map(|m| blinkcode_models::estimate_message(m)).sum::<u64>()
-    };
-    if size(messages) <= room {
+    // Each message is counted once: a session can have ten thousand of them.
+    let mut sizes: Vec<u64> = messages.iter().map(|message| estimate_message(message)).collect();
+    let mut left: u64 = sizes.iter().sum();
+    if left <= room {
         return;
     }
-    for message in messages.iter_mut().filter(|message| message.role == Role::Tool) {
+    let results = messages.iter_mut().zip(&mut sizes).filter(|(message, _)| message.role == Role::Tool);
+    for (message, size) in results {
         Arc::make_mut(message).clear_results();
+        left -= *size;
+        *size = estimate_message(message);
+        left += *size;
     }
-    while messages.len() > 1 && size(messages) > room {
-        messages.remove(0);
+    let mut cut = 0;
+    while cut + 1 < messages.len() && left > room {
+        left -= sizes[cut];
+        cut += 1;
         // A result must not stand without its call.
-        while messages.first().is_some_and(|message| message.role == Role::Tool) {
-            messages.remove(0);
+        while messages.get(cut).is_some_and(|message| message.role == Role::Tool) {
+            left -= sizes[cut];
+            cut += 1;
         }
     }
+    messages.drain(..cut);
 }
 
 /// The message that stands in place of what was summarised.
@@ -394,6 +403,8 @@ struct StartText<'a> {
     opening: &'a str,
     words: &'a [String],
     summary: &'a str,
+    /// What the person approved.
+    plan: Option<String>,
     todos: &'a [Todo],
     background: Vec<String>,
     /// The model was working, not waiting for the person.
@@ -422,6 +433,10 @@ impl StartText<'_> {
         }
         text.push_str("\nYour summary:\n");
         text.push_str(self.summary);
+        if let Some(plan) = &self.plan {
+            text.push_str("\n\nThe plan the person approved:\n");
+            text.push_str(plan);
+        }
         if !self.todos.is_empty() {
             text.push_str("\n\nYour to-do list:\n");
             for todo in self.todos {
@@ -510,6 +525,7 @@ mod tests {
             words: &words,
             summary: "Half done.",
             todos: &todos,
+            plan: Some("1. Test first.".into()),
             background: vec!["b1: make serve".into()],
             in_the_middle: false,
         };

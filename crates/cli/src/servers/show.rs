@@ -3,32 +3,29 @@
 use std::{io::IsTerminal, sync::Arc, time::Duration};
 
 use blinkcode_config::{HeldBack, hide_secrets};
-use blinkcode_mcp::{Error, Mcp, Scope, ServerState, ServerStatus};
+use blinkcode_mcp::{Error, Scope, ServerState, ServerStatus};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
-use super::{ServerFiles, scope, start};
+use super::{ServerFiles, Servers, scope, start};
 use crate::{account::Failure, exit::Exit, out};
 
 /// Longer than any server may take to start.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failure> {
-    let mcp = start(files);
-    let count = mcp.servers().len();
+    let servers = start(files);
+    let count = servers.list().len();
     if count > 0 && std::io::stderr().is_terminal() {
         out::note(&format!("Trying {count} server{} …", if count == 1 { "" } else { "s" }));
     }
-    let servers = tried(&mcp).await;
-    mcp.shutdown().await;
-    let waiting = files.waiting();
+    let servers = tried(&servers).await;
     if as_json {
-        let all = servers.iter().map(|server| to_json(files, server)).chain(waiting.iter().map(question));
-        let all: Vec<Value> = all.collect();
+        let all: Vec<Value> = servers.iter().map(|server| to_json(files, server)).collect();
         out::line(&Value::Array(all).to_string());
         return Ok(Exit::Done);
     }
-    if servers.is_empty() && waiting.is_empty() {
+    if servers.is_empty() {
         out::line("There are no MCP servers. `blinkcode mcp add --help` shows how to add one.");
     }
     for server in &servers {
@@ -38,26 +35,12 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
             out::line(&format!("  Not used, because this one is closer: {}", file.display()));
         }
     }
-    for held in &waiting {
-        out::line(&format!("{}: {WAITS}", held.name));
-        out::line(&format!("  {}  ({})", hide_secrets(&held.what), whose(scope(held.origin.level))));
-    }
     Ok(Exit::Done)
 }
 
 pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<Exit, Error> {
     let files = files.only(name)?;
-    if let Some(held) = files.waiting().first() {
-        if as_json {
-            out::line(&question(held).to_string());
-        } else {
-            ask(held);
-        }
-        return Ok(Exit::Done);
-    }
-    let mcp = start(&files);
-    let servers = tried(&mcp).await;
-    mcp.shutdown().await;
+    let servers = tried(&start(&files)).await;
     let Some(server) = servers.first() else {
         return Err(Error::UnknownServer { name: name.into(), known: Vec::new() });
     };
@@ -73,8 +56,9 @@ pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<
     })
 }
 
-/// The servers after each of them started or failed to.
-async fn tried(mcp: &Mcp) -> Vec<ServerStatus> {
+/// The servers after each of them started or failed to. They are ended then.
+async fn tried(servers: &Servers) -> Vec<ServerStatus> {
+    let mcp = &servers.mcp;
     mcp.settled(PATIENCE).await;
     let mut starts = JoinSet::new();
     // One whose tools are known from last time waits for its first use.
@@ -84,11 +68,17 @@ async fn tried(mcp: &Mcp) -> Vec<ServerStatus> {
         starts.spawn(async move { mcp.restart(&server.name).await.ok() });
     }
     tokio::time::timeout(PATIENCE, starts.join_all()).await.ok();
-    mcp.servers()
+    let list = servers.list();
+    mcp.shutdown().await;
+    list
 }
 
 fn in_full(files: &ServerFiles, server: &ServerStatus) {
     out::line(&format!("{}: {}", server.name, state(&server.state, server.tools.len())));
+    if let ServerState::HeldBack { question } = &server.state {
+        ask(question);
+        return;
+    }
     out::line(&format!("{}: {}", server.transport, target(server)));
     if let Some(entry) = used(files, server) {
         let file = entry.origin.file.display();
@@ -124,9 +114,8 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
 
 const WAITS: &str = "waits for your yes. Open `blinkcode` here and type /trust";
 
-/// Everything a person needs for the yes, without what is only for us.
+/// Everything a person needs for the yes.
 fn ask(held: &HeldBack) {
-    out::line(&format!("{}: {WAITS}", held.name));
     out::line(&format!("It would run: {}", hide_secrets(&held.what)));
     out::line(&format!("From {} ({})", held.origin.file.display(), whose(scope(held.origin.level))));
     for file in &held.files {
@@ -134,13 +123,6 @@ fn ask(held: &HeldBack) {
         out::line(&format!("It runs {}, which is {how}.", file.path.display()));
     }
     held.unclear.iter().for_each(|unclear| out::line(unclear));
-}
-
-fn question(held: &HeldBack) -> Value {
-    json!({
-        "name": held.name, "scope": scope(held.origin.level), "state": "needs_approval",
-        "target": hide_secrets(&held.what), "file": held.origin.file, "question": held,
-    })
 }
 
 fn state(state: &ServerState, tools: usize) -> String {
@@ -198,7 +180,11 @@ fn to_json(files: &ServerFiles, server: &ServerStatus) -> Value {
         state.into_iter().for_each(|(key, value)| all[key] = value);
     }
     all["target"] = target(server).into();
-    all["file"] = json!(used(files, server).map(|place| place.origin.file));
+    let held = match &server.state {
+        ServerState::HeldBack { question } => Some(question.origin.file.clone()),
+        _ => None,
+    };
+    all["file"] = json!(held.or_else(|| used(files, server).map(|place| place.origin.file)));
     all["not_used"] = json!(unused(files, server));
     all["last_output"] = server.last_output.iter().map(|line| hide_secrets(line)).collect();
     all

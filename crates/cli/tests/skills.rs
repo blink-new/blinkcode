@@ -33,6 +33,34 @@ async fn the_model_sees_names_first_and_reads_a_skill_when_it_needs_it() {
     assert!(result.replace('\\', "/").contains(".claude/skills/release/steps.md"), "{result}");
 }
 
+/// F-0559: a skill by its name, and one that isn't there.
+#[tokio::test]
+async fn a_wrong_name_gives_the_names_there_are() {
+    let stage = Stage::new([]).await;
+    home_file(&stage, ".claude/skills/release/SKILL.md", SKILL);
+    home_file(
+        &stage,
+        ".claude/skills/review/SKILL.md",
+        "---\ndescription: How we review.\n---\nRead it twice.\n",
+    );
+    home_file(
+        &stage,
+        ".claude/skills/secret/SKILL.md",
+        "---\ndescription: Only for me.\ndisable-model-invocation: true\n---\nHands off.\n",
+    );
+    for (id, name) in [("c1", "relase"), ("c2", "review")] {
+        stage.model.push(Reply::tool_calls(&[(id, "Skill", json!({"skill": name}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "Publish it"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let (wrong, right) = (last_text(&asked[1]), last_text(&asked[2]));
+    assert!(wrong.contains("There is no skill named relase. There are: "), "{wrong}");
+    assert!(wrong.contains("release") && wrong.contains("review") && !wrong.contains("secret"), "{wrong}");
+    assert!(right.contains("Read it twice."), "{right}");
+}
+
 /// F-0125, F-0129: `/name` is a skill, or a file in `commands`.
 #[tokio::test]
 async fn a_slash_and_a_name_start_a_skill_or_a_command() {
