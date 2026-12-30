@@ -39,6 +39,19 @@ fn outside(command: &str) -> (&'static str, Value) {
     ("Bash", json!({"command": command, "unconfined_reason": "the test wants it"}))
 }
 
+/// What a command says to wait until the test makes this file.
+fn until(name: &str) -> String {
+    format!("until [ -e {name} ]; do sleep 0.1; done")
+}
+
+/// Makes the file once the model was asked so often. So the order of things hangs on no clock.
+async fn make_when_asked(stage: &Stage, times: usize, name: &str) {
+    while stage.asked().len() < times {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    stage.write(name, "");
+}
+
 /// Nobody is there, and nothing was said about permissions.
 const PLAIN: &[&str] = &["-p", "go"];
 
@@ -287,10 +300,10 @@ const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 #[tokio::test]
 async fn a_command_has_a_time_limit_and_is_not_lost_at_its_end() {
     let stage = stage().await;
-    let slow = json!({"command": "echo early; sleep 3; echo late", "timeout": 1000});
+    let slow = json!({"command": format!("echo early; {}; echo late", until("go")), "timeout": 1000});
     plan(&stage, &[run("echo out; echo err >&2; exit 3"), ("Bash", slow)]);
     stage.model.push(Reply::text("It has ended."));
-    let ended = stage.run(GO).await;
+    let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 3, "go"));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[0], "out\nerr\n[exit code 3]");
@@ -345,12 +358,12 @@ async fn a_background_command_reports_its_end() {
     let stage = stage().await;
     let start = |command: &str| ("Bash", json!({"command": command, "run_in_background": true}));
     let (_, server) = start("exec sleep 30");
-    let (_, build) = start("sleep 3; echo built; exit 4");
+    let (_, build) = start(&format!("{}; echo built; exit 4", until("go")));
     stage.model.push(Reply::tool_calls(&[("a", "Bash", server), ("b", "Bash", build)]));
     stage.model.push(Reply::text("Both run."));
     stage.model.push(Reply::tool_calls(&[("c", "KillShell", json!({"shell_id": "shell_1"}))]));
     stage.model.push(Reply::text("Done."));
-    let ended = stage.run(GO).await;
+    let (ended, ()) = tokio::join!(stage.run(GO), make_when_asked(&stage, 2, "go"));
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let asked = stage.asked();
     assert_eq!(asked.len(), 4, "nobody asks in between");
@@ -366,7 +379,7 @@ async fn a_background_command_is_looked_at_and_ended_with_its_children() {
     let stage = stage().await;
     let beat = "(while true; do date +%s%N > beat; sleep 0.1; done) & echo up; sleep 60";
     let calls = [
-        ("Bash", json!({"command": beat, "run_in_background": true})),
+        ("Bash", json!({"command": beat, "run_in_background": true, "wake_on": "up"})),
         ("BashOutput", json!({"shell_id": "shell_1", "timeout": 1})),
         ("KillShell", json!({"shell_id": "shell_1"})),
         run("cat beat; sleep 1; cat beat"),
@@ -417,38 +430,46 @@ async fn nothing_found_is_no_failure() {
     assert_eq!(failed, [false, true]);
 }
 
-/// F-0529
+/// F-0529: each of two lines, and each of two messages, wakes the model once.
 #[tokio::test]
 async fn a_line_or_a_message_wakes_the_model() {
     use tokio::io::AsyncWriteExt;
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = server.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        let (mut line, _) = server.accept().await.unwrap();
-        for message in ["ready one\n", "ready two\n"] {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            line.write_all(message.as_bytes()).await.unwrap();
-        }
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    });
-    let prints = "sleep 1.5; echo ready one; sleep 1.5; echo ready two; echo not this; sleep 1.5";
-    let listens = format!("exec 3<>/dev/tcp/127.0.0.1/{port}; cat <&3");
-    for (command, reason) in [(prints, None), (&*listens, Some("a local server"))] {
+    let listens =
+        format!("exec 3<>/dev/tcp/{}; cat <&3", server.local_addr().unwrap().to_string().replace(':', "/"));
+    let prints = format!(
+        "echo ready; {}; echo ready one; {}; echo ready two; echo not this; {}",
+        until("a"),
+        until("b"),
+        until("c")
+    );
+    for (command, reason) in [(prints, None), (listens, Some("a local server"))] {
         let stage = stage().await;
         let input = json!({"command": command, "run_in_background": true, "wake_on": "^ready",
-            "timeout": 500, "unconfined_reason": reason});
-        // It says something at once, so that the first look is short.
+            "unconfined_reason": reason});
         stage.model.push(Reply::tool_calls(&[("a", "Bash", input)]));
-        for text in ["Waiting.", "One.", "Two.", "Done."] {
-            stage.model.push(Reply::text(text));
-        }
-        let ended = stage.run(GO).await;
+        ["Waiting.", "One.", "Two.", "Done."].iter().for_each(|text| stage.model.push(Reply::text(text)));
+        let happens = async {
+            let mut line = if reason.is_some() { Some(server.accept().await.unwrap().0) } else { None };
+            // The first line comes at once, so the call doesn't wait for one.
+            if let Some(line) = &mut line {
+                line.write_all(b"ready\n").await.unwrap();
+            }
+            for (times, name, message) in [(2, "a", "ready one\n"), (3, "b", "ready two\n"), (4, "c", "")] {
+                make_when_asked(&stage, times, name).await;
+                if let Some(line) = &mut line {
+                    line.write_all(message.as_bytes()).await.unwrap();
+                }
+            }
+        };
+        let (ended, ()) = tokio::join!(stage.run(GO), happens);
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         let told: Vec<String> = stage.asked().iter().skip(1).map(last_text).collect();
-        let count = |word: &str| told.iter().filter(|text| text.contains(word)).count();
-        assert!(count("ready one") >= 1 && count("ready two") >= 1, "{told:#?}");
-        assert!(!told.iter().any(|t| t.contains("printed:") && t.contains("not this")), "{told:#?}");
-        assert!(told.len() <= 4, "nobody asks in between: {told:#?}");
+        assert_eq!(told.len(), 4, "the start, two events and the end: {told:#?}");
+        assert!(told[0].starts_with("ready\n[shell_1"), "{told:#?}");
+        assert!(told[1].contains("printed:\nready one\n("), "{told:#?}");
+        assert!(told[2].contains("printed:\nready two\n("), "{told:#?}");
+        assert!(told[3].contains("ended with exit code 0"), "{told:#?}");
     }
 }
 

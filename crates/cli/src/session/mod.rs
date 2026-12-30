@@ -25,7 +25,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Masker, PermissionMode, Secret};
+use blinkcode_protocol::{Masker, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
