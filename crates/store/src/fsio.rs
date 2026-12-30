@@ -14,6 +14,31 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Names this run of the machine, from its start to its end. `None` where it can't be told.
+pub(crate) fn this_run() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|id| id.trim().to_owned());
+    #[cfg(target_vendor = "apple")]
+    {
+        let mut id = [0u8; 64];
+        let mut len = id.len();
+        // SAFETY: the name is a C string, `id` has room for `len` bytes, and nothing is set.
+        let failed = unsafe {
+            libc::sysctlbyname(
+                c"kern.bootsessionuuid".as_ptr(),
+                id.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        let text = std::ffi::CStr::from_bytes_until_nul(&id).ok()?.to_str().ok()?;
+        (failed == 0 && !text.is_empty()).then(|| text.to_owned())
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    None
+}
+
 /// Unguessable bytes. The system refusing them would be fatal for every program on it.
 pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -201,6 +226,13 @@ mod tests {
         }
         replace(&link, b"new").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[test]
+    fn a_run_of_the_machine_has_a_name() {
+        assert!(this_run().is_some_and(|id| id.len() > 20));
+        assert_eq!(this_run(), this_run());
     }
 
     /// STATE-011, STATE-012: an unfinished replacement is never taken for the file.

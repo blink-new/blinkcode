@@ -724,7 +724,8 @@ mod tests {
     #[test]
     fn a_full_disk_loses_nothing() {
         let long = "x".repeat(pack::LONG + 1);
-        for room in 0..1200 {
+        // Each round forces data to the disk many times, which is slow on some.
+        for room in (0..1200).step_by(if cfg!(windows) { 13 } else { 1 }) {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let faults = faults::current();

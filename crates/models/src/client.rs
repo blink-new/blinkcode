@@ -17,7 +17,9 @@ use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
 use serde_json::{Map, Value};
 
 use crate::{
-    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature, estimate_request,
+    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature,
+    endpoint::safe_address,
+    estimate_request,
     failure::{Place, Refusal, retry_after, window_in},
     history::Origin,
     json::Read,
@@ -263,7 +265,7 @@ impl Client {
     fn place(&self, url: &str, model: &str, key: Option<&Secret>) -> Place {
         Place {
             provider: self.0.endpoint.title().to_owned(),
-            url: url.split('?').next().unwrap_or_default().to_owned(),
+            url: safe_address(url),
             model: model.to_owned(),
             masker: Masker::new(key.cloned()),
         }
@@ -430,7 +432,7 @@ impl Client {
                     "{} did not begin to answer in {} seconds ({}).",
                     endpoint.title(),
                     patience.as_secs(),
-                    prepared.url
+                    place.url
                 );
                 return Err(
                     ModelError::Unavailable { message: place.clean(&message), retry_after: None }.into()
@@ -629,7 +631,20 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
     let named = |field: &str| {
         said.match_indices(field).any(|(at, _)| {
             let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-            !said[..at].ends_with(is_part) && !said[at + field.len()..].starts_with(is_part)
+            let before = said[..at].trim_end();
+            let after = said[at + field.len()..].trim_start();
+            let path_error = said.contains("extra_forbidden");
+            let introduced = before.ends_with([':', '`', '\"', '\''])
+                || before.ends_with("field")
+                || before.ends_with("parameter")
+                || before.ends_with("property")
+                || (path_error && before.ends_with('.'))
+                || (at == 0 && after.starts_with(':'));
+            introduced
+                && !before.ends_with('/')
+                && !said[at + field.len()..].starts_with('/')
+                && !before.ends_with(is_part)
+                && !said[at + field.len()..].starts_with(is_part)
         })
     };
     OPTIONAL
@@ -808,9 +823,24 @@ mod tests {
             find("`reasoning_effort` is not supported by this model").as_deref(),
             Some("reasoning_effort")
         );
+        assert_eq!(
+            find("reasoning_effort: unknown field").as_deref(),
+            Some("reasoning_effort"),
+            "a field-first refusal must still be learned"
+        );
         assert_eq!(find("The reasoning_content in the thinking mode must be passed back to the API."), None);
         assert_eq!(find("unknown field `session_id`"), None, "it was not sent");
         assert_eq!(find("Unsupported model"), None);
+        assert_eq!(
+            find("Unsupported model `zai/reasoning_effort`"),
+            None,
+            "an unrelated model error must not remove a sent field"
+        );
+        assert_eq!(
+            find("Unsupported model foo.reasoning_effort"),
+            None,
+            "a dotted model name must not remove a sent field"
+        );
         assert_eq!(find("messages must not be empty"), None);
     }
 }
