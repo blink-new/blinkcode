@@ -129,8 +129,9 @@ async fn one_dead_connection_leaves_nobody_waiting() {
     let server = Server::start(|number, stream| async move {
         let mut connection = h2::server::handshake(stream).await.unwrap();
         let mut open = Vec::new();
+        let mut is_first = number == 0;
         while let Some(Ok((_, mut to))) = connection.accept().await {
-            if number > 0 {
+            if number > 0 || std::mem::take(&mut is_first) {
                 answer(to);
                 continue;
             }
@@ -144,6 +145,8 @@ async fn one_dead_connection_leaves_nobody_waiting() {
         }
     })
     .await;
+    // Whoever comes first opens the line. Fifty at once would open several, and share none.
+    assert_eq!(server.ask().await.unwrap(), "ok");
     let server = Arc::new(server);
     let asked: Vec<_> = (0..MANY)
         .map(|_| {
