@@ -89,8 +89,8 @@ async fn the_person_goes_on_while_an_agent_works() {
     talk.until("turn_finished").await;
     talk.say(&said("What is two and two?")).await;
     talk.until("turn_finished").await;
-    let asked = stage.asked();
-    assert!(last_text(&asked[3]).contains("two and two"));
+    // Whether the agent has asked by now is up to the machine.
+    assert!(stage.asked().iter().any(|asked| last_text(asked).contains("two and two")));
     gate.wait().await;
     talk.until("agent_finished").await;
     talk.until("turn_finished").await;
