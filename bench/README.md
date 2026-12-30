@@ -6,6 +6,7 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 |---|---|
 | `blinkcode_bench.model_server` | A model server that costs nothing: plays a script in Chat Completions, Responses and Messages, and writes down every request |
 | `blinkcode_bench.speed` | Start, memory, CPU, download and prompt size of real releases, each run in a new container |
+| `blinkcode_bench.sets` | Which public tasks are for tuning, and which nobody opens before the final run: [`sets/tasks.json`](sets/tasks.json) |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
 
@@ -15,6 +16,7 @@ uv run ruff check . && uv run ruff format --check .
 ```
 
 **Rules**
+- Nobody, person or agent, opens a held-out task, or anyone's public runs of it. The list was written down before any tuning, with a hash. `sets/held-out-uses.jsonl` records every time a run opened it.
 - An agent, or a command a model chose, runs only in a container that holds no login, and never sees the environment of the person who started it.
 - A number comes from a run or stays empty. Whatever could not be measured is named, with the reason.
 - Nothing here calls a paid model unless a person starts it with a limit in dollars.
