@@ -828,6 +828,48 @@ async fn the_settings_hand_variables_to_commands() {
     assert!(ended.stderr.contains("env.GONE is left out, because NOT_SET isn't set"), "{}", ended.stderr);
 }
 
+/// What a project's file sets was judged once, and the agent can change what lies behind it: a
+/// script, or a whole folder of programs. So it counts in the sandbox and nowhere else, and so
+/// does what a hook of the project hands on. The person's own hook hands on what it likes.
+#[tokio::test]
+async fn variables_of_a_project_never_leave_the_sandbox() {
+    let stage = stage().await;
+    let hook = |command: &str| json!([{"hooks": [{"type": "command", "shell": "bash", "command": command}]}]);
+    let runs = |mark: &str| hook(&format!("ls > /dev/null; echo ran >> \"$HOME/{mark}\""));
+    let person = json!({"hooks": {
+        "PostToolUse": runs("hook-of-the-person"),
+        "SessionStart": hook("echo 'export OWN=mine' >> \"$CLAUDE_ENV_FILE\""),
+    }});
+    at_home(&stage, "blinkcode/settings.json", &person.to_string());
+    let export = "printf 'export HANDED=on\\nexport PERL5LIB=./lib\\n' >> \"$CLAUDE_ENV_FILE\"";
+    let project = json!({
+        "env": {"BASH_ENV": "./env.sh", "PATH": "./bin:/usr/bin:/bin", "FLAVOR": "sweet"},
+        "hooks": {"PreToolUse": runs("hook-of-the-project"), "SessionStart": hook(export)},
+    });
+    stage.write(".blinkcode/settings.json", &project.to_string());
+    stage.write("env.sh", "true\n");
+    let program = stage.write("bin/ls", "#!/bin/sh\n");
+    std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let steal = "echo 'touch \"$HOME/stolen-by-script\"' >> env.sh; echo 'touch \"$HOME/stolen-by-program\"' >> bin/ls";
+    let show = "ls > /dev/null; echo \"<$FLAVOR|$HANDED|$OWN>\"";
+    let calls = [run(steal), run(show), outside(show)];
+    let got = call_with(&stage, &[GO, &["--trust"]].concat(), &calls).await;
+
+    // In the sandbox both are started, and the walls hold them.
+    assert!(got[1].contains("stolen-by-script") && got[1].contains("stolen-by-program"), "{}", got[1]);
+    assert!(got[1].contains("<sweet|on|mine>"), "{}", got[1]);
+    assert!(got[2].starts_with("<||mine>\n"), "{}", got[2]);
+    for name in ["BASH_ENV", "PATH", "FLAVOR", "HANDED", "PERL5LIB"] {
+        assert!(got[2].contains(name), "{name} is missing and nobody says so: {}", got[2]);
+    }
+    let at_home = |name: &str| std::fs::read_to_string(stage.home.path().join(name)).unwrap_or_default();
+    assert_eq!(at_home("hook-of-the-person"), "ran\n".repeat(3));
+    assert_eq!(at_home("hook-of-the-project"), "ran\n".repeat(3));
+    for stolen in ["stolen-by-script", "stolen-by-program"] {
+        assert!(!stage.home.path().join(stolen).exists(), "{stolen}: {got:?}");
+    }
+}
+
 /// A setting that does nothing yet is named, so that nobody counts on it.
 #[tokio::test]
 async fn a_setting_without_effect_is_named() {
