@@ -65,8 +65,10 @@ async fn a_folded_result_opens_and_is_complete() {
     assert!(!terminal.screen().contains("row 30 of the file"), "folded\n{}", terminal.screen());
     terminal.press(Key::Ctrl('o')).unwrap();
     terminal.wait_for("▸ I read it.").unwrap();
-    // Between the two stands what the program said about the short count of tokens.
-    for _ in 0..2 {
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_until("the mark to move", |screen| !screen.contains("▸ I read it.")).unwrap();
+    if !terminal.screen().contains("▸ Read") {
+        // What the program says about the scripted count of tokens stands between the two.
         terminal.press(Key::Up).unwrap();
     }
     terminal.wait_for("▸ Read").unwrap();
@@ -362,4 +364,31 @@ async fn the_status_says_what_holds_and_where_it_is_set() {
         assert!(screen.contains(part), "{part} is missing\n{screen}");
     }
     assert!(screen.contains("esc to stop"), "the answer goes on\n{screen}");
+}
+
+/// F-0441: what would change, with its place in the file, and one yes for the whole session.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_yes_covers_the_edits_of_the_session() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one\ntwo\nthree\nfour\n");
+    let edit = |id, old, new| {
+        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
+    };
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(edit("c2", "three", "3"));
+    stage.model.push(edit("c3", "two", "2"));
+    stage.model.push(Reply::text("Both are changed."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("Change a.txt?").unwrap();
+    for part in ["2   two", "3 − three", "3 + 3", "4   four", "Changing files needs your yes in this mode."]
+    {
+        terminal.wait_for(part).unwrap();
+    }
+    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    assert!(terminal.screen().contains("2  Yes, and don't ask again for edits in this session"));
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Both are changed.").unwrap();
+    assert_eq!(stage.read("a.txt"), "one\n2\n3\nfour\n");
+    terminal.wait_for("Edits freely").unwrap();
 }

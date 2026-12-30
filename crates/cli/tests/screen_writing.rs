@@ -186,6 +186,11 @@ async fn what_was_cut_or_deleted_comes_back() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_mark_shows_the_keys() {
     let (stage, terminal) = ready([]).await;
+    // Also when something was written before and taken back.
+    terminal.type_text("something").unwrap();
+    terminal.wait_for("› something").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
     terminal.type_text("?").unwrap();
     terminal.wait_for("Search earlier prompts").unwrap();
     terminal.type_text("a").unwrap();

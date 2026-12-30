@@ -800,7 +800,11 @@ impl App {
                 None
             }
         };
-        if let Some((request_id, decision)) = answer {
+        if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            if frees_edits {
+                // Before the answer, so that it holds for the next edit already.
+                self.commands.push(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits });
+            }
             self.commands.push(Command::Permission { request_id, decision });
         }
     }

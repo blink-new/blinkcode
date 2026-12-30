@@ -333,6 +333,14 @@ impl Window<'_> {
                     app.set_look(look);
                     self.is_dirty = true;
                 }
+                Message::Preview { request_id, path, change } => {
+                    app.preview(request_id, &path, &change);
+                    self.is_dirty = true;
+                }
+                Message::StatusLine(text) => {
+                    app.set_status_line(&text);
+                    self.is_dirty = true;
+                }
                 Message::Status(more) => {
                     app.show_status(&more);
                     self.is_dirty = true;

@@ -46,6 +46,13 @@ pub enum Message {
     History(Vec<String>),
     Models(Vec<Choice>),
     Look(Look),
+    StatusLine(String),
+    /// The change that a question asks about.
+    Preview {
+        request_id: String,
+        path: String,
+        change: String,
+    },
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
@@ -120,6 +127,17 @@ impl Inbox {
     /// The settings have been read.
     pub fn look(&self, look: Look) {
         self.system(Message::Look(look));
+    }
+
+    /// The change that the question `request_id` asks about, as a unified diff. Best sent before
+    /// the question itself.
+    pub fn preview(&self, request_id: String, path: String, change: String) {
+        self.system(Message::Preview { request_id, path, change });
+    }
+
+    /// What the person's own status command printed, colors and links included.
+    pub fn status_line(&self, text: String) {
+        self.system(Message::StatusLine(text));
     }
 
     /// The project would run these. They stay off until the person says yes.

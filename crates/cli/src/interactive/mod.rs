@@ -6,6 +6,7 @@
 mod earlier;
 mod folder;
 mod look;
+mod preview;
 mod status;
 mod trust;
 
@@ -220,7 +221,12 @@ async fn relay(
     loop {
         tokio::select! {
             event = session.next_event() => match event {
-                Some(event) => inbox.send(event),
+                Some(event) => {
+                    if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                        inbox.preview(request_id, path, change);
+                    }
+                    inbox.send(event);
+                }
                 None => break,
             },
             command = commands.recv(), if !is_leaving => {

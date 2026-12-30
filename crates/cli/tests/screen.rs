@@ -27,7 +27,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     say(&terminal, "fix the typo");
 
     terminal.wait_for("Change greeting.txt?").unwrap();
-    terminal.wait_for("+ world").unwrap();
+    terminal.wait_for("1 + hello world").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello wrold\n", "nothing changes before the answer");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();

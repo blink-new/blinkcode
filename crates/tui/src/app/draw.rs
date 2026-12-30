@@ -28,7 +28,7 @@ impl App {
         if self.is_searching() {
             self.go_on_searching();
         }
-        let mut bottom = screen.rows();
+        let mut bottom = self.draw_own_lines(screen, &place);
         bottom = self.draw_meter(screen, &place, bottom);
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
@@ -54,6 +54,20 @@ impl App {
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
+    }
+
+    /// The person's own lines stand at the very bottom, when there is room for them.
+    fn draw_own_lines(&self, screen: &mut Screen, place: &Place) -> usize {
+        let count = self.own_lines.len();
+        if count == 0 || screen.rows() < 16 + count {
+            return screen.rows();
+        }
+        let top = screen.rows() - count - 1;
+        for (at, line) in self.own_lines.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, line);
+        }
+        // The line of the meter keeps its place right above, without the blank row between.
+        top + 1
     }
 
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {

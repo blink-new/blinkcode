@@ -234,7 +234,7 @@ fn overstrike(line: &str) -> Cow<'_, str> {
 }
 
 /// Bytes of the escape code `text` starts with. One that never ends is given up at the line end.
-fn escape_length(text: &str) -> usize {
+pub fn escape_length(text: &str) -> usize {
     let mut chars = text.char_indices();
     let Some((_, first)) = chars.next() else { return 0 };
     let kind = match first {

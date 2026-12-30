@@ -17,10 +17,12 @@ use reading::Reading;
 
 use crate::{
     agents::{Agent, AgentList, Agents},
+    ansi,
     ask::Ask,
     attach::{self, Dropped},
     commands::{self, CustomCommand},
     composer::Composer,
+    diff::Diff,
     format, fuzzy,
     input::{Code, Input, Key},
     menu::{self, Menu},
@@ -43,6 +45,9 @@ const MAX_TEXT: usize = 100;
 const MARGIN: usize = 4;
 /// After this long without a sign from the model, say so.
 const SILENCE_MS: u64 = 10_000;
+
+/// The most rows that the person's own status command gets.
+const OWN_LINES: usize = 3;
 
 /// How long a passing line stays.
 const SAID_MS: u64 = 3_000;
@@ -140,6 +145,8 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     look: Look,
+    /// What the person's own command says, under everything else.
+    own_lines: Vec<Line>,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
@@ -276,6 +283,7 @@ impl App {
             models: Vec::new(),
             held: HeldBack::default(),
             look: Look::default(),
+            own_lines: Vec::new(),
             menu: None,
             asked: 0,
             history: Vec::new(),
@@ -347,6 +355,8 @@ impl App {
                     reason,
                     rule: suggested_rule,
                     destructive,
+                    may_free_edits: self.mode == PermissionMode::Default,
+                    preview: None,
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
@@ -628,6 +638,11 @@ impl App {
     }
 
     /// Say something that goes away by itself.
+    /// The change that a question asks about, as a unified diff with its place in the file.
+    pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
+        self.questions.preview(request_id, Diff::parse(path, change));
+    }
+
     /// The project would run these, and may not yet. That stops nothing else.
     pub fn hold(&mut self, held: HeldBack) {
         if !held.things.is_empty() && !self.transcript.is_empty() {
@@ -642,6 +657,11 @@ impl App {
         }
         self.options.still |= look.still;
         self.look = look;
+    }
+
+    /// What the person's own status command printed. Nothing takes its lines away.
+    pub fn set_status_line(&mut self, text: &str) {
+        self.own_lines = ansi::lines(text, OWN_LINES);
     }
 
     /// The colors to draw with now: while the list of themes is open, those of the marked one.
