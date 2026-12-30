@@ -1,0 +1,156 @@
+//! `blinkcode update`: tells about a new version, installs it after a yes, and goes back.
+
+use std::io::{self, BufRead, IsTerminal, Write};
+
+use blinkcode_config::{Channel as Follow, Config};
+use blinkcode_net::{Net, Settings};
+use blinkcode_update::{Changed, Channel, Releases, Rules, Updater, Version, this_version};
+
+use crate::{
+    account::{self, Failure, Here},
+    exit::Exit,
+    out,
+};
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    /// Only say whether there is a new version
+    #[arg(long)]
+    check: bool,
+    /// Install without asking
+    #[arg(long, short = 'y')]
+    yes: bool,
+    /// Install exactly this version, newer or older
+    #[arg(long, value_name = "VERSION", conflicts_with = "check")]
+    to: Option<String>,
+    /// Bring back the version from before the last update
+    #[arg(long, conflicts_with_all = ["check", "to", "yes"])]
+    back: bool,
+}
+
+pub fn run(arguments: Arguments) -> Exit {
+    account::run(|here| update(here, arguments))
+}
+
+async fn update(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
+    let updater = updater(&here)?;
+    if arguments.back {
+        let done = updater.go_back().await?;
+        installed(&done);
+        return Ok(Exit::Done);
+    }
+    let current = this_version();
+    let version = match arguments.to.as_deref() {
+        Some(text) => version(text, "--to")?,
+        None => match updater.check().await? {
+            Some(offer) => {
+                out::line(&format!("Blink Code {} is available. You have {current}.", offer.version));
+                out::line(&format!("What changed: {}", offer.notes));
+                offer.version
+            }
+            None => {
+                out::line(&format!("You have {current}, the right version for your settings."));
+                return Ok(Exit::Done);
+            }
+        },
+    };
+    if arguments.check {
+        return Ok(Exit::Done);
+    }
+    if let Some((name, command)) = updater.how().command(&version) {
+        out::line(&format!("This copy was installed with {name}. Update it with: {command}"));
+        return Ok(Exit::Done);
+    }
+    if !arguments.yes && !agreed(&version)? {
+        out::note("Nothing was changed. `blinkcode update --yes` installs without asking.");
+        return Ok(Exit::Done);
+    }
+    let shows = io::stderr().is_terminal();
+    let last = std::cell::Cell::new(u64::MAX);
+    let done = updater
+        .install(&version, |bytes, size| {
+            let percent = size.filter(|size| *size > 0).map(|size| bytes * 100 / size);
+            let step = percent.unwrap_or(bytes / 1_000_000);
+            if shows && last.replace(step) != step {
+                let unit = if percent.is_some() { "%" } else { " MB" };
+                out::over(&format!("Loading {step}{unit}"));
+            }
+        })
+        .await;
+    if shows {
+        out::over("");
+    }
+    installed(&done?);
+    out::line("To go back: blinkcode update --back");
+    Ok(Exit::Done)
+}
+
+fn installed(done: &Changed) {
+    out::line(&format!(
+        "Installed {} in place of {}. It is used from the next start on.",
+        done.to, done.from
+    ));
+}
+
+/// Only a clear yes counts, and only from a person: a script has `--yes`.
+fn agreed(version: &Version) -> io::Result<bool> {
+    if !io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    write!(io::stderr(), "Install {version} now? [y/N] ")?;
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+}
+
+fn updater(here: &Here) -> Result<Updater, Failure> {
+    let net = Net::new(Settings::from_env());
+    let releases = match here.environment.get("BLINKCODE_RELEASES_URL") {
+        None => Releases::on_github(net),
+        Some(text) => {
+            url::Url::parse(text).ok().and_then(|address| Releases::at(net, &address)).ok_or_else(|| {
+                Failure::new(format!("BLINKCODE_RELEASES_URL is not an address: {text}"), Exit::Usage)
+            })?
+        }
+    };
+    let folder = here.config.paths().data.join("update");
+    Ok(Updater::new(releases, rules(&here.config)?, folder, std::env::current_exe()?))
+}
+
+/// The person's settings, and the strictest of the company's limits.
+fn rules(config: &Config) -> Result<Rules, Failure> {
+    let updates = &config.settings().updates;
+    let mut rules = Rules {
+        channel: match updates.channel.unwrap_or_default() {
+            Follow::Stable => Channel::Stable,
+            Follow::Latest => Channel::Latest,
+        },
+        pin: updates
+            .version
+            .as_deref()
+            .map(|text| version(text, "`updates.version` in your settings"))
+            .transpose()?,
+        forbidden: config.policy().no_updates(),
+        ..Rules::default()
+    };
+    for source in config.policy().sources() {
+        let limits = &source.policy.versions;
+        let read =
+            |text: &Option<String>| text.as_deref().map(|text| version(text, &source.name)).transpose();
+        if let Some(least) = read(&limits.minimum)? {
+            rules.minimum = Some(rules.minimum.map_or(least.clone(), |other| other.max(least)));
+        }
+        if let Some(most) = read(&limits.maximum)? {
+            rules.maximum = Some(rules.maximum.map_or(most.clone(), |other| other.min(most)));
+        }
+    }
+    Ok(rules)
+}
+
+fn version(text: &str, place: &str) -> Result<Version, Failure> {
+    let number = text.trim().trim_start_matches('v');
+    Version::parse(number).map_err(|_| {
+        Failure::new(format!("{place}: \"{text}\" is not a version. It looks like 0.4.2."), Exit::Usage)
+    })
+}
