@@ -8,6 +8,7 @@ mod interactive;
 mod login;
 mod logout;
 mod out;
+mod provider_key;
 mod secret_field;
 mod update;
 

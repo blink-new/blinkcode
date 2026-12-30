@@ -1,0 +1,82 @@
+# The programs the speed test starts, each from its real, pinned release (see its package-lock.json).
+# `{url}` is the scripted model server and `{model}` the model name. Files go into the empty home folder.
+# Only what lets a program start without a login, a first-run tour or a question about trust is set;
+# everything else stays at its default.
+
+# Built from this checkout until there is a release. Settings that point it at a model come with its screen.
+[blinkcode]
+label = "Blink Code"
+note = "The program answers `--version` and does little else so far. Its time says nothing about the finished one."
+from_source = true
+argv = ["/opt/agent/blinkcode"]
+
+[claude-code]
+label = "Claude Code"
+version = "2.1.358"
+packages = ["node_modules/@anthropic-ai/claude-code-linux-x64"]
+argv = ["/opt/agent/node_modules/@anthropic-ai/claude-code-linux-x64/claude"]
+[claude-code.env]
+ANTHROPIC_BASE_URL = "{url}"
+ANTHROPIC_AUTH_TOKEN = "no-key"
+ANTHROPIC_MODEL = "{model}"
+ANTHROPIC_DEFAULT_OPUS_MODEL = "{model}"
+ANTHROPIC_DEFAULT_SONNET_MODEL = "{model}"
+ANTHROPIC_DEFAULT_HAIKU_MODEL = "{model}"
+ANTHROPIC_DEFAULT_FABLE_MODEL = "{model}"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+[claude-code.files]
+".claude.json" = '''
+{"hasCompletedOnboarding": true, "theme": "dark",
+ "projects": {"/work": {"hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true}}}
+'''
+".claude/settings.json" = '{"permissions": {"allow": ["Bash"]}}'
+
+[codex]
+label = "Codex CLI"
+version = "0.180.0"
+packages = ["node_modules/@openai/codex-linux-x64"]
+# The native program itself. The `codex` command npm installs starts it through Node.js.
+argv = ["/opt/agent/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"]
+[codex.env]
+BENCH_KEY = "no-key"
+[codex.files]
+".codex/config.toml" = '''
+model = "{model}"
+model_provider = "bench"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+check_for_update_on_startup = false
+[model_providers.bench]
+name = "bench"
+base_url = "{url}/v1"
+wire_api = "responses"
+env_key = "BENCH_KEY"
+[projects."/work"]
+trust_level = "trusted"
+'''
+
+[opencode]
+label = "OpenCode"
+version = "2.7.0"
+packages = ["node_modules/@opencode/cli", "node_modules/@opencode/cli-linux-x64"]
+argv = ["/opt/agent/node_modules/@opencode/cli/bin/opencode.exe"]
+[opencode.files]
+".config/opencode/opencode.json" = '''
+{"model": "bench/{model}", "autoupdate": false, "permission": "allow",
+ "providers": {"bench": {"package": "@opencode/ai/providers/openai-compatible",
+   "settings": {"baseURL": "{url}/v1", "apiKey": "no-key"},
+   "models": {"{model}": {"name": "bench"}}}}}
+'''
+
+[pi]
+label = "Pi"
+version = "1.12.0"
+packages = ["*"]
+note = "Needs Node.js 22.19 or newer, which is not part of the download size."
+argv = ["node", "/opt/agent/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"]
+args = ["--provider", "bench", "--model", "{model}"]
+[pi.files]
+".pi/agent/models.json" = '''
+{"providers": {"bench": {"baseUrl": "{url}/v1", "apiKey": "no-key", "api": "openai-completions",
+  "models": [{"id": "{model}"}]}}}
+'''

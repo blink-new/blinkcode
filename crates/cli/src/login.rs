@@ -9,12 +9,18 @@ use blinkcode_account::{
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
-    out,
+    out, provider_key,
     secret_field::{Input, SecretField},
 };
 
 #[derive(clap::Args)]
 pub struct Arguments {
+    /// Save the key of another provider, such as `openai`, instead of signing in to Blink
+    #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
+    provider: Option<String>,
+    /// Keep that provider's key in a private file, for a computer without a keychain
+    #[arg(long, requires = "provider")]
+    in_file: bool,
     /// Make a key that runs AI and nothing else, with a monthly limit you set on the page
     #[arg(long)]
     ai_only: bool,
@@ -37,6 +43,9 @@ pub fn run(arguments: Arguments) -> Exit {
 }
 
 async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
+    if let Some(provider) = &arguments.provider {
+        return provider_key::save(&here, provider, arguments.with_key, arguments.in_file).await;
+    }
     if let Some(name) = &arguments.profile {
         // Asked first: a new key must not be lost because its name can't be used.
         Profiles::check_name(name)?;
