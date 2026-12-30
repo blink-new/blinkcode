@@ -4,6 +4,7 @@ mod clipboard;
 mod finder;
 mod inbox;
 mod modes;
+mod open;
 mod parser;
 #[cfg(unix)]
 mod unix;
@@ -207,6 +208,7 @@ impl Window<'_> {
                     Effect::Drop { text, paths } => self.read_dropped(text, paths),
                     Effect::Remember(text) => self.remember(app, text),
                     Effect::Copy { text, what } => self.copy(text, what),
+                    Effect::Open(address) => self.open(address),
                 }
             }
             if self.is_dirty && self.may_draw(started) {
@@ -265,6 +267,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
+                Message::Said(text) => {
+                    app.say(&text);
+                    self.is_dirty = true;
+                }
                 Message::Dropped { text, files } => {
                     app.dropped(&text, files);
                     self.is_dirty = true;
@@ -352,6 +358,14 @@ impl Window<'_> {
         thread::spawn(move || {
             let files = attach::read(&paths);
             inbox.system(Message::Dropped { text, files });
+        });
+    }
+
+    fn open(&self, address: String) {
+        let inbox = self.inbox.clone();
+        thread::spawn(move || {
+            let said = open::open(&address);
+            inbox.system(Message::Said(said));
         });
     }
 

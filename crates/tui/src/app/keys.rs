@@ -34,6 +34,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.reading.is_some() {
+            self.reading_key(key);
         } else if self.menu.is_some() && self.menu_key(key) {
         } else if self.panel.is_some() {
             self.panel_key(key);
@@ -49,6 +51,7 @@ impl App {
         {
             return ask.paste(text);
         }
+        self.reading = None;
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
             self.is_command = false;
@@ -130,6 +133,11 @@ impl App {
             MouseKind::WheelDown => self.transcript.scroll(WHEEL),
             // A question is never answered with the mouse: a click lands too easily.
             MouseKind::Press if !only_focused && self.questions.is_empty() => {
+                let row = mouse.row.checked_sub(self.places.transcript.0);
+                if let Some((item, true)) = row.and_then(|row| self.places.items.get(row)).copied() {
+                    self.transcript.toggle(item);
+                    return;
+                }
                 let (top, rows, left) = self.places.prompt;
                 if (top..top + rows).contains(&mouse.row) {
                     let row = self.places.prompt_skipped + mouse.row - top;
@@ -150,7 +158,9 @@ impl App {
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
-                self.draft.open_chip();
+                if !self.draft.open_chip() {
+                    self.start_reading();
+                }
             }
             Code::Up if is_plain && !self.draft.go_row(false) => self.older(),
             Code::Down if is_plain && !self.draft.go_row(true) => self.newer(),
@@ -588,7 +598,7 @@ const KEYS: &[(&str, &str)] = &[
     ("/", "Commands"),
     ("up, down", "Earlier prompts"),
     ("ctrl+r", "Search earlier prompts"),
-    ("ctrl+o", "Show a long paste as text"),
+    ("ctrl+o", "Read: move, open, search and copy. Beside a long paste: show it as text"),
     ("ctrl+_", "Undo in the prompt; ctrl+alt+z brings it back"),
     ("ctrl+a, ctrl+e", "Start and end of the line"),
     ("ctrl+w, ctrl+u, ctrl+k", "Cut the word, to the start, to the end; ctrl+y puts it back"),

@@ -9,8 +9,10 @@ use serde::Deserialize;
 
 mod draw;
 mod keys;
+mod reading;
 
 pub use keys::RESULTS;
+use reading::Reading;
 
 use crate::{
     ask::Ask,
@@ -119,6 +121,8 @@ pub struct App {
     unsent: Option<Composer>,
     focused_at: Option<u64>,
     places: Places,
+    /// The keyboard moves through the conversation.
+    reading: Option<Reading>,
     tokens_this_turn: u64,
     receipt: Option<Receipt>,
     /// The rewind that `/redo` takes back.
@@ -143,6 +147,8 @@ pub enum Effect {
     },
     /// Keep a prompt for the next time.
     Remember(String),
+    /// Open a web address or a file of the project.
+    Open(String),
     /// Put text into the person's clipboard.
     Copy {
         text: String,
@@ -161,6 +167,8 @@ struct Places {
     prompt_skipped: usize,
     /// First row and count of rows.
     transcript: (usize, usize),
+    /// The item on each row of the conversation, and whether the row is its first.
+    items: Vec<(usize, bool)>,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -206,6 +214,7 @@ impl App {
             unsent: None,
             focused_at: None,
             places: Places::default(),
+            reading: None,
             tokens_this_turn: 0,
             receipt: None,
             redo: None,
@@ -436,6 +445,9 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if self.is_searching() {
+            times.push(Some(self.now));
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
             times.push(after(self.now + 16));

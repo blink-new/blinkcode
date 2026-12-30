@@ -39,6 +39,8 @@ pub enum Message {
         what: String,
         how: Copied,
     },
+    /// Something happened that the person should know.
+    Said(String),
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
         text: String,

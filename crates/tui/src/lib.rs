@@ -24,6 +24,7 @@ pub mod picture;
 mod question;
 mod receipt;
 mod screen;
+mod search;
 mod style;
 mod takeover;
 mod terminal;

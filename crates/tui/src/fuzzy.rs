@@ -11,26 +11,31 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
             byte.is_ascii_uppercase()
         });
     }
-    let lower = |letter: &char| letter.to_lowercase().next().unwrap_or(*letter);
+    let lower = |letter: &char| base(*letter);
     let (query, text) = (plain(query), plain(text));
     score_letters(&query, &text, lower, |letter| letter.is_uppercase())
 }
 
 /// Letters without their accents, so that `cafe` finds `Café` however it was typed.
 fn plain(text: &str) -> Vec<char> {
+    text.chars()
+        .filter(|letter| !matches!(letter, '\u{300}'..='\u{36f}' | '\u{200c}'))
+        .map(|letter| if letter.is_uppercase() { letter } else { base(letter) })
+        .collect()
+}
+
+/// The small letter without its accent.
+pub fn base(letter: char) -> char {
     const PAIRS: &str =
-        "àaáaâaãaäaåaçcèeéeêeëeìiíiîiïiñnòoóoôoõoöoøoùuúuûuüuýyÿyßsłlšsžzčcřrěeąaęeśsćcńnźzżzğgışiőoűu";
-    let base = |letter: char| {
-        let lower = letter.to_lowercase().next().unwrap_or(letter);
-        let mut pairs = PAIRS.chars();
-        while let (Some(from), Some(to)) = (pairs.next(), pairs.next()) {
-            if from == lower {
-                return to;
-            }
+        "àaáaâaãaäaåaçcèeéeêeëeìiíiîiïiñnòoóoôoõoöoøoùuúuûuüuýyÿyšsłlžzčcřrěeąaęeśsćcńnźzżzğgőoűuıi";
+    let lower = letter.to_lowercase().next().unwrap_or(letter);
+    let mut pairs = PAIRS.chars();
+    while let (Some(from), Some(to)) = (pairs.next(), pairs.next()) {
+        if from == lower {
+            return to;
         }
-        letter
-    };
-    text.chars().filter(|letter| !matches!(letter, '\u{300}'..='\u{36f}' | '\u{200c}')).map(base).collect()
+    }
+    lower
 }
 
 fn score_letters<T: PartialEq + Copy + Into<char>>(

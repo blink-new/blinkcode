@@ -92,6 +92,31 @@ impl Document {
         &self.source
     }
 
+    /// The content of all code blocks, exactly as written.
+    pub fn code(&self) -> Option<String> {
+        let mut out = String::new();
+        let mut is_code = false;
+        for event in Parser::new_ext(&self.source, OPTIONS) {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    is_code = true;
+                }
+                Event::End(TagEnd::CodeBlock) => is_code = false,
+                Event::Text(text) if is_code => out.push_str(&text),
+                _ => {}
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The addresses in the text, in order.
+    pub fn links(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.drawn().flat_map(|line| line.runs.iter().filter_map(|run| run.link.as_ref()))
+    }
+
     #[cfg(test)]
     fn rows(&mut self, width: usize) -> impl Iterator<Item = &Line> {
         self.layout(width);

@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::{
-    style::GOOD,
+    search,
+    style::{GOOD, Paper},
     transcript::{MOMENT_MS, Moment, counted},
 };
 
@@ -24,6 +25,9 @@ impl App {
         if place.width == 0 || screen.rows() == 0 {
             return;
         }
+        if self.is_searching() {
+            self.go_on_searching();
+        }
         let mut bottom = screen.rows();
         bottom = self.draw_meter(screen, &place, bottom);
         bottom = match &self.panel {
@@ -33,6 +37,7 @@ impl App {
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
         };
         bottom = self.draw_rule(screen, &place, bottom);
@@ -207,15 +212,26 @@ impl App {
             return self.draw_welcome(screen, place, height);
         }
         let now = self.now;
-        self.places.transcript = (0, height);
+        self.places.transcript.1 = height;
         let rows = self.transcript.view(place.width, height);
         // The newest text is always next to the prompt, where the eyes are.
         let top = height - rows.len();
+        self.places.transcript = (top, rows.len());
+        self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
+        let marked = self.reading.as_ref().map(|reading| reading.item);
+        let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
         for (at, row) in rows.iter().enumerate() {
             if row.is_prompt {
                 screen.put(place.mark, top + at, place.left, "›", ACCENT);
             }
             screen.put_line(place.left, top + at, place.right, row.line);
+            if marked == Some(row.item) && row.line.width() > 0 {
+                screen.put(place.mark, top + at, place.left, if row.is_first { "▸" } else { " " }, ACCENT);
+            }
+            for (from, to) in find_words(&row.line.text, wanted) {
+                let paper = if marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
+                screen.highlight(place.left + from, top + at, place.left + to, paper);
+            }
             if let Some(moment) = row.moment.filter(|_| !self.options.still) {
                 draw_moment(screen, place, top + at, moment, now);
             }
@@ -267,6 +283,16 @@ impl App {
     }
 }
 
+/// The columns of a word in a row.
+fn find_words(line: &str, wanted: &str) -> Vec<(usize, usize)> {
+    if wanted.is_empty() || !search::contains(line, wanted) {
+        return Vec::new();
+    }
+    let ranges = search::fold(line).find(wanted);
+    let column = |at: usize| text::width(&line[..at.min(line.len())]);
+    ranges.into_iter().map(|(from, to)| (column(from), column(to))).collect()
+}
+
 /// Drawn over the finished row, so that without motion, or after it, the row is simply there.
 fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, now: u64) {
     match moment {
@@ -313,11 +339,11 @@ fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (V
 }
 
 /// The columns everything keeps to: marks, then one left edge and one right edge for all.
-struct Place {
-    mark: usize,
-    left: usize,
-    right: usize,
-    width: usize,
+pub(super) struct Place {
+    pub mark: usize,
+    pub left: usize,
+    pub right: usize,
+    pub width: usize,
 }
 
 impl Place {
