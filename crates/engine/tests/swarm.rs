@@ -16,6 +16,8 @@ use blinkcode_api::{
     Stream, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{Agents, Price, Resume, Session, SwarmSetup};
+#[cfg(unix)]
+use blinkcode_engine::{Hook, HookAction};
 use blinkcode_protocol::{
     Access, Command, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep, ToolSpec,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
@@ -450,6 +452,41 @@ async fn a_check_is_held_to_its_copy_and_leaks_no_key() {
         assert_eq!(writable[1..], [scratch.join("commands")], "no folder of the person");
         assert!(request.cwd.starts_with(&writable[0]) && !request.cwd.starts_with(&project));
     }
+}
+
+/// The program runs the checks, and the person's own hooks are asked first all the same. A no rests
+/// the swarm with everything kept, and the person reads why.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_can_stop_the_check_of_a_part() {
+    let mut world = World::new(&[("x", "")]);
+    let guard = "grep -q 'has b.txt' && { echo 'Not on a Friday.' >&2; exit 2; }; exit 0";
+    world.stage.hooks.env = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    world.stage.hooks.list = vec![Hook {
+        event: "PreToolUse".into(),
+        matcher: Some("Bash".into()),
+        condition: None,
+        action: HookAction::Command(Arc::new(support::Line(guard.into()))),
+        timeout: None,
+        in_background: false,
+        wakes: false,
+        must_work: false,
+        once: false,
+        status: None,
+        env: Vec::new(),
+    }];
+    world.worker("a", [writes("w1", "a.txt", "ok"), say("Did a.")]);
+    world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
+    let session = world.stage.start();
+    world.start(&session, &two_parts()).await;
+    let (state, _) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Paused).await;
+    let (reason, why) = state.paused.clone().unwrap();
+    assert_eq!(reason, PauseReason::Trouble);
+    assert!(why.contains("has b.txt ok") && why.contains("Not on a Friday."), "{why}");
+    assert_ne!(state.progress_of("b").unwrap().state, TaskState::Failed, "its work is kept");
+    let ran: Vec<String> =
+        world.looks.requests.lock().unwrap().iter().map(|request| request.command.clone()).collect();
+    assert!(ran.iter().all(|command| !command.contains("b.txt")), "{ran:?}");
 }
 
 /// The person talks with the main agent while the swarm runs. It knows how things stand, and no

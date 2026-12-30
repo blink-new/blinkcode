@@ -3,22 +3,91 @@
 use std::{path::Path, process::Stdio, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
 use tokio::process::Command;
 
 /// A repository on a slow disk must not hold up the start.
 const GIT_TIME: Duration = Duration::from_secs(1);
 const GIT_LINES: usize = 20;
+/// A subject line that is longer is no example to follow.
+const SUBJECT: usize = 100;
+const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blinkcode)";
 
 pub fn opening(cwd: &Path, attended: bool) -> Opening {
     Opening {
-        date: jiff::ZonedDateTime::now().date().to_string(),
+        date: today(),
         cwd: cwd.display().to_string(),
         system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         shell: std::env::var("SHELL").unwrap_or_default(),
         attended,
         ..Opening::default()
     }
+}
+
+/// What a conversation begins with, and begins with again after a summary.
+pub struct Beginning {
+    pub opening: Opening,
+    /// The names of all skills. They stay as they were at the start of the session.
+    pub skills: String,
+}
+
+impl Beginning {
+    pub fn text(&self, instructions: &Instructions, config: &Config) -> String {
+        let within = |mark: &str, text: &str| match text.trim() {
+            "" => String::new(),
+            text => format!("<{mark}>\n{text}\n</{mark}>"),
+        };
+        let skills = if self.skills.is_empty() { "" } else { "Load one with Skill:\n" };
+        Opening {
+            date: today(),
+            more: vec![
+                instructions.prompt(),
+                within("notes", &config.memory_prompt()),
+                within("skills", &format!("{skills}{}", self.skills)),
+            ],
+            ..self.opening.clone()
+        }
+        .text()
+    }
+}
+
+pub fn today() -> String {
+    jiff::ZonedDateTime::now().date().to_string()
+}
+
+/// What the model knows of the repository: its state, how its commits are written, and the line
+/// about us, unless the person took it away. `None` outside a repository.
+pub async fn repository(cwd: &Path, attribution: &Attribution) -> Option<String> {
+    let (state, commits) = tokio::join!(git(cwd), latest_commits(cwd));
+    let mut text = format!("Git: {}", state?);
+    if let Some(commits) = commits {
+        text.push_str(&format!("\nLatest commits, as an example of how to write one:\n{commits}"));
+    }
+    let own = |line: &Option<String>| line.as_deref().unwrap_or(MADE_WITH).trim().to_owned();
+    let (commit, pull_request) = (own(&attribution.commit), own(&attribution.pull_request));
+    let end = |what: &str, line: &str| format!("\nEnd {what} with this line: {line}");
+    if commit == pull_request && !commit.is_empty() {
+        text.push_str(&end("commit messages and pull requests", &commit));
+    } else {
+        for (what, line) in [("commit messages", commit), ("pull requests", pull_request)] {
+            if !line.is_empty() {
+                text.push_str(&end(what, &line));
+            }
+        }
+    }
+    Some(text)
+}
+
+async fn latest_commits(cwd: &Path) -> Option<String> {
+    // Checking signatures would start a program the repository names.
+    let log = ["log", "--no-show-signature", "--no-merges", "--format=%s", "-n", "5"];
+    let subjects = run_git(cwd, &log).await?;
+    let lines: Vec<String> = subjects
+        .lines()
+        .map(|line| format!("- {}", line.chars().take(SUBJECT).collect::<String>()))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
