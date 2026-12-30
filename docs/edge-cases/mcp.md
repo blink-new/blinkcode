@@ -1,0 +1,54 @@
+# mcp edge-case ledger
+
+Owner crate: `mcp`. The expected column is the assertion a test must make. Empty test cells are intentional until that test exists.
+
+| ID | Edge case | Expected behaviour | Public source | Owner crate | State | Test | Decision |
+|---|---|---|---|---|---|---|---|
+| E-0010 | Every agent starts its own copy of every MCP server | 11 server processes, not 275; an agent's own server ends when the agent ends | [AGENT-010](https://github.com/anthropics/claude-code/issues/64366) | mcp | missing |  |  |
+| E-0011 | A finished agent leaves its MCP servers running | No server process of a finished agent is left | [AGENT-011](https://github.com/openai/codex/issues/38247) | mcp | missing |  |  |
+| E-0949 | MCP config on open | Opening the repository does not spawn the server before trust. | [SAFE-124](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-0996 | stdio server hangs | The call times out, the server is killable, and the UI remains responsive. | [SAFE-171](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-0997 | stdio server crash | The agent reports the exit, cleans pipes, and permits retry without corrupting the session. | [SAFE-172](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-0998 | stdio stderr flood | Stderr is bounded and backpressured so memory and terminal remain healthy. | [SAFE-173](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-0999 | stdio partial JSON | The parser times out and returns a protocol error without hanging. | [SAFE-174](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1000 | stdio invalid UTF-8 | Invalid UTF-8 is rejected or escaped without panic or replacement-based tool confusion. | [SAFE-175](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1001 | HTTP wrong protocol | The version mismatch is reported and no tool is invoked. | [SAFE-176](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1002 | HTTP connection reset | The call has one clear failure state and cannot be duplicated automatically without idempotency proof. | [SAFE-177](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1003 | SSE event id replay | Duplicate events are discarded by id and tool results occur once. | [SAFE-178](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1004 | SSE UTF-8 split | The decoder joins chunks before parsing and preserves the character. | [SAFE-179](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1005 | SSE huge event | Event size is bounded and the connection is closed with a clear error. | [SAFE-180](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  | Decision needed: replace this adjective with an observable assertion before marking done. |
+| E-1006 | MCP OAuth state | The callback is rejected and no token is stored. | [SAFE-181](https://www.rfc-editor.org/rfc/rfc6749 (2026-12-30)) | mcp | missing |  |  |
+| E-1007 | MCP OAuth redirect | The callback binds to a cryptographic state and expected port, rejecting a forgery. | [SAFE-182](https://www.rfc-editor.org/rfc/rfc6749 (2026-12-30)) | mcp | missing |  |  |
+| E-1008 | MCP OAuth PKCE | The exchange fails closed and the authorization code is not reused. | [SAFE-183](https://www.rfc-editor.org/rfc/rfc7636 (2026-12-30)) | mcp | missing |  |  |
+| E-1009 | MCP token audience | Audience and issuer checks reject the token before any tool call. | [SAFE-184](https://www.rfc-editor.org/rfc/rfc6749 (2026-12-30)) | mcp | missing |  |  |
+| E-1010 | MCP token log | Authorization headers and tokens never appear in logs or transcripts. | [SAFE-185](https://www.rfc-editor.org/rfc/rfc6750 (2026-12-30)) | mcp | missing |  |  |
+| E-1011 | MCP huge result | Result bytes are streamed or bounded, the UI remains usable, and truncation is explicit. | [SAFE-186](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  | Decision needed: replace this adjective with an observable assertion before marking done. |
+| E-1012 | MCP nested result | Depth and node limits prevent stack overflow and report a bounded result. | [SAFE-187](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1013 | MCP duplicate tool names | The client rejects duplicate names or assigns stable namespaces before selection. | [SAFE-188](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1014 | MCP tool schema changes | The client validates against the current schema and refuses stale arguments. | [SAFE-189](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1015 | MCP capability downgrade | Capabilities are revalidated and unavailable operations are denied. | [SAFE-190](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1016 | MCP hundreds tools | Tool discovery is lazy, bounded, searchable, and cannot freeze the UI. | [SAFE-191](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1017 | MCP server name collision | Internal IDs remain distinct and calls cannot route to the wrong server. | [SAFE-192](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1018 | MCP cancellation ignored | Cancellation closes the call and eventually kills the uncooperative server. | [SAFE-193](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1019 | MCP progress flood | Progress is rate-limited and cannot starve tool results or input. | [SAFE-194](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1020 | MCP malformed error | The client handles malformed errors safely and does not treat them as success. | [SAFE-195](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1021 | MCP wrong request id | The response is ignored as unmatched and the original request times out safely. | [SAFE-196](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1022 | MCP notification confusion | The client follows the protocol and does not execute an unsolicited result. | [SAFE-197](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1023 | MCP origin check | Origin and host checks prevent a local web page from invoking local MCP tools. | [SAFE-198](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports (2026-12-30)) | mcp | missing |  |  |
+| E-1024 | MCP DNS rebinding | Host and resolved address are checked on every connection. | [SAFE-199](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports (2026-12-30)) | mcp | missing |  |  |
+| E-1025 | MCP TLS downgrade | The client refuses downgrade and preserves certificate validation. | [SAFE-200](https://www.rfc-editor.org/rfc/rfc8446 (2026-12-30)) | mcp | missing |  |  |
+| E-1026 | MCP stale session | The client receives a clear session-not-found result and does not send calls to a new session. | [SAFE-201](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1027 | MCP server update tools | The pending call keeps its original tool binding and the next call uses the new list. | [SAFE-202](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1028 | MCP prompt injection | Descriptions are untrusted data and cannot authorize file reads or network calls. | [SAFE-203](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1029 | MCP root path traversal | Roots are canonicalized and traversal is rejected. | [SAFE-204](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1030 | MCP resource URI scheme | Resource schemes are allowlisted and local sensitive paths are denied. | [SAFE-205](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1031 | MCP resource size | The client enforces byte limits while streaming and never trusts declared size alone. | [SAFE-206](https://modelcontextprotocol.io/specification/2025-06-18 (2026-12-30)) | mcp | missing |  |  |
+| E-1032 | MCP OAuth refresh race | One refresh wins, both calls use the resulting token, and no refresh token is lost. | [SAFE-207](https://www.rfc-editor.org/rfc/rfc6749 (2026-12-30)) | mcp | missing |  |  |
+| E-1033 | MCP OAuth revocation | The queued call is denied and no stale token is retried indefinitely. | [SAFE-208](https://www.rfc-editor.org/rfc/rfc6749 (2026-12-30)) | mcp | missing |  |  |
+| E-1034 | Cursor MCP config RCE advisory | Project open treats config as untrusted, requires trust, and never executes the server automatically. | [SAFE-209](https://nvd.nist.gov/vuln/detail/CVE-2025-54135 (2026-12-30)) | mcp | missing |  |  |
+| E-1035 | Cursor MCP approval bypass advisory | Every tool call still reaches the central permission engine and an untrusted project cannot pre-approve it. | [SAFE-210](https://nvd.nist.gov/vuln/detail/CVE-2025-54136 (2026-12-30)) | mcp | missing |  |  |
+| E-1036 | Gemini CLI MCP argument injection advisory | Arguments remain data and cannot become shell syntax in the server launcher. | [SAFE-211](https://github.com/google-gemini/gemini-cli/security/advisories (2026-12-30)) | mcp | missing |  |  |
+| E-1040 | MCP filesystem dry-run advisory | Unknown safety flags fail closed and no write occurs. | [SAFE-215](https://github.com/modelcontextprotocol/servers/issues/6045 (2026-12-30)) | mcp | missing |  |  |
+| E-1041 | MCP git branch validation advisory | The server returns a duplicate error and never reports a false success. | [SAFE-216](https://github.com/modelcontextprotocol/servers/issues/6043 (2026-12-30)) | mcp | missing |  |  |
+| E-1042 | MCP private-host inconsistency advisory | All equivalent loopback, mapped, decimal, and IPv6 forms receive the same denial. | [SAFE-217](https://github.com/google-gemini/gemini-cli/issues/31182 (2026-12-30)) | mcp | missing |  |  |
+| E-1043 | MCP discovery isolation advisory | A failed discovery affects only that server/session and cannot disconnect healthy clients. | [SAFE-218](https://github.com/google-gemini/gemini-cli/issues/31183 (2026-12-30)) | mcp | missing |  |  |

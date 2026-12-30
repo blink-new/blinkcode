@@ -6,7 +6,19 @@ use std::{
     process,
 };
 
-const AREAS: [&str; 5] = ["agents", "model", "safety", "state", "tui"];
+const AREAS: [&str; 11] = [
+    "account",
+    "cli",
+    "config",
+    "engine",
+    "mcp",
+    "models",
+    "permissions",
+    "sandbox",
+    "store",
+    "tools",
+    "tui",
+];
 const STATES: [&str; 4] = ["missing", "partial", "done", "not planned"];
 
 #[derive(Debug, Clone)]
@@ -281,7 +293,7 @@ fn print_missing(rows: &[Row], label: &str) -> io::Result<()> {
             Some("niche") => 2,
             _ => 3,
         };
-        (rank, std::cmp::Reverse(r.source_count), r.id.clone())
+        (std::cmp::Reverse(r.source_count), rank, r.id.clone())
     });
     let stdout = io::stdout();
     let mut output = io::BufWriter::new(stdout.lock());
