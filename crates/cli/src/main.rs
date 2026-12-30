@@ -14,6 +14,7 @@ mod secret_field;
 mod session;
 mod uninstall;
 mod update;
+mod usage;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -46,6 +47,8 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Show your plan, balance and limits, and what was spent
+    Usage(usage::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -62,6 +65,7 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Usage(arguments)) => usage::run(&arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

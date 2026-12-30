@@ -127,3 +127,42 @@ async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     assert_eq!((sent(&other, "sk-second"), sent(&other, KEY)), (other.requests().len(), 0));
     assert_eq!((sent(&stage.model, "sk-second"), sent(&stage.model, KEY) > 0), (0, true));
 }
+
+#[tokio::test]
+async fn usage_shows_the_numbers_of_the_account_service() {
+    let stage = Stage::new([]).await;
+    let key = json!({"data": {"plan": "pro", "is_free_tier": false, "limit": 50, "limit_remaining": 12.5,
+        "limit_resets_at": "2027-01-01T00:00:00Z", "usage_daily": 0.25, "usage_weekly": 3, "usage_monthly": 37.5}});
+    stage.model.route("/api/v1/ai/key", Reply::json(key));
+    let credits = json!({"data": {"remaining": 21.8, "plan_credits": 74.5}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(credits));
+    let workspace = json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}});
+    stage.model.route("/api/usage/summary", Reply::json(workspace));
+
+    let ended = stage.run(&["usage", "--json"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let all: Value = serde_json::from_str(&ended.stdout).unwrap();
+    let wanted = json!({"plan": "pro", "balance_usd": 21.8, "plan_credits": 74.5, "limit_usd": 50.0,
+        "limit_remaining_usd": 12.5, "limit_resets_at": "2027-01-01T00:00:00Z", "spent_today_usd": 0.25,
+        "spent_this_week_usd": 3.0, "spent_this_month_usd": 37.5});
+    for (name, value) in wanted.as_object().unwrap() {
+        assert_eq!(&all[name], value, "{name}");
+    }
+    let text = stage.run(&["usage"]).await.stdout;
+    for words in ["Plan: pro", "$21.80", "$12.50 left of $50.00", "2027-01-01", "$37.50 this month"] {
+        assert!(text.contains(words), "{words} is missing: {text}");
+    }
+}
+
+#[tokio::test]
+async fn usage_without_a_network_says_so() {
+    let stage = Stage::new([]).await;
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut command = stage.command(&["usage"]);
+    command
+        .env("BLINK_APIS_URL", format!("http://{nobody}"))
+        .env("BLINK_APP_URL", format!("http://{nobody}"));
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(7), "{}", ended.stdout);
+    assert!(ended.stderr.contains(&nobody.to_string()), "{}", ended.stderr);
+}
