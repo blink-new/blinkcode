@@ -17,7 +17,7 @@ use blinkcode_api::{
 };
 use blinkcode_engine::{Agents, Price, Resume, Session, SwarmSetup};
 use blinkcode_protocol::{
-    Access, Command, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, ToolSpec,
+    Access, Command, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep, ToolSpec,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
 };
 use serde_json::{Value, json};
@@ -109,6 +109,26 @@ impl Tool for Write {
         }
         context.files.apply(&context.call_id, vec![FileChange { path, content }])?;
         Ok(ToolOutput::text("Written."))
+    }
+}
+
+/// Reads a file through the files of whoever calls.
+struct Read(ToolSpec);
+
+#[async_trait::async_trait]
+impl Tool for Read {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::Read { paths: vec![context.cwd.join(input["file_path"].as_str().unwrap())] })
+    }
+    fn title(&self, input: &Value) -> String {
+        input["file_path"].to_string()
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let content = context.files.read(&context.cwd.join(input["file_path"].as_str().unwrap()))?;
+        Ok(ToolOutput::text(String::from_utf8(content).unwrap()))
     }
 }
 
@@ -262,6 +282,61 @@ async fn a_worker_is_held_to_its_files_and_to_the_rules() {
     assert!(told[1].contains("outside your copy"), "{told:?}");
     assert!(told[2].contains("forbids Read"), "{told:?}");
     assert!(!world.stage.cwd.join("a.txt").exists());
+}
+
+/// The person closed a file. It is in every copy too, and it is as closed there: for a tool, for
+/// the check of a part, and for whatever a command does that no rule can read in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_file_is_closed_in_every_copy() {
+    let mut world = World::new(&[("key.txt", "the key itself"), ("b.txt", "")]);
+    let key = world.stage.cwd.join("key.txt");
+    let spec = ToolSpec {
+        name: "Read".into(),
+        description: "Reads a file.".into(),
+        input_schema: json!({"type": "object"}),
+    };
+    world.stage.more_tools.push(Arc::new(Read(spec)));
+    world.stage.rules = Arc::new(support::Rules {
+        closed: Some(key.clone()),
+        confinement: Some(Confinement::Sandbox {
+            writable: vec![world.stage.cwd.clone()],
+            unreadable: vec![key],
+            network: false,
+        }),
+        ..support::Rules::default()
+    });
+    let read = |id: &str, name: &str| call(&[(id, "Read", &json!({"file_path": name}).to_string())]);
+    world.worker(
+        "a",
+        [read("r1", "key.txt"), read("r2", "b.txt"), writes("w1", "a.txt", "ok"), say("Did a.")],
+    );
+    world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
+    world.reviewer_finds_nothing();
+    let session = world.stage.start();
+    world.start(&session, &two_parts()).await;
+    world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
+    let told = world.requests_of("# Your part: a\n").iter().flat_map(support::results).last().unwrap();
+    assert!(!told.is_error, "{told:?}");
+    let all = format!("{:?}", world.stage.requests());
+    assert!(all.contains("keeps this file closed") && !all.contains("the key itself"));
+    for request in &*world.looks.requests.lock().unwrap() {
+        let Confinement::Sandbox { writable, unreadable, .. } = &request.confinement else { panic!() };
+        assert!(unreadable.contains(&writable[0].join("key.txt")), "{unreadable:?}");
+    }
+
+    session.send(Command::Swarm(SwarmOrder::Discard { sure: true })).await;
+    let mut plan = two_parts();
+    plan["tasks"][0]["check"] = "has key.txt the".into();
+    let plan = call(&[("p2", "ProposePlan", &plan.to_string())]);
+    world.stage.model.answer_for("You split one large job", [plan, say("It can't be checked.")]);
+    let options = SwarmOptions::default();
+    session.send(Command::Swarm(SwarmOrder::Plan { job: "once more".into(), options })).await;
+    let end = support::wait_for(&session, "the end of the lead", |body| {
+        matches!(body, EventBody::Swarm(SwarmStep::NoPlan { .. }))
+    })
+    .await;
+    let lead = world.requests_of("You split one large job").pop().unwrap();
+    assert!(format!("{lead:?}").contains("can't run: A rule keeps this file closed"), "{end:?}");
 }
 
 /// F-0248 in the engine: a note comes at the end of what the other one reads next, and

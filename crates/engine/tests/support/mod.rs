@@ -5,7 +5,7 @@
 
 use std::{
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -182,9 +182,13 @@ impl ModelClient for FakeModel {
 }
 
 impl FakeModel {
-    /// Requests whose first message holds `words` get these answers.
+    /// Requests whose first message holds `words` get these answers, after those they have.
     pub fn answer_for(&self, words: &str, scripts: impl IntoIterator<Item = Script>) {
-        self.for_words.lock().unwrap().push((words.into(), scripts.into_iter().collect()));
+        let mut for_words = self.for_words.lock().unwrap();
+        match for_words.iter_mut().find(|(known, _)| known == words) {
+            Some((_, own)) => own.extend(scripts),
+            None => for_words.push((words.into(), scripts.into_iter().collect())),
+        }
     }
 
     /// Everything that has no script of its own gets this answer.
@@ -365,6 +369,8 @@ impl Tool for FakeTool {
 pub struct Rules {
     pub asks: Mutex<Vec<String>>,
     pub denies: Vec<String>,
+    /// A file nobody may read or name in a command.
+    pub closed: Option<PathBuf>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
@@ -379,7 +385,20 @@ impl Permissions for Rules {
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
         }
-        if self.asks.lock().unwrap().contains(&tool) && request.mode != PermissionMode::Bypass {
+        let names_closed = |closed: &PathBuf| match request.access {
+            Access::Read { paths } | Access::Write { paths } => paths.contains(closed),
+            Access::Execute { command, cwd, .. } => command.split(' ').any(|word| cwd.join(word) == *closed),
+            _ => false,
+        };
+        if self.closed.as_ref().is_some_and(names_closed) {
+            return Verdict::Deny { reason: "A rule keeps this file closed.".into() };
+        }
+        let goes_through = match request.mode {
+            PermissionMode::Bypass => true,
+            PermissionMode::AcceptEdits => matches!(request.access, Access::Write { .. }),
+            _ => false,
+        };
+        if self.asks.lock().unwrap().contains(&tool) && !goes_through {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
@@ -515,7 +534,7 @@ pub struct Stage {
     pub resume: Option<Resume>,
     pub compaction: Compaction,
     pub hooks: Hooks,
-    pub cwd: std::path::PathBuf,
+    pub cwd: PathBuf,
     pub agents: Agents,
     pub surroundings: Arc<dyn Surroundings>,
     pub more_tools: Vec<Arc<dyn Tool>>,

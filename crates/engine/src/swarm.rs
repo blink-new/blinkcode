@@ -10,7 +10,8 @@ use std::{
 
 use blinkcode_api::{CommandRequest, FileChange};
 use blinkcode_protocol::{
-    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep, swarm::SwarmPhase,
+    Access, Event, EventBody, Part, PermissionMode, Swarm, SwarmOrder, SwarmStep,
+    swarm::{SwarmPhase, TaskProgress, TaskState},
 };
 use blinkcode_swarm::{
     Crew, Delivered, Done, Hire, Place as Copy, Price, Ran, Role, Settings, Words, Working, run_to_end,
@@ -21,8 +22,7 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Limits, PermissionCheck, Spent, Verdict,
-    copies::held_to_copy,
+    AgentDefinition, Limits, PermissionCheck, Permissions, Spent, Verdict,
     crew::Order,
     host::{AgentHost, Input},
     lock,
@@ -34,6 +34,8 @@ use crate::{
 const LONGEST_CHECK: Duration = Duration::from_secs(15 * 60);
 /// Model calls of one worker for one try.
 const STEPS: u32 = 100;
+/// Parts the main agent hears of by name.
+const MOST_NAMED: usize = 20;
 /// Whoever reads gets these, and whoever writes the others as well.
 const READING: [&str; 6] = ["Read", "Glob", "Grep", "Bash", "BashOutput", "KillShell"];
 const WRITING: [&str; 3] = ["Write", "Edit", "apply_patch"];
@@ -138,8 +140,15 @@ impl SwarmDesk {
             _ => "It is running by itself. You neither start, stop nor do its parts.",
         };
         let mut text = format!("The state of the person's swarm now: {}. {phase}", summary(state));
-        for (task, now) in state.tasks() {
+        // This stays in the conversation, so it holds what a question is likely to be about.
+        let is_open = |now: &TaskProgress| !matches!(now.state, TaskState::Landed | TaskState::Waiting);
+        let mut rows: Vec<_> = state.tasks().collect();
+        rows.sort_by_key(|(_, now)| !is_open(now));
+        for (task, now) in rows.iter().take(MOST_NAMED) {
             text.push_str(&format!("\n- {}: {}", task.name, format!("{:?}", now.state).to_lowercase()));
+        }
+        if let Some(more) = rows.len().checked_sub(MOST_NAMED).filter(|more| *more > 0) {
+            text.push_str(&format!("\n- and {more} more"));
         }
         Some(text)
     }
@@ -153,17 +162,11 @@ struct Team {
 }
 
 impl Team {
-    fn verdict(&self, command: &str, cwd: &Path) -> Verdict {
-        let shared = &self.host.shared;
+    fn verdict(&self, command: &str, cwd: &Path, rules: &dyn Permissions) -> Verdict {
         let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
         let input = json!({"command": command});
-        shared.parts.permissions.check(&PermissionCheck {
-            tool: "Bash",
-            input: &input,
-            access: &access,
-            mode: self.host.mode(),
-            cwd,
-        })
+        let mode = self.host.mode();
+        rules.check(&PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd })
     }
 
     fn kind(role: Role, more: Vec<String>) -> AgentDefinition {
@@ -249,7 +252,7 @@ impl Crew for Team {
             return Err("the session is in plan mode now".into());
         }
         // The person said yes to this very command with the plan, so a question is answered.
-        let confinement = match self.verdict(command, &place.cwd) {
+        let confinement = match self.verdict(command, &place.cwd, &self.host.rules_in(place.clone())) {
             Verdict::Deny { reason } => return Err(reason),
             Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement,
         };
@@ -258,14 +261,14 @@ impl Crew for Team {
             command: command.into(),
             cwd: place.cwd.clone(),
             env: Vec::new(),
-            confinement: held_to_copy(confinement, &place.root, shared.hooks.scratch()),
+            confinement,
             terminal: None,
         };
         run_to_end(&*shared.parts.commands, request, LONGEST_CHECK, stop).await
     }
 
     fn forbids(&self, command: &str) -> Option<String> {
-        match self.verdict(command, &self.host.shared.cwd) {
+        match self.verdict(command, &self.host.shared.cwd, &*self.host.shared.parts.permissions) {
             Verdict::Deny { reason } => Some(reason),
             Verdict::Allow { .. } | Verdict::Ask { .. } => None,
         }

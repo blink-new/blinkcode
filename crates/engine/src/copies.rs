@@ -8,35 +8,40 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
+#[cfg(test)]
+use blinkcode_swarm::Claim;
 use blinkcode_swarm::{CopyFiles, Place as Copy};
 
 use crate::{PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place};
-
-/// Files that run something or decide what may run. A copy is no yes to changing them.
-const PROTECTED: [&str; 6] = [".git", ".blinkcode", ".claude", ".agents", ".vscode", ".mcp.json"];
 
 impl AgentHost {
     /// A place in a copy of the project, for an agent that is started there. It changes what
     /// `copy.claims` covers without a question, and nothing else.
     pub(crate) fn place_in(&self, copy: Copy, purse: Option<Arc<Meter>>) -> Place {
-        let shared = &self.shared;
         Place {
             cwd: copy.cwd.clone(),
             files: Arc::new(CopyFiles::new(copy.clone())),
-            permissions: Arc::new(InCopy {
-                copy,
-                ours: shared.hooks.scratch().to_owned(),
-                rules: Arc::clone(&shared.parts.permissions),
-            }),
+            permissions: Arc::new(self.rules_in(copy)),
             purse,
         }
     }
+
+    /// The rules of the session for a copy of its project.
+    pub(crate) fn rules_in(&self, copy: Copy) -> InCopy {
+        let shared = &self.shared;
+        let depth = copy.cwd.strip_prefix(&copy.root).map_or(0, |inside| inside.components().count());
+        let project = shared.cwd.ancestors().nth(depth).unwrap_or(&shared.cwd).to_owned();
+        let ours = shared.hooks.scratch().to_owned();
+        InCopy { copy, project, ours, rules: Arc::clone(&shared.parts.permissions) }
+    }
 }
 
-/// The rules in a copy. The engine has asked the session's own rules before, and their no is
-/// final, so this can only say yes where they would have asked.
-struct InCopy {
+/// The rules in a copy: what they say about the same file or command in the project. A rule names
+/// the files of the project, and must hold wherever they are.
+pub(crate) struct InCopy {
     copy: Copy,
+    /// The root of the person's own folder.
+    project: PathBuf,
     /// Where the whole output of a command goes.
     ours: PathBuf,
     rules: Arc<dyn Permissions>,
@@ -44,29 +49,50 @@ struct InCopy {
 
 impl Permissions for InCopy {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
-        let allow = |by: &str| Verdict::Allow { by: by.into(), confinement: Confinement::None };
         match request.access {
             Access::Write { paths } => {
                 if let Some(reason) = paths.iter().find_map(|path| self.copy.refuses(path)) {
                     return Verdict::Deny { reason };
                 }
-                if paths.iter().any(|path| is_protected(path)) || request.mode == PermissionMode::Plan {
-                    return self.rules.check(request);
+                // The person said yes to these edits with the plan. What is asked beyond that comes
+                // from a rule, or the file is one that decides what may run.
+                let mode = match request.mode {
+                    PermissionMode::Default | PermissionMode::Auto | PermissionMode::DontAsk => {
+                        PermissionMode::AcceptEdits
+                    }
+                    PermissionMode::AcceptEdits | PermissionMode::Plan | PermissionMode::Bypass => {
+                        request.mode
+                    }
+                };
+                let access = Access::Write { paths: self.all_in_project(paths) };
+                match self.as_in_project(request, &access, mode) {
+                    Verdict::Allow { confinement, .. } => {
+                        Verdict::Allow { by: "its own copy of the project".into(), confinement }
+                    }
+                    other => other,
                 }
-                allow("its own copy of the project")
             }
-            Access::Read { paths } if paths.iter().all(|path| self.is_inside(path)) => {
-                allow("reads in its copy")
+            Access::Read { paths } => {
+                let access = Access::Read { paths: self.all_in_project(paths) };
+                self.as_in_project(request, &access, request.mode)
             }
-            _ => match self.rules.check(request) {
-                Verdict::Allow { by, confinement } => {
-                    Verdict::Allow { by, confinement: self.held(confinement) }
+            Access::Execute { command, cwd, unconfined_reason } => {
+                let access = Access::Execute {
+                    command: self.command_in_project(command),
+                    cwd: self.in_project(cwd).swap_remove(0),
+                    unconfined_reason: unconfined_reason.clone(),
+                };
+                let verdict = self.as_in_project(request, &access, request.mode);
+                match &verdict {
+                    // No walls hold it to the copy, so the rules have to see where it really runs, too.
+                    Verdict::Allow { confinement: Confinement::None, .. }
+                    | Verdict::Ask { confinement: Confinement::None, .. } => {
+                        stricter(verdict, self.rules.check(request))
+                    }
+                    _ => verdict,
                 }
-                Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
-                    Verdict::Ask { reason, suggested_rule, destructive, confinement: self.held(confinement) }
-                }
-                deny @ Verdict::Deny { .. } => deny,
-            },
+            }
+            _ => self.held(self.rules.check(request)),
         }
     }
 
@@ -80,40 +106,81 @@ impl Permissions for InCopy {
 }
 
 impl InCopy {
-    fn held(&self, confinement: Confinement) -> Confinement {
-        held_to_copy(confinement, &self.copy.root, &self.ours)
+    fn as_in_project(&self, request: &PermissionCheck<'_>, access: &Access, mode: PermissionMode) -> Verdict {
+        let cwd = self.in_project(request.cwd).swap_remove(0);
+        self.held(self.rules.check(&PermissionCheck { access, mode, cwd: &cwd, ..*request }))
     }
 
-    fn is_inside(&self, path: &Path) -> bool {
-        let real = |path: &Path| std::fs::canonicalize(path).ok();
-        let full = if path.is_absolute() { path.to_owned() } else { self.copy.cwd.join(path) };
-        matches!((real(&full), real(&self.copy.root)), (Some(path), Some(root)) if path.starts_with(&root))
+    /// The names a file of the copy has in the project: where it really is comes first, then what
+    /// it was called, as a rule may name either. What lies outside the copy keeps its own.
+    fn in_project(&self, path: &Path) -> Vec<PathBuf> {
+        let full = self.copy.cwd.join(path);
+        let Some(real) = self.copy.inside(&full) else { return vec![full] };
+        let named = full.strip_prefix(&self.copy.root).ok().filter(|named| *named != real);
+        [Some(&*real), named].into_iter().flatten().map(|inside| self.project.join(inside)).collect()
+    }
+
+    fn all_in_project(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        paths.iter().flat_map(|path| self.in_project(path)).collect()
+    }
+
+    fn command_in_project(&self, command: &str) -> String {
+        match (self.copy.root.to_str(), self.project.to_str()) {
+            (Some(copy), Some(project)) => command.replace(copy, project),
+            _ => command.to_owned(),
+        }
+    }
+
+    fn held(&self, verdict: Verdict) -> Verdict {
+        let held = |confinement| held_to_copy(confinement, &self.copy, &self.project, &self.ours);
+        match verdict {
+            Verdict::Allow { by, confinement } => Verdict::Allow { by, confinement: held(confinement) },
+            Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
+                Verdict::Ask { reason, suggested_rule, destructive, confinement: held(confinement) }
+            }
+            deny @ Verdict::Deny { .. } => deny,
+        }
     }
 }
 
-fn is_protected(path: &Path) -> bool {
-    path.components().any(|part| PROTECTED.iter().any(|name| part.as_os_str().eq_ignore_ascii_case(name)))
+fn stricter(one: Verdict, other: Verdict) -> Verdict {
+    match (&one, &other) {
+        (Verdict::Deny { .. }, _) | (Verdict::Ask { .. }, Verdict::Ask { .. } | Verdict::Allow { .. }) => one,
+        (_, Verdict::Deny { .. } | Verdict::Ask { .. }) => other,
+        (Verdict::Allow { .. }, Verdict::Allow { .. }) => one,
+    }
 }
 
 /// What a command in a copy may write: the copy, in place of the project, and what every command
 /// needs for itself. No folder of the person is among it, not even one they opened for the session.
 /// Where it could write nothing of the project, as in plan mode, it can't write in the copy either.
-pub(crate) fn held_to_copy(confinement: Confinement, copy: &Path, ours: &Path) -> Confinement {
+/// What it may not read in the project stays closed in the copy.
+fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Path) -> Confinement {
     match confinement {
         Confinement::None => Confinement::None,
-        Confinement::Sandbox { writable, unreadable, network } => {
+        Confinement::Sandbox { writable, mut unreadable, network } => {
             // Every path begins with an empty one.
             let has_ours = !ours.as_os_str().is_empty();
             let (kept, theirs): (Vec<_>, Vec<_>) =
                 writable.into_iter().partition(|path| has_ours && path.starts_with(ours));
-            let copy = (!theirs.is_empty()).then(|| copy.to_owned());
-            Confinement::Sandbox { writable: copy.into_iter().chain(kept).collect(), unreadable, network }
+            let root = (!theirs.is_empty()).then(|| copy.root.clone());
+            let twins: Vec<PathBuf> = unreadable
+                .iter()
+                .filter_map(|path| Some(copy.root.join(path.strip_prefix(project).ok()?)))
+                .filter(|path| path.symlink_metadata().is_ok())
+                .collect();
+            unreadable.extend(twins);
+            Confinement::Sandbox { writable: root.into_iter().chain(kept).collect(), unreadable, network }
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
     use super::*;
 
     fn sandbox(writable: &[&str]) -> Confinement {
@@ -123,13 +190,172 @@ mod tests {
 
     #[test]
     fn a_command_in_a_copy_writes_in_no_folder_of_the_person() {
+        let copy = Copy { root: "/copy".into(), cwd: "/copy".into(), claims: vec![] };
         let held = |writable: &[&str], ours: &str| {
-            held_to_copy(sandbox(writable), Path::new("/copy"), Path::new(ours))
+            held_to_copy(sandbox(writable), &copy, Path::new("/project"), Path::new(ours))
         };
         let usual = ["/project", "/added", "/tmp", "/repo/.git", "/data/out/commands"];
         assert_eq!(held(&usual, "/data/out"), sandbox(&["/copy", "/data/out/commands"]));
         assert_eq!(held(&usual, ""), sandbox(&["/copy"]), "nothing is ours when nobody says what is");
         assert_eq!(held(&["/data/out/commands"], "/data/out"), sandbox(&["/data/out/commands"]), "plan mode");
-        assert_eq!(held_to_copy(Confinement::None, Path::new("/copy"), Path::new("/x")), Confinement::None);
+        let free = held_to_copy(Confinement::None, &copy, Path::new("/project"), Path::new("/x"));
+        assert_eq!(free, Confinement::None);
+    }
+
+    /// Rules as the program has them: they know the project by its folder, and nothing of copies.
+    struct Theirs {
+        project: PathBuf,
+        confined: bool,
+    }
+
+    impl Permissions for Theirs {
+        fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+            let secrets = self.project.join("secrets");
+            let confinement = Confinement::Sandbox {
+                writable: vec![self.project.clone()],
+                unreadable: vec!["/keys".into(), secrets.clone()],
+                network: false,
+            };
+            let deny = || Verdict::Deny { reason: "A rule forbids it.".into() };
+            let ask = |confinement| Verdict::Ask {
+                reason: "It is not allowed yet.".into(),
+                suggested_rule: None,
+                destructive: false,
+                confinement,
+            };
+            match request.access {
+                Access::Read { paths } | Access::Write { paths } => {
+                    let writes = matches!(request.access, Access::Write { .. });
+                    let holds =
+                        |part: &str| paths.iter().any(|path| path.starts_with(self.project.join(part)));
+                    if holds("secrets") || writes && holds("migrations") {
+                        return deny();
+                    }
+                    let outside = paths.iter().any(|path| !path.starts_with(&self.project));
+                    let is_asked = writes && (request.mode != PermissionMode::AcceptEdits || holds("ci"));
+                    if outside || is_asked { ask(confinement) } else { allowed(confinement) }
+                }
+                Access::Execute { command, cwd, .. } => {
+                    if command.split(' ').any(|word| cwd.join(word).starts_with(&secrets)) {
+                        return deny();
+                    }
+                    let confinement = if self.confined { confinement } else { Confinement::None };
+                    if cwd.starts_with(&self.project) { allowed(confinement) } else { ask(confinement) }
+                }
+                _ => allowed(confinement),
+            }
+        }
+        fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn allowed(confinement: Confinement) -> Verdict {
+        Verdict::Allow { by: "test".into(), confinement }
+    }
+
+    struct Folders {
+        _all: tempfile::TempDir,
+        project: PathBuf,
+        root: PathBuf,
+    }
+
+    fn folders() -> Folders {
+        let all = tempfile::tempdir().unwrap();
+        let place = fs::canonicalize(all.path()).unwrap();
+        let (project, root) = (place.join("project"), place.join("copies/t1"));
+        for name in ["app", "secrets", "migrations", "ci"] {
+            fs::create_dir_all(project.join(name)).unwrap();
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("secrets/key"), "k").unwrap();
+        Folders { _all: all, project, root }
+    }
+
+    impl Folders {
+        fn rules(&self, confined: bool) -> InCopy {
+            let claims =
+                ["app/**", "migrations/**", "ci/**"].map(|claim| Claim::parse(claim).unwrap()).into();
+            InCopy {
+                copy: Copy { root: self.root.clone(), cwd: self.root.join("app"), claims },
+                project: self.project.clone(),
+                ours: "/ours".into(),
+                rules: Arc::new(Theirs { project: self.project.clone(), confined }),
+            }
+        }
+
+        fn say(&self, access: Access) -> Verdict {
+            self.say_in(PermissionMode::Default, true, access)
+        }
+
+        fn say_in(&self, mode: PermissionMode, confined: bool, access: Access) -> Verdict {
+            let (input, cwd) = (json!({}), self.root.join("app"));
+            let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: &cwd };
+            self.rules(confined).check(&check)
+        }
+    }
+
+    fn is_no(verdict: &Verdict) -> bool {
+        matches!(verdict, Verdict::Deny { .. })
+    }
+
+    /// A rule that keeps a file closed keeps it closed in every copy, by whatever name it is
+    /// reached there, for a tool as for a command.
+    #[test]
+    fn a_rule_about_a_file_of_the_project_holds_in_a_copy() {
+        let folders = folders();
+        let root = &folders.root;
+        let read = |path: &Path| folders.say(Access::Read { paths: vec![path.to_owned()] });
+        let run = |command: &str| {
+            let (command, cwd) = (command.to_owned(), root.clone());
+            folders.say(Access::Execute { command, cwd, unconfined_reason: None })
+        };
+        assert!(is_no(&read(&root.join("secrets/key"))));
+        assert!(is_no(&folders.say(Access::Write { paths: vec![root.join("migrations/1.sql")] })));
+        assert!(is_no(&run("cat secrets/key")));
+        assert!(is_no(&run(&format!("cat {}/secrets/key", root.display()))));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../secrets", root.join("app/harmless")).unwrap();
+            assert!(is_no(&read(&root.join("app/harmless/key"))));
+        }
+        // What walks through a folder, and what no rule can read in a command, stop at the same place.
+        for verdict in [read(root), run("sh find-keys")] {
+            let Verdict::Allow { confinement, .. } = verdict else { panic!("{verdict:?}") };
+            let unreadable = vec!["/keys".into(), folders.project.join("secrets"), root.join("secrets")];
+            let writable = vec![root.clone()];
+            assert_eq!(confinement, Confinement::Sandbox { writable, unreadable, network: false });
+        }
+    }
+
+    /// Workers look for files that may not be there, and nobody is asked about that.
+    #[test]
+    fn a_copy_is_as_open_as_the_project() {
+        let folders = folders();
+        let root = &folders.root;
+        let read = |path: PathBuf| folders.say(Access::Read { paths: vec![path] });
+        assert!(matches!(read(root.join("app/not/there.rs")), Verdict::Allow { .. }));
+        assert!(matches!(read(root.parent().unwrap().join("t2/a.rs")), Verdict::Ask { .. }));
+        let write =
+            |mode, name: &str| folders.say_in(mode, true, Access::Write { paths: vec![root.join(name)] });
+        for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::DontAsk] {
+            assert!(matches!(write(mode, "app/new.rs"), Verdict::Allow { .. }), "{mode:?}");
+            assert!(matches!(write(mode, "ci/run.yml"), Verdict::Ask { .. }), "a rule asks about it");
+        }
+        assert!(matches!(write(PermissionMode::Plan, "app/new.rs"), Verdict::Ask { .. }));
+        assert!(is_no(&write(PermissionMode::Default, "other/new.rs")));
+    }
+
+    /// Without walls the rules are all there is, so they see the real folder as well.
+    #[test]
+    fn a_command_without_walls_is_judged_where_it_runs() {
+        let folders = folders();
+        let run = |confined| {
+            let (command, cwd) = ("make".to_owned(), folders.root.clone());
+            let access = Access::Execute { command, cwd, unconfined_reason: None };
+            folders.say_in(PermissionMode::Default, confined, access)
+        };
+        assert!(matches!(run(true), Verdict::Allow { .. }));
+        assert!(matches!(run(false), Verdict::Ask { .. }));
     }
 }

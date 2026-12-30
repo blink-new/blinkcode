@@ -60,14 +60,14 @@ impl CopyFiles {
         };
         let folder = path.parent().unwrap_or(&self.place.root);
         fs::create_dir_all(folder)?;
-        let mut new = tempfile::NamedTempFile::new_in(folder)?;
+        let mut kind = tempfile::Builder::new();
+        // What the system gives a new file, and not the private mode of a temporary one.
+        #[cfg(unix)]
+        kind.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let mut new = kind.tempfile_in(folder)?;
         new.write_all(&content)?;
-        match fs::metadata(&path) {
-            Ok(about) => new.as_file().set_permissions(about.permissions())?,
-            // What the system gives a new file, and not the private mode of a temporary one.
-            Err(_) => new
-                .as_file()
-                .set_permissions(fs::metadata(fs::File::create(&path).map(|_| &path)?)?.permissions())?,
+        if let Ok(about) = fs::metadata(&path) {
+            new.as_file().set_permissions(about.permissions())?;
         }
         new.persist(&path)?;
         self.seen().insert(self.full(&path), content);
@@ -158,6 +158,25 @@ mod tests {
             error(vec![change("own/c", Some("c")), change("other", Some("y"))]).contains("doesn't belong")
         );
         assert!(!root.join("own/c").exists());
+    }
+
+    /// The second change can't be made, though nothing spoke against it before.
+    #[test]
+    fn a_change_that_fails_leaves_everything_as_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        fs::create_dir(root.join("own")).unwrap();
+        fs::write(root.join("own/a"), "1").unwrap();
+        let files = files(root);
+        files.read(Path::new("own/a")).unwrap();
+        let too_long = format!("own/{}", "x".repeat(300));
+        let both = [("own/a", "2"), ("own/new", "n")].map(|(name, text)| change(name, Some(text)));
+        let all = both.into_iter().chain([change(&too_long, Some("3"))]).collect();
+        let error = files.apply("c", all).unwrap_err().to_string();
+        assert!(error.contains("Nothing was changed"), "{error}");
+        let left: Vec<_> = fs::read_dir(root.join("own")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["a"]);
+        assert_eq!(fs::read_to_string(root.join("own/a")).unwrap(), "1");
     }
 
     #[cfg(unix)]

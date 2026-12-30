@@ -135,6 +135,13 @@ pub struct Place {
 }
 
 impl Place {
+    /// Where a path leads in the copy, seen from its root, also when nothing is there yet. `None`
+    /// when it leads out of it, or nobody can tell.
+    pub fn inside(&self, path: &Path) -> Option<PathBuf> {
+        let real = settle(&self.cwd.join(path))?;
+        real.strip_prefix(settle(&self.root)?).ok().map(Path::to_owned)
+    }
+
     /// Why an agent may not write here. `None` when the file belongs to its task. Links are
     /// followed first, so none leads out of the copy.
     pub fn refuses(&self, path: &Path) -> Option<String> {
@@ -212,6 +219,9 @@ mod tests {
         assert!(own.refuses(&all.path().join("project/a.rs")).unwrap().contains("outside your copy"));
         assert!(own.refuses(Path::new("orders/../users.rs")).is_some());
         assert!(place(&root, &[]).refuses(Path::new("orders/a.rs")).unwrap().contains("only reads"));
+        assert_eq!(own.inside(Path::new("orders/none/yet")), Some("app/orders/none/yet".into()));
+        assert_eq!(own.inside(&root), Some(PathBuf::new()));
+        assert_eq!(own.inside(all.path()), None);
     }
 
     /// AGENT-162
