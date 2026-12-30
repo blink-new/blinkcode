@@ -8,6 +8,7 @@ mod facts;
 mod files;
 pub mod offered;
 mod parts;
+pub mod rules;
 mod stand_ins;
 
 use std::{
@@ -147,7 +148,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let has_skills = !found.skill_list(0).0.is_empty();
     let mut search = provider.search;
     // Another service answers when the first one is at its limit, or without a Blink account.
-    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+    if rules::may_search(&config) {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
     let tools = blinkcode_tools::builtin(ToolOptions {
@@ -334,6 +335,8 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
+    rules::may_start(&config).map_err(usage)?;
+    rules::not_applied(&config).into_iter().for_each(|text| notes.add(text));
     Ok(config)
 }
 
@@ -402,6 +405,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
+        rules::keeps_nothing(config, &endpoint, model).map_err(usage)?;
         let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
@@ -410,6 +414,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
         let (name, model) = (name.into(), model.into());
         return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
+    rules::keeps_nothing(config, &Endpoint::blink(), named).map_err(usage)?;
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
     let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;

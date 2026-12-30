@@ -347,6 +347,27 @@ impl Config {
         }
     }
 
+    /// The keys a level sets, by file. Rules and the policy have words of their own.
+    pub(crate) fn keys_set_at(&self, level: Level) -> Vec<(PathBuf, Vec<String>)> {
+        let sources = self.sources.iter().filter(|source| source.level == level);
+        let is_rule = |key: &str| matches!(key, "permissions.allow" | "permissions.ask" | "permissions.deny");
+        sources
+            .map(|source| {
+                let mut keys = Vec::new();
+                for member in source.node.members() {
+                    let below =
+                        member.value.members().iter().map(|below| format!("{}.{}", member.key, below.key));
+                    if matches!(member.value.kind, Kind::Object(_)) {
+                        keys.extend(below.filter(|key| !is_rule(key)));
+                    } else {
+                        keys.push(member.key.clone());
+                    }
+                }
+                (source.file.clone(), keys)
+            })
+            .collect()
+    }
+
     /// Every file that sets a key, strongest first, and whether its value counts.
     pub fn explain(&self, key: &str) -> Vec<Candidate> {
         self.explain_at(&key.split('.').collect::<Vec<_>>())

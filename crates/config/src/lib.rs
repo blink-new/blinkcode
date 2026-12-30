@@ -20,6 +20,7 @@
 //! ```
 
 mod check;
+mod company;
 mod config;
 mod extension;
 mod files;
@@ -46,6 +47,7 @@ mod start;
 mod text;
 mod trust;
 
+pub use company::CompanyRules;
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
