@@ -311,7 +311,7 @@ async fn a_model_of_another_provider_needs_another_session() {
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     say(&terminal, "/model openai:gpt-6-luna");
-    terminal.wait_for("start another one with --model openai:gpt-6-luna").unwrap();
+    terminal.wait_for("This session is with blink. For openai, start another one").unwrap();
     say(&terminal, "go");
     terminal.wait_for("Hi there.").unwrap();
     assert_eq!(asked(&stage)[0].body["model"], MODEL);
