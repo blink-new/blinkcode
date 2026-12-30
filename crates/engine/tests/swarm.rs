@@ -363,7 +363,12 @@ async fn a_mode_that_asks_nobody_refuses_what_a_rule_asks_about() {
     world.start(&session, &plan).await;
     let (end, events) = world.until(&session, |swarm| swarm.phase == SwarmPhase::Finished).await;
     assert_eq!(end.count(TaskState::Landed), 2);
-    assert_eq!(end.progress[0].files.added + end.progress[0].files.changed, 1, "{:?}", end.progress[0].files);
+    assert_eq!(
+        end.progress[0].files.created + end.progress[0].files.changed,
+        1,
+        "{:?}",
+        end.progress[0].files
+    );
     assert!(!events.iter().any(|event| matches!(event.body, EventBody::PermissionRequested { .. })));
     let requests = world.requests_of("# Your part: a\n");
     let told: Vec<String> =

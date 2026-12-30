@@ -26,6 +26,7 @@ mod hooks;
 mod host;
 mod listen;
 mod loop_guard;
+mod mentions;
 mod meter;
 mod outbox;
 mod place;
@@ -34,6 +35,7 @@ mod prompt;
 mod receipt;
 mod repeat;
 mod retry;
+mod review;
 mod session;
 mod swarm;
 mod toolbox;
@@ -44,11 +46,12 @@ pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use ports::{
-    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish,
-    SessionLog, SkillText, Surroundings, Unrecorded, Verdict, Watch, WentBack,
+    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish, Servers,
+    SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
+pub use review::ReviewOptions;
 pub use session::{Agents, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 
