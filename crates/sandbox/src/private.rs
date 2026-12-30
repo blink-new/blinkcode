@@ -64,7 +64,6 @@ const HOME: &[&str] = &[
     ".wrangler",
     // Our own sign-in and sessions, and the sign-in of other agents.
     ".config/blink",
-    ".config/blinkcode/provider-keys.json",
     ".local/share/blinkcode",
     ".claude.json",
     ".claude/.credentials.json",
@@ -127,8 +126,13 @@ const SYSTEM: &[&str] = &[
     "Pictures/Photos Library.photoslibrary",
 ];
 
-/// In our data folder, for the skills of plugins that bring a script.
-const PLUGINS: &str = "plugins";
+/// Hidden in the folder of our settings, together with what is left of a half-written one. The
+/// first holds keys of other providers, and `mcp add` can put a token into the second.
+const BESIDE_SETTINGS: &[&str] = &["provider-keys.json", "settings.json"];
+
+/// Shown of our data folder, for the skills of plugins that bring a script. Beside them is a list
+/// of the addresses they come from, and an address can have a password in it.
+const PLUGINS: &[&str] = &["plugins/cache", "plugins/data"];
 
 /// Keys, logins, browsers and what people typed: hidden from every command in the sandbox.
 /// Tools that read files themselves should hold to the same list.
@@ -147,8 +151,12 @@ pub fn private_places() -> Vec<PathBuf> {
     if let Some(cargo) = folder("CARGO_HOME") {
         all.extend(["credentials", "credentials.toml"].map(|file| cargo.join(file)));
     }
-    if let Some(own) = folder("BLINKCODE_HOME") {
-        all.extend(["data", "provider-keys.json"].map(|place| own.join(place)));
+    all.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
+    for folder in settings() {
+        all.extend(BESIDE_SETTINGS.iter().map(|name| folder.join(name)));
+        let there = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let is_draft = |name: &OsStr| BESIDE_SETTINGS.iter().any(|of| name.to_string_lossy().contains(of));
+        all.extend(there.filter(|file| is_draft(&file.file_name())).map(|file| file.path()));
     }
     // Readable only by root, which is what we are in many containers.
     // SAFETY: only asks for a number.
@@ -167,7 +175,8 @@ pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     let mut data: Vec<_> = homes.iter().map(|home| home.join(".local/share/blinkcode")).collect();
     data.extend(folder("XDG_DATA_HOME").map(|folder| folder.join("blinkcode")));
     data.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
-    let mut all: Vec<_> = data.iter().map(|data| data.join(PLUGINS)).filter(|path| path.is_dir()).collect();
+    let parts = data.iter().flat_map(|data| PLUGINS.iter().map(|part| data.join(part)));
+    let mut all: Vec<_> = parts.filter(|path| path.is_dir()).collect();
     if grants.contains(&Grant::KeychainGit) {
         let files = homes.iter().filter_map(|home| std::fs::read_dir(home.join(".ssh")).ok()).flatten();
         let public = files.flatten().map(|file| file.path()).filter(|path| {
@@ -179,14 +188,16 @@ pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     all
 }
 
+/// The folders of our settings, wherever they lie.
+fn settings() -> Vec<PathBuf> {
+    let config = homes().into_iter().map(|home| home.join(".config")).chain(folder("XDG_CONFIG_HOME"));
+    config.map(|config| config.join("blinkcode")).chain(folder("BLINKCODE_HOME")).collect()
+}
+
 /// The folders of our own that the sandbox relies on: with its locks, and with the settings. The
 /// scripts of skills lie there too, so commands can read them.
 pub(crate) fn kept() -> Vec<PathBuf> {
-    let config = homes().into_iter().map(|home| home.join(".config")).chain(folder("XDG_CONFIG_HOME"));
-    let mut all: Vec<_> = config.map(|config| config.join("blinkcode")).collect();
-    all.extend(folder("BLINKCODE_HOME"));
-    all.push(crate::folders::cache());
-    all
+    settings().into_iter().chain([crate::folders::cache()]).collect()
 }
 
 /// Takes those off the list that the caller names, and gives what is to be shown then: they, and
