@@ -1,6 +1,7 @@
 //! Runs the tool calls of one answer and gives back exactly one result for each, in order.
 
 use std::{
+    path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     PermissionCheck, Verdict, Watch,
+    agent::from_program,
     arguments::parse_arguments,
     crew::TASK,
     hooks::{Moment, Permission, Said},
@@ -196,6 +198,10 @@ impl AgentHost {
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
+        let touched = match &access {
+            Access::Read { paths } | Access::Write { paths } => paths.clone(),
+            _ => Vec::new(),
+        };
         let watch = self.watch(&id, &access, &context.confinement).await;
         let began = self.shared.evidence.now();
         let started = Instant::now();
@@ -204,8 +210,25 @@ impl AgentHost {
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         let after = self.after_call(&ready, &result, took, &cancel).await;
+        if !result.is_error {
+            self.tell_instructions(&touched, &mut result).await;
+        }
         add_words(&mut result, before.context, after);
         self.finish(&id, result, took, display)
+    }
+
+    /// Instructions of a folder count from the moment work gets there. They go into the result,
+    /// so everything sent before stays as it was.
+    async fn tell_instructions(&self, touched: &[PathBuf], result: &mut ToolResult) {
+        if touched.is_empty() {
+            return;
+        }
+        let around = Arc::clone(&self.shared.parts.surroundings);
+        let (agent, touched) = (self.id.clone(), touched.to_vec());
+        let told = spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await;
+        if let Some(text) = told.ok().flatten() {
+            result.content.push(ToolContent::Text { text: from_program(&text) });
+        }
     }
 
     /// Looks at the files before a command that may write.

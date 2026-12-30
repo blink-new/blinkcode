@@ -248,6 +248,7 @@ impl Agent {
         let kept_from = self.history.number_from(job.upto);
         self.history.replace_start(job.upto, Message::user(start.clone()));
         self.room.last_summary.clone_from(&summary);
+        self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
         self.host.emit(EventBody::Compacted {
             before_tokens: before,
             after_tokens: self.context_tokens(),
@@ -447,10 +448,10 @@ pub(crate) fn words_in(message: &Message) -> Vec<String> {
         if let Some((_, record)) = text.split_once("<earlier-work>") {
             let pieces = record.split(WORDS.0).skip(1);
             words.extend(pieces.filter_map(|piece| Some(piece.split_once(WORDS.1)?.0.to_owned())));
-        } else if !text.starts_with("<environment>") && !text.starts_with("<program-note>") {
-            words.push(text.clone());
+            return words;
         }
     }
+    words.extend(message.words_of_person().map(str::to_owned));
     words
 }
 

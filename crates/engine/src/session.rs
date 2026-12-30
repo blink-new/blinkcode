@@ -14,12 +14,13 @@ use blinkcode_protocol::{
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
-    task::JoinHandle,
+    task::{JoinHandle, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, Spent,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, RewindWish, Spent,
+    WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::HookSet,
@@ -274,6 +275,9 @@ impl Desk {
             tokio::select! {
                 order = self.received.recv() => match order {
                     None | Some(Order::Command(Command::Shutdown)) => break,
+                    Some(Order::Command(command @ (Command::PlanRewind { .. } | Command::Rewind { .. }))) => {
+                        self.rewind(command).await;
+                    }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
@@ -323,11 +327,68 @@ impl Desk {
                     self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
                 }
             }
-            Command::Rewind { .. } | Command::PlanRewind { .. } | Command::TakeOver { .. } => {
+            Command::Rewind { .. } | Command::PlanRewind { .. } => {}
+            Command::TakeOver { .. } => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
             Command::Shutdown => {}
+        }
+    }
+
+    /// Shows what going back would do, or goes back. Never under a turn or an agent, which would
+    /// go on with files and a conversation that are no longer there.
+    async fn rewind(&mut self, command: Command) {
+        let files = Arc::clone(&self.host.shared.parts.files);
+        let shared = Arc::clone(&self.host.shared);
+        let failed = |text: String| shared.outbox.emit(None, EventBody::Notice { text });
+        let wish = match command {
+            Command::PlanRewind { to_event } => {
+                match spawn_blocking(move || files.plan_rewind(to_event)).await {
+                    Ok(Ok(plan)) => shared.outbox.emit(None, EventBody::RewindPlanned { plan }),
+                    Ok(Err(problem)) => failed(problem),
+                    Err(_) => failed("Going back could not be planned.".into()),
+                };
+                return;
+            }
+            Command::Rewind { to_event, files, conversation, overwrite } => {
+                RewindWish { to_event, files, conversation, overwrite }
+            }
+            _ => return,
+        };
+        if self.running.is_some() || shared.crew.is_busy() {
+            failed("Stop the work first, then go back.".into());
+            return;
+        }
+        let conversation = wish.conversation;
+        match spawn_blocking(move || files.rewind(&wish)).await {
+            Ok(Ok(WentBack { event, now })) => {
+                let changed = match &event.body {
+                    EventBody::Rewound { files, .. } => files.clone(),
+                    _ => Vec::new(),
+                };
+                shared.outbox.pass_on(event);
+                if !changed.is_empty() {
+                    shared.evidence.changed();
+                }
+                if let Some(agent) = &mut self.resting {
+                    if conversation {
+                        agent.go_back(now);
+                    } else if !changed.is_empty() {
+                        let text = format!(
+                            "The person took back changes to files. These are as they were before: {}",
+                            changed.join(", ")
+                        );
+                        self.host.deliver(Input::Aside(text));
+                    }
+                }
+            }
+            Ok(Err(problem)) => {
+                failed(problem);
+            }
+            Err(_) => {
+                failed("Going back failed. Look at the files before you go on.".into());
+            }
         }
     }
 

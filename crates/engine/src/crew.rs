@@ -203,6 +203,10 @@ impl Crew {
         })
     }
 
+    pub fn is_busy(&self) -> bool {
+        lock(&self.members).values().any(|member| member.busy)
+    }
+
     /// Stops one agent, or all with `*`. What they did stays.
     pub fn stop(&self, id: &str) -> bool {
         let mut found = false;

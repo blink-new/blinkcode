@@ -16,11 +16,14 @@ use blinkcode_protocol::{
     ToolSpec,
 };
 use serde_json::Value;
-use tokio::sync::{Notify, oneshot};
+use tokio::{
+    sync::{Notify, oneshot},
+    task::spawn_blocking,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, SkillText, Verdict,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -87,6 +90,18 @@ impl Shared {
     pub fn try_now(&self) {
         *lock(&self.quiet_until) = None;
         self.retry_now.notify_waiters();
+    }
+
+    /// Reads a skill away from the threads that answer the person.
+    pub async fn skill(
+        &self,
+        name: &str,
+        arguments: &str,
+        by_person: bool,
+    ) -> Option<Result<SkillText, String>> {
+        let around = Arc::clone(&self.parts.surroundings);
+        let (name, arguments) = (name.to_owned(), arguments.to_owned());
+        spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
     }
 
     fn open_request(&self, request: OpenRequest) -> u64 {
@@ -413,8 +428,18 @@ impl SessionHost for AgentHost {
         }
     }
 
-    async fn load_skill(&self, _name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn load_skill(&self, name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        let skill = match self.shared.skill(name, args, false).await {
+            None => return Err(ToolError::Failed(format!("There is no skill named {name}."))),
+            Some(Err(problem)) => return Err(ToolError::Failed(problem)),
+            Some(Ok(skill)) => skill,
+        };
+        let (Some(agent), Some(host)) = (skill.fork, self.me.upgrade()) else {
+            return Ok(ToolOutput::text(skill.text));
+        };
+        let request =
+            AgentRequest { description: name.into(), prompt: skill.text, agent, ..AgentRequest::default() };
+        host.start_agent(request).await
     }
 
     fn find_tools(&self, query: &str) -> Vec<ToolSpec> {

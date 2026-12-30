@@ -234,11 +234,12 @@ async fn an_interrupt_at_any_moment_leaves_every_call_with_one_result() {
         session.send(prompt_of("go on")).await;
         let mut events = until_turn_ends(&session).await;
         let first = outcome(&events);
-        while stage
-            .requests()
-            .last()
-            .is_none_or(|r| !r.messages.last().unwrap().plain_text().contains("go on"))
-        {
+        // An interrupt before the first request leaves the scripted calls to the second turn.
+        let was_read = |stage: &Stage| {
+            let requests = stage.requests();
+            requests.iter().flat_map(|r| &r.messages).any(|m| m.plain_text().contains("go on"))
+        };
+        while !was_read(&stage) {
             events.extend(until_turn_ends(&session).await);
         }
         assert!(matches!(first, TurnOutcome::Done | TurnOutcome::Interrupted));
