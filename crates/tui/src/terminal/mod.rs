@@ -319,6 +319,27 @@ impl Window<'_> {
                         // It reads and writes files, and may start what was off.
                         thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
                     }
+                    Effect::SignIn => self.sign_in(app)?,
+                    Effect::AcceptPayer => self.host.accept_payer(),
+                    Effect::SignOut => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Said(host.sign_out().unwrap_or_else(|why| why)));
+                        });
+                    }
+                    Effect::FindHelp { kind, url } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Help(host.help(kind, url))));
+                    }
+                    Effect::AwaitMoney => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            if let Some(result) = host.await_money() {
+                                inbox.system(Message::Money(result));
+                            }
+                        });
+                    }
+                    Effect::StopWaiting => self.host.stop_waiting(),
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -435,6 +456,14 @@ impl Window<'_> {
                     app.trusted(result);
                     self.is_dirty = true;
                 }
+                Message::Help(help) => {
+                    app.help(help);
+                    self.is_dirty = true;
+                }
+                Message::Money(result) => {
+                    app.money(result);
+                    self.is_dirty = true;
+                }
                 Message::Codes(codes) => {
                     self.codes.extend(codes);
                     self.is_dirty = true;
@@ -544,6 +573,21 @@ impl Window<'_> {
             let files = attach::read(&paths);
             inbox.system(Message::Dropped { text, files });
         });
+    }
+
+    /// As with the editor: the terminal belongs to the sign-in meanwhile, and the draft stays.
+    fn sign_in(&mut self, app: &mut App) -> io::Result<()> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        self.system.pause();
+        system::restore();
+        let result = self.host.sign_in();
+        self.system.resume()?;
+        self.parser.forget();
+        self.screen.forget();
+        self.is_dirty = true;
+        self.refresh();
+        app.signed_in(result);
+        Ok(())
     }
 
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what

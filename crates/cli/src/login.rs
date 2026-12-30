@@ -42,6 +42,11 @@ pub fn run(arguments: Arguments) -> Exit {
     account::run(|here| login(here, arguments))
 }
 
+/// The same from inside a session, to renew the sign-in that it runs on.
+pub async fn again(profile: Option<String>, ai_only: bool) -> Result<Exit, Failure> {
+    login(Here::find()?, Arguments { profile, ai_only, ..Arguments::default() }).await
+}
+
 async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
     if let Some(provider) = &arguments.provider {
         return provider_key::save(&here, provider, arguments.with_key, arguments.in_file).await;

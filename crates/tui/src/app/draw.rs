@@ -62,6 +62,10 @@ impl App {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            Some(Panel { what: What::Payer(question), selected, .. }) => {
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width);
+                draw_rows(screen, &place, bottom, rows)
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
@@ -250,6 +254,16 @@ impl App {
                 screen.put_line(place.left, top + at, place.right, line);
             }
             return top;
+        }
+        if let Some(left) = self.waits_for_money() {
+            screen.put(place.mark, row, place.left, "▍", ACCENT);
+            let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+            let hint = "esc stops waiting";
+            let hint_at = place.right.saturating_sub(hint.len());
+            if hint_at > end + 2 {
+                screen.put(hint_at, row, place.right, hint, SOFT);
+            }
+            return row;
         }
         let Some(turn) = &self.turn else {
             // A row less than while it works: nothing is said here when nothing goes on.

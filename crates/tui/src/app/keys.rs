@@ -65,6 +65,9 @@ impl App {
     }
 
     fn known_key(&mut self, key: Key) {
+        if key.code == Code::Escape && self.stop_waiting() {
+            return self.say("Nobody waits any more. Write “go on” when the money is there");
+        }
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
             return;
         }
@@ -529,6 +532,13 @@ impl App {
             Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
+            Asked::Login => self.effects.push(Effect::SignIn),
+            Asked::Logout => {
+                if self.turn.is_some() {
+                    self.stop();
+                }
+                self.effects.push(Effect::SignOut);
+            }
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
@@ -953,15 +963,16 @@ impl App {
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
     fn uncover_prompt(&mut self) {
         if self.panel_covers_prompt() {
-            let was_undo = self.panel.take().is_some_and(|panel| matches!(panel.what, What::Undo(_)));
+            let what = self.panel.take().map(|panel| panel.what);
             if self.asked_with_u {
                 // Somebody writes a word that begins with it, and never asked for anything.
                 return;
             }
-            self.say(if was_undo {
-                "Nothing was undone. /undo asks again"
-            } else {
-                "Still off. /trust asks again"
+            self.say(match what {
+                Some(What::Undo(_)) => "Nothing was undone. /undo asks again",
+                Some(What::Payer(payer::Question::Other(_))) => "It is as it was. /login asks again",
+                Some(What::Payer(_)) => "Nothing was changed. You are asked again after the next prompt",
+                _ => "Still off. /trust asks again",
             });
         }
     }
@@ -974,6 +985,7 @@ impl App {
         let (count, leaves, trusts) = match &panel.what {
             What::Takeover(_) => (3, 2, false),
             What::Undo(plan) => (undo::choices(plan).len(), undo::choices(plan).len() - 1, false),
+            What::Payer(question) => (question.answers().len(), question.leaves(), false),
             // What runs something never stands where Esc goes.
             What::Trust(question) => (question.choices().len(), 0, true),
         };
@@ -1016,6 +1028,7 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
+            (What::Payer(question), choice) => self.answer_payer(&question, choice),
             (What::Undo(plan), choice) => {
                 let has_conflicts = !plan.conflicts.is_empty();
                 let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };

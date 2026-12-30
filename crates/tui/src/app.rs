@@ -2,14 +2,15 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
 mod agent_keys;
 mod draw;
 mod keys;
+mod paying;
 mod reading;
 
 pub use keys::RESULTS;
@@ -28,6 +29,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    payer,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
     shortcuts::{self, Shortcuts, Taken},
@@ -183,6 +185,7 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    paying: paying::Paying,
 }
 
 /// What only the terminal can do.
@@ -238,6 +241,20 @@ pub enum Effect {
     },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
+    /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
+    SignIn,
+    SignOut,
+    /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
+    /// on it.
+    AcceptPayer,
+    /// Ask what helps after this error; answer with [`App::help`].
+    FindHelp {
+        kind: ErrorKind,
+        url: Option<String>,
+    },
+    /// Look for new money; answer with [`App::money`].
+    AwaitMoney,
+    StopWaiting,
     /// Draw every cell again.
     Redraw,
 }
@@ -267,6 +284,7 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+    Payer(payer::Question),
 }
 
 impl App {
@@ -321,6 +339,7 @@ impl App {
             receipt: None,
             redo: None,
             panel: None,
+            paying: paying::Paying::default(),
         }
     }
 
@@ -469,6 +488,7 @@ impl App {
                 self.mode = permission_mode;
             }
             EventBody::TurnStarted { .. } => {
+                self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -523,7 +543,8 @@ impl App {
                 self.transcript_of(None).refused(&call, &reason)
             }
             EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
-            EventBody::Error { message, url, .. } => {
+            EventBody::Error { kind, message, url } => {
+                self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
@@ -557,6 +578,9 @@ impl App {
                 let now = self.now;
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
+        }
+        if outcome == TurnOutcome::Failed {
+            self.ask_what_helps();
         }
         match outcome {
             TurnOutcome::Done => {}

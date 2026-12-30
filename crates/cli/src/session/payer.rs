@@ -3,12 +3,14 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use blinkcode_account::{
-    Account, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyRequest, KeySource,
-    NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
+    Account, AccountError, ActiveProfile, ChosenKey, Dollars, Environment, Hosts, KeyKind, KeyRequest,
+    KeySource, NextStep, NoKey, Profiles, Standing, WaitFor, choose_key,
 };
 use blinkcode_config::Config;
 use blinkcode_models::Client;
 use blinkcode_net::Net;
+use blinkcode_protocol::ErrorKind;
+use blinkcode_tui::{Help, SignedIn};
 
 use super::{Failure, StandIns, usage};
 
@@ -25,25 +27,6 @@ pub struct Payer {
     waiting: Mutex<Option<ChosenKey>>,
     /// The balance when a call was refused for lack of money.
     balance: Mutex<Option<Dollars>>,
-}
-
-/// What came of a new sign-in.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Renewed {
-    /// The same workspace pays as before.
-    Same,
-    /// Somebody else would pay: the name of their workspace. Nothing has changed yet, also not for
-    /// agents that run. [`Payer::accept`] changes it.
-    Other(String),
-}
-
-/// What can be done when a turn stopped because nobody pays for it.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Remedy {
-    /// This person can add money here, and then the turn goes on.
-    AddMoney { page: String },
-    /// Words alone: a plan is missing, or somebody else has to act.
-    Read { words: String, page: Option<String> },
 }
 
 impl Payer {
@@ -88,7 +71,7 @@ impl Payer {
 
     /// Takes the sign-in that was just saved. When the same workspace pays, the next request
     /// carries its key.
-    pub async fn renew(&self) -> Result<Renewed, String> {
+    pub async fn renew(&self) -> Result<SignedIn, String> {
         let new = choose(&self.config, self.named.clone()).map_err(|error| error.to_string())?;
         if new.source == KeySource::Variable {
             return Err("The key in BLINK_API_KEY still wins over this sign-in. Leave, unset it, and come \
@@ -100,11 +83,11 @@ impl Payer {
         let before = self.now().workspace_id.clone();
         if before.is_some() && before == new.workspace_id {
             self.take(new);
-            return Ok(Renewed::Same);
+            return Ok(SignedIn::Same);
         }
         let name = self.account.workspace(&new.key).await.map(|workspace| workspace.name);
         *lock(&self.waiting) = Some(new);
-        Ok(Renewed::Other(name.unwrap_or_else(|_| "another workspace".into())))
+        Ok(SignedIn::Other(name.unwrap_or_else(|_| "another workspace".into())))
     }
 
     /// The person said yes to the other workspace.
@@ -121,41 +104,58 @@ impl Payer {
         *self.now() = new;
     }
 
-    /// No request goes out any more until somebody signs in, neither from an agent.
+    /// No request goes out any more until somebody signs in, also none of an agent.
     pub fn sign_out(&self) {
         self.clients.iter().for_each(Client::sign_out);
     }
 
-    /// Asks the account what is wrong, because the refusal of one call doesn't say who can help.
-    /// `page` is the address that came with the refusal.
-    pub async fn remedy(&self, page: Option<String>) -> Remedy {
-        let (key, workspace) = {
+    /// The key runs AI and nothing else, so a new one should do the same.
+    pub fn is_ai_only(&self) -> bool {
+        !KeyKind::of(&self.now().key).is_some_and(KeyKind::is_workspace)
+    }
+
+    pub fn is_from_variable(&self) -> bool {
+        self.now().source == KeySource::Variable
+    }
+
+    /// What helps after this error. The refusal of one call doesn't say who can do something, so
+    /// the account is asked. `page` is the address that came with the refusal.
+    pub async fn help(&self, kind: ErrorKind, page: Option<String>) -> Help {
+        let is_sign_in = kind == ErrorKind::SignIn;
+        let (key, workspace, source) = {
             let now = self.now();
-            (now.key.clone(), now.workspace_id.clone())
+            (now.key.clone(), now.workspace_id.clone(), now.source.clone())
         };
+        if is_sign_in && self.clients.iter().all(|client| client.signed_in_key().is_none()) {
+            return Help::SignIn;
+        }
         let hosts = self.account.hosts();
         let step = match self.account.standing(&key).await {
             Ok(standing) => {
                 *lock(&self.balance) = standing.credits.map(|credits| credits.balance);
                 // There is some money, and this call wants more than that.
-                let more = || {
-                    standing
-                        .credits
-                        .map(|_| NextStep::AddMoney { page: hosts.add_money_page(workspace.as_deref()) })
-                };
-                standing.next_step(hosts).or_else(more)
+                let more = || NextStep::AddMoney { page: hosts.add_money_page(workspace.as_deref()) };
+                standing.next_step(hosts).or_else(|| standing.credits.map(|_| more()))
             }
             Err(error) => error.next_step(hosts, workspace.as_deref()),
         };
         match step {
+            Some(NextStep::ApproveKey) => Help::Read { words: NextStep::ApproveKey.to_string(), page: None },
+            _ if is_sign_in && source == KeySource::Variable => Help::Read {
+                words: "The key in BLINK_API_KEY is not accepted. Set another one, and come back with \
+                        `blinkcode --continue`."
+                    .into(),
+                page: None,
+            },
+            _ if is_sign_in => Help::SignIn,
             Some(NextStep::AddMoney { page: usual }) => {
-                Remedy::AddMoney { page: page.unwrap_or_else(|| usual.into()) }
+                Help::AddMoney { page: page.unwrap_or_else(|| usual.into()) }
             }
             Some(step) => {
                 let own = step.page().map(ToString::to_string);
-                Remedy::Read { words: step.to_string(), page: page.or(own) }
+                Help::Read { words: step.to_string(), page: page.or(own) }
             }
-            None => Remedy::Read { words: NextStep::TryAgain.to_string(), page: None },
+            None => Help::Read { words: NextStep::TryAgain.to_string(), page },
         }
     }
 
@@ -171,7 +171,7 @@ impl Payer {
 /// Between two looks at the balance. The pauses grow.
 const FIRST_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
 /// Whoever hasn't paid by then says when to go on.
-pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn lock<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)

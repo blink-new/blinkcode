@@ -17,6 +17,7 @@ use crate::{
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
+    payer::Help,
     trust::{HeldBack, Trusted},
 };
 
@@ -66,6 +67,10 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {

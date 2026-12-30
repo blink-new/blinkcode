@@ -1,0 +1,201 @@
+//! Signing in, signing out and adding money inside a running session, by a person at a real
+//! terminal.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::{Key, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+const NEW: &str = "blnk_ak_NEWNEWNEWNEWNEWNEWNEWNEWNEW";
+
+fn refusal(status: u16, code: &str) -> Reply {
+    Reply::error(status, json!({"error": {"code": code, "message": "No."}}))
+}
+
+fn account(stage: &Stage, balance: f64, workspace: &str) {
+    let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+    route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+    route("/api/v1/ai/credits", json!({"data": {"remaining": balance, "plan_credits": 0}}));
+    let named = json!({"balance": {"workspace": {"id": workspace, "name": workspace}}});
+    route("/api/usage/summary", named);
+    let new =
+        json!({"key": NEW, "workspace_id": workspace, "workspace_name": workspace, "email": "a@example.com"});
+    route("/api/auth/cli-token", new);
+}
+
+/// Signs in as wsp_1 with a file, as a person does, and not with a variable.
+async fn signed_in() -> Stage {
+    let stage = Stage::new([]).await;
+    account(&stage, 5.0, "wsp_1");
+    let config = stage.home.path().join(".config/blink");
+    std::fs::create_dir_all(&config).unwrap();
+    let text = format!("[default]\napi_key = \"{KEY}\"\nworkspace_id = \"wsp_1\"\n");
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    stage
+}
+
+const OVER_SSH: [(&str, &str); 2] = [("BLINK_API_KEY", ""), ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")];
+
+/// An edit and then the refusal, so that going on has something it must not do twice.
+fn edits_and_then(stage: &Stage, refused: Reply) {
+    let path = stage.write("count.txt", "0\n");
+    let edit = json!({"file_path": path, "old_string": "0\n", "new_string": "0\n1\n"});
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::tool_calls(&[("e", "Edit", edit)]));
+    stage.model.push(refused);
+}
+
+/// The person comes back from the browser of another computer.
+fn finish_in_browser(terminal: &Terminal) {
+    terminal.wait_for("Paste here").unwrap();
+    // The address breaks over the rows of the window.
+    let screen: String = terminal.screen().split_whitespace().collect();
+    let value = |name: &str| {
+        let start = screen.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        screen[start..].split('&').next().unwrap().to_owned()
+    };
+    let (port, state) = (value("port"), value("state"));
+    terminal.paste(&format!("http://localhost:{port}/callback?code=c0de&state={state}")).unwrap();
+    terminal.wait_for("Pasted,").unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
+fn keys_of(stage: &Stage) -> Vec<String> {
+    let requests = stage.model.requests();
+    let asked = requests.iter().filter(|request| request.path.ends_with("/chat/completions"));
+    asked.map(|request| request.header("authorization").unwrap().replace("Bearer ", "")).collect()
+}
+
+/// F-0012: the draft and the conversation stay, and the turn goes on where it stopped. The edit
+/// from before is not made again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_ended_is_renewed_and_the_turn_goes_on() {
+    let stage = signed_in().await;
+    edits_and_then(&stage, refusal(401, "invalid_api_key"));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &OVER_SSH);
+    say(&terminal, "count");
+    terminal.wait_for("Your sign-in has ended").unwrap();
+    terminal.wait_for("enter").unwrap();
+    stage.model.push(Reply::text("Counted."));
+    terminal.press(Key::Enter).unwrap();
+    finish_in_browser(&terminal);
+    terminal.wait_for("Counted.").unwrap();
+    assert!(terminal.screen().contains("count"), "the conversation is there");
+    assert_eq!(stage.read("count.txt"), "0\n1\n");
+    assert_eq!(keys_of(&stage), [KEY, KEY, KEY, NEW]);
+    let asked = stage.asked();
+    assert_eq!(asked[2]["messages"], asked[3]["messages"], "the same request, and nothing was typed again");
+    assert_eq!(leave(terminal), 0);
+    for file in files(stage.home.path()) {
+        let text = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+        assert!(!text.contains(KEY), "the old key is in {}", file.display());
+        assert_eq!(text.contains(NEW), file.ends_with(".config/blink/config.toml"), "{}", file.display());
+    }
+}
+
+fn files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let paths = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+    paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
+}
+
+/// Somebody else's money is spent only after a yes, and the way out is marked.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_workspace_pays_only_after_a_yes() {
+    let stage = signed_in().await;
+    edits_and_then(&stage, refusal(401, "invalid_api_key"));
+    account(&stage, 5.0, "wsp_2");
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &OVER_SSH);
+    say(&terminal, "count");
+    terminal.wait_for("Your sign-in has ended").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    finish_in_browser(&terminal);
+    terminal.wait_for("“wsp_2” would pay").unwrap();
+    terminal.wait_for("enter").unwrap();
+    assert_eq!(keys_of(&stage), [KEY; 3], "nothing went out yet");
+    stage.model.push(Reply::text("Counted."));
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Counted.").unwrap();
+    assert_eq!(keys_of(&stage), [KEY, KEY, KEY, NEW]);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0015: a link, a wait that ends by itself, and the same turn goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_money_is_there_the_turn_goes_on() {
+    let stage = signed_in().await;
+    account(&stage, 0.0, "wsp_1");
+    edits_and_then(&stage, refusal(402, "insufficient_quota"));
+    let terminal = open(&stage, &["--permission-mode", "bypass"], &OVER_SSH);
+    say(&terminal, "count");
+    terminal.wait_for("Your AI balance is used up").unwrap();
+    assert!(terminal.screen().contains("/ai/balance"), "the address is text: {}", terminal.screen());
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Waiting for the money").unwrap();
+
+    // Esc ends the wait and nothing else.
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Nobody waits any more").unwrap();
+    stage.model.push(refusal(402, "insufficient_quota"));
+    say(&terminal, "go on");
+    terminal.wait_for("Your AI balance is used up").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Waiting for the money").unwrap();
+    stage.model.push(Reply::text("Counted."));
+    account(&stage, 20.0, "wsp_1");
+    terminal.wait_for("Counted.").unwrap();
+    assert_eq!(stage.read("count.txt"), "0\n1\n");
+    let asked = stage.asked();
+    let last = asked.len() - 1;
+    assert_eq!(asked[last - 1]["messages"], asked[last]["messages"], "nobody typed it again");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// Nobody on the Free plan is sent to a page that refuses them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_plan_is_said_and_nothing_waits() {
+    let stage = signed_in().await;
+    stage.model.route("/api/v1/ai/key", Reply::json(json!({"data": {"plan": "free", "is_free_tier": true}})));
+    stage.model.push(refusal(403, "free_tier_blocked"));
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "hello");
+    terminal.wait_for("Choose a plan").unwrap();
+    terminal.wait_for("Open the page").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("/pricing") && !screen.contains("/ai/balance"), "{screen}");
+    assert!(!screen.contains("when the money is there"), "{screen}");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0005: the key is in no file, no request goes out with it, and the next prompt offers to sign in.
+#[tokio::test(flavor = "multi_thread")]
+async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
+    let stage = signed_in().await;
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "/logout");
+    terminal.wait_for("Signed out of").unwrap();
+    say(&terminal, "hello");
+    terminal.wait_for("Your sign-in has ended").unwrap();
+    assert!(stage.asked().is_empty(), "nothing goes out without a sign-in");
+    assert!(
+        files(stage.home.path())
+            .iter()
+            .all(|file| !String::from_utf8_lossy(&std::fs::read(file).unwrap()).contains(KEY))
+    );
+    // F-0001: signing in from here is the same as from the shell.
+    terminal.wait_for("enter").unwrap();
+    stage.model.push(Reply::text("Hi."));
+    terminal.press(Key::Enter).unwrap();
+    finish_in_browser(&terminal);
+    terminal.wait_for("Hi.").unwrap();
+    assert_eq!(keys_of(&stage), [NEW]);
+    assert_eq!(leave(terminal), 0);
+}

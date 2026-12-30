@@ -252,6 +252,9 @@ impl Plain {
                 }
                 Asked::Usage => return self.say(format!("{} so far.", format::dollars(self.dollars))),
                 Asked::Wrong(why) => return self.say(why),
+                Asked::Login | Asked::Logout => {
+                    return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
+                }
                 Asked::Copy
                 | Asked::Redo
                 | Asked::Agents

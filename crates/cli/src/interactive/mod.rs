@@ -10,6 +10,7 @@ mod first_start;
 mod folder;
 mod look;
 mod own_line;
+mod paying;
 mod preview;
 mod status;
 mod trust;
@@ -24,6 +25,7 @@ use blinkcode_tui::{
 };
 use clap::Args;
 use folder::Folder;
+use paying::Paying;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use trust::Waiting;
@@ -103,8 +105,8 @@ fn one_session(
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let waiting = Waiting::default();
-    let folder = Folder::new(here, waiting.clone());
+    let (waiting, paying) = (Waiting::default(), Paying::default());
+    let folder = Folder::new(here, waiting.clone(), paying.clone());
     let mut app = App::new(Options {
         folder: folder.name(),
         branch: folder.branch(),
@@ -126,7 +128,7 @@ fn one_session(
     setup.inline = inline;
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -150,7 +152,7 @@ struct Started {
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
+async fn start(args: RunArgs, waiting: Waiting, paying: Paying) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, notes, scratch, config, held, skills, payer } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
@@ -174,6 +176,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
+    paying.hold(payer);
     let commands = commands::of(skills);
     Ok(Started { session, id, before, held, commands, facts, config, _scratch: scratch })
 }
