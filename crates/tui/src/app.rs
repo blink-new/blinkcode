@@ -164,6 +164,8 @@ pub struct App {
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
+    /// `u` was pressed for undo. When letters follow it was the beginning of a word.
+    asked_with_u: bool,
     /// Drafts put aside for later, the newest last.
     aside: Vec<Composer>,
     /// A second Esc until then does more.
@@ -305,6 +307,7 @@ impl App {
             typed_at: 0,
             shortcuts: Shortcuts::default(),
             rekeying: None,
+            asked_with_u: false,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -374,6 +377,8 @@ impl App {
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
+            // Whoever went on writing after `u` never meant undo.
+            EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = self.asker(event.agent_id);

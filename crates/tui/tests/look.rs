@@ -110,6 +110,53 @@ fn a_notice_leaves_the_first_screen_there() {
     insta::assert_snapshot!(screen.text());
 }
 
+/// The receipt says `u undo`: the key does it, and a word that begins with u is only a word.
+#[test]
+fn u_after_a_turn_undoes_and_words_stay_whole() {
+    use blinkcode_protocol::Command;
+    use blinkcode_tui::{Code, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let play = |app: &mut App, session: &str, is_wanted: &dyn Fn(&str) -> bool| {
+        for line in fs::read_to_string(format!("{folder}/{session}.jsonl")).unwrap().lines() {
+            if is_wanted(line) {
+                app.event(serde_json::from_str::<Event>(line).unwrap());
+            }
+        }
+    };
+    let start = || {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        play(&mut app, "receipt", &|_| true);
+        app.take_commands();
+        app
+    };
+    let press = |app: &mut App, letter: char| app.input(Input::Key(Key::new(Code::Char(letter))));
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 40);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let plan = |app: &mut App| play(app, "undo", &|line| line.contains("rewind_planned"));
+
+    let mut app = start();
+    press(&mut app, 'u');
+    assert_eq!(app.take_commands(), [Command::PlanRewind { to_event: None }]);
+    plan(&mut app);
+    assert!(shown(&mut app).contains("Undo files and conversation"));
+
+    // The plan comes in the middle of a word, or before its second letter.
+    for letters_before in [1, 3] {
+        let mut app = start();
+        for (at, letter) in "update".chars().enumerate() {
+            if at == letters_before {
+                plan(&mut app);
+            }
+            press(&mut app, letter);
+        }
+        let shown = shown(&mut app);
+        assert!(shown.contains("› update") && !shown.contains("Undo files"), "{shown}");
+    }
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

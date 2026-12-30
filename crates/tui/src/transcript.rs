@@ -6,6 +6,7 @@
 use blinkcode_protocol::{
     Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
+    report::FileCount,
 };
 use serde_json::Value;
 
@@ -658,6 +659,12 @@ impl Transcript {
             Direction::Up => (0..from.min(self.items.len())).rev().find(is_prompt),
             Direction::Down => (from + 1..self.items.len()).find(is_prompt),
         }
+    }
+
+    /// The last thing is the receipt of a turn that changed files.
+    pub fn offers_undo(&self) -> bool {
+        let last = self.items.last().map(|item| &item.body);
+        matches!(last, Some(Body::Receipt { receipt, .. }) if receipt.files != FileCount::default())
     }
 
     /// The prompts of the session, each with its number, the newest first.
