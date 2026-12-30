@@ -18,6 +18,12 @@ dev = [
     "ruff>=0.14,<1",
 ]
 
+# Runs the tasks in containers and grades them. Large, so only the parts that need it install it.
+harbor = ["harbor"]
+
+[tool.uv.sources]
+harbor = { url = "https://github.com/harbor-framework/harbor/archive/c2ba50d22c7456f6d099af8527049d8da1d06c96.tar.gz" }
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
