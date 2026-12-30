@@ -18,7 +18,7 @@ use std::{
 
 use blinkcode_account::{
     ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeyError, ProviderKeySource,
-    ProviderKeys, choose_key,
+    choose_key,
 };
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
@@ -38,7 +38,7 @@ use tempfile::TempDir;
 use crate::{
     exit::Exit,
     headless::args::{RunArgs, split_rules},
-    out,
+    out, provider_key,
 };
 use around::Around;
 use careful::{CarefulPermissions, NoCommands};
@@ -386,13 +386,17 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
+    // Before any command runs, also when this session needs none of these keys.
+    if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
+        notes.add(trouble);
+    }
     let options =
         ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-        let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
+        let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
@@ -429,7 +433,7 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
 }
 
 /// The key of another provider and where it came from: a variable, else what was saved.
-async fn provider_key(
+async fn key_of(
     config: &Config,
     environment: &Environment,
     endpoint: &Endpoint,
@@ -451,7 +455,7 @@ async fn provider_key(
         .base_url
         .parse()
         .map_err(|error| usage(format!("The address of {} can't be used: {error}", endpoint.title())))?;
-    let saved = ProviderKeys::new(environment.clone(), config.paths().config.join("provider-keys.json"));
+    let (saved, _) = provider_key::saved(environment, config.paths());
     let key = match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
         Ok(key) => key,
         Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {

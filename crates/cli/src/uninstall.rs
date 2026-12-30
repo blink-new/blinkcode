@@ -13,14 +13,15 @@ use blinkcode_account::{Environment, Hosts, Profiles};
 use blinkcode_config::Paths;
 use blinkcode_update::Installation;
 
-use crate::{account::Failure, exit::Exit, out};
+use crate::{account::Failure, exit::Exit, out, provider_key};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
 /// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
 /// test `nothing_of_ours_is_left_after_real_work`.
 const SETTINGS: [&str; 10] = [
     "settings.json",
-    "provider-keys.json",
+    // Where it was before it moved to the data folder.
+    provider_key::FILE,
     "AGENTS.md",
     "CLAUDE.md",
     "rules",
@@ -133,7 +134,10 @@ impl Plan {
             // A link that leads nowhere is there too.
             found.filter(|path| path.symlink_metadata().is_ok()).collect::<Vec<_>>()
         };
-        let (settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        let (mut settings, data) = (there(&paths.config, &SETTINGS), there(&paths.data, &DATA));
+        // They belong to what a person has set up, wherever they lie.
+        settings.extend(there(&paths.data, &[provider_key::FILE]));
+        settings.dedup();
         Ok(Self { installation, settings, data, paths, update })
     }
 
