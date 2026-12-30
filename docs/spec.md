@@ -132,19 +132,3 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 ## Tests
 
 Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
-
-## Headless benchmark invocation
-
-The benchmark and Harbor adapter use this fixed command shape. The prompt is the
-private task instruction supplied by the task runner, never a benchmark name or
-answer.
-
-```text
-blinkcode -p <instruction> --output-format stream-json --model <model> --effort <effort> --permission-mode bypass --max-budget-usd <dollars>
-```
-
-The command emits one JSON event per line. The benchmark records every event,
-usage block, cost, finish status, and the exact configuration hash in an ATIF
-trajectory. A missing finish event, timeout, provider error, or malformed
-trajectory is a failure or infrastructure failure and is never treated as a
-successful completion.
