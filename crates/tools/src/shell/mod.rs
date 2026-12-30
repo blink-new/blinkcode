@@ -228,7 +228,12 @@ impl Bash {
         let request = CommandRequest {
             command: wrapped(&args.command, &mark, args.tty, writes_to.as_deref()),
             cwd: folder.to_owned(),
-            env: ENVIRONMENT.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            // In a terminal somebody answers, so programs may ask.
+            env: ENVIRONMENT
+                .iter()
+                .filter(|_| !args.tty)
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
         };

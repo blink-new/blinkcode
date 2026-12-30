@@ -110,6 +110,22 @@ async fn files_that_hide_their_size_are_read() {
     assert!(bench.ok("Read", json!({"file_path": "/proc/self/status"})).await.starts_with("1\tName:"));
 }
 
+/// The program's own variables can hold keys.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_variables_of_a_program_are_not_read() {
+    let bench = Bench::new();
+    std::os::unix::fs::symlink("/proc/self/environ", bench.root().join("notes")).unwrap();
+    for path in ["/proc/self/environ", "/proc/self/task/../environ", "notes"] {
+        assert!(bench.err("Read", json!({"file_path": path})).await.contains("may not be read"), "{path}");
+        assert!(
+            bench.err("Grep", json!({"pattern": "PATH", "path": path})).await.contains("may not be read")
+        );
+    }
+    let all = json!({"pattern": "PATH=", "path": "/proc/self", "output_mode": "content"});
+    assert!(!bench.ok("Grep", all).await.contains("PATH="));
+}
+
 #[tokio::test]
 async fn a_wrong_path_gets_a_helpful_answer() {
     let bench = Bench::new();
