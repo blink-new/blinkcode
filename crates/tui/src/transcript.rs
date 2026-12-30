@@ -312,11 +312,19 @@ impl Transcript {
             Role::User => {
                 let parts = own_parts(&message.parts);
                 let images = parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
-                let words = parts.iter().filter_map(|part| match part {
-                    Part::Text { text } => Some(text.as_str()),
-                    _ => None,
-                });
-                self.push(Body::Prompt { text: words.collect::<Vec<_>>().join("\n"), images });
+                let words: Vec<_> = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(told) = told(&message.parts) {
+                    self.push(Body::Note { text: told, style: SOFT });
+                }
+                if !parts.is_empty() {
+                    self.push(Body::Prompt { text: words.join("\n"), images });
+                }
             }
             Role::Assistant => {
                 self.settle(message, now);
@@ -890,13 +898,33 @@ impl Body {
     }
 }
 
-/// What the person wrote. The engine puts the state of the machine in front of the first
-/// prompt, as a part of its own that begins with this tag.
-pub fn own_parts(parts: &[Part]) -> &[Part] {
-    match parts {
-        [Part::Text { text }, rest @ ..] if !rest.is_empty() && text.starts_with("<environment>\n") => rest,
-        all => all,
-    }
+/// The parts of a prompt that the person wrote. The program adds parts of its own, each
+/// beginning with one of these tags: the state of the machine in front of the first prompt,
+/// and notes such as the output of a hook.
+fn own_parts(parts: &[Part]) -> Vec<&Part> {
+    let is_ours = |part: &&Part| match part {
+        Part::Text { text } => text.starts_with("<environment>\n") || text.starts_with(PROGRAM_NOTE),
+        _ => false,
+    };
+    // A message of one part is somebody's words, also when they begin like that.
+    let only_one = parts.len() == 1;
+    parts.iter().filter(|part| !is_ours(part) || (only_one && !is_note(part))).collect()
+}
+
+const PROGRAM_NOTE: &str = "<program-note>";
+
+fn is_note(part: &Part) -> bool {
+    matches!(part, Part::Text { text } if text.starts_with(PROGRAM_NOTE))
+}
+
+/// What the program told the model by itself, in one line. It is never kept from the person.
+fn told(parts: &[Part]) -> Option<String> {
+    let text = parts.iter().filter(|part| is_note(part)).find_map(|part| match part {
+        Part::Text { text } => Some(text.trim_start_matches(PROGRAM_NOTE)),
+        _ => None,
+    })?;
+    let text = text.trim().trim_end_matches("</program-note>").trim();
+    Some(format!("Told the model: {}", one_line(text)))
 }
 
 /// One row of the ledger.
@@ -1185,7 +1213,12 @@ mod tests {
             let call = ToolCall { id: id.into(), name: "Read".into(), arguments };
             transcript.tool_started(&call, &Access::None, "", 0);
         }
+        let note = || part("<program-note>\nThe hook said no\nand more\n</program-note>");
+        transcript.message(&Message { role: Role::User, parts: vec![note(), part("go on")] }, 0);
+        transcript.message(&Message { role: Role::User, parts: vec![note()] }, 0);
         let shown = text(&mut transcript);
+        assert_eq!(shown.matches("Told the model: The hook said no …").count(), 2, "{shown}");
+        assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
         assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }

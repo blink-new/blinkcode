@@ -256,10 +256,8 @@ impl Window<'_> {
         // Time alone changes clocks and lets questions take answers.
         self.is_dirty |= !events.is_empty() || self.wakes_at.is_some_and(|at| at <= self.clock.now());
         for mut bytes in bytes {
-            // Typed before the keyboard was ours: Enter came as a line feed. It is kept as
-            // text, because nobody saw a prompt when it was pressed.
-            if std::mem::take(&mut self.is_first_read) && bytes.len() > 1 && bytes.ends_with(b"\n") {
-                bytes.pop();
+            if std::mem::take(&mut self.is_first_read) {
+                drop_early_enter(&mut bytes);
             }
             let reports = self.parser.feed(&bytes, self.clock.now());
             self.reports(app, reports);
@@ -452,6 +450,16 @@ impl Window<'_> {
     }
 }
 
+/// Typed before the keyboard was ours: Enter came as a line feed. The text is kept, but not the
+/// Enter, because nobody saw a prompt when it was pressed. Answers of the terminal may follow
+/// in the same read.
+fn drop_early_enter(bytes: &mut Vec<u8>) {
+    let typed = bytes.iter().position(|byte| *byte == 0x1b).unwrap_or(bytes.len());
+    if typed > 1 && bytes[typed - 1] == b'\n' {
+        bytes.remove(typed - 1);
+    }
+}
+
 /// Milliseconds since 1970 that never go back.
 struct Clock {
     started: Instant,
@@ -556,6 +564,23 @@ mod tests {
                 .map(|(_, value)| (*value).to_owned())
                 .unwrap_or_default()
         })
+    }
+
+    /// TUI-282
+    #[test]
+    fn an_early_enter_is_dropped_also_in_front_of_an_answer() {
+        for (given, wanted) in [
+            ("fix the bug\n", "fix the bug"),
+            ("fix the bug\n\x1b[?62c", "fix the bug\x1b[?62c"),
+            ("a\nb\n", "a\nb"),
+            ("\x1b[?62c", "\x1b[?62c"),
+            ("\n", "\n"),
+            ("", ""),
+        ] {
+            let mut bytes = given.as_bytes().to_vec();
+            drop_early_enter(&mut bytes);
+            assert_eq!(String::from_utf8(bytes).unwrap(), wanted, "{given:?}");
+        }
     }
 
     /// TUI-160, TUI-163, TUI-147, TUI-286
