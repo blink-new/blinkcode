@@ -54,6 +54,12 @@ impl Servers {
         Ok(())
     }
 
+    /// The person read the new descriptions of its tools and lets them in.
+    pub async fn approve_tools(&self, name: &str) -> Result<(), Error> {
+        self.known(name)?;
+        self.mcp.approve_tools(name).await
+    }
+
     /// Open the address it gives, or show it, and wait for [`SignIn::finish`].
     pub async fn sign_in(&self, name: &str) -> Result<SignIn, Error> {
         self.known(name)?;
