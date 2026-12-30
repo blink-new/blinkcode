@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What a status line command reads from its standard input",
+  "description": "The command stands in `statusLine.command` of the settings. It runs at the start, after each change of what is told here, and every `statusLine.refreshSeconds`. Up to three lines of what it prints are shown under the prompt, with their colors and links.",
+  "type": "object",
+  "required": ["session_id", "cwd", "version", "model", "effort", "permission_mode", "workspace", "cost", "context_window", "turns"],
+  "additionalProperties": false,
+  "properties": {
+    "hook_event_name": {"const": "Status"},
+    "session_id": {"type": "string", "description": "`blinkcode --resume` takes it."},
+    "cwd": {"type": "string"},
+    "version": {"type": "string"},
+    "model": {
+      "type": "object",
+      "required": ["id", "display_name"],
+      "additionalProperties": false,
+      "properties": {"id": {"type": "string"}, "display_name": {"type": "string"}}
+    },
+    "effort": {
+      "type": "object",
+      "required": ["level"],
+      "additionalProperties": false,
+      "properties": {"level": {"enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max", null]}}
+    },
+    "permission_mode": {"enum": ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypass"]},
+    "workspace": {
+      "type": "object",
+      "required": ["current_dir", "project_dir", "branch"],
+      "additionalProperties": false,
+      "properties": {
+        "current_dir": {"type": "string"},
+        "project_dir": {"type": "string"},
+        "branch": {"type": ["string", "null"], "description": "The Git branch, or the start of the commit without one."}
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": ["total_cost_usd", "total_duration_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "total_cost_usd": {"type": "number", "minimum": 0, "description": "Agents included."},
+        "total_duration_ms": {"type": "integer", "minimum": 0, "description": "The time of all turns."}
+      }
+    },
+    "context_window": {
+      "type": "object",
+      "required": ["total_input_tokens", "total_output_tokens", "context_window_size", "used_tokens", "used_percentage", "remaining_percentage"],
+      "additionalProperties": false,
+      "properties": {
+        "total_input_tokens": {"type": "integer", "minimum": 0, "description": "Of all calls, agents included."},
+        "total_output_tokens": {"type": "integer", "minimum": 0},
+        "context_window_size": {"type": "integer", "minimum": 0, "description": "0 until the first answer."},
+        "used_tokens": {"type": "integer", "minimum": 0, "description": "What the next call of the main agent starts from."},
+        "used_percentage": {"type": "number"},
+        "remaining_percentage": {"type": "number"}
+      }
+    },
+    "turns": {"type": "integer", "minimum": 0}
+  }
+}

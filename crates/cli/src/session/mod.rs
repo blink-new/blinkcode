@@ -8,6 +8,7 @@ mod facts;
 mod files;
 pub mod offered;
 mod parts;
+pub mod serve;
 mod stand_ins;
 
 use std::{
@@ -99,6 +100,8 @@ pub struct Request<'a> {
     pub args: &'a RunArgs,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// The folder to work in. Absent, the one the program is in.
+    pub folder: Option<PathBuf>,
 }
 
 pub struct Assembled {
@@ -117,10 +120,10 @@ pub struct Assembled {
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
-pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> Result<Assembled, Failure> {
     let notes = Notes { attended, kept: Mutex::default() };
-    let cwd =
-        std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
+    let cwd = folder.map_or_else(std::env::current_dir, Ok);
+    let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
@@ -215,11 +218,17 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
-    let permissions =
-        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let limits_of = Arc::new(config.clone());
+    let permissions = CarefulPermissions { config: Arc::clone(&limits_of), roots, cautious };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client,
+            settings: settings.models.clone(),
+            config: limits_of,
+            provider: provider.name,
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),

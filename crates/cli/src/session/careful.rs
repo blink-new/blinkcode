@@ -1,8 +1,12 @@
 //! What a session may do until the permission engine and the sandbox are part of the program.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_config::Config;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
@@ -24,6 +28,8 @@ impl CommandRunner for NoCommands {
 /// rules, so it lets only reads inside the project through and asks about the rest. **No
 /// command runs, in no mode**: without the sandbox there would be nothing around it.
 pub struct CarefulPermissions {
+    /// What the company and the settings allow.
+    pub config: Arc<Config>,
     pub roots: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
@@ -60,8 +66,15 @@ impl Permissions for CarefulPermissions {
             {
                 allow("mode acceptEdits")
             }
-            _ => ask(format!("{} is not allowed by any rule.", request.tool)),
+            Access::Write { .. } => ask("Changing files needs your yes in this mode.".into()),
+            Access::Read { .. } => ask("This is outside your project.".into()),
+            Access::Network { .. } => ask("Going online needs your yes in this mode.".into()),
+            Access::Mcp { server, .. } => ask(format!("What {server} offers needs your yes in this mode.")),
         }
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.config.may_use_mode(mode).map_err(|refused| format!("{refused}."))
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
@@ -93,6 +106,7 @@ fn is_protected(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blinkcode_config::{Options, Paths};
     use serde_json::json;
 
     fn verdict(mode: PermissionMode, access: Access, root: &Path) -> bool {
@@ -100,7 +114,15 @@ mod tests {
     }
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
-        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()], cautious };
+        let paths = Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+            home: None,
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
+        let config = Arc::new(Config::load(Options::new(paths, root)).unwrap());
+        let permissions = CarefulPermissions { config, roots: vec![root.to_path_buf()], cautious };
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })

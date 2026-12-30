@@ -38,6 +38,9 @@ impl Permissions for AllBut {
         }
         Verdict::Allow { by: "plan".into(), confinement: blinkcode_api::Confinement::None }
     }
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Ok(())
+    }
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Ok(())
     }

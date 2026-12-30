@@ -17,7 +17,7 @@ expression: "screen(\"first-start\", 110, 30)"
 
      Model    deepseek-v4.1-flash   $0.25 in, $1.00 out per million tokens
      Sandbox  Commands write only inside this folder and have no network
-     Undo     /undo takes back every change, also what commands did
+     Undo     /undo takes back changes to files, also those a command made
      Try      explain how the parts of this project fit together
               find the slowest test and make it faster
               review my 3 changed files

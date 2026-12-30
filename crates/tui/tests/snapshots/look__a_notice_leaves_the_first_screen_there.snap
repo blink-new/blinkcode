@@ -1,0 +1,27 @@
+---
+source: crates/tui/tests/look.rs
+expression: screen.text()
+---
+
+
+
+
+
+
+
+  ▍ Blink Code   0.1.0
+    ~/code
+
+    Model
+
+    Screen reader? Start with --plain
+
+    settings.json:3: `colour` isn't a setting
+
+
+
+  ──────────────────────────────────────────────────────────────────────────
+
+  › Ask for anything, / for commands, ? for help
+
+    Asks first                                                         $0.00

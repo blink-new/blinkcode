@@ -387,7 +387,7 @@ fn between_black_and_white(color: Rgb) -> Rgb {
         .unwrap_or(color)
 }
 
-fn nearest_of_256(color: Rgb) -> u8 {
+pub fn nearest_of_256(color: Rgb) -> u8 {
     let level = |value: u8| match value {
         0..48 => 0u8,
         48..115 => 1,
