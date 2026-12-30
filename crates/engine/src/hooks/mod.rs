@@ -18,7 +18,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
@@ -215,9 +215,11 @@ impl HookSet {
             let fits = matches(hook.matcher.as_deref(), moment.subject)
                 && hook.condition.as_deref().is_none_or(moment.fits)
                 && !found.iter().any(|other| other.action == hook.action);
-            let first =
-                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()));
-            if fits && first {
+            // Only one that fits is used up.
+            let is_first = || {
+                !hook.once || lock(&self.done_once).insert(format!("{}\n{}", hook.event, hook.action.name()))
+            };
+            if fits && is_first() {
                 found.push(hook.clone());
             }
         }
@@ -307,6 +309,16 @@ impl AgentHost {
     }
 
     /// For moments nobody waits for, such as a notification.
+    /// Takes over hooks of changed settings.
+    pub async fn hear_of_hooks(&self) {
+        let around = Arc::clone(&self.shared.parts.surroundings);
+        let Ok(Some(now)) = spawn_blocking(move || around.hooks()).await else { return };
+        self.shared.hooks.replace(now.list);
+        for text in now.notes {
+            self.shared.outbox.emit(None, EventBody::Notice { text });
+        }
+    }
+
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
