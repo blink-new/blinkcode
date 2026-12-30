@@ -98,6 +98,9 @@ async fn a_question_takes_a_choice_several_or_own_words() {
     terminal.type_text("before the party").unwrap();
     terminal.wait_for("3  before the party").unwrap();
     terminal.press(Key::Enter).unwrap();
+    // All answers are shown once more before they go out.
+    terminal.wait_for("› 4  Send these answers").unwrap();
+    terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Thank you.").unwrap();
 
     let told = "Which color?\n→ Blue\nWhich sizes?\n→ Small, Large\nUntil when?\n→ before the party";

@@ -10,14 +10,15 @@ use std::{
 };
 
 use blinkcode_protocol::{
-    Command, Decision, Event, EventBody, Message, Part, Role, Swarm, SwarmOrder, SwarmStep,
+    Command, Decision, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role, Swarm, SwarmOrder,
+    SwarmStep,
     access::RuleScope,
     event::{Question, TurnOutcome},
 };
 
 use crate::{
     commands::{self, Asked, BUILTINS},
-    format,
+    format, plan,
     question::{Asker, Permission},
     swarm,
     terminal::{Arrived, Ended, Inbox},
@@ -33,6 +34,7 @@ const TOO_SOON_MS: u64 = 500;
 enum Waiting {
     Permission(Box<Permission>),
     Questions { request_id: String, questions: Vec<Question>, answers: Vec<String> },
+    Plan { request_id: String, lines: Vec<String> },
 }
 
 /// What has been said, and what is waited for. No input or output of its own.
@@ -47,6 +49,7 @@ pub struct Plain {
     last_answer: String,
     is_done: bool,
     swarm: Option<Swarm>,
+    forbidden_modes: Vec<PermissionMode>,
 }
 
 impl Plain {
@@ -103,7 +106,14 @@ impl Plain {
                 self.waiting.push(Waiting::Questions { request_id, questions, answers: Vec::new() });
                 self.ask_first(now, 1);
             }
-            EventBody::PermissionResolved { request_id, .. }
+            EventBody::PlanProposed { request_id, plan } => {
+                let mut lines = vec!["The plan:".to_owned()];
+                lines.extend(text::prose(plan.trim()).lines().map(str::to_owned));
+                self.waiting.push(Waiting::Plan { request_id: request_id.clone(), lines });
+                self.ask_first(now, 1);
+            }
+            EventBody::PlanAnswered { request_id, .. }
+            | EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => {
                 let before = self.waiting.len();
                 self.waiting.retain(|waiting| waiting.id() != request_id);
@@ -232,6 +242,11 @@ impl Plain {
         let lines = match first {
             Waiting::Permission(permission) => permission.in_words(),
             Waiting::Questions { questions, answers, .. } => in_words(&questions[answers.len()]),
+            Waiting::Plan { lines, .. } => {
+                let mut lines = lines.clone();
+                lines.push(self.how_to_answer_a_plan());
+                lines
+            }
         };
         self.asked_at = now;
         self.out.extend(lines);
@@ -272,9 +287,43 @@ impl Plain {
                 let (request_id, answers) = (request_id.clone(), std::mem::take(answers));
                 self.commands.push(Command::Answer { request_id, answers });
             }
+            Waiting::Plan { request_id, .. } => {
+                let request_id = request_id.clone();
+                let number = line.trim_end_matches('.').parse::<usize>().ok();
+                let answer = match (line, number) {
+                    ("", _) => return self.say(self.how_to_answer_a_plan()),
+                    ("/stop", _) => {
+                        self.commands.push(Command::Interrupt);
+                        return;
+                    }
+                    (_, Some(number)) => {
+                        match number.checked_sub(1).and_then(|at| self.yeses().get(at).copied()) {
+                            Some((mode, _)) => PlanAnswer::Approve { mode, plan: None },
+                            None => return self.say(self.how_to_answer_a_plan()),
+                        }
+                    }
+                    (words, None) => PlanAnswer::Revise { feedback: Some(words.to_owned()) },
+                };
+                self.commands.push(Command::AnswerPlan { request_id, answer });
+            }
         }
         self.waiting.remove(0);
         self.ask_first(now, self.waiting.len());
+    }
+
+    /// How a yes to a plan can go on here.
+    fn yeses(&self) -> Vec<(PermissionMode, &'static str)> {
+        plan::yeses(&self.forbidden_modes)
+    }
+
+    fn how_to_answer_a_plan(&self) -> String {
+        let yeses = self.yeses();
+        let numbers: Vec<_> = yeses
+            .iter()
+            .enumerate()
+            .map(|(at, (_, label))| format!("Type {} for: {label}.", at + 1))
+            .collect();
+        format!("{} Or type what should be different. /stop approves nothing.", numbers.join(" "))
     }
 
     fn prompt(&mut self, line: &str) {
@@ -304,11 +353,14 @@ impl Plain {
                 Asked::Wrong(why) => return self.say(why),
                 Asked::Copy
                 | Asked::Redo
+                | Asked::Plan
                 | Asked::Agents
                 | Asked::Trust
                 | Asked::Switch(_)
                 | Asked::Theme(_)
-                | Asked::Status => {
+                | Asked::Status
+                | Asked::Changes(_)
+                | Asked::Keys(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}
@@ -322,7 +374,7 @@ impl Waiting {
     fn id(&self) -> &String {
         match self {
             Self::Permission(permission) => &permission.request_id,
-            Self::Questions { request_id, .. } => request_id,
+            Self::Questions { request_id, .. } | Self::Plan { request_id, .. } => request_id,
         }
     }
 }
@@ -382,7 +434,11 @@ impl Permission {
 }
 
 /// Runs until the person leaves or the input ends.
-pub fn run_plain(inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
+pub fn run_plain(
+    inbox: &Inbox,
+    forbidden_modes: Vec<PermissionMode>,
+    mut send: impl FnMut(Command),
+) -> io::Result<Ended> {
     let lines = inbox.clone();
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
@@ -393,7 +449,7 @@ pub fn run_plain(inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<End
         }
         lines.no_more_lines();
     });
-    let mut plain = Plain::default();
+    let mut plain = Plain { forbidden_modes, ..Plain::default() };
     plain.say("Blink Code. Type what you want done and press enter. /help lists the commands.");
     let begun = Instant::now();
     let mut out = io::stdout();

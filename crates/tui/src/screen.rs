@@ -3,6 +3,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
+    areas::{Area, Hit},
+    input::Key,
     style::{Ink, Paper, Style},
     text::{self, Line},
     theme::Theme,
@@ -24,6 +26,11 @@ struct Cell {
     /// 0 is no link.
     link: u16,
 }
+
+/// Text moves up by this many rows between two frames, seldom by more.
+const MOST_MOVED: usize = 12;
+/// Rows that must be saved before moving them is worth it.
+const LEAST_MOVED: usize = 4;
 
 /// Whatever the terminal shows there, it isn't what we want.
 const UNKNOWN: Cell = Cell { symbol: TAIL, ..BLANK };
@@ -107,8 +114,13 @@ pub struct Screen {
     table: Table,
     /// Where the next letter will appear, or `None` to hide the cursor.
     pub cursor: Option<(usize, usize)>,
+    /// What can be clicked in the frame that is being drawn. The last one lies on top.
+    pub areas: Vec<Area>,
     shown_cursor: Option<(usize, usize)>,
     stale: bool,
+    /// Where row 0 stands in the terminal. Above 0 only rows that are in the terminal are used.
+    pub top: isize,
+    is_printing: bool,
 }
 
 impl Screen {
@@ -121,8 +133,11 @@ impl Screen {
             next: cells,
             table: Table::default(),
             cursor: None,
+            areas: Vec::new(),
             shown_cursor: None,
             stale: true,
+            top: 0,
+            is_printing: false,
         }
     }
 
@@ -158,6 +173,13 @@ impl Screen {
         }
         self.next.fill(BLANK);
         self.cursor = None;
+        self.areas.clear();
+    }
+
+    /// Write a hint that names a key, at a place where a click does what the key does.
+    pub fn put_hint(&mut self, col: usize, row: usize, right: usize, text: &str, key: Key) {
+        let end = self.put(col, row, right, text, crate::style::SOFT);
+        self.areas.push(Area::new(row, col..end, Hit::Key(key)));
     }
 
     /// Write `text` at a cell. Returns the column after it. Nothing is written past `right`.
@@ -254,6 +276,10 @@ impl Screen {
         let mut pen = Pen { style: Some(Style::default()), link: 0, at: None };
         if !self.stale {
             pen.style = None;
+            // Terminals that take whole frames know this too, and nobody sees it half done.
+            if abilities.whole_frames && !theme.paints() {
+                self.move_rows(out);
+            }
         }
         for row in 0..self.rows {
             self.flush_row(row, theme, abilities, &mut pen, out);
@@ -269,7 +295,7 @@ impl Screen {
             out.extend_from_slice(b"\x1b[0m");
         }
         if let Some((col, row)) = self.cursor {
-            move_to(col, row, out);
+            self.move_to(col, row, out);
             out.extend_from_slice(b"\x1b[?25h");
         }
         if abilities.whole_frames {
@@ -278,6 +304,38 @@ impl Screen {
         self.shown.copy_from_slice(&self.next);
         self.shown_cursor = self.cursor;
         self.stale = false;
+    }
+
+    /// When text moved up, let the terminal move its rows: one short code in place of all of
+    /// them. What came in below is blank then, and drawn like any other change.
+    fn move_rows(&mut self, out: &mut Vec<u8>) {
+        let cols = self.cols;
+        let row = |cells: &[Cell], row: usize| -> std::ops::Range<usize> {
+            debug_assert!(cells.len() >= (row + 1) * cols);
+            row * cols..(row + 1) * cols
+        };
+        let same = |shown: usize, next: usize| {
+            self.shown[row(&self.shown, shown)] == self.next[row(&self.next, next)]
+        };
+        let Some(first) = (0..self.rows).find(|at| !same(*at, *at)) else { return };
+        let last = (first..self.rows).rfind(|at| !same(*at, *at)).unwrap_or(first);
+        let is_blank = |at: usize| self.next[row(&self.next, at)].iter().all(|cell| *cell == BLANK);
+        let kept = |by: usize| (first..=last - by).filter(|at| same(at + by, *at) && !is_blank(*at)).count();
+        let most = MOST_MOVED.min(last - first);
+        let Some((rows, by)) =
+            (1..=most).map(|by| (kept(by), by)).max_by_key(|(rows, by)| (*rows, usize::MAX - by))
+        else {
+            return;
+        };
+        let stay = (first..=last).filter(|at| same(*at, *at) && !is_blank(*at)).count();
+        if rows < stay + LEAST_MOVED {
+            return;
+        }
+        out.extend_from_slice(
+            format!("\x1b[{};{}r\x1b[{by}S\x1b[r", self.at(first) + 1, self.at(last) + 1).as_bytes(),
+        );
+        self.shown.copy_within((first + by) * cols..(last + 1) * cols, first * cols);
+        self.shown[(last + 1 - by) * cols..(last + 1) * cols].fill(BLANK);
     }
 
     fn flush_row(&self, row: usize, theme: &Theme, abilities: Abilities, pen: &mut Pen, out: &mut Vec<u8>) {
@@ -304,7 +362,7 @@ impl Screen {
                 continue;
             }
             if pen.at != Some((col, row)) {
-                move_to(col, row, out);
+                self.move_to(col, row, out);
             }
             if pen.style != Some(cell.style) {
                 theme.write(cell.style, out);
@@ -320,7 +378,7 @@ impl Screen {
             if force {
                 // Terminals disagree about this one: blank its cells, draw it, and say where to go on.
                 out.extend(std::iter::repeat_n(b' ', width));
-                move_to(col, row, out);
+                self.move_to(col, row, out);
             }
             out.extend_from_slice(symbol.as_bytes());
             col += width;
@@ -328,7 +386,7 @@ impl Screen {
         }
         if shown[end..].iter().any(|cell| *cell != BLANK) {
             if pen.at != Some((end, row)) {
-                move_to(end, row, out);
+                self.move_to(end, row, out);
             }
             if pen.style != Some(Style::default()) {
                 out.extend_from_slice(b"\x1b[0m");
@@ -337,6 +395,80 @@ impl Screen {
             out.extend_from_slice(b"\x1b[K");
             pen.at = None;
         }
+    }
+
+    /// The row of the terminal.
+    fn at(&self, row: usize) -> usize {
+        usize::try_from(self.top + row as isize).unwrap_or(0)
+    }
+
+    fn move_to(&self, col: usize, row: usize, out: &mut Vec<u8>) {
+        if self.is_printing {
+            // Only the column is known: the row is wherever the text has come to.
+            out.extend_from_slice(format!("\x1b[{}G", col + 1).as_bytes());
+        } else {
+            move_to(col, self.at(row), out);
+        }
+    }
+
+    /// The first row with something on it.
+    pub fn first_used(&self) -> usize {
+        self.next
+            .chunks(self.cols.max(1))
+            .position(|row| row.iter().any(|cell| *cell != BLANK))
+            .unwrap_or(self.rows)
+    }
+
+    /// Write the rows from `first` on one under the other, from where the cursor is: the terminal
+    /// scrolls by itself when they reach its end. What stands above goes into its scrollback.
+    pub fn print(&mut self, first: usize, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
+        self.shown.fill(BLANK);
+        self.is_printing = true;
+        for row in first..self.rows {
+            if row > first {
+                out.extend_from_slice(b"\r\n");
+            }
+            let mut pen = Pen { style: None, link: 0, at: None };
+            self.flush_row(row, theme, abilities, &mut pen, out);
+            if pen.link != 0 {
+                out.extend_from_slice(b"\x1b]8;;\x1b\\");
+            }
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        self.is_printing = false;
+        self.shown.copy_from_slice(&self.next);
+        self.shown_cursor = None;
+        self.stale = false;
+    }
+
+    /// Has the terminal to be drawn afresh?
+    pub fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// The row the cursor stands in, in the terminal's last frame.
+    pub fn cursor_shown(&self) -> Option<usize> {
+        self.shown_cursor.map(|(_, row)| row)
+    }
+
+    /// How many more rows the ones from `first` to the cursor take in a window of `cols`
+    /// columns, which breaks what is longer.
+    pub fn wraps_above_cursor(&self, first: usize, cols: usize) -> usize {
+        let until = self.cursor_shown().unwrap_or(first);
+        let used = |row: usize| {
+            let cells = &self.shown[row * self.cols..(row + 1) * self.cols];
+            cells.iter().rposition(|cell| *cell != BLANK).map_or(0, |last| last + 1)
+        };
+        (first..until).map(|row| used(row).saturating_sub(1) / cols.max(1)).sum()
+    }
+
+    /// Put the cursor where it belongs after [`Screen::print`], and show it.
+    pub fn place_cursor(&mut self, out: &mut Vec<u8>) {
+        if let Some((col, row)) = self.cursor {
+            self.move_to(col, row, out);
+            out.extend_from_slice(b"\x1b[?25h");
+        }
+        self.shown_cursor = self.cursor;
     }
 
     fn write_link(&self, link: u16, out: &mut Vec<u8>) {
@@ -433,6 +565,56 @@ mod tests {
         let bytes = flush(&mut screen);
         assert!(bytes.starts_with("\x1b[?2026h\x1b[?25l") && bytes.ends_with("\x1b[?2026l"), "{bytes:?}");
         assert!(bytes.contains("\x1b[2;11H") && !bytes.contains("9s") && bytes.len() < 70, "{bytes:?}");
+    }
+
+    /// A terminal shows the same after moved rows as after a frame that was drawn afresh.
+    #[test]
+    fn rows_that_moved_end_where_a_fresh_frame_has_them() {
+        let (cols, rows) = (40, 24);
+        let theme = Theme::new(Depth::True, Some(Ground::DARK));
+        let abilities = Abilities { whole_frames: true, links: true };
+        let size = |cells: usize| std::num::NonZero::new(cells as u16).unwrap();
+        let empty = || vt100::Parser::new(size(rows), size(cols), 0);
+        let mut terminal = empty();
+        let mut screen = Screen::new(cols, rows);
+        let (mut top, mut moved, mut state) = (0usize, 0, 7u64);
+        let mut random = |below: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        for frame in 0..400 {
+            top += random(4) as usize;
+            screen.clear();
+            // Text that moves between a head and a foot that stay, as in a conversation.
+            screen.put(0, 0, cols, "the head", ACCENT);
+            for at in 1..rows - 3 {
+                let line = top + at;
+                let text = if line % 5 == 0 { String::new() } else { format!("{line} 日本 line of text") };
+                let style = if line % 7 == 0 { ACCENT.bold() } else { TEXT };
+                screen.put(2, at, cols, &text, style);
+            }
+            screen.put(0, rows - 2, cols, &format!("foot {frame}"), TEXT);
+            let mut out = Vec::new();
+            screen.flush(&theme, abilities, &mut out);
+            moved += usize::from(out.windows(3).any(|part| part == b"\x1b[r"));
+            terminal.process(&out);
+            let mut copy = Screen::new(cols, rows);
+            copy.next.copy_from_slice(&screen.next);
+            let mut whole = Vec::new();
+            copy.flush(&theme, abilities, &mut whole);
+            let mut fresh = empty();
+            fresh.process(&whole);
+            for (row, col) in (0..rows as u16).flat_map(|row| (0..cols as u16).map(move |col| (row, col))) {
+                let look = |terminal: &vt100::Parser| {
+                    let cell = terminal.screen().cell(row, col).unwrap();
+                    let text = Some(cell.contents().to_owned()).filter(|text| !text.trim().is_empty());
+                    let ink = text.as_ref().map(|_| (cell.fgcolor(), cell.bold()));
+                    (text, ink, cell.bgcolor())
+                };
+                assert_eq!(look(&terminal), look(&fresh), "frame {frame}, row {row}, column {col}");
+            }
+        }
+        assert!(moved > 100, "{moved} frames moved rows");
     }
 
     /// TUI-003, TUI-019, TUI-027

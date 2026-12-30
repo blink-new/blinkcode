@@ -24,20 +24,20 @@ expression: "picture(&mut app, 100, 48)"
     Move the six API handlers to the new validator
 
     users    src/api/users.ts, tests/api/users.test.ts
-             check npx vitest run tests/api/users.test.ts
+      check  npx vitest run tests/api/users.test.ts
     orders   src/api/orders.ts, tests/api/orders.test.ts
-             check npx vitest run tests/api/orders.test.ts
+      check  npx vitest run tests/api/orders.test.ts
     products src/api/products.ts, tests/api/products.test.ts
-             check npx vitest run tests/api/products.test.ts
+      check  npx vitest run tests/api/products.test.ts
     health   src/api/health.ts, tests/api/health.test.ts
-             check npx vitest run tests/api/health.test.ts
+      check  npx vitest run tests/api/health.test.ts
     auth     src/api/auth.ts, tests/api/auth.test.ts
-             check npx vitest run tests/api/auth.test.ts
+      check  npx vitest run tests/api/auth.test.ts
     invoices src/api/invoices.ts, tests/api/invoices.test.ts
-             check npx vitest run tests/api/invoices.test.ts
+      check  npx vitest run tests/api/invoices.test.ts
     docs     docs/api/**
-             check npm run docs:check
-             after users, orders, products, health, auth, invoices
+      check  npm run docs:check
+      after  users, orders, products, health, auth, invoices
 
     Check    npm test
     Lead     glm-5

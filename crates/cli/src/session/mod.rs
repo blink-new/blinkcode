@@ -4,7 +4,7 @@
 mod around;
 mod careful;
 mod extensions;
-mod facts;
+pub mod facts;
 mod files;
 pub mod offered;
 mod parts;
@@ -21,7 +21,9 @@ use blinkcode_account::{
     choose_key,
 };
 use blinkcode_api::Tool;
-use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
+use blinkcode_config::{
+    Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity, Skill,
+};
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
     SwarmSetup, SystemPrompt,
@@ -113,6 +115,8 @@ pub struct Assembled {
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// Skills and the person's own commands.
+    pub skills: Vec<Skill>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -177,6 +181,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
     let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
     opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
+    let own_skills = found.skills().to_vec();
     let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
@@ -282,6 +287,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         scratch: saved.scratch,
         config,
         held,
+        skills: own_skills,
     })
 }
 

@@ -4,7 +4,8 @@
 
 mod support;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, Key, Reply, Terminal, pdf};
+use serde_json::json;
 use support::{person::*, *};
 
 async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
@@ -252,7 +253,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for("› half a tho").unwrap();
 
     alt(&terminal, 'p');
-    terminal.wait_for("1M context").unwrap();
+    terminal.wait_for("200k context").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_for("› half a tho").unwrap();
     terminal.type_text("ught").unwrap();
@@ -325,4 +326,245 @@ async fn a_draft_is_put_aside_and_comes_back() {
     terminal.wait_for("explain [pasted 30 lines]").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Two.", &format!("explain {pasted}"));
+}
+
+/// F-0646, F-0647: from the file at the start, when it changes, and from a list that shows them.
+#[tokio::test(flavor = "multi_thread")]
+async fn shortcuts_of_ones_own() {
+    let stage = Stage::new([]).await;
+    let file = stage.home.path().join("blinkcode/keys.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"f5": "/usage", "ctrl+k m": "model", "ctrl+k": "read"}"#).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.wait_for("ctrl+k and ctrl+k m can't both hold").unwrap();
+    terminal.type_text("a draft").unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.send(b"\x1b[15~").unwrap();
+    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.press(Key::Ctrl('k')).unwrap();
+    terminal.wait_for("Next: m model").unwrap();
+    terminal.type_text("m").unwrap();
+    terminal.wait_for("200k context").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("› a draft").unwrap();
+
+    // Changed in another window.
+    std::fs::write(&file, r#"{"f6": "/usage", "ctrl+x": "mode"}"#).unwrap();
+    terminal.send(b"\x1b[O\x1b[I").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("Edits freely").unwrap();
+
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/keys agents").unwrap();
+    terminal.wait_for("› agents").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("so that there is a way out").unwrap();
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("ctrl+b is agents from now on").unwrap();
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("No other agents have worked here").unwrap();
+}
+
+/// One black point, as any program would save it.
+const POINT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
+
+/// F-0582: a picture from the clipboard reaches the model whole, and one that was taken away again
+/// doesn't. Text comes in with the same key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn a_picture_from_the_clipboard() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    // A stand-in for the clipboard of Wayland, which a machine without a screen doesn't have.
+    let clipboard =
+        "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
+    std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
+    std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let png = POINT;
+    std::fs::write(stage.home.path().join("picture"), png).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let terminal = open(&stage, &[], &[("WAYLAND_DISPLAY", "wayland-0"), ("PATH", &path)]);
+    terminal.wait_for("Model    model").unwrap();
+    let paste = |shows: &str| {
+        terminal.press(Key::Ctrl('v')).unwrap();
+        terminal.wait_for(shows).unwrap();
+    };
+    paste("[image from the clipboard]");
+    terminal.type_text("what is this?").unwrap();
+    terminal.wait_for("what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("One.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(
+        request.contains("data:image/png;base64,iVBORw0KGgo") && request.contains("ABJRU5ErkJggg=="),
+        "{request}"
+    );
+
+    paste("[image from the clipboard]");
+    for _ in 0..2 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
+    say(&terminal, "never mind");
+    terminal.wait_for("Two.").unwrap();
+    assert_eq!(stage.asked()[1].to_string().matches("data:image/png").count(), 1, "only the first one");
+
+    std::fs::remove_file(stage.home.path().join("picture")).unwrap();
+    paste("› copied text");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Three.", "copied text");
+}
+
+/// F-0589: the list after `/` has our commands and the person's own, a word that is nearly right
+/// marks what was meant, and one that fits nothing runs nothing and costs nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
+    let stage = Stage::new([Reply::text("Added.")]).await;
+    let commands = stage.home.path().join(".claude/commands");
+    std::fs::create_dir_all(&commands).unwrap();
+    let text = "---\ndescription: Look at one more folder.\nargument-hint: '[folder]'\n---\nRead $1 too.";
+    std::fs::write(commands.join("add-dir.md"), text).unwrap();
+    // One of the other names of ours is no reason to take a person's own command away.
+    std::fs::write(commands.join("stats.md"), "---\ndescription: How we did.\n---\nCount.").unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+
+    terminal.type_text("/").unwrap();
+    terminal.wait_for("Take back the last turn, files and conversation").unwrap();
+    terminal.type_text("adddir").unwrap();
+    let is_marked = |row: &str| {
+        row.contains("› /add-dir") && row.contains("[folder]") && row.contains("Look at one more folder.")
+    };
+    terminal.wait_until("it to be marked", |screen| screen.lines().any(is_marked)).unwrap();
+    // It wants to know which folder, so Enter only puts it into the prompt.
+    terminal.press(Key::Enter).unwrap();
+    terminal
+        .wait_until("its place in the prompt", |screen| {
+            screen.contains("› /add-dir") && !screen.contains("Look at one")
+        })
+        .unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    terminal.type_text("../shop").unwrap();
+    terminal.wait_for("/add-dir ../shop").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Added.").unwrap();
+    assert!(stage.asked()[0].to_string().contains("Read ../shop too."), "{}", stage.asked()[0]);
+
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/nosuchthing");
+    terminal.wait_for("There is no command /nosuchthing").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert_eq!(stage.asked().len(), 1, "it cost nothing");
+    stage.model.push(Reply::text("Well."));
+    say(&terminal, "/stats");
+    terminal.wait_for("Well.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// A picture is named in the prompt and can be taken away. In the very first session, a
+/// model that can't see pictures says so before anything is sent, and then gets only the words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
+    let stage = Stage::new([Reply::text("Words are fine.")]).await;
+    let row = json!({"id": "test/model", "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+        "modalities": {"input": ["text"]}, "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    let picture = stage.project.path().join("a point.png");
+    std::fs::write(&picture, POINT).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    let drop_it = || terminal.paste(&format!("'{}'", picture.display())).unwrap();
+    drop_it();
+    terminal.wait_for("[image a point.png]").unwrap();
+    terminal.wait_for("model can't see pictures. /model has others").unwrap();
+    for _ in 0..2 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_for("Ask for anything").unwrap();
+
+    drop_it();
+    terminal.wait_for("[image a point.png]").unwrap();
+    terminal.type_text("what is this?").unwrap();
+    terminal.wait_for("what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Enter again sends the words without them").unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Words are fine.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(request.contains("what is this?") && !request.contains("data:image"), "{request}");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    // The list of models is there in the first session too.
+    terminal.type_text("/model ").unwrap();
+    terminal.wait_for("› test/model").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0584: some letters behind `@` find a file, its text goes with the prompt without a call, and
+/// what Git ignores isn't offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_found_by_some_letters_and_goes_with_the_prompt() {
+    let stage = Stage::new([Reply::text("It starts the shop.")]).await;
+    let git =
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(git.unwrap().success());
+    stage.write(".gitignore", "built/\n");
+    stage.write("built/main.rs", "never offered");
+    stage.write("src/main.rs", "fn main() { open_the_shop(); }\n");
+    stage.write("docs/manual.md", "How to sell.\n");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.type_text("explain @mai").unwrap();
+    terminal.wait_for("› src/main.rs").unwrap();
+    assert!(!terminal.screen().contains("built/"), "{}", terminal.screen());
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("› explain @src/main.rs").unwrap();
+    terminal.type_text("in a word").unwrap();
+    terminal.wait_for("in a word").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("It starts the shop.").unwrap();
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 1, "no call was needed");
+    let request = asked[0].to_string();
+    assert!(request.contains("open_the_shop()") && request.contains("explain @src/main.rs"), "{request}");
+    // The person sees what they wrote, and not the text of the file.
+    assert!(!terminal.screen().contains("open_the_shop"), "{}", terminal.screen());
+}
+
+/// F-0582: a PDF from another folder, with spaces in its name, is dragged into the window. Its
+/// pages reach the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_is_dragged_in_and_its_pages_reach_the_model() {
+    let stage = Stage::new([Reply::text("Sales went up.")]).await;
+    let folder = stage.home.path().join("My Downloads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Q3 report.pdf");
+    std::fs::write(&path, pdf(&["Sales of the summer", "They went up by a third"])).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.paste(&format!("'{}'", path.display())).unwrap();
+    terminal.wait_for("Q3 report.pdf\"").unwrap();
+    terminal.type_text("sum it up").unwrap();
+    terminal.wait_for("sum it up").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Sales went up.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(
+        request.contains("Sales of the summer") && request.contains("They went up by a third"),
+        "{request}"
+    );
 }

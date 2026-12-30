@@ -556,6 +556,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -591,6 +592,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "vt100",
  "windows-sys 0.61.2",
 ]
 

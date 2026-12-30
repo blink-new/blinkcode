@@ -20,7 +20,7 @@ impl App {
         let plan = plan.map(|swarm| swarm.plan.clone());
         match (wish, plan) {
             (swarm::Wish::Order(order), _) => self.commands.push(Command::Swarm(order)),
-            (swarm::Wish::Look, Some(plan)) => self.open(What::Swarm(plan)),
+            (swarm::Wish::Look, Some(plan)) => self.open(What::Swarm(swarm::Proposal::new(plan))),
             (swarm::Wish::Look, None) if self.open_swarm().is_some() => self.open_agents(),
             (swarm::Wish::Look, None) => {
                 self.say("Several agents on one large job: /swarm and what should be true at the end");
@@ -68,7 +68,7 @@ impl App {
         match step {
             SwarmStep::Proposed { plan } => {
                 self.notify("The plan for the swarm waits for you".to_owned());
-                self.open(What::Swarm(plan.clone()));
+                self.open(What::Swarm(swarm::Proposal::new(plan.clone())));
             }
             // One agent can do it: the words are there, and Enter sends them.
             SwarmStep::NoPlan { .. } if self.draft.is_empty() && self.shown_agent.is_none() => {
@@ -78,8 +78,7 @@ impl App {
             SwarmStep::TaskStarted { task, agent, .. } => {
                 if let Some(agent) = self.agents.get(agent) {
                     // Its first words are the same for all workers. What it is there for says more.
-                    agent.name.clone_from(task);
-                    agent.task = goal.unwrap_or_default();
+                    agent.works_on(task, goal.unwrap_or_default());
                 }
             }
             SwarmStep::Paused { .. } => self.notify("The swarm is paused".to_owned()),

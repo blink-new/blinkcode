@@ -27,12 +27,12 @@ pub fn edit(text: &str) -> Result<String, String> {
             return Err(format!("{program} didn't start: {error}. VISUAL or EDITOR says which editor"));
         }
         Ok(status) if !status.success() => {
-            return Err("The editor gave up, so the prompt is as it was".to_owned());
+            return Err("The editor gave up, so nothing was changed".to_owned());
         }
         Ok(_) => {}
     }
     let after =
-        fs::read_to_string(&draft.0).map_err(|_| "The editor's file is gone, so the prompt is as it was")?;
+        fs::read_to_string(&draft.0).map_err(|_| "The editor's file is gone, so nothing was changed")?;
     let after = after.replace("\r\n", "\n");
     if after == text && begun.elapsed() < TOO_SOON {
         return Err(format!(

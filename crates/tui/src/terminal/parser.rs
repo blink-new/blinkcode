@@ -46,6 +46,8 @@ pub enum Answer {
     /// The system changed between light and dark.
     SchemeChanged,
     Name(String),
+    /// The row of the cursor, counted from 0.
+    Cursor(usize),
     /// Every terminal answers this one, so nothing asked before it is still to come.
     Attributes,
 }
@@ -492,6 +494,10 @@ fn csi_report(parameters: &str, last: u8) -> Vec<Report> {
         .map(|field| field.split(':').map(|number| number.parse().unwrap_or(0)).collect())
         .collect();
     let field = |at: usize| fields.get(at).and_then(|field| field.first()).copied().unwrap_or(0);
+    // F3 with Shift, Alt or Ctrl looks the same, but always names row 1 and never column 1.
+    if last == b'R' && fields.len() == 2 && (field(0) > 1 || field(1) == 1) {
+        return vec![Report::Answer(Answer::Cursor(field(0).saturating_sub(1) as usize))];
+    }
     let input = match last {
         b'I' if parameters.is_empty() => Some(Input::Focus(true)),
         b'O' if parameters.is_empty() => Some(Input::Focus(false)),
@@ -646,6 +652,10 @@ fn old_mouse(bytes: &[u8]) -> Vec<Report> {
 }
 
 fn mouse(button: u32, released: bool, col: u32, row: u32) -> Vec<Report> {
+    if button & 0b11_0011 == 0b1_0000 && !released {
+        // With ctrl the terminal opens the link itself, and one click must not open it twice.
+        return Vec::new();
+    }
     let kind = match (button & 0b1110_0011, released) {
         (0, false) => MouseKind::Press,
         (0..=3, true) => MouseKind::Release,
@@ -653,7 +663,8 @@ fn mouse(button: u32, released: bool, col: u32, row: u32) -> Vec<Report> {
         (1, false) => MouseKind::Middle,
         (64, _) => MouseKind::WheelUp,
         (65, _) => MouseKind::WheelDown,
-        // Side buttons, sideways wheels, moves without a button.
+        (35, false) => MouseKind::Move,
+        // Side buttons, sideways wheels.
         _ => return Vec::new(),
     };
     let place = |number: u32| number.saturating_sub(1) as usize;
@@ -930,7 +941,11 @@ mod tests {
             assert_eq!(out, [Report::Input(Input::Mouse(press))], "cut at {cut}");
         }
         assert_eq!(read(b"\x1b[M\x20\xa1\xf1").len(), 1);
-        assert_eq!(read(b"\x1b[<128;1;1M\x1b[<129;1;1M\x1b[<35;1;1M"), []);
+        assert_eq!(read(b"\x1b[<128;1;1M\x1b[<129;1;1M"), []);
+        let moves = Mouse { kind: MouseKind::Move, col: 3, row: 0 };
+        assert_eq!(read(b"\x1b[<35;4;1M"), [Report::Input(Input::Mouse(moves))]);
+        // TUI-144: the terminal opens a link itself when ctrl is held.
+        assert_eq!(read(b"\x1b[<16;1;1M"), []);
         assert_eq!(
             read(b"\x1b[I\x1b[O"),
             [Report::Input(Input::Focus(true)), Report::Input(Input::Focus(false))]

@@ -26,7 +26,6 @@ use super::{
 static BEFORE: OnceLock<libc::termios> = OnceLock::new();
 /// Our modes are on.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static MODERN: AtomicBool = AtomicBool::new(false);
 static INPUT: AtomicI32 = AtomicI32::new(-1);
 static OUTPUT: AtomicI32 = AtomicI32::new(-1);
 /// The person's standard error, while ours goes to the log.
@@ -124,7 +123,7 @@ impl System {
             libc::cfmakeraw(&raw mut raw);
             check(libc::tcsetattr(INPUT.load(Ordering::SeqCst), libc::TCSANOW, &raw const raw))?;
         }
-        MODERN.store(self.kind == Kind::Modern, Ordering::SeqCst);
+        self.kind.set_current();
         ACTIVE.store(true, Ordering::SeqCst);
         write_all(&self.kind.enter())
     }
@@ -136,7 +135,7 @@ impl System {
             return;
         }
         write_leave();
-        if self.kind == Kind::Modern {
+        if self.kind.is_modern() {
             // Nothing can be done about a terminal that is gone.
             let _ = write_all(modes::LAST_QUESTION);
             inbox.wait_for_last_answer(Duration::from_millis(50));
@@ -240,8 +239,7 @@ pub fn restore() {
 }
 
 fn write_leave() {
-    let kind = if MODERN.load(Ordering::SeqCst) { Kind::Modern } else { Kind::Basic };
-    let mut bytes = kind.leave();
+    let mut bytes = Kind::current().leave();
     let deadline = Instant::now() + Duration::from_millis(200);
     // SAFETY: the bytes are constant, and `write` may be called anywhere.
     unsafe {

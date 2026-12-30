@@ -1,5 +1,10 @@
 //! A person at the real program, in a terminal of the test.
 
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
+
 use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
 
 use super::Stage;
@@ -11,6 +16,18 @@ pub fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
 
 /// The same in a terminal that gives these answers.
 pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    start(env!("CARGO_BIN_EXE_blinkcode"), answers, stage, args, more)
+}
+
+/// A shell of the person's, in which `$BLINKCODE` is the program.
+#[cfg(unix)]
+pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
+    let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
+    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
+    start("/bin/sh", answers, stage, &["-c", script], &more)
+}
+
+fn start(program: &str, answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
     let given = stage.command(&[]);
     let mut env: Vec<(String, String)> = given
         .as_std()
@@ -21,7 +38,7 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
     env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     env.retain(|(_, value)| !value.is_empty());
     let options = TerminalOptions {
-        program: env!("CARGO_BIN_EXE_blinkcode").into(),
+        program: program.into(),
         args: args.iter().map(|argument| (*argument).to_owned()).collect(),
         cwd: stage.project.path().into(),
         env,
@@ -50,8 +67,30 @@ pub fn assert_said(request: &serde_json::Value, words: &str) {
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("ctrl+c again leaves").unwrap();
+    // A window that is drawn in pieces shows that too early now and then. The key has only stopped
+    // the turn then, and has to come again.
+    let pressed = Cell::new(None::<Instant>);
+    let asks_again = |screen: &str| {
+        let asks = screen.contains("ctrl+c again leaves");
+        if !asks && pressed.get().is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
+            terminal.press(Key::Ctrl('c')).unwrap();
+            pressed.set(Some(Instant::now()));
+        }
+        asks
+    };
+    terminal.wait_until("the question whether to leave", asks_again).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for_exit().unwrap()
+}
+
+/// Press the button of the mouse on these words, where they stand first, and let it go.
+#[track_caller]
+pub fn click(terminal: &Terminal, words: &str) {
+    let screen = terminal.screen();
+    let place = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
+    let (row, at, line) = place.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
+    let col = line[..at].chars().count();
+    for end in ["M", "m"] {
+        terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
+    }
 }

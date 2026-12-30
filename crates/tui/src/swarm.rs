@@ -7,11 +7,13 @@ use blinkcode_protocol::{
 };
 
 use crate::{
+    areas::Area,
     choices::{self, Choice},
     format,
     style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
-    text::{self, Line},
+    text::{self, Line, wrap},
     transcript::{VERBS, ledger},
+    whole::Whole,
 };
 
 /// The line that stands over a plan in the prompt.
@@ -118,92 +120,102 @@ fn dollars(text: &str) -> Option<f64> {
 
 // ---- The plan ----
 
-pub fn choices(plan: &SwarmPlan) -> Vec<Choice> {
-    let agents = format::plural(plan.tasks.len(), "agent", "agents");
-    vec![
-        Choice::new(format!("Start {agents}, at most ${:.2}", plan.budget_usd), "1"),
-        Choice::new("Change the plan", "e"),
-        Choice::new("No", "esc"),
-    ]
+/// The plan as a question. A yes counts only after its last row was on the screen.
+#[derive(Debug)]
+pub struct Proposal {
+    pub plan: SwarmPlan,
+    pub window: Whole,
 }
 
-/// The plan as a question, and which row carries the mark.
-pub fn plan_rows(
-    plan: &SwarmPlan,
-    selected: usize,
-    armed: bool,
-    width: usize,
-    height: usize,
-) -> (Vec<Line>, usize) {
-    let at_once = plan.tasks.iter().filter(|task| task.writes()).count().min(plan.writers as usize);
-    let title = format!(
-        "A plan of {}, up to {at_once} at the same time",
-        format::plural(plan.tasks.len(), "part", "parts")
-    );
-    let mut out = vec![Line::new(&text::shorten(&title, width), TEXT.bold())];
-    let job = text::prose(plan.job.trim()).replace('\n', " ");
-    out.push(Line::new(&text::shorten(&job, width), SOFT));
-    out.push(Line::default());
+impl Proposal {
+    pub fn new(plan: SwarmPlan) -> Self {
+        Self { plan, window: Whole::default() }
+    }
 
-    let mut end = vec![Line::default()];
-    let model = |name: &str| text::exact(name.rsplit('/').next().unwrap_or(name)).into_owned();
-    let mut fact = |name: &str, value: &str| {
-        end.push(ledger(name, SOFT, value, TEXT, &Line::default(), width));
+    pub fn choices(&self) -> Vec<Choice> {
+        let agents = format::plural(self.plan.tasks.len(), "agent", "agents");
+        vec![
+            Choice::new(format!("Start {agents}, at most ${:.2}", self.plan.budget_usd), "1"),
+            Choice::new("Change the plan", "e"),
+            Choice::new("No", "esc"),
+        ]
+    }
+
+    /// The rows of the screen, the choices last, and what can be clicked besides those.
+    pub fn rows(
+        &mut self,
+        selected: usize,
+        armed: bool,
+        width: usize,
+        height: usize,
+    ) -> (Vec<Line>, Vec<Area>) {
+        let plan = &self.plan;
+        let at_once = plan.tasks.iter().filter(|task| task.writes()).count().min(plan.writers as usize);
+        let title = format!(
+            "A plan of {}, up to {at_once} at the same time",
+            format::plural(plan.tasks.len(), "part", "parts")
+        );
+        let choices = self.choices();
+        let mut out = vec![Line::new(&text::shorten(&title, width), TEXT.bold())];
+        // Air and the job, which the person wrote, are the first to go in a low window.
+        let has_air = height > choices.len() + 5;
+        if has_air {
+            let job = text::prose(plan.job.trim()).replace('\n', " ");
+            out.push(Line::new(&text::shorten(&job, width), SOFT));
+            out.push(Line::default());
+        }
+        let room = height.saturating_sub(out.len() + usize::from(has_air) + choices.len());
+        let mut areas = Vec::new();
+        self.window.rows(whole(plan, width), room, width, &mut out, &mut areas);
+        if has_air {
+            out.push(Line::default());
+        }
+        let mut answers = choices::rows(&choices, selected, armed, width);
+        if !self.window.is_read() {
+            // Everything but the start counts at once.
+            answers.splice(..1, choices::rows(&choices[..1], selected, false, width));
+        }
+        out.extend(answers);
+        (out, areas)
+    }
+}
+
+/// Every part with its files, its check and what it waits for, and then what holds for all. A check
+/// is a command that the program runs, so nothing of it is cut off.
+fn whole(plan: &SwarmPlan, width: usize) -> Vec<Line> {
+    let mut out = Vec::new();
+    let indent = Line::new(&" ".repeat(VERBS.min(width / 3)), TEXT);
+    let mut fact = |name: &str, style: Style, value: &str| {
+        if VERBS + text::width(value) <= width && text::width(name) < VERBS {
+            out.push(ledger(name, style, value, TEXT, &Line::default(), width));
+        } else {
+            out.push(Line::new(&text::shorten(&text::exact(name), width), style));
+            wrap(&Line::new(value, TEXT), width, &indent, &indent, &mut out);
+        }
     };
+    let one_line = |value: &str| text::exact(value).replace('\n', " ");
+    for task in &plan.tasks {
+        let files = if task.writes() { one_line(&task.files.join(", ")) } else { "only reads".into() };
+        fact(&task.name, TEXT, &files);
+        if let Some(check) = &task.check {
+            fact("  check", SOFT, &one_line(check));
+        }
+        if !task.after.is_empty() {
+            fact("  after", SOFT, &one_line(&task.after.join(", ")));
+        }
+    }
+    fact("", SOFT, "");
     if let Some(check) = &plan.check {
-        fact("Check", &text::exact(check));
+        fact("Check", SOFT, &one_line(check));
     }
-    fact("Lead", &model(&plan.lead));
-    fact("Workers", &model(&plan.worker));
+    let model = |name: &str| text::exact(name.rsplit('/').next().unwrap_or(name)).into_owned();
+    fact("Lead", SOFT, &model(&plan.lead));
+    fact("Workers", SOFT, &model(&plan.worker));
     if let Some((low, high)) = plan.likely_usd {
-        fact("Cost", &format!("perhaps ${low:.2} to ${high:.2}, nobody has measured it yet"));
+        let likely = format!("perhaps ${low:.2} to ${high:.2}, nobody has measured it yet");
+        fact("Cost", SOFT, &likely);
     }
-    end.push(Line::default());
-    let choices = choices(plan);
-    let room = height.saturating_sub(out.len() + end.len() + choices.len()).max(1);
-    out.extend(parts(&plan.tasks, width, room));
-    out.extend(end);
-    let mark = out.len() + selected;
-    out.extend(choices::rows(&choices, selected, armed, width));
-    (out, mark)
-}
-
-/// Every part with its files, its check and what it waits for, or as much as there is room for.
-fn parts(tasks: &[SwarmTask], width: usize, room: usize) -> Vec<Line> {
-    let files = |task: &SwarmTask| {
-        if task.writes() { text::exact(&task.files.join(", ")).into_owned() } else { "only reads".into() }
-    };
-    let whole: Vec<Line> = tasks
-        .iter()
-        .flat_map(|task| {
-            let below = |name: &str, value: &str| {
-                let line = format!("{}{name} {}", " ".repeat(VERBS), text::exact(value));
-                Line::new(&text::shorten(&line, width), SOFT)
-            };
-            let check = task.check.as_ref().map(|check| below("check", check));
-            let after = (!task.after.is_empty()).then(|| below("after", &task.after.join(", ")));
-            let first = ledger(&task.name, TEXT, &files(task), TEXT, &Line::default(), width);
-            [Some(first), check, after].into_iter().flatten()
-        })
-        .collect();
-    if whole.len() <= room {
-        return whole;
-    }
-    let shown = if tasks.len() <= room { room } else { room.saturating_sub(1) };
-    let mut rows: Vec<Line> = tasks
-        .iter()
-        .take(shown)
-        .map(|task| {
-            let check = task.check.as_deref().filter(|_| width >= 60).unwrap_or_default();
-            let check = Line::new(&text::shorten(&text::exact(check), width / 3), SOFT);
-            ledger(&task.name, TEXT, &files(task), TEXT, &check, width)
-        })
-        .collect();
-    if tasks.len() > shown {
-        let more = format!("and {} more. e shows all of them", tasks.len() - shown);
-        rows.push(Line::new(&text::shorten(&more, width), SOFT));
-    }
-    rows
+    out
 }
 
 /// Whether to delete work that is nowhere else.
@@ -567,30 +579,36 @@ mod tests {
         assert!(wrong.contains("at once: many") && wrong.contains("1 to 64"), "{wrong}");
     }
 
+    /// The last check of a long plan is a command too, so the start waits until it was seen.
     #[test]
-    fn a_plan_fits_every_size() {
-        let mut plan = plan();
-        for (width, height) in [(100, 40), (60, 20), (20, 10), (12, 4)] {
-            let (rows, mark) = plan_rows(&plan, 0, true, width, height);
-            assert!(rows.iter().all(|row| row.width() <= width), "{width}");
-            assert!(rows[mark].text.contains("Start") || width < 20, "{:?}", rows[mark]);
+    fn a_plan_is_read_to_its_end_before_it_starts() {
+        let mut long = plan();
+        long.tasks =
+            (0..200).map(|n| SwarmTask { name: format!("t{n}."), ..long.tasks[0].clone() }).collect();
+        long.tasks[199].check = Some(format!("cargo test {} && ./last.sh", "--quiet ".repeat(30)));
+        for (width, height) in [(100, 40), (60, 20), (30, 10), (20, 6)] {
+            for plan in [plan(), long.clone()] {
+                let names: Vec<String> = plan.tasks.iter().map(|task| task.name.clone()).collect();
+                let mut proposal = Proposal::new(plan);
+                let mut seen = String::new();
+                for _ in 0..2000 {
+                    let (rows, areas) = proposal.rows(0, true, width, height);
+                    assert!(rows.len() <= height, "{} rows of {height}", rows.len());
+                    assert!(rows.iter().all(|row| row.width() <= width), "{width}");
+                    assert!(areas.iter().all(|area| rows[area.row].text.contains("more")));
+                    seen.extend(rows.iter().map(|row| format!("{}\n", row.text)));
+                    let start = &rows[rows.len() - 3].text;
+                    assert_eq!(start.contains("enter"), proposal.window.is_read(), "{start}");
+                    if proposal.window.is_read() {
+                        break;
+                    }
+                    proposal.window.scroll_page(true);
+                }
+                assert!(proposal.window.is_read() && names.iter().all(|name| seen.contains(name)), "{seen}");
+                let words = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+                assert!(words.contains("Lead") && words.contains("perhaps $0.60"), "{words}");
+                assert_eq!(names.len() == 200, words.contains("./last.sh"), "{words}");
+            }
         }
-        let all = |plan: &SwarmPlan, width, height| {
-            plan_rows(plan, 0, true, width, height)
-                .0
-                .iter()
-                .map(|row| row.text.clone())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let text = all(&plan, 100, 40);
-        for part in
-            ["src/users/**", "check cargo test docs", "after users, orders", "at most $3.00", "perhaps $0.60"]
-        {
-            assert!(text.contains(part), "{part} is missing in\n{text}");
-        }
-        plan.tasks = (0..200).map(|n| SwarmTask { name: format!("t{n}"), ..plan.tasks[0].clone() }).collect();
-        assert!(all(&plan, 80, 24).contains("e shows all of them"));
-        assert!(plan_rows(&plan, 0, true, 80, 24).0.len() <= 24);
     }
 }
