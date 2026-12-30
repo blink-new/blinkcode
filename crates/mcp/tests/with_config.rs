@@ -11,7 +11,8 @@ use std::{
 
 use blinkcode_config::{Cleared, Config, Edit, Kind, Level, Options as Load, Paths, Start, State, Switch};
 use blinkcode_mcp::{
-    Choices, Error, Mcp, NoHost, Options, Scope, ServerEntry, ServerState, Settings, add_json, remove,
+    Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, ServerState, Settings, add_json,
+    remove,
 };
 use serde_json::{Value, json};
 use support::{Bench, until};
@@ -109,13 +110,12 @@ impl Settings for Files {
         }
     }
 
-    fn clear_to_start(&self, entry: &ServerEntry) -> Result<Cleared, String> {
+    fn clear_to_start(&self, entry: &ServerEntry) -> Result<Cleared, Refusal> {
         let config = self.config.lock().unwrap();
         let servers = config.mcp_servers(&config.find_extensions(&[]));
         let server = servers.iter().find(|server| server.name == entry.name);
-        let server = server.ok_or("it is no longer in the settings")?;
-        let cleared = config.clear_to_start(Start::Server(server), &config.project().root);
-        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
+        let server = server.ok_or_else(|| "it is no longer in the settings".to_owned())?;
+        config.clear_to_start(Start::Server(server), &config.project().root)
     }
 }
 
