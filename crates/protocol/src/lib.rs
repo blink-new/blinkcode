@@ -14,9 +14,9 @@ pub mod report;
 pub mod secret;
 pub mod usage;
 
-pub use access::{Access, Decision, PermissionMode};
+pub use access::{Access, Decision, PermissionMode, RuleScope};
 pub use command::Command;
-pub use event::{Event, EventBody};
+pub use event::{ErrorKind, Event, EventBody, Question, QuestionOption, Todo, TodoStatus, TurnOutcome};
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover};
