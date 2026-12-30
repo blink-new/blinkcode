@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{EventBody, Part};
+use blinkcode_protocol::{EventBody, Message, Part, SwarmStep};
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
@@ -360,21 +360,19 @@ impl SessionReader {
         Ok(self.len().saturating_sub(before))
     }
 
-    /// The prompts that are part of the conversation now, oldest first: the points to
-    /// rewind to.
+    /// The points to rewind to, oldest first: the prompts that are part of the conversation now,
+    /// and each time the result of a swarm was written into the project.
     pub fn prompts(&self) -> Result<Vec<Prompt>> {
         let mut prompts = Vec::new();
+        let is_point = |p: &usize| matches!(self.kind(*p), Some(EventKind::Prompt | EventKind::Swarm));
         for range in replay::visible(self, self.len())? {
-            for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
+            for position in range.filter(is_point) {
                 for record in self.records(position..position + 1)? {
-                    let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    let mut text = message.words_of_person().collect::<Vec<_>>().join("\n");
-                    if text.is_empty() {
-                        let pictures =
-                            message.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count();
-                        text =
-                            if pictures == 1 { "[picture]".into() } else { format!("[{pictures} pictures]") };
-                    }
+                    let text = match record.known() {
+                        Some(EventBody::MessageAdded { message }) => words_of(message),
+                        Some(EventBody::Swarm(SwarmStep::Applying)) => "/swarm apply".into(),
+                        _ => continue,
+                    };
                     prompts.push(Prompt { seq: record.seq, at: record.at, text });
                 }
             }
@@ -398,4 +396,16 @@ impl SessionReader {
 fn kind_of_record(record: &Record) -> EventKind {
     let Some(body) = record.known() else { return EventKind::Other };
     line::kind_of_body(body, record.agent_id.is_some())
+}
+
+/// What the person wrote, or how many pictures they sent.
+fn words_of(message: &Message) -> String {
+    let text = message.words_of_person().collect::<Vec<_>>().join("\n");
+    if !text.is_empty() {
+        return text;
+    }
+    match message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count() {
+        1 => "[picture]".into(),
+        pictures => format!("[{pictures} pictures]"),
+    }
 }

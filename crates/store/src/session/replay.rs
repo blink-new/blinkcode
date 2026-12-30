@@ -3,11 +3,11 @@
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
-    Cost, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult, Usage, event::Todo,
-    model::Effort,
+    Cost, Event, EventBody, Message, Part, PermissionMode, Role, Swarm, ToolCall, ToolResult, Usage,
+    event::Todo, model::Effort,
 };
 
-use super::{EventKind, SessionReader};
+use super::{EventKind, Record, SessionReader};
 use crate::Result;
 
 /// The state of a session, worked out from its events.
@@ -41,6 +41,8 @@ pub struct Replay {
     /// Everything that was spent, rewound turns and subagents included, by model. A budget
     /// goes on counting from here.
     pub spent: BTreeMap<String, Spent>,
+    /// The last swarm of the session, whoever's conversation this is.
+    pub swarm: Option<Swarm>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -94,10 +96,13 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
-    for at in (0..upto).filter(|&p| matches!(reader.kind(p), Some(EventKind::State | EventKind::Usage))) {
+    let is_state =
+        |at: &usize| matches!(reader.kind(*at), Some(EventKind::State | EventKind::Usage | EventKind::Swarm));
+    for at in (0..upto).filter(is_state) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
             state.settle(record.known(), ours);
+            state.follow_swarm(reader, record);
         }
     }
 
@@ -250,6 +255,21 @@ fn answer_every_call(
 }
 
 impl Replay {
+    /// A swarm is state and not conversation: going back in the conversation doesn't undo it.
+    fn follow_swarm(&mut self, reader: &SessionReader, record: Record) {
+        let is_step = matches!(record.known(), Some(EventBody::Swarm(_)));
+        if !is_step && self.swarm.is_none() {
+            return;
+        }
+        // The beginning of a long text is better than no step at all.
+        let whole = if is_step { reader.whole(&record).ok() } else { None };
+        let record = whole.unwrap_or(record);
+        if let Some(body) = record.known().cloned() {
+            let event = Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body };
+            Swarm::follow(&mut self.swarm, &event);
+        }
+    }
+
     /// What holds for the whole session, rewound or not.
     fn settle(&mut self, body: Option<&EventBody>, ours: bool) {
         match body {

@@ -21,8 +21,8 @@ use blinkcode_api::{
 };
 use blinkcode_engine::{
     Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck,
-    Permissions, Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Surroundings, Unrecorded,
-    Verdict, Watch,
+    Permissions, Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Surroundings, SwarmSetup,
+    Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -368,6 +368,8 @@ pub struct Rules {
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
+    /// What a command is held to that needs no question.
+    pub confinement: Option<Confinement>,
 }
 
 impl Permissions for Rules {
@@ -385,7 +387,8 @@ impl Permissions for Rules {
                 confinement: Confinement::None,
             };
         }
-        Verdict::Allow { by: "test".into(), confinement: Confinement::None }
+        let confinement = self.confinement.clone().unwrap_or(Confinement::None);
+        Verdict::Allow { by: "test".into(), confinement }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -519,6 +522,8 @@ pub struct Stage {
     pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
+    pub commands: Arc<dyn CommandRunner>,
+    pub swarm: Option<SwarmSetup>,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -558,6 +563,8 @@ impl Stage {
             more_tools: Vec::new(),
             later_tools: Vec::new(),
             prices: Default::default(),
+            commands: Arc::new(NoCommands),
+            swarm: None,
         }
     }
 
@@ -587,7 +594,7 @@ impl Stage {
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
             later_tools: self.later_tools.clone(),
-            commands: Arc::new(NoCommands),
+            commands: Arc::clone(&self.commands),
             files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
@@ -614,6 +621,7 @@ impl Stage {
                 resume: self.resume.clone(),
                 hooks: self.hooks.clone(),
                 agents: self.agents.clone(),
+                swarm: self.swarm.clone(),
             },
         )
     }
