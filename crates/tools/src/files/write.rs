@@ -97,6 +97,7 @@ pub fn write(
         Err(error) => return Err(open::failed(shared, path, context, &error)),
     };
     let is_new = before.is_none();
+    open::writable(path, &name)?;
     let mut encoding = Encoding::Utf8;
     let mut old = String::new();
     if let Some(opened) = before

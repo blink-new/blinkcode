@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Decision, Part, PermissionMode, model::Effort};
+use crate::{Decision, Part, PermissionMode, SwarmOrder, model::Effort};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -65,5 +65,7 @@ pub enum Command {
     AgentStop {
         agent_id: String,
     },
+    /// Plan, start, steer or end a swarm.
+    Swarm(SwarmOrder),
     Shutdown,
 }
