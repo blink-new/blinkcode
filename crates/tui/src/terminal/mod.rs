@@ -310,6 +310,13 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::Server { name, order } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let said = host.server(&name, order).unwrap_or_else(|why| why);
+                            inbox.system(Message::Said(said));
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -419,6 +426,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
+                Message::Servers(servers) => {
+                    app.set_servers(servers);
+                    self.is_dirty = true;
+                }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;

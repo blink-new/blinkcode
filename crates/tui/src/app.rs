@@ -31,6 +31,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
@@ -154,6 +155,7 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     look: Look,
+    servers: Vec<Server>,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
     menu: Option<Menu>,
@@ -236,6 +238,11 @@ pub enum Effect {
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
+    /// Do this with a server; what came of it is said with [`App::say`].
+    Server {
+        name: String,
+        order: ServerOrder,
+    },
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -274,6 +281,8 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+    /// One server, by its name, and how far its tools are scrolled.
+    Server(String, usize),
 }
 
 impl App {
@@ -309,6 +318,7 @@ impl App {
             models: Vec::new(),
             held: HeldBack::default(),
             look: Look::default(),
+            servers: Vec::new(),
             own_lines: Vec::new(),
             menu: None,
             asked: 0,
@@ -723,6 +733,25 @@ impl App {
         self.shortcuts = shortcuts;
         for problem in problems {
             self.transcript.note(&problem, WARN);
+        }
+    }
+
+    /// All servers as they are now. A view of one that is open changes with it.
+    pub fn set_servers(&mut self, servers: Vec<Server>) {
+        self.servers = servers;
+        let shown = self.panel.as_ref().and_then(|panel| match &panel.what {
+            What::Server(name, _) => Some(self.servers.iter().find(|server| server.name == *name)),
+            _ => None,
+        });
+        let count = shown.map(|server| server.map_or(0, |server| server.choices().0.len()));
+        match (count, &mut self.panel) {
+            (Some(0), panel) => *panel = None,
+            (Some(count), Some(panel)) => {
+                // Other choices may stand there now, so a key has to wait again.
+                panel.selected = panel.selected.min(count - 1);
+                panel.quiet_since = None;
+            }
+            _ => {}
         }
     }
 

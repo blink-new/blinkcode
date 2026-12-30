@@ -62,6 +62,13 @@ impl App {
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            Some(Panel { what: What::Server(name, scroll), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let server = self.servers.iter().find(|server| server.name == *name);
+                let armed = self.panel_is_armed();
+                let rows = server.map(|server| server.rows(*selected, *scroll, armed, place.width, height));
+                draw_rows(screen, &place, bottom, rows.unwrap_or_default())
+            }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
