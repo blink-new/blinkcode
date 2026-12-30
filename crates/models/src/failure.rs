@@ -84,6 +84,19 @@ pub(crate) fn is_failure(name: &str, value: &Value) -> bool {
         || value.at("base_resp.status_code").and_then(Read::count).is_some_and(|code| code != 0)
 }
 
+/// Whether the refusal is about the model itself, so that another one may do. A wrong address
+/// is a 404 too, and says nothing about a model.
+pub(crate) fn is_no_model(refusal: &Refusal) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(&refusal.body) else { return false };
+    let said = said(&value);
+    let is_code = |code: &String| {
+        ["model_not_found", "model_not_callable", "no_eligible_provider", "model_tier_restricted"]
+            .contains(&code.as_str())
+    };
+    said.codes.iter().any(is_code)
+        || (refusal.status == Some(404) && said.message.to_lowercase().contains("model"))
+}
+
 impl Place {
     /// An error event inside an answer that began well.
     pub fn failed_inside(&self, value: &Value) -> ModelError {

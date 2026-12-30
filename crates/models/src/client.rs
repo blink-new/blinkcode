@@ -21,7 +21,7 @@ use crate::{
     Temperature,
     endpoint::safe_address,
     estimate_request,
-    failure::{Place, Refusal, retry_after, window_in},
+    failure::{Place, Refusal, is_no_model, retry_after, window_in},
     history::Origin,
     json::Read,
     names::Names,
@@ -467,6 +467,7 @@ impl Client {
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         Err(Refused {
             error: place.refused(&refusal),
+            no_such_model: is_no_model(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
         })
     }
@@ -500,7 +501,7 @@ impl Client {
         added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
     }
 
-    async fn open(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+    pub(crate) async fn open(&self, request: ModelRequest) -> Result<ModelStream, Refused> {
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -517,14 +518,15 @@ impl Client {
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
                     } else {
-                        return Err(refused.error);
+                        return Err(refused);
                     }
                 }
             }
         }
         Err(ModelError::BadRequest {
             message: format!("{} refuses one part of the request after another.", self.0.endpoint.title()),
-        })
+        }
+        .into())
     }
 
     fn read(
@@ -591,19 +593,21 @@ impl ModelClient for Client {
     /// The one thing done twice here is a request the server refused before it answered
     /// anything, sent again without the part it refused. Everything else is the engine's call.
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
-        self.open(request).await
+        self.open(request).await.map_err(|refused| refused.error)
     }
 }
 
-struct Refused {
-    error: ModelError,
+pub(crate) struct Refused {
+    pub error: ModelError,
+    /// The provider doesn't have it, or not for this account.
+    pub no_such_model: bool,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, body: String::new() }
+        Self { error, no_such_model: false, body: String::new() }
     }
 }
 

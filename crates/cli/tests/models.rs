@@ -401,3 +401,80 @@ async fn effort_is_told_in_the_words_of_the_provider() {
         assert!(told.is_none_or(|words| notice.unwrap().contains(words)), "{name}");
     }
 }
+
+/// F-0389, MODEL-251, MODEL-252, MODEL-253: the next one of the list answers, and the first is
+/// asked again with the next prompt.
+#[tokio::test]
+async fn the_next_model_of_the_list_stands_in() {
+    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded", "code": "overloaded_error"}}));
+    let answered = |text: &str| {
+        Reply::chunks(vec![json!({"model": "our-model",
+            "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]})])
+    };
+    let stage = Stage::new([busy(), busy(), busy(), Reply::text("The first again.")]).await;
+    let path = stage.write("notes.txt", "heron\n");
+    let call = Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]);
+    let other = provider([call, answered("From the second.")]).await;
+    let list = json!(["corp:our-model"]);
+    let base = format!("{}/v1", other.url());
+    settings(&stage, &json!({"fallbackModels": list, "providers": {"corp": {"baseUrl": base}}}));
+    let ended = stage.run(&[&["-p", "go", "--session-id", "fallback"], &STREAM[..]].concat()).await;
+    assert_eq!(ended.result()["result"], "From the second.", "{}", ended.stderr);
+    assert_eq!((asked(&stage.model).len(), asked(&other).len()), (3, 2), "it stays with the second");
+    let told = format!("{MODEL} was asked, and our-model answered.");
+    assert!(ended.lines().iter().any(|line| line["text"] == told), "{}", ended.stdout);
+    for request in asked(&other) {
+        assert_eq!(request.body["model"], "our-model");
+        assert!(!format!("{:?}", request.headers).contains(KEY));
+    }
+    let prompts = |request: &RecordedRequest| request.body.to_string().matches("\"user\"").count();
+    assert_eq!(prompts(&asked(&other)[1]), 1, "the prompt is there once");
+
+    let ended = stage.run(&["-p", "and now?", "--resume", "fallback"]).await;
+    assert_eq!(ended.stdout, "The first again.\n", "{}", ended.stderr);
+}
+
+/// F-0389: an agent gets the stand-in too, and the one that started it keeps its own model.
+#[tokio::test]
+async fn agents_have_the_same_stand_in() {
+    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded", "code": "overloaded_error"}}));
+    let task = json!({"description": "look", "prompt": "Look around", "subagent_type": "general"});
+    let start = Reply::tool_calls(&[("c1", "Task", task)]);
+    let stage = Stage::new([start, busy(), busy(), busy(), Reply::text("It saw a heron.")]).await;
+    let other = provider([Reply::text("A heron.")]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": format!("{}/v1", other.url())}}}));
+    let args = ["-p", "go", "--fallback-model", "corp:our-model", "--permission-mode", "bypass"];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.stdout, "It saw a heron.\n", "{}", ended.stderr);
+    let of_the_agent = asked(&other);
+    assert_eq!(of_the_agent.len(), 1);
+    assert!(of_the_agent[0].body.to_string().contains("Look around"));
+    assert!(last_text(&asked(&stage.model)[4].body).contains("A heron."));
+}
+
+/// F-0389, MODEL-226: a model that isn't there is not asked twice. MODEL-254: neither is one
+/// that has no room.
+#[tokio::test]
+async fn a_missing_model_is_replaced_at_once() {
+    let gone = Reply::error(404, json!({"error": {"message": "No such model", "code": "model_not_found"}}));
+    let stage = Stage::new([gone.clone()]).await;
+    let small = provider([]).await;
+    let other = provider([Reply::text("Here.")]).await;
+    let of = |server: &FakeModel| json!({"baseUrl": format!("{}/v1", server.url())});
+    settings(&stage, &json!({"providers": {"small": of(&small), "corp": of(&other)}}));
+    // What is known about a model comes from the last start.
+    let cache = stage.home.path().join("blinkcode/data/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let list = json!({"version": 1, "fetched": 4_000_000_000_u64, "models": [{"id": "tiny", "context_window": 1_000}]});
+    std::fs::write(cache.join("models-small.json"), list.to_string()).unwrap();
+    let ended = stage.run(&["-p", "go", "--fallback-model", "small:tiny,corp:our-model"]).await;
+    assert_eq!(ended.stdout, "Here.\n", "{}", ended.stderr);
+    assert_eq!((asked(&stage.model).len(), asked(&small).len(), asked(&other).len()), (1, 0, 1));
+
+    // Without a list the refusal is told, and a key that is missing holds nobody up.
+    stage.model.push(gone);
+    let ended = stage.run(&["-p", "go", "--fallback-model", "openai:gpt-6.2-sol"]).await;
+    assert_eq!(ended.code, Some(1));
+    assert!(ended.stderr.contains("openai:gpt-6.2-sol can't stand in"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("No such model"), "{}", ended.stderr);
+}

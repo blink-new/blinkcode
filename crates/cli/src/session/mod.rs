@@ -22,7 +22,7 @@ use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Opt
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -128,6 +128,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
+    let (others, other_keys) = fallbacks(cli, &config, &notes).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -192,7 +193,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
-        model: Arc::new(client.clone()),
+        model: Arc::new(Fallback::new(client.clone(), others)),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         later_tools,
@@ -232,7 +233,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key),
+            masker: Masker::new(provider.key.into_iter().chain(other_keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -280,6 +281,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
         "deny": split_rules(&cli.disallowed_tools),
         "additionalDirectories": cli.add_dir,
     }});
+    if !cli.fallback_model.is_empty() {
+        own["fallbackModels"] = json!(cli.fallback_model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -347,6 +351,27 @@ struct Provider {
     client: Client,
     key: Option<Secret>,
     key_source: String,
+}
+
+/// The models that answer when the first one can't. One that can't be used here is left out and
+/// named: it must not keep anybody from working with the first.
+async fn fallbacks(cli: &RunArgs, config: &Config, notes: &Notes) -> (Vec<(Client, String)>, Vec<Secret>) {
+    let (mut clients, mut keys) = (Vec::new(), Vec::new());
+    for named in &config.settings().fallback_models {
+        let usable = async {
+            let provider = connect(cli, config, named, notes).await?;
+            config.policy().model(&provider.name, &provider.model).map_err(usage)?;
+            Ok::<_, Failure>(provider)
+        };
+        match usable.await {
+            Ok(provider) => {
+                clients.push((provider.client, provider.model));
+                keys.extend(provider.key);
+            }
+            Err(failure) => notes.add(format!("{named} can't stand in: {}", failure.message)),
+        }
+    }
+    (clients, keys)
 }
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
