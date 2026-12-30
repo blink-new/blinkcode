@@ -301,7 +301,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                    agent.spent.add(cost);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());

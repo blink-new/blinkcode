@@ -120,14 +120,14 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, client, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, client, effort, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
-    let effort = RealEffort::new(client, start["model"].as_str().unwrap_or_default(), args.effort);
+    let effort = RealEffort::new(client, start["model"].as_str().unwrap_or_default(), effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];

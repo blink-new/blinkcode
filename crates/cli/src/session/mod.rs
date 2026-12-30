@@ -27,7 +27,7 @@ use blinkcode_engine::{
 };
 use blinkcode_models::{Client, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Masker, PermissionMode, Secret};
+use blinkcode_protocol::{Effort, Masker, PermissionMode, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
@@ -113,6 +113,8 @@ pub struct Assembled {
     pub scratch: Option<TempDir>,
     /// For what depends on the model of the moment, such as the effort it really works at.
     pub client: Client,
+    /// What somebody chose for this session, if anybody did.
+    pub effort: Option<Effort>,
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
@@ -269,6 +271,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes: notes.into_kept(),
         scratch: saved.scratch,
         client,
+        effort,
         config,
         held,
     })
