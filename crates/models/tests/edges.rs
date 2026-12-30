@@ -313,8 +313,7 @@ async fn quirks_change_the_request_and_nothing_else() {
 #[tokio::test]
 async fn qwen_gets_marks_for_the_cache_in_chat() {
     let server = FakeModel::start([Reply::text("a"), Reply::text("b")]).await.unwrap();
-    let endpoint = Endpoint::preset("openrouter").unwrap().moved_to(format!("{}/v1", server.url()));
-    let client = client(endpoint);
+    let client = client(preset("openrouter", server.url()));
     let mut talk = vec![Message::user("One."), Message::text(Role::Assistant, "Yes."), Message::user("Two.")];
     talk.extend([Message::text(Role::Assistant, "Yes."), Message::user("Three.")]);
     for model in ["qwen/qwen4-max", "deepseek/deepseek-v4.1-flash-1214"] {
