@@ -186,7 +186,7 @@ impl Screen {
             }
             let start = row * self.cols + col;
             let is_blank = cluster == "\t";
-            let symbol = if is_blank { SPACE } else { self.table.symbol(cluster) };
+            let symbol = if is_blank { SPACE } else { self.table.symbol(text::shorten_cluster(cluster)) };
             for (offset, cell) in self.next[start..start + step].iter_mut().enumerate() {
                 let symbol = if offset == 0 || is_blank { symbol } else { TAIL };
                 *cell = Cell { symbol, style, link };

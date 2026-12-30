@@ -26,6 +26,10 @@ const FAILURE_PREVIEW: usize = 6;
 const LIVE_PREVIEW: usize = 3;
 /// Bytes of a running command's output that are kept. Its result has the whole.
 const MAX_LIVE: usize = 64 * 1024;
+/// Bytes of output that all commands together may keep. After that the oldest keep only what
+/// a glance needs; the session file has the rest.
+const MAX_OUTPUT: usize = 48 * 1024 * 1024;
+const GLANCE: usize = 1024;
 /// Rows of an opened block. Longer output has its own view.
 const MAX_OPEN: usize = 400;
 
@@ -34,6 +38,8 @@ pub struct Transcript {
     items: Vec<Item>,
     /// The first item of the model call that is running, which `MessageAdded` settles.
     live_from: usize,
+    /// Bytes of output that are kept, and the item from which on none has been cut yet.
+    output: (usize, usize),
     /// Where the view begins, or `None` to follow the newest text.
     anchor: Option<Anchor>,
     /// Width and height of the last view.
@@ -93,7 +99,11 @@ enum State {
 #[derive(Debug)]
 enum Detail {
     None,
-    Output(String),
+    /// The end of what was printed, and how many lines there were in all.
+    Output {
+        text: String,
+        lines: usize,
+    },
     Diff(Diff),
 }
 
@@ -283,11 +293,12 @@ impl Transcript {
             && let Body::Tool(tool) = &mut item.body
         {
             match &mut tool.detail {
-                Detail::Output(text) => {
+                Detail::Output { text, lines } => {
+                    *lines += output.matches('\n').count();
                     text.push_str(output);
                     keep_end(text, MAX_LIVE);
                 }
-                detail => *detail = Detail::Output(output.to_owned()),
+                detail => *detail = Detail::output(output),
             }
             item.rows = None;
         }
@@ -297,8 +308,27 @@ impl Transcript {
         if let Some(item) = self.tool(call_id)
             && let Body::Tool(tool) = &mut item.body
         {
+            let before = tool.detail.size();
             tool.finish(result, ms, display);
+            let after = tool.detail.size();
             item.rows = None;
+            self.output.0 = (self.output.0 + after).saturating_sub(before);
+        }
+        self.forget_old_output();
+    }
+
+    fn forget_old_output(&mut self) {
+        while self.output.0 > MAX_OUTPUT
+            && let Some(item) = self.items.get_mut(self.output.1)
+        {
+            self.output.1 += 1;
+            if let Body::Tool(tool) = &mut item.body
+                && let Detail::Output { text, .. } = &mut tool.detail
+                && text.len() > GLANCE
+            {
+                self.output.0 -= text.len() - end_of(text, GLANCE).len();
+                *text = end_of(text, GLANCE).to_owned();
+            }
         }
     }
 
@@ -579,11 +609,11 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::Output(output);
+            self.detail = Detail::output(&output);
         }
         if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
-            self.detail = Detail::Output(reason.clone());
+            self.detail = Detail::output(reason);
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -608,9 +638,9 @@ impl Tool {
             State::Waiting | State::Done => SOFT,
         };
         out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
-        if let (State::Running { .. }, Detail::Output(output)) = (self.state, &self.detail) {
+        if let (State::Running { .. }, Detail::Output { text, lines }) = (self.state, &self.detail) {
             let limit = if self.open == Some(true) { MAX_OPEN } else { LIVE_PREVIEW };
-            return output_rows(output, width, limit, false, out);
+            return output_rows(text, *lines, width, limit, false, out);
         }
         if !self.is_open() {
             return;
@@ -622,28 +652,55 @@ impl Tool {
                 let limit = if self.open == Some(true) { MAX_OPEN } else { DIFF_PREVIEW };
                 diff.rows(width, limit, out);
             }
-            Detail::Output(output) => {
+            Detail::Output { text, lines } => {
                 let limit = if self.open == Some(true) { MAX_OPEN } else { FAILURE_PREVIEW };
                 out.push(Line::default());
-                output_rows(output, width, limit, true, out);
+                output_rows(text, *lines, width, limit, true, out);
             }
         }
     }
 }
 
 /// The end of what a command printed: that is where it says what went wrong.
-fn output_rows(output: &str, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
+fn output_rows(output: &str, lines: usize, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
     let indent = Line::new(&" ".repeat(VERBS), TEXT);
-    let count = output.trim_end().lines().count();
-    if say_more && count > limit {
+    let kept: Vec<_> = output.trim_end().rsplit('\n').take(limit).collect();
+    if say_more && lines > kept.len() {
         let mut line = indent.clone();
-        line.push(&format!("{} more lines", count - limit), SOFT);
+        line.push(&format!("{} more lines", lines - kept.len()), SOFT);
         out.push(line);
     }
-    for line in output.trim_end().lines().skip(count.saturating_sub(limit)) {
-        let line = Line::new(&text::shorten(&text::output(line), width.saturating_sub(VERBS)), SOFT);
+    for line in kept.into_iter().rev() {
+        let mut line = line;
+        // No row shows more of a line than this, whatever is hidden in it.
+        let most = width * 16;
+        if line.len() > most {
+            line = &line[..(0..=most).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0)];
+        }
+        let line = text::output(line);
+        let line = Line::new(&text::shorten(&line, width.saturating_sub(VERBS)), SOFT);
         wrap(&line, width, &indent, &indent, out);
     }
+}
+
+impl Detail {
+    fn output(output: &str) -> Self {
+        let lines = output.trim_end().matches('\n').count() + 1;
+        Self::Output { text: end_of(output, MAX_LIVE).to_owned(), lines }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Self::Output { text, .. } => text.len(),
+            Self::None | Self::Diff(_) => 0,
+        }
+    }
+}
+
+/// The last `most` bytes, or a few less.
+fn end_of(text: &str, most: usize) -> &str {
+    let from = (text.len().saturating_sub(most)..=text.len()).find(|at| text.is_char_boundary(*at));
+    &text[from.unwrap_or(0)..]
 }
 
 pub fn one_line(text: &str) -> String {
