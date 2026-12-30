@@ -80,6 +80,9 @@ def tick():
         sys.stdout.flush()
 
 
+#: Until then it takes letters and ignores Enter, as Codex CLI does while it is still starting.
+READY_AT = time.monotonic() + 1.5
+
 threading.Thread(target=burn, daemon=True).start()
 threading.Thread(target=tick, daemon=True).start()
 
@@ -107,7 +110,7 @@ def ask(messages):
 line = ""
 while True:
     key = os.read(0, 1)
-    if key == b"\r":
+    if key == b"\r" and time.monotonic() > READY_AT:
         messages = [{"role": "user", "content": line}]
         while True:
             text, call = ask(messages)
@@ -120,6 +123,8 @@ while True:
             )
             messages.append({"role": "tool", "tool_call_id": number, "content": f"note {number} line 80"})
         line = ""
+    elif key == b"\r":
+        pass
     elif key == b"\x7f":
         if line:
             line = line[:-1]

@@ -68,6 +68,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "NAME")]
     pub model: Option<String>,
 
+    /// Models to ask, in this order, when the first one can't answer
+    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    pub fallback_model: Vec<String>,
+
     /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,

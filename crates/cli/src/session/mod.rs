@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+mod stand_ins;
 
 use std::{
     path::{Path, PathBuf},
@@ -23,7 +24,7 @@ use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Opt
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -42,6 +43,7 @@ use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
+use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -130,6 +132,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
+    let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -213,7 +216,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
-        model: Arc::new(client.clone()),
+        model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         later_tools,
@@ -254,7 +257,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key),
+            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -302,6 +305,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
         "deny": split_rules(&cli.disallowed_tools),
         "additionalDirectories": cli.add_dir,
     }});
+    if !cli.fallback_model.is_empty() {
+        own["fallbackModels"] = json!(cli.fallback_model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -455,10 +461,7 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     let own = config.settings().providers.get(name);
     let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
         (Some(preset), None) => preset,
-        (Some(mut preset), Some(url)) => {
-            preset.base_url.clone_from(url);
-            preset
-        }
+        (Some(preset), Some(url)) => preset.moved_to(url),
         (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
             Endpoint::anthropic_compatible(name, url)
         }

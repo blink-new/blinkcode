@@ -28,7 +28,7 @@
     { "match": ["claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-4-8"], "system_midway": true },
     {
       "match": ["claude-opus-4-6", "claude-sonnet-4-6"],
-      "effort": { "values": ["low", "medium", "high", "max"], "instead": { "xhigh": "high" } },
+      "effort": { "values": ["low", "medium", "high", "max"] },
       "thinking": "optional",
       "temperature": "send",
       "system_midway": false
