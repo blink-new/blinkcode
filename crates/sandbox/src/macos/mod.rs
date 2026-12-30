@@ -99,6 +99,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         shown: confined.shown,
         ours: confined.ours,
         homes: confined.homes,
+        kept: &[crate::folders::cache()],
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
@@ -107,8 +108,10 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     if let Some(terminal) = confined.terminal {
         let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
         let name = policy.path(&name);
-        let _ =
-            writeln!(policy.rules, "(allow file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))");
+        let _ = writeln!(
+            policy.rules,
+            "(allow file-read* file-write* file-ioctl (literal {name}) (literal \"/dev/tty\"))"
+        );
     }
     policy.servers(&confined.session.groups)?;
     if let Some(hosts) = confined.network {

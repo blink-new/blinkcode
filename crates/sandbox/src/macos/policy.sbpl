@@ -9,8 +9,13 @@
 (allow process-exec process-fork)
 (allow signal process-info* (target same-sandbox))
 
-; Everything can be read, except what the rules for folders hide.
+; Everything can be read, except what the rules for folders hide, and terminals other than those
+; a command makes: people type passwords into them.
 (allow file-read* file-test-existence file-map-executable)
+(deny file-read-data
+  (require-all
+    (regex #"^/dev/(tty|cu)[^/]")
+    (require-not (extension "com.apple.sandbox.pty"))))
 
 (allow file-write-data file-ioctl
   (literal "/dev/null")

@@ -323,7 +323,10 @@ impl Desk {
                     self.host.emit(EventBody::Notice { text: format!("There is no agent {agent_id}.") });
                 }
             }
-            Command::Rewind { .. } | Command::PlanRewind { .. } | Command::TakeOver { .. } => {
+            Command::Rewind { .. }
+            | Command::PlanRewind { .. }
+            | Command::TakeOver { .. }
+            | Command::Swarm(_) => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }
