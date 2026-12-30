@@ -81,7 +81,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
 | `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
-| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
+| `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
@@ -174,7 +175,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 ## MCP servers
 
-- One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
+- One set of connections for the whole program: agents share it. The first request waits a second at most for servers that start; the tools of a slower one come in at a later prompt. In a run, `--mcp-config` adds servers. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
 - **Before a server from the project folder runs**, the folder is trusted and the person has seen its exact command or address. A changed entry is asked about again. `mcp add` counts as the answer.
 - **Before every start**, restarts included, the files its program or header command runs are checked too. A server with a new or changed file is held back and shown with the difference; the others go on.
 - A server that is a program gets the variables every program needs and those its entry names, no others.
@@ -182,7 +183,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
-- Tokens are in the system's keychain, or in private files where there is none, each for one server at one address. No request follows a redirect to another host.
+- Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
 - `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
 - `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
 

@@ -7,6 +7,7 @@ use blinkcode_config::Config;
 use blinkcode_engine::{Servers, ToolSource};
 use blinkcode_mcp::{Mcp, NoHost, ServerState, Settings, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
+use serde_json::{Value, json};
 
 use crate::servers::{ServerFiles, options};
 
@@ -18,7 +19,6 @@ const GOODBYE: Duration = Duration::from_secs(3);
 pub struct SessionServers(Mcp);
 
 impl SessionServers {
-    /// Begins to start them and waits for none. `None` when there are none.
     /// Their names, and how far each is. They only begin when a session starts.
     pub fn list(&self) -> Vec<(String, &'static str)> {
         let state = |state: ServerState| match state {
@@ -34,6 +34,7 @@ impl SessionServers {
         self.0.servers().into_iter().map(|server| (server.name, state(server.state))).collect()
     }
 
+    /// Begins to start them and waits for none. `None` when there are none.
     pub fn start(config: &Config) -> Option<Arc<Self>> {
         let files = ServerFiles::new(config.clone());
         if files.servers().is_empty() {
@@ -92,4 +93,10 @@ impl ToolSource for OfAgent {
     fn find(&self, query: &str) -> Vec<ToolSpec> {
         self.0.find(query)
     }
+}
+
+/// For the first event of a run.
+pub fn shown(servers: Option<&SessionServers>) -> Value {
+    let list = servers.map(SessionServers::list).unwrap_or_default().into_iter();
+    list.map(|(name, state)| json!({"name": name, "status": state})).collect()
 }

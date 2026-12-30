@@ -214,6 +214,7 @@ pub async fn assemble(
         "effort": effort,
         "permission_mode": mode,
         "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
+        "mcp_servers": servers::shown(servers.as_deref()),
         "version": env!("CARGO_PKG_VERSION"),
         "budget_usd": budget,
         "price": client.model(&model).prices.as_ref().map(|prices| json!({
@@ -221,7 +222,7 @@ pub async fn assemble(
         })),
     });
 
-    start::add_what_it_has(&mut start, &config, &found, &agents, servers.as_deref());
+    start::add_what_it_has(&mut start, &config, &found, &agents);
 
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
