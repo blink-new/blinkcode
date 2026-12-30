@@ -297,3 +297,37 @@ exec /usr/bin/env python3 -I -c "import urllib.request; urllib.request.urlopen('
     let seen = fs::read_to_string(browser.with_extension("env")).unwrap();
     assert!(!seen.contains("BLINK_API_KEY"), "other programs never get the key");
 }
+
+/// CC-956, OC-054
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_of_another_provider_is_kept_where_the_person_says() {
+    let computer = Computer::new("pro").await;
+    let file = computer.home.path().join("provider-keys.json");
+    let saved = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "sk-one\n");
+    assert!(saved.status.success(), "{}", err(&saved));
+    assert_eq!(out(&saved), "Saved the key for openai in a file only you can read.\n");
+    assert!(fs::read_to_string(&file).unwrap().contains("sk-one"));
+    let set =
+        computer.run(&["login", "openai", "--with-key", "--in-file"], &[("OPENAI_API_KEY", "x")], "sk-two");
+    assert!(err(&set).contains("OPENAI_API_KEY is set and wins"), "{}", err(&set));
+    let two = computer.run(&["login", "openai", "--with-key", "--in-file"], &[], "two words");
+    assert_eq!(two.status.code(), Some(1));
+    assert_eq!(err(&two), "A key is one word without spaces. Copy it again.\n");
+    assert!(fs::read_to_string(&file).unwrap().contains("sk-two"), "a bad paste changes nothing");
+    let forgotten = computer.run(&["logout", "openai"], &[], "");
+    assert!(out(&forgotten).starts_with("Forgot the key for openai."), "{}", err(&forgotten));
+    assert!(!fs::read_to_string(&file).unwrap().contains("sk-two"));
+    assert!(computer.service.requests().is_empty(), "the service never hears of it");
+    assert_eq!(computer.saved(), "", "and the shared file never holds it");
+}
+
+/// MODEL-295
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_keychain_the_other_ways_are_named() {
+    let computer = Computer::new("pro").await;
+    let refused = computer.run(&["login", "openai", "--with-key"], &[], "sk-one");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(err(&refused).contains("blinkcode login openai --in-file"), "{}", err(&refused));
+    assert!(!computer.home.path().join("provider-keys.json").exists(), "never in a file by itself");
+}

@@ -192,6 +192,26 @@ pub enum EventBody {
         ok: bool,
         summary: String,
     },
+    HookStarted {
+        /// Such as `PreToolUse`.
+        event: String,
+        /// The command line or address.
+        name: String,
+        /// The person's own words for it, to show while it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
+    HookFinished {
+        event: String,
+        name: String,
+        outcome: HookOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        /// Why it blocked, or what went wrong with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        duration_ms: u64,
+    },
     /// A command that goes on after its tool call returned.
     BackgroundStarted {
         id: String,
@@ -276,6 +296,16 @@ pub enum TurnOutcome {
     Failed,
     TurnLimit,
     BudgetLimit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookOutcome {
+    Success,
+    /// It said no.
+    Blocked,
+    /// The hook itself did not work. The action went on, unless the hook is set to block then.
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
