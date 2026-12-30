@@ -7,6 +7,8 @@ mod extensions;
 mod facts;
 mod files;
 pub mod offered;
+mod own_models;
+mod own_providers;
 mod parts;
 mod stand_ins;
 
@@ -26,9 +28,9 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
     SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
+use blinkcode_models::{Client, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
-use blinkcode_protocol::{Masker, PermissionMode, Secret};
+use blinkcode_protocol::{Effort, Masker, PermissionMode, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
@@ -44,6 +46,7 @@ use crate::{
 use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
+pub use own_providers::other_provider;
 use parts::{Log, Models};
 use stand_ins::StandIns;
 
@@ -110,6 +113,10 @@ pub struct Assembled {
     pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
+    /// For what depends on the model of the moment, such as the effort it really works at.
+    pub client: Client,
+    /// What somebody chose for this session, if anybody did.
+    pub effort: Option<Effort>,
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
@@ -127,7 +134,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
-    let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
+    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, &config, &named, &notes).await?;
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
@@ -188,13 +195,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
     agents.instructions = Some(instructions.prompt()).filter(|text| !text.trim().is_empty());
-    let effort = settings
-        .models
-        .get(&model)
-        .and_then(|own| own.effort)
-        .filter(|_| cli.effort.is_none())
-        .or(settings.effort)
-        .or(client.profile(&model).effort.default);
+    // Only what somebody chose for this session. The rest depends on the model, which can change.
+    let effort = cli.effort.and(settings.effort);
     let review_by_profile = client.profile(&model).review;
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
     let start = json!({
@@ -204,7 +206,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "model": model,
         "provider": provider.name,
         "key_source": provider.key_source,
-        "effort": effort,
+        "effort": client.effort(&model, effort).level(),
         "permission_mode": mode,
         "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -218,7 +220,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client: client.clone(),
+            settings: own_models::settings(&config, &provider.name),
+            names: own_providers::names(&config, &provider.name),
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
@@ -275,6 +281,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         start,
         notes: notes.into_kept(),
         scratch: saved.scratch,
+        client,
+        effort,
         config,
         held,
     })
@@ -318,6 +326,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     if !cli.fallback_model.is_empty() {
         own["fallbackModels"] = json!(cli.fallback_model);
     }
+    if let Some(model) = &cli.model {
+        own["model"] = json!(model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -334,6 +345,7 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     for problem in config.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
+    own_models::check(cli, &config, notes);
     Ok(config)
 }
 
@@ -399,19 +411,23 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
         notes.add(trouble);
     }
-    // A session that leaves nothing behind keeps no list of models either.
-    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
-    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
+    if let Some((name, _)) = named.split_once(':')
+        && let Some(why) = own_providers::complaint(config, name)
+    {
+        return Err(usage(why));
+    }
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
+        let options = own_models::options(cli, config, name);
+        let model = own_providers::at_provider(config, name, model);
         config.policy().provider(name).map_err(usage)?;
         let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
         let client = Client::new(endpoint, net.clone(), options);
-        let (name, model) = (name.into(), model.into());
+        let name = name.into();
         return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
@@ -431,10 +447,11 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
     Ok(Provider {
         name: "blink".into(),
-        model: named.into(),
-        client: Client::new(endpoint, net.clone(), options),
+        model: client.full_name(named),
+        client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
@@ -484,36 +501,6 @@ async fn key_of(
         notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
-}
-
-/// A provider other than Blink, with what the settings say about it.
-pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
-    use blinkcode_config::Protocol;
-    use blinkcode_models::Format;
-    let own = config.settings().providers.get(name);
-    let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
-        (Some(preset), None) => preset,
-        (Some(preset), Some(url)) => preset.moved_to(url),
-        (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
-            Endpoint::anthropic_compatible(name, url)
-        }
-        (None, Some(url)) => Endpoint::openai_compatible(name, url),
-        (None, None) => return None,
-    };
-    if let Some(own) = own {
-        if let Some(protocol) = own.protocol {
-            endpoint.formats = vec![match protocol {
-                Protocol::Chat => Format::Chat,
-                Protocol::Responses => Format::Responses,
-                Protocol::Messages => Format::Messages,
-            }];
-        }
-        if let Some(variable) = &own.api_key_env {
-            endpoint.key = Key::Env(vec![variable.clone()]);
-        }
-        endpoint.headers.extend(own.headers.clone());
-    }
-    Some(endpoint)
 }
 
 struct Saved {

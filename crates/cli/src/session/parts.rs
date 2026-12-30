@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
 use crate::debug_log;
@@ -14,9 +14,22 @@ use crate::debug_log;
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Names of the person's own, and what the provider calls those models.
+    pub names: BTreeMap<String, String>,
 }
 
 impl ModelCatalog for Models {
+    fn find(&self, name: &str) -> Result<String, String> {
+        // `/model work:quick` in a session with `work`.
+        let here = name.strip_prefix(&self.client.endpoint().id).and_then(|rest| rest.strip_prefix(':'));
+        let name = here.unwrap_or(name);
+        Ok(self.names.get(name).cloned().unwrap_or_else(|| self.client.full_name(name)))
+    }
+
+    fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        self.client.effort(model, chosen).level()
+    }
+
     fn info(&self, model: &str) -> ModelInfo {
         let known = self.client.model(model);
         let own = self.settings.get(model);

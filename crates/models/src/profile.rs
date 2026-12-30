@@ -140,6 +140,15 @@ impl ChosenEffort {
             Self::Level(word) => Some(word),
         }
     }
+
+    /// The same as one of the levels a person can choose.
+    pub fn level(&self) -> Option<Effort> {
+        match self {
+            Self::Unset => None,
+            Self::Off => Some(Effort::Off),
+            Self::Level(word) => level(word),
+        }
+    }
 }
 
 /// Tells the person when a model works at another effort than they asked for.

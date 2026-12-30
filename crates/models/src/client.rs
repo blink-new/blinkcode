@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -13,15 +13,16 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
+use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
 use serde_json::{Map, Value};
 
 use crate::{
-    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Profile, ReasoningStyle,
+    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Profile, ReasoningStyle,
     Temperature,
     endpoint::safe_address,
     estimate_request,
     failure::{Place, Refusal, is_no_model, retry_after, window_in},
+    full_name,
     history::Origin,
     json::Read,
     names::Names,
@@ -59,6 +60,10 @@ pub struct ClientOptions {
     /// Only the Messages form lets us choose.
     pub cache_for_an_hour: bool,
     pub variables: Variables,
+    /// For requests that name no effort, when nothing is set for their model either.
+    pub effort: Option<Effort>,
+    /// What the person set for single models, by the name this endpoint knows them by.
+    pub own: Arc<BTreeMap<String, Own>>,
 }
 
 impl Default for ClientOptions {
@@ -67,6 +72,8 @@ impl Default for ClientOptions {
             cache_folder: None,
             cache_for_an_hour: false,
             variables: Arc::new(|name| std::env::var(name).ok()),
+            effort: None,
+            own: Arc::default(),
         }
     }
 }
@@ -208,8 +215,43 @@ impl Client {
         &self.0.catalog
     }
 
+    /// What is known about a model, with the person's own settings before all else.
     pub fn model(&self, id: &str) -> Arc<ModelInfo> {
-        self.0.catalog.get(id)
+        let mut known = self.0.catalog.get(id);
+        if let Some(own) = self.own(id).filter(|own| own.context_window.is_some() || own.prices.is_some()) {
+            let model = Arc::make_mut(&mut known);
+            model.context_window = own.context_window.or(model.context_window);
+            model.prices = own.prices.clone().or_else(|| model.prices.take());
+        }
+        known
+    }
+
+    fn own(&self, model: &str) -> Option<&Own> {
+        self.0.options.own.get(model)
+    }
+
+    /// A short name such as `kimi` in full. Only the Blink gateway has every maker.
+    pub fn full_name(&self, named: &str) -> String {
+        let full = full_name(named).filter(|_| self.0.endpoint.id == "blink");
+        full.unwrap_or(named).to_owned()
+    }
+
+    /// The effort somebody wants: what they chose, or their settings.
+    fn wanted_effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        chosen.or_else(|| self.own(model)?.effort).or(self.0.options.effort)
+    }
+
+    /// The effort a model really works at when this one is chosen, or none.
+    pub fn effort(&self, model: &str, chosen: Option<Effort>) -> ChosenEffort {
+        let endpoint = &self.0.endpoint;
+        let profile = self.profile(model);
+        // A server we know nothing about isn't told, because it may refuse the word.
+        let is_told = endpoint.format_for(&profile.formats) == Format::Messages
+            || endpoint.dialect.reasoning != ReasoningStyle::None;
+        if !is_told {
+            return ChosenEffort::Unset;
+        }
+        profile.choose_effort(self.wanted_effort(model, chosen), self.model(model).efforts.as_deref())
     }
 
     pub fn profile(&self, model: &str) -> Profile {
@@ -442,6 +484,7 @@ impl Client {
             endpoint,
             profile: &profile,
             model: &model,
+            own: self.own(&request.model),
             origin: &origin,
             names: &names,
             refused: &refused,
@@ -539,12 +582,17 @@ impl Client {
                 )
             });
         }
-        let field = refused_field(&said, &prepared.body)?;
+        let own = self.own(&request.model);
+        let field = refused_field(&said, &prepared.body)
+            .filter(|field| !own.is_some_and(|own| own.fields.contains_key(field)))?;
         let added = self.learned().refused.entry(request.model.clone()).or_default().insert(field.clone());
         added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
     }
 
-    pub(crate) async fn open(&self, request: ModelRequest) -> Result<ModelStream, Refused> {
+    pub(crate) async fn open(&self, mut request: ModelRequest) -> Result<ModelStream, Refused> {
+        request.effort = self.wanted_effort(&request.model, request.effort);
+        request.temperature =
+            request.temperature.or_else(|| self.own(&request.model).and_then(|own| own.temperature));
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -589,17 +637,14 @@ impl Client {
                 .push(format!("The maker of {} fixed its temperature, so yours is not used.", request.model));
         }
         if let Some(asked) = request.effort {
-            // A server we know nothing about isn't told, because it may refuse the word.
-            let is_told =
-                format == Format::Messages || self.0.endpoint.dialect.reasoning != ReasoningStyle::None;
-            let chosen = match profile.choose_effort(Some(asked), model.efforts.as_deref()) {
-                _ if !is_told => ChosenEffort::Unset,
-                chosen => chosen,
-            };
+            let chosen = self.effort(&request.model, Some(asked));
             notices.extend(other_effort(&request.model, asked, &chosen));
         }
+        let own = self.own(&request.model);
+        notices.extend(own.and_then(|own| own.complaint(&request.model)));
         let id = header(&response, "x-generation-id").or_else(|| header(&response, "request-id"));
         let mut to = Emitter::new(origin, names, model.prices.clone(), id);
+        to.own_prices = own.is_some_and(|own| own.prices.is_some());
         notices.iter().for_each(|notice| to.notice(notice));
         let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");

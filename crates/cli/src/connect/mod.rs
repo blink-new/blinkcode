@@ -236,12 +236,15 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
         let holder = Holder { here, plan: &plan, endpoint: &endpoint };
         holder.save(&found.secret, arguments.in_file).await?;
     }
-    let mut edits = plan.edits();
-    if let Some(model) = &arguments.model {
-        edits.push(Edit::Set(vec!["model".into()], json!(format!("{}:{model}", plan.id))));
+    if !plan.entry.is_empty() {
+        let tried = here.config.for_session(&plan.edits())?;
+        if let Some(own) = tried.settings().providers.get(&plan.id) {
+            here.config.save_provider(&plan.id, own)?;
+        }
     }
-    if !edits.is_empty() {
-        here.config.write(Level::User, &edits)?;
+    if let Some(model) = &arguments.model {
+        let model = json!(format!("{}:{model}", plan.id));
+        here.config.write(Level::User, &[Edit::Set(vec!["model".into()], model)])?;
     }
     report(arguments, &plan, &endpoint, Some(key.as_ref().map(|key| &key.source)));
     Ok(Exit::Done)

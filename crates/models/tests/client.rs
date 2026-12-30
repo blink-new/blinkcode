@@ -840,6 +840,8 @@ async fn settings_fit_the_model_they_go_to() {
         (kimi.get("temperature"), kimi.get("thinking"), &kimi["reasoning_effort"]),
         (None, None, &json!("max"))
     );
+    // Its maker asks for the same value during a whole session, for a better use of its cache.
+    assert_eq!((&kimi["prompt_cache_key"], kimi.get("session_id")), (&json!("talk-1"), None));
     assert!(noticed, "the person set a temperature that is not used");
     let (glm, _) = body("zai", "glm-5.4", |request| request.effort = Some(Effort::Medium)).await;
     assert_eq!(glm["thinking"], json!({"type": "enabled", "clear_thinking": false}));

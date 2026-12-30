@@ -208,6 +208,66 @@ async fn saved_keys_move_to_the_data_folder_at_the_next_start() {
     assert!(ended.stderr.contains("could not be moved"), "{}", ended.stderr);
 }
 
+/// F-0372: what the entry of a provider says about its models counts, and the provider hears its own
+/// name for them. What can't be used is named at the start.
+#[tokio::test]
+async fn a_provider_describes_its_models() {
+    let stage = Stage::new([]).await;
+    let usage = json!({"prompt_tokens": 1_000_000, "completion_tokens": 100_000});
+    let answer = || {
+        Reply::chunks(vec![
+            json!({"id": "x", "choices": [{"index": 0, "delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
+            json!({"id": "x", "choices": [], "usage": usage}),
+        ])
+    };
+    let server = provider([answer(), answer()]).await;
+    let models = json!({
+        "quick": {"id": "org/quick-v2", "contextWindow": 2_000_000, "maxOutputTokens": 777,
+            "price": {"input": 1, "output": 10}, "extraFields": {"top_k": 5}, "images": true},
+        "plain": {},
+    });
+    let corp = json!({"baseUrl": format!("{}/v1", server.url()), "keyHeader": "x-corp-key", "apiKeyEnv": "CORP_KEY",
+        "listModels": false, "extraFields": {"tier": "slow", "messages": []}, "models": models});
+    settings(
+        &stage,
+        &json!({"providers": {"corp": corp, "nowhere": {"models": ["a"]}}, "models": {"corp:quick": {"temperature": 0.5}}}),
+    );
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("CORP_KEY", "sk-of-my-own").env_remove("BLINK_API_KEY");
+        stage.end(command, None).await
+    };
+    let ended = run(&["-p", "go", "--model", "corp:quick", "--output-format", "json"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(ended.result()["total_cost_usd"], 2.0, "a dollar in, a dollar out");
+    for said in [
+        "`corp` yet: models.images",
+        "`corp` can't set messages",
+        "`nowhere` in the settings has no `baseUrl`",
+    ] {
+        assert!(ended.stderr.contains(said), "{said} in {}", ended.stderr);
+    }
+    assert_eq!(run(&["-p", "go", "--model", "corp:plain"]).await.code, Some(0));
+
+    let requests = server.requests();
+    assert!(requests.iter().all(|request| request.method == "POST"), "nobody asks for its models");
+    let (quick, plain) = (&requests[0], &requests[1]);
+    assert_eq!((quick.header("x-corp-key"), quick.header("authorization")), (Some("sk-of-my-own"), None));
+    assert_eq!((&quick.body["model"], &plain.body["model"]), (&json!("org/quick-v2"), &json!("plain")));
+    assert_eq!((&quick.body["max_tokens"], &quick.body["top_k"]), (&json!(777), &json!(5)));
+    assert_eq!((&quick.body["temperature"], plain.body.get("top_k")), (&json!(0.5), None));
+    for request in [quick, plain] {
+        assert!(request.body["tier"] == "slow" && !request.body["messages"].as_array().unwrap().is_empty());
+    }
+
+    let list = run(&["models", "--json"]).await;
+    for name in ["corp:quick", "corp:plain"] {
+        assert!(list.stdout.contains(&format!("\"{name}\"")), "{name} in {}", list.stdout);
+    }
+    let ended = run(&["-p", "go", "--model", "nowhere:a"]).await;
+    assert!(ended.code == Some(2) && ended.stderr.contains("has no `baseUrl`"), "{}", ended.stderr);
+}
+
 /// F-0382, MODEL-138: DeepSeek refuses a request in which one answer lacks its thinking.
 #[tokio::test]
 async fn thinking_goes_back_over_ten_calls_and_a_resume() {
