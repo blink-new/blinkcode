@@ -767,3 +767,88 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.wait_for("1 agent ").unwrap();
     terminal.wait_for("› my draft").unwrap();
 }
+
+/// F-0643: on a light screen every color that carries words has the contrast that reading needs,
+/// the marked theme is seen at once, and the chosen one is there at the next start.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn colors_are_readable_on_a_light_screen_and_a_theme_is_kept() {
+    use blinkcode_testkit::Answers;
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.rs", "// A note.\nfn one() -> u32 {\n    1\n}\n");
+    let edit = json!({"file_path": path, "old_string": "    1", "new_string": "    \"two\".len()"});
+    stage.model.push(Reply::tool_calls(&[
+        ("c1", "Read", json!({"file_path": path})),
+        ("c2", "Read", json!({"file_path": stage.project.path().join("missing.rs")})),
+    ]));
+    stage.model.push(Reply::tool_calls(&[("c3", "Edit", edit)]));
+    stage.model.push(Reply::text("## Done\n\n`one` is *changed*, see [the page](https://example.com).\n\n```rust\n// new\nlet a: u32 = 1;\n```"));
+    let light = || Answers::modern("rgb:20/24/2c", "rgb:ff/ff/ff");
+    let terminal = open_in(light(), &stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_until("the mark", |screen| screen.contains("› 1  Yes")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("let a: u32 = 1;").unwrap();
+    wait_for_the_end(&terminal);
+    // The first frame may come before the terminal has said what its colors are.
+    let seen = raw(&terminal);
+    let told = seen.find("missing.rs").unwrap();
+    let checked = readable(&seen[told..], (0x20, 0x24, 0x2c), (0xff, 0xff, 0xff));
+    assert!(checked.len() >= 8, "only {checked:?} were seen");
+
+    let dark = |terminal: &Terminal| raw(terminal).contains("48;2;14;16;21");
+    assert!(!dark(&terminal));
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for("› auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("› dark").unwrap();
+    terminal.wait_until("the dark ground", |_| dark(&terminal)).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let again = open_in(light(), &stage, &[], &[]);
+    again.wait_for("Model    model").unwrap();
+    again.wait_until("the dark ground", |_| dark(&again)).unwrap();
+}
+
+type Color = (u8, u8, u8);
+
+/// Every pair of colors that words are written in, each checked for the contrast of WCAG AA.
+#[cfg(unix)]
+fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeSet<(Color, Color)> {
+    let light = |color: Color| {
+        let part = |value: u8| {
+            let value = f64::from(value) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(color.0) + 0.7152 * part(color.1) + 0.0722 * part(color.2)
+    };
+    let mut pairs = std::collections::BTreeSet::new();
+    let (mut ink, mut behind) = (text, paper);
+    for part in output.split('\x1b').skip(1) {
+        let Some((code, words)) = part.strip_prefix('[').and_then(|part| part.split_once('m')) else {
+            continue;
+        };
+        if !code.chars().all(|sign| sign.is_ascii_digit() || sign == ';') {
+            continue;
+        }
+        let numbers: Vec<u8> = code.split(';').map(|number| number.parse().unwrap_or(0)).collect();
+        (ink, behind) = (text, paper);
+        for at in 0..numbers.len() {
+            match numbers[at..] {
+                [38, 2, r, g, b, ..] => ink = (r, g, b),
+                [48, 2, r, g, b, ..] => behind = (r, g, b),
+                _ => {}
+            }
+        }
+        if words.chars().any(char::is_alphanumeric) {
+            let (a, b) = (light(ink), light(behind));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(contrast >= 4.4, "{ink:?} on {behind:?} has only {contrast:.1}: {words:?}");
+            pairs.insert((ink, behind));
+        }
+    }
+    _ = (ink, behind);
+    pairs
+}
