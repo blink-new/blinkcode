@@ -14,6 +14,7 @@ blinkcode-account.workspace = true
 blinkcode-api.workspace = true
 blinkcode-config.workspace = true
 blinkcode-engine.workspace = true
+blinkcode-mcp.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true

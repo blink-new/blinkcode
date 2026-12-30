@@ -1,0 +1,193 @@
+//! `blinkcode mcp`
+
+use std::sync::Arc;
+
+use blinkcode_config::{Config, Options, Paths};
+use blinkcode_mcp::{Error, NewServer, Scope};
+use clap::ValueEnum;
+
+use super::{ServerFiles, import, show, sign_in};
+use crate::{
+    account::{self, Failure},
+    exit::Exit,
+    out,
+};
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Add a server: `mcp add files -- npx server-files .` or `mcp add docs https://example.com/mcp`
+    Add {
+        #[command(flatten)]
+        place: Place,
+        /// How to talk to it: stdio, http or sse. Usually worked out from the rest
+        #[arg(short, long, value_name = "KIND")]
+        transport: Option<String>,
+        /// A variable for its program. `${NAME}` takes the value from your environment each time
+        #[arg(short, long, value_name = "NAME=VALUE")]
+        env: Vec<String>,
+        /// A header for its address, such as `Authorization: Bearer ${TOKEN}`
+        #[arg(short = 'H', long, value_name = "NAME: VALUE")]
+        header: Vec<String>,
+        /// The client id your company registered, for servers that don't register us by themselves
+        #[arg(long, value_name = "ID")]
+        client_id: Option<String>,
+        /// The port the browser comes back to, when the registration names one
+        #[arg(long, value_name = "PORT")]
+        callback_port: Option<u16>,
+        /// A name of your choice. Its tools are called `mcp__name__tool`
+        name: String,
+        /// Its address, or `--` and the command that starts it
+        #[arg(required = true, trailing_var_arg = true, value_name = "ADDRESS|COMMAND")]
+        target: Vec<String>,
+    },
+    /// Add a server from JSON in the form of `.mcp.json`
+    AddJson {
+        #[command(flatten)]
+        place: Place,
+        name: String,
+        /// Such as `{"command": "npx", "args": ["server-files", "."]}`
+        json: String,
+    },
+    /// List the servers and try each one
+    List {
+        /// For scripts: one JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one server, its tools, and what is wrong with it
+    Get {
+        name: String,
+        /// For scripts: one JSON object
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a server out of the settings and forget its sign-in
+    Remove {
+        name: String,
+        /// Where it stands, when that is in several places
+        #[arg(short, long, value_enum)]
+        scope: Option<Where>,
+    },
+    /// Sign in to a server with your browser
+    Login {
+        name: String,
+        /// Only show the address
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Forget the sign-in to a server
+    Logout { name: String },
+    /// Take over servers from Claude Code, Claude Desktop, Codex, Cursor and others
+    Import {
+        /// Only these. Without a name, all that were found
+        names: Vec<String>,
+        /// Don't ask
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Take back every yes for this folder, so that its servers, hooks and commands ask again
+    Reset,
+}
+
+#[derive(clap::Args)]
+struct Place {
+    /// Who has it: you in this project (local), everybody in the project, or you everywhere (user)
+    #[arg(short, long, value_enum, default_value_t = Where::Local)]
+    scope: Where,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Where {
+    Local,
+    Project,
+    User,
+}
+
+impl From<Where> for Scope {
+    fn from(place: Where) -> Self {
+        match place {
+            Where::Local => Self::Local,
+            Where::Project => Self::Project,
+            Where::User => Self::User,
+        }
+    }
+}
+
+fn find() -> Result<Arc<ServerFiles>, Failure> {
+    let config = Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?;
+    Ok(ServerFiles::new(config))
+}
+
+/// Wrong words on the command line end like any other wrong use of the program.
+fn refused(error: Error) -> Failure {
+    let exit = match error {
+        Error::Invalid(_) | Error::UnknownServer { .. } => Exit::Usage,
+        Error::NeedsSignIn { .. } => Exit::SignIn,
+        _ => Exit::Failed,
+    };
+    Failure::new(error.to_string(), exit)
+}
+
+pub fn run(arguments: Arguments) -> Exit {
+    account::run_with(find, |files| async move {
+        match arguments.command {
+            Command::Add { place, transport, env, header, client_id, callback_port, name, target } => {
+                let headers = header;
+                let server = NewServer { transport, target, env, headers, client_id, callback_port };
+                let file =
+                    blinkcode_mcp::add(&*files, place.scope.into(), &name, &server).map_err(refused)?;
+                added(&name, &file);
+                Ok(Exit::Done)
+            }
+            Command::AddJson { place, name, json } => {
+                let entry = serde_json::from_str(&json)
+                    .map_err(|error| Failure::new(format!("That is not JSON: {error}"), Exit::Usage))?;
+                let file =
+                    blinkcode_mcp::add_json(&*files, place.scope.into(), &name, &entry).map_err(refused)?;
+                added(&name, &file);
+                Ok(Exit::Done)
+            }
+            Command::List { json } => show::list(&files, json).await,
+            Command::Get { name, json } => show::one(&files, &name, json).await.map_err(refused),
+            Command::Remove { name, scope } => {
+                // First, because afterwards nobody knows its address. No sign-in is no problem.
+                sign_out(&files, &name).await.ok();
+                let file = blinkcode_mcp::remove(&*files, scope.map(Scope::from), &name).map_err(refused)?;
+                out::line(&format!("Removed {name} from {}.", file.display()));
+                Ok(Exit::Done)
+            }
+            Command::Login { name, no_browser } => {
+                sign_in::run(&files, &name, no_browser).await.map_err(refused)
+            }
+            Command::Logout { name } => {
+                sign_out(&files, &name).await.map_err(refused)?;
+                out::line(&format!("Forgot the sign-in to {name}."));
+                Ok(Exit::Done)
+            }
+            Command::Import { names, yes } => import::run(&files, &names, yes),
+            Command::Reset => {
+                files.change(|config| config.distrust_project()).map_err(refused)?;
+                out::line("What this folder brings waits for your yes again.");
+                Ok(Exit::Done)
+            }
+        }
+    })
+}
+
+async fn sign_out(files: &ServerFiles, name: &str) -> Result<(), Error> {
+    let mcp = super::start(&files.only(name)?);
+    let done = mcp.sign_out(name).await;
+    mcp.shutdown().await;
+    done
+}
+
+fn added(name: &str, file: &std::path::Path) {
+    out::line(&format!("Added {name} to {}.", file.display()));
+    out::note(&format!("`blinkcode mcp get {name}` tries it."));
+}

@@ -11,6 +11,7 @@ mod logout;
 mod out;
 mod provider_key;
 mod secret_field;
+mod servers;
 mod session;
 mod update;
 
@@ -43,6 +44,8 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Add, list and sign in to MCP servers, which give the agent more tools
+    Mcp(servers::command::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -57,6 +60,7 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
     }
 }

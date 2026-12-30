@@ -262,6 +262,7 @@ dependencies = [
  "blinkcode-api",
  "blinkcode-config",
  "blinkcode-engine",
+ "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
