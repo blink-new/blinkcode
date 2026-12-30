@@ -348,7 +348,7 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     assert_eq!(listed[0]["state"], "needs_sign_in");
 }
 
-/// F-0357, SAFE-186: another program lists our tools and calls them, inside the same rules.
+/// F-0357: another program lists our tools and calls them, inside the same rules.
 #[tokio::test]
 async fn another_program_uses_our_tools() {
     let stage = Stage::new([]).await;
@@ -401,6 +401,5 @@ async fn another_program_uses_our_tools() {
     assert_eq!(results[2]["isError"], true, "still nothing outside the project");
     assert_ne!(results[3]["isError"], true, "{}", results[3]);
     assert_eq!(stage.read("new.txt"), "new");
-    let sessions = stage.run(&["-p", "--continue", "go on"]).await;
-    assert!(sessions.stderr.contains("no session in this folder"), "it leaves none: {}", sessions.stderr);
+    assert!(!stage.home.path().join("blinkcode/data/sessions").exists(), "no session that nobody had");
 }
