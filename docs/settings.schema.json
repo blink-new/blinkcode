@@ -171,10 +171,10 @@
             "minimum": 0,
             "description": "How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1. Ignored in a project's file."
           },
-          "idleSeconds": {
+          "idleTimeoutMs": {
             "type": "integer",
             "minimum": 0,
-            "description": "How many seconds an answer may be silent before it is asked for again. Ignored in a project's file."
+            "description": "How many milliseconds an answer may be silent before it is asked for again. Ignored in a project's file."
           }
         },
         "additionalProperties": false

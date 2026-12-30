@@ -505,7 +505,7 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
         if let Some(line) = &own.headers_helper {
             endpoint.headers_command = shell(line);
         }
-        endpoint.idle_seconds = own.idle_seconds.unwrap_or(endpoint.idle_seconds);
+        endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
         endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
     }
     Some(endpoint)

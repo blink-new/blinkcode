@@ -167,7 +167,7 @@ async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
     server.route("/v1/models", Reply::json(json!({"data": []})));
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
-    let own = json!({"baseUrl": format!("{}/v1", server.url()), "idleSeconds": 1});
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "idleTimeoutMs": 1_000});
     std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
     let args = ["-p", "go", "--model", "mine:small", "--session-id", "hangs"];
     let ended = stage.run(&[&args[..], &STREAM[..]].concat()).await;
@@ -203,7 +203,7 @@ async fn settings_of_a_provider_reach_its_requests() {
     server.route("/v1/models", Reply::json(json!({"data": []})));
     let folder = stage.home.path().join("blinkcode");
     std::fs::create_dir_all(&folder).unwrap();
-    let own = json!({"baseUrl": format!("{}/v1", server.url()), "parallel": 1, "idleSeconds": 1});
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "parallel": 1, "idleTimeoutMs": 1_000});
     std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
     let ended = stage.run(&[&["-p", "go", "--model", "mine:small"], &STREAM[..]].concat()).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
