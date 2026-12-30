@@ -2,9 +2,11 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod app_server;
 mod auth;
 mod exit;
 mod headless;
+mod host;
 mod interactive;
 mod login;
 mod logout;
@@ -12,6 +14,7 @@ mod out;
 mod provider_key;
 mod secret_field;
 mod session;
+mod streams;
 mod uninstall;
 mod update;
 
@@ -51,6 +54,8 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Drive sessions from another program, with JSON messages over stdin and stdout
+    AppServer,
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -73,6 +78,7 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::AppServer) => app_server::run(),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

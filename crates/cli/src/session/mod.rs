@@ -97,6 +97,8 @@ pub struct Request<'a> {
     pub args: &'a RunArgs,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// The folder to work in. Absent, the one the program is in.
+    pub folder: Option<PathBuf>,
 }
 
 pub struct Assembled {
@@ -115,10 +117,10 @@ pub struct Assembled {
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
-pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
+pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> Result<Assembled, Failure> {
     let notes = Notes { attended, kept: Mutex::default() };
-    let cwd =
-        std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
+    let cwd = folder.map_or_else(std::env::current_dir, Ok);
+    let cwd = cwd.map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;

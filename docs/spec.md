@@ -166,6 +166,16 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. Device management can deliver the same settings: on macOS a configuration profile for the preference domain `new.blink.blinkcode`, with the same keys or with JSON in one key `Settings`; on Windows JSON in the text value `Settings` of `HKLM\SOFTWARE\Policies\Blinkcode`. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits. `BLINKCODE_POLICY` can name one more folder, a program that starts us can pass a policy, and `HKCU\SOFTWARE\Policies\Blinkcode` is read too: of these only the limits count as the company's, and other settings count like environment variables.
 
+## Driven by another program
+
+`blinkcode app-server` runs sessions for another program, with one JSON object a line on standard input and output. It never opens a port.
+
+- **The messages** are in [host.rs](../crates/protocol/src/host.rs), with an example. What happens inside a session is a `Command` or an `Event`, the same as everywhere. The first message names the version, and both sides must mean the same one. New kinds of events don't change the version: a client skips what it doesn't know.
+- Several sessions run side by side, each under a name the client chose. One can start new, go on with an old one, or go on with a copy.
+- **What needs a yes is asked of the client.** It is a no when nobody answers before the end, and at once in a session opened with `unattended`.
+- A client that hangs up ends its sessions, with their commands. So does one that stops reading.
+- A message with a mistake is refused with the reason, and everything else goes on. A field nobody knows in `open` is a mistake, because it could be the one that protects something.
+
 ## MCP servers
 
 - One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
