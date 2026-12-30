@@ -136,6 +136,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
 
 [[package]]
+name = "blinkcode-account"
+version = "0.1.0"
+dependencies = [
+ "blinkcode-net",
+ "blinkcode-protocol",
+ "blinkcode-testkit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "blinkcode-api"
 version = "0.1.0"
 dependencies = [
