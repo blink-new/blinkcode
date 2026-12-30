@@ -38,6 +38,8 @@ class Model:
     cached_input: float
     output: float
     max_output_tokens: int
+    #: Tokens a conversation can hold.
+    context: int
 
     def dollars(self, used: Tokens) -> float:
         fresh = max(0, used.input - used.cached)
@@ -65,4 +67,5 @@ def model(name: str, file: Path = FILE) -> Model:
         cached_input=entry["cached_input"],
         output=entry["output"],
         max_output_tokens=entry["max_output_tokens"],
+        context=entry["context"],
     )

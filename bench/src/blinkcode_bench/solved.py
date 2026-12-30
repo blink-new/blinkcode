@@ -32,16 +32,23 @@ def add(run: Path, results: Path) -> Path:
     return target
 
 
-def load(folder: Path) -> tuple[Design, dict[str, Any], list[dict[str, Any]]]:
-    described = json.loads((folder / "run.json").read_text())
-    lines = [json.loads(line) for line in (folder / "trials.jsonl").read_text().splitlines()]
+def load(folders: Sequence[Path]) -> tuple[Design, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Runs of one design, one for each model, as one result. Returns the design, the settings, the trials."""
+    described = [json.loads((folder / "run.json").read_text()) for folder in folders]
+    first = described[0]
     design = Design(
-        arms=tuple(described["arms"]),
-        models=(described["model"],),
-        tasks=tuple((task["benchmark"], task["name"]) for task in described["tasks"]),
-        repeats=described["repeats"],
+        arms=tuple(first["arms"]),
+        models=tuple(run["model"] for run in described),
+        tasks=tuple((task["benchmark"], task["name"]) for task in first["tasks"]),
+        repeats=first["repeats"],
     )
-    return design, described, [line for line in lines if line["event"] == "ended"]
+    rows = []
+    for folder in folders:
+        lines = [json.loads(line) for line in (folder / "trials.jsonl").read_text().splitlines()]
+        verdicts = answers.reviewed(folder)
+        counted, unread = answers.apply((line for line in lines if line["event"] == "ended"), verdicts)
+        rows += [{**row, "unread": row["key"] in unread} for row in counted]
+    return design, described, rows
 
 
 def _percent(interval: Interval | None) -> str:
@@ -52,6 +59,10 @@ def _percent(interval: Interval | None) -> str:
 
 def _points(interval: Interval) -> str:
     return f"{interval.estimate * 100:+.1f} ({interval.low * 100:+.1f} to {interval.high * 100:+.1f})"
+
+
+def _prices(prices: Mapping[str, float]) -> str:
+    return f"${prices['input']:g} in, ${prices['cached_input']:g} from the cache, ${prices['output']:g} out"
 
 
 def _row(cells: Sequence[str]) -> str:
@@ -99,56 +110,83 @@ def _comparisons(found: Analysis, labels: Mapping[str, str]) -> list[str]:
     return _table(head, rows)
 
 
-def section(folder: Path) -> list[str]:
-    """One run. An unfinished one is named as such and shows no number."""
-    design, described, rows = load(folder)
-    labels = {key: f"{arm['label']} {arm['version']}" for key, arm in described["arms"].items()}
-    title = [f"### {_SETS[described['set']]}", ""]
+def section(folders: Sequence[Path]) -> list[str]:
+    """One result. An unfinished one is named as such and shows no number."""
+    design, described, rows = load(folders)
+    first = described[0]
+    labels = {key: f"{arm['label']} {arm['version']}" for key, arm in first["arms"].items()}
+    title = [f"### {_SETS[first['set']]}", ""]
     if not rows:
         return [*title, "**Not measured yet.**", ""]
-    rows, unread = answers.apply(rows, answers.reviewed(folder))
-    if unread:
+    if unread := [row["key"] for row in rows if row["unread"]]:
         said = f"{len(unread)} solved trials show signs of a looked-up answer and nobody has read them"
         return [*title, f"**No result yet:** {said}, such as `{unread[0]}`.", ""]
-    date = datetime.fromtimestamp(rows[0]["at"], UTC).date().isoformat()
+    date = datetime.fromtimestamp(max(row["at"] for row in rows), UTC).date().isoformat()
     try:
         found = analysis.analyse(design, rows, OURS)
     except analysis.Incomplete as reason:
         return [*title, f"**Not finished:** {reason}. A run with missing trials shows no result.", ""]
+    models = " and ".join(f"{run['model']} at effort {run['effort']}" for run in described)
+    prices = "; ".join(f"{run['model']} {_prices(run['prices'])}" for run in described)
     benchmarks = sorted({benchmark for benchmark, _ in design.tasks})
     head = ["", "Solved", *benchmarks, "solved", "failed", "looked up", "harness failed", "out of time"]
     head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial"]
     lines = [
         *title,
-        f"{described['model']} at effort {described['effort']}, {date}: {len(design.tasks)} tasks, "
-        f"{design.repeats} tries of each by every harness.",
+        f"{models}, {date}: {len(design.tasks)} tasks, {design.repeats} tries of each by every harness.",
         "",
         *_table(head, [_arm_row(labels[arm], found.arms[arm], benchmarks) for arm in design.arms]),
+        "The task's container is the only sandbox. Without a person to ask, the harnesses ran like this: "
+        + "; ".join(f"{labels[key]}: {arm['unattended']}" for key, arm in first["arms"].items())
+        + ".",
+        "",
+        f"Dollars for a million tokens: {prices}.",
+        "",
     ]
     if found.comparisons:
         lines += _comparisons(found, labels)
-        said = analysis.claims(found, design, labels, date, described["set"] == "held_out")
+        said = analysis.claims(found, design, labels, date, first["set"] == "held_out")
         lines += ["**What this shows:**", "", *(f"- {claim}" for claim in said), ""]
     else:
         lines += ["Blink Code isn't part of this run.", ""]
-    source = f"../bench/results/runs/{folder.name}"
-    return [
-        *lines,
-        f"Every trial: [`trials.jsonl`]({source}/trials.jsonl). Settings: [`run.json`]({source}/run.json).",
-        "",
-    ]
+    if len(design.models) > 1:
+        head = ["Solved, by model", *design.models]
+        rates = [
+            [labels[arm], *(f"{found.arms[arm].by_model[m]:.1%}" for m in design.models)]
+            for arm in design.arms
+        ]
+        lines += _table(head, rates)
+    for run, folder in zip(described, folders, strict=True):
+        source = f"../bench/results/runs/{folder.name}"
+        lines.append(
+            f"Every trial: [`{folder.name}`]({source}/trials.jsonl), [settings]({source}/run.json), "
+            f"made with commit `{run['commit']}`."
+        )
+    return [*lines, ""]
 
 
-def newest(results: Path) -> list[Path]:
-    """The latest run of each set, the held-out one first."""
-    by_set: dict[str, Path] = {}
-    for file in sorted(results.glob("*/run.json")):
-        by_set[json.loads(file.read_text())["set"]] = file.parent
-    return [by_set[name] for name in _SETS if name in by_set]
+def newest(results: Path) -> list[list[Path]]:
+    """The latest run of each set, held-out first, with the runs of the same design on other models."""
+    runs = [(json.loads(file.read_text()), file.parent) for file in sorted(results.glob("*/run.json"))]
+
+    def design(run: dict[str, Any]) -> dict[str, Any]:
+        return {
+            name: value for name, value in run.items() if name not in ("model", "effort", "prices", "commit")
+        }
+
+    chosen = []
+    for name in _SETS:
+        of_set = [(run, folder) for run, folder in runs if run["set"] == name]
+        if of_set:
+            by_model = {
+                run["model"]: folder for run, folder in of_set if design(run) == design(of_set[-1][0])
+            }
+            chosen.append([by_model[model] for model in sorted(by_model)])
+    return chosen
 
 
 def document(results: Path) -> str:
     runs = newest(results)
     if not runs:
         return "**Not measured yet.** No paid run has been made.\n"
-    return "\n".join(line for folder in runs for line in section(folder))
+    return "\n".join(line for folders in runs for line in section(folders))

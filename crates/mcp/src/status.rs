@@ -1,3 +1,4 @@
+use blinkcode_config::HeldBack;
 use serde::Serialize;
 
 use crate::Scope;
@@ -39,6 +40,11 @@ pub enum ServerState {
     /// address. Show the review, then call [`Mcp::approve_server`](crate::Mcp::approve_server).
     NeedsApproval {
         review: ServerReview,
+    },
+    /// Something it runs is new or changed since the person's yes, so it was not started. Show
+    /// this, give it to `Config::approve`, then call [`Mcp::reload`](crate::Mcp::reload).
+    HeldBack {
+        question: Box<HeldBack>,
     },
     /// Its tools are known from last time. It starts when one of them is used.
     Ready,
