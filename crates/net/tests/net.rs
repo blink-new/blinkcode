@@ -111,6 +111,8 @@ async fn private_server(name: &str) -> (String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca = rcgen::CertificateParams::new(Vec::new()).unwrap();
+    // Windows takes a certificate for self-signed when it is named like its issuer.
+    ca.distinguished_name.push(rcgen::DnType::CommonName, "A company nobody knows");
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
     let issuer = rcgen::Issuer::new(ca, ca_key);

@@ -118,6 +118,7 @@ fn certificate(host: &str, reason: &rustls::CertificateError) -> String {
             "The certificate of {host} comes from an issuer this computer doesn't trust. If your company \
              checks traffic, put its root certificate in a file and set BLINKCODE_CA_CERTS to its path."
         ),
+        C::Other(other) => format!("The certificate of {host} was refused: {}", other.0),
         other => format!("The certificate of {host} was refused: {other}."),
     }
 }
