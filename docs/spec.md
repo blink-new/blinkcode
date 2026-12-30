@@ -77,6 +77,7 @@ A leaf crate never depends on the engine, and `tui` never on anything but `proto
 4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
@@ -140,3 +141,19 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 ## Tests
 
 Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
+
+## Headless benchmark invocation
+
+The benchmark and Harbor adapter use this fixed command shape. The prompt is the
+private task instruction supplied by the task runner, never a benchmark name or
+answer.
+
+```text
+blinkcode -p <instruction> --output-format stream-json --model <model> --effort <effort> --permission-mode bypass --max-budget-usd <dollars>
+```
+
+The command emits one JSON event per line. The benchmark records every event,
+usage block, cost, finish status, and the exact configuration hash in an ATIF
+trajectory. A missing finish event, timeout, provider error, or malformed
+trajectory is a failure or infrastructure failure and is never treated as a
+successful completion.
