@@ -80,6 +80,19 @@ fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
 }
 
+/// The folder in which the sandboxes note what they put into whose project, beside the temporary
+/// folders of most sessions. It is the same for every session of a person, whatever `HOME` and
+/// the variables that move our folders say: two sessions in one project have to know of each
+/// other, or one takes away what the other needs.
+#[cfg(target_os = "linux")]
+pub fn shared() -> io::Result<PathBuf> {
+    // SAFETY: only reads a number.
+    let me = unsafe { libc::getuid() };
+    let shared = Path::new("/tmp").canonicalize()?.join(format!("blinkcode-{me}"));
+    private_folder(&shared, me)?;
+    Ok(shared)
+}
+
 /// Where we keep files that can be made again. `BLINKCODE_HOME` moves everything of ours.
 pub fn cache() -> PathBuf {
     let own = std::env::var_os("BLINKCODE_HOME").map(PathBuf::from).filter(|own| own.is_absolute());

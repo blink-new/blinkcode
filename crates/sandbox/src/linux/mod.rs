@@ -89,7 +89,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         confined.reach_through(port);
     }
     let lookup = Lookup::default();
-    let locks = crate::folders::cache().join("locks");
+    let shared = crate::folders::shared().map_err(|error| error.to_string())?;
+    let locks = shared.join("locks");
     // Which places are missing, and that they stay so, is settled in one go. A command that can
     // write nowhere can make none of them. It still clears away what a killed run left, and where
     // none has been it leaves no file of ours behind.
@@ -102,7 +103,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         turn.sweep();
     }
     let mut hidden = confined.hidden.to_vec();
-    hidden.push(locks.clone());
+    // As a whole, also when the temporary folder of this session lies elsewhere.
+    hidden.push(shared);
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
     hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
