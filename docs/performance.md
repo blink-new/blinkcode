@@ -27,5 +27,25 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Find 2,000 skills, after the first frame | 60 ms (same) |
 | See that no settings or instructions changed, before a model call | 500 µs (same) |
 | Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
+| Search a million files for a text | 6 s, 2 s for a name ([load.rs](../crates/tools/tests/load.rs)) |
+| 1 GB of output from a command | 10 s and 200 MB (same) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
+
+## The screen
+
+Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs). The measured numbers are from a cloud machine with 4 cores on December 30, 2026.
+
+| What | Limit | Measured |
+|---|---|---|
+| Start to first frame, terminal that says its colors | 50 ms | 6 ms |
+| The same, terminal that answers nothing | 50 ms | 37 ms |
+| Key to screen while 1,000 tokens a second arrive | 25 ms in the middle, 60 ms at most | 10 ms, 16 ms |
+| Session of 100,000 events and 1 GB of output: first frame, one key, one page | 5 ms, 2 ms, 4 ms | 0.4 ms, 0.07 ms, 0.13 ms |
+| The same: memory | 150 MB | 97 MB |
+| Answer of 2 MB: the last frame of the stream | 5 ms | 0.8 ms |
+| One line of 10 MB | 10 ms | 0.3 ms |
+| Allocations for a frame | 60 | 31 |
+| Idle: CPU, bytes written, memory | 0.1%, 0, 40 MB | 0, 0, 3 MB |
+
+Key to screen is measured through a test terminal that looks every 5 ms, so up to that much of it is the test.

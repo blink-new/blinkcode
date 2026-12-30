@@ -9,13 +9,18 @@
 use std::{
     fs::{self, File},
     io::Write,
+    path::Path,
     process::ExitCode,
+    sync::Arc,
     thread,
     time::Duration,
 };
 
-use blinkcode_protocol::Event;
-use blinkcode_tui::{App, Depth, Ended, Ground, Inbox, Options, Screen, Setup, Theme, end_by, picture, run};
+use blinkcode_protocol::{Command, Event};
+use blinkcode_tui::{
+    App, Code, Depth, Ended, Ground, Host, Inbox, Input, Key, Options, Screen, Setup, Theme, end_by, picture,
+    run, run_plain,
+};
 
 struct Arguments {
     session: String,
@@ -28,6 +33,12 @@ struct Arguments {
     speed: f64,
     /// Where to write what the person asked the engine for, one command a line.
     commands: Option<String>,
+    /// Open the list of agents before drawing the picture.
+    agents: bool,
+    /// Lines in words instead of a screen.
+    plain: bool,
+    /// The file of earlier prompts.
+    history: Option<String>,
     /// Break on purpose at the first command: `drawing` or `other-thread`.
     panic: Option<String>,
 }
@@ -58,6 +69,9 @@ fn arguments() -> Result<Arguments, String> {
         ground: Ground::DARK,
         speed: 1.0,
         commands: None,
+        agents: false,
+        plain: false,
+        history: None,
         panic: None,
     };
     let mut rest = std::env::args().skip(1);
@@ -67,8 +81,11 @@ fn arguments() -> Result<Arguments, String> {
             "--options" => out.options = Some(value()?),
             "--svg" => out.svg = Some(value()?),
             "--text" => out.text = true,
+            "--plain" => out.plain = true,
+            "--agents" => out.agents = true,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
+            "--history" => out.history = Some(value()?),
             "--panic" => out.panic = Some(value()?),
             "--speed" => {
                 let value = value()?;
@@ -108,6 +125,9 @@ fn read_events(path: &str) -> Result<Vec<Event>, String> {
 
 fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), String> {
     events.into_iter().for_each(|event| app.event(event));
+    if arguments.agents {
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
+    }
     let mut screen = Screen::new(arguments.size.0, arguments.size.1);
     app.settle_for_picture(&mut screen);
     let theme = Theme::new(Depth::True, Some(arguments.ground));
@@ -139,7 +159,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
         None => None,
     };
     let panic = arguments.panic.clone();
-    let ended = run(app, &Setup::from_environment(), &inbox, |command| {
+    let mut setup = Setup::from_environment();
+    setup.history = arguments.history.as_deref().map(Into::into);
+    setup.host = Arc::new(ThisFolder);
+    let send = |command: Command| {
         match panic.as_deref() {
             Some("drawing") => panic!("broken on purpose, on the drawing thread"),
             Some(_) => drop(thread::spawn(|| panic!("broken on purpose, on another thread"))),
@@ -150,11 +173,37 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             // A demo without its log is still a demo.
             let _ = writeln!(log, "{line}");
         }
-    });
+    };
+    let ended = if arguments.plain { run_plain(&inbox, send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
+    }
+}
+
+/// Files of the folder it was started in, without looking at ignore files.
+struct ThisFolder;
+
+impl Host for ThisFolder {
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        let mut folders = vec![Path::new(".").to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            let mut piece = Vec::new();
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = path.strip_prefix(".").unwrap_or(&path).display().to_string().replace('\\', "/");
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    piece.push(format!("{name}/"));
+                    folders.push(path);
+                } else {
+                    piece.push(name);
+                }
+            }
+            if !found(piece) {
+                return;
+            }
+        }
     }
 }
 

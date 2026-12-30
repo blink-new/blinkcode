@@ -30,6 +30,7 @@ use crate::{
     process::{LastOutput, Process},
     remote::{Site, Trouble},
     text::one_line,
+    tokens::TokenPlace,
     variables::{ReadyLaunch, Variables},
     wire::{Lines, Stray},
 };
@@ -62,6 +63,7 @@ pub(crate) struct Context {
     pub(crate) sampling: bool,
     pub(crate) silence_timeout: Duration,
     pub(crate) net: Net,
+    pub(crate) tokens: TokenPlace,
 }
 
 impl Context {
@@ -145,12 +147,12 @@ impl Connection {
             }
             Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let site = Site::new(name, remote, &context.variables, &context.net).await?;
+        let site = Site::new(name, remote, &context.variables, &context.net, &context.tokens).await?;
         let handshake = ClientLifecycleMode::Initialize;
         if matches!(config.transport, Transport::Http(_)) {
             let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
             let client = context.client(name);
-            let error = match Arc::clone(&client).serve_with_lifecycle(site.streamable(), mode).await {
+            let error = match site.streamable(Arc::clone(&client), mode).await {
                 Ok(service) => return Ok(Self::keep(service, client, Watch::Site(site), context).await),
                 Err(error) => error,
             };

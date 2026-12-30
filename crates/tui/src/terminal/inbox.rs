@@ -11,10 +11,13 @@ use std::{
 
 use blinkcode_protocol::{Event, EventBody};
 
+use super::clipboard::Copied;
+use crate::attach::Dropped;
+
 /// Of what a running command prints, only the end is shown; its result has the whole.
 const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Resized,
     Suspend,
@@ -24,6 +27,27 @@ pub enum Message {
     Written,
     /// There is no terminal any more.
     Gone,
+    /// Files for the list that asked. Later answers to the same question aren't the first.
+    Found {
+        asked: u64,
+        files: Vec<String>,
+        is_first: bool,
+    },
+    /// Earlier prompts have been read.
+    History(Vec<String>),
+    Copied {
+        what: String,
+        how: Copied,
+    },
+    /// For the terminal itself, such as text for its clipboard.
+    Codes(Vec<u8>),
+    /// Something happened that the person should know.
+    Said(String),
+    /// What dropped files turned out to be, or `None` when they don't exist.
+    Dropped {
+        text: String,
+        files: Option<Vec<Dropped>>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -31,6 +55,8 @@ pub struct Batch {
     pub bytes: Vec<Vec<u8>>,
     pub system: Vec<Message>,
     pub events: VecDeque<Event>,
+    /// Lines from a person who doesn't use the full screen.
+    pub lines: Vec<String>,
     /// The engine will send nothing more.
     pub closed: bool,
 }
@@ -70,6 +96,21 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
+    pub fn line(&self, line: String) {
+        self.lock().lines.push(line);
+        self.0.changed.notify_one();
+    }
+
+    /// The input has ended, and with it the program.
+    pub fn no_more_lines(&self) {
+        self.close();
+    }
+
+    /// Events and lines, at the latest after `wait`.
+    pub fn take_plain(&self, wait: Duration) -> Batch {
+        self.take(Some(wait))
+    }
+
     pub(super) fn bytes(&self, bytes: &[u8]) {
         self.lock().bytes.push(bytes.to_vec());
         self.0.changed.notify_one();
@@ -85,7 +126,7 @@ impl Inbox {
         let deadline = wait.map(|wait| Instant::now() + wait);
         let mut batch = self.lock();
         loop {
-            if !batch.is_empty() {
+            if !batch.is_empty() || (batch.closed && deadline.is_some()) {
                 let closed = batch.closed;
                 return std::mem::replace(&mut *batch, Batch { closed, ..Batch::default() });
             }
@@ -130,7 +171,7 @@ impl Inbox {
 
 impl Batch {
     fn is_empty(&self) -> bool {
-        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty()
+        self.bytes.is_empty() && self.system.is_empty() && self.events.is_empty() && self.lines.is_empty()
     }
 }
 
