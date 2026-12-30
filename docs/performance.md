@@ -16,6 +16,8 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Read one screen of it, anywhere | 8 ms (same) |
 | Read a piece of a single result of 1 GB | 8 ms (same) |
 | Save one event | 200 µs (same) |
+| First page of 50,000 saved sessions | 20 ms (same) |
+| Search in them, by title and text | 100 ms (same) |
 | Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
 | Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
 | Save a project of 50,000 files for the first time, in the background | 20 s (same) |
@@ -28,6 +30,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Take in what changed on MCP servers with 2,000 tools | 5 ms (same) |
 | Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
+| Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands ([load.rs](../crates/permissions/tests/load.rs)) |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
@@ -51,7 +54,7 @@ Tokens are the one row where the smallest number isn't the goal: fewer only coun
 
 ## The screen
 
-Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs). The measured numbers are from a cloud machine with 4 cores on December 30, 2026.
+Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs), and with the whole program by [`crates/cli/tests/load.rs`](../crates/cli/tests/load.rs). The measured numbers are from a cloud machine with 4 cores on December 30, 2026.
 
 | What | Limit | Measured |
 |---|---|---|
@@ -59,6 +62,9 @@ Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs). The measur
 | The same, terminal that answers nothing | 50 ms | 37 ms |
 | Key to screen while 1,000 tokens a second arrive | 25 ms in the middle, 60 ms at most | 10 ms, 16 ms |
 | Written to the terminal while 1,000 tokens a second arrive | 40 KB a second | 19 KB a second; 159 with every changed row written again |
+| Key to screen in a session of 10,000 messages, and there while an answer streams | 21 ms in the middle, 60 ms at most | 5 ms, 15 ms; 16 ms at most |
+| Key to screen after `@`, while a million files are still being looked through | the same | 10 ms, 15 ms at most |
+| Key to screen while a line of 10 MB is changed and a file of 1 GB is read, and with both open | the same | 5 ms, 15 ms; 16 ms at most |
 | Session of 100,000 events and 1 GB of output: first frame, one key, one page | 5 ms, 2 ms, 4 ms | 0.4 ms, 0.07 ms, 0.13 ms |
 | The same: memory | 150 MB | 97 MB |
 | Answer of 2 MB: the last frame of the stream | 5 ms | 0.8 ms |

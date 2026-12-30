@@ -6,6 +6,7 @@ mod careful;
 mod extensions;
 pub mod facts;
 mod files;
+pub mod offered;
 mod parts;
 pub mod payer;
 mod stand_ins;
@@ -25,7 +26,8 @@ use blinkcode_config::{
     Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity, Skill,
 };
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
+    Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
+    SystemPrompt,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
@@ -55,8 +57,6 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
-/// What these need is not part of the engine yet, so they are not offered.
-const NOT_YET: [&str; 1] = ["ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -205,6 +205,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         .filter(|_| cli.effort.is_none())
         .or(settings.effort)
         .or(client.profile(&model).effort.default);
+    let review_by_profile = client.profile(&model).review;
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
     let start = json!({
         "type": "init",
@@ -233,6 +234,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
+        servers: None,
         surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
         log: Arc::new(Log(saved.writer)),
     };
@@ -241,6 +243,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         at_percent: settings.compaction.at_percent,
         instructions: settings.compaction.instructions.clone(),
     };
+    let review = settings.review.auto.unwrap_or(review_by_profile);
+    let review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
     let limits = Limits {
         turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
         usd: budget,
@@ -272,6 +276,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             resume: saved.resume,
             hooks,
             agents,
+            review,
         },
     );
     Ok(Assembled {
@@ -294,17 +299,21 @@ fn failed(error: StoreError) -> Failure {
     }
 }
 
+/// The text of an option that takes JSON or the name of a file with it.
+fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> {
+    if given.trim_start().starts_with('{') {
+        return Ok((format!("<{option}>"), given.to_owned()));
+    }
+    let text = std::fs::read_to_string(given)
+        .map_err(|error| usage(format!("{option}: the file {given} can't be read: {error}")))?;
+    Ok((given.to_owned(), text))
+}
+
 /// The command line counts as the strongest settings, so that one place decides what holds.
 fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     for given in &cli.settings {
-        let (name, text) = if given.trim_start().starts_with('{') {
-            ("<--settings>".into(), given.clone())
-        } else {
-            let text = std::fs::read_to_string(given)
-                .map_err(|error| usage(format!("The settings file {given} can't be read: {error}")))?;
-            (given.clone(), text)
-        };
+        let (name, text) = file_or_json("--settings", given)?;
         options.command_line.push((name, text));
     }
     for folder in &cli.add_dir {
@@ -397,8 +406,9 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
+    // A session that leaves nothing behind keeps no list of models either.
+    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
+    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
@@ -567,8 +577,7 @@ fn choose_tools(
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
-        !NOT_YET.contains(&name)
-            && (attended || name != "AskUserQuestion")
+        (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });

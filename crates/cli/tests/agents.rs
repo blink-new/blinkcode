@@ -3,11 +3,12 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
+use tokio::sync::Barrier;
 
 const STREAM: [&str; 4] = ["-p", "--output-format", "stream-json", "go"];
 
@@ -52,16 +53,17 @@ async fn agents_work_side_by_side_and_bring_back_results() {
     ]));
     let read = Reply::tool_calls(&[("r1", "Read", json!({"file_path": file}))]);
     stage.model.answer_to("Look for apples.", read);
-    stage.model.answer_to("a detail nobody asked about", slow("Three apples.", 400));
-    stage.model.answer_to("Look for pears.", slow("Two pears.", 400));
+    // Neither gets its answer before both have asked.
+    let both = Arc::new(Barrier::new(2));
+    stage.model.answer_to("a detail nobody asked about", Reply::text("Three apples.").waits_at(&both));
+    stage.model.answer_to("Look for pears.", Reply::text("Two pears.").waits_at(&both));
     stage.model.push(Reply::text("Five."));
     let ended = stage.run(&STREAM).await;
     assert_eq!(ended.result()["result"], "Five.", "{}", ended.stderr);
     let lines = ended.lines();
     let last_start = place(&lines, "agent_started", "a1").max(place(&lines, "agent_started", "a2"));
     let first_end = place(&lines, "agent_finished", "a1").min(place(&lines, "agent_finished", "a2"));
-    let both_work = |id: &str| lines[last_start..first_end].iter().any(|line| line["agent_id"] == id);
-    assert!(last_start < first_end && both_work("a1") && both_work("a2"));
+    assert!(last_start < first_end);
     let sent = stage.asked().last().unwrap().to_string();
     assert!(sent.contains("Three apples.") && sent.contains("Two pears."), "{sent}");
     assert!(!sent.contains("a detail nobody asked about"));
@@ -72,7 +74,8 @@ async fn agents_work_side_by_side_and_bring_back_results() {
 async fn the_person_goes_on_while_an_agent_works() {
     let stage = Stage::new([]).await;
     stage.model.push(start(&[task("c1", json!({"prompt": "Dig deep.", "run_in_background": true}))]));
-    stage.model.answer_to("Dig deep.", slow("Gold.", 900));
+    let gate = Arc::new(Barrier::new(2));
+    stage.model.answer_to("Dig deep.", Reply::text("Gold.").waits_at(&gate));
     stage.model.push(Reply::text("It digs."));
     stage.model.push(Reply::text("Four."));
     stage.model.push(Reply::text("Gold was found."));
@@ -86,8 +89,9 @@ async fn the_person_goes_on_while_an_agent_works() {
     talk.until("turn_finished").await;
     talk.say(&said("What is two and two?")).await;
     talk.until("turn_finished").await;
-    let asked = stage.asked();
-    assert!(last_text(&asked[3]).contains("two and two") && !asked[3].to_string().contains("Gold."));
+    // The request of the agent may come before or after this one.
+    assert!(stage.asked().iter().any(|request| last_text(request).contains("two and two")));
+    gate.wait().await;
     talk.until("agent_finished").await;
     talk.until("turn_finished").await;
     assert!(last_text(stage.asked().last().unwrap()).contains("Gold."));
@@ -171,13 +175,12 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
         names.iter().zip(["c1", "c2", "c3"]).map(|(name, id)| task(id, json!({"prompt": name}))).collect();
     stage.model.push(start(&all));
     let read = json!({"file_path": file});
+    // The two others go on when the test says so.
+    let told_and_stopped = Arc::new(Barrier::new(3));
     stage.model.answer_to("Only the red ones.", Reply::text("Red ones."));
-    stage.model.answer_to(
-        "Apples.",
-        Reply::tool_calls(&[("r1", "Read", read)]).with_pause(Duration::from_millis(150)),
-    );
-    stage.model.answer_to("Pears.", slow("Never said.", 5_000));
-    stage.model.answer_to("Plums.", slow("Blue ones.", 700));
+    stage.model.answer_to("Apples.", Reply::tool_calls(&[("r1", "Read", read)]).waits_at(&told_and_stopped));
+    stage.model.answer_to("Pears.", Reply::text("Never said.").with_pause(Duration::from_secs(600)));
+    stage.model.answer_to("Plums.", Reply::text("Blue ones.").waits_at(&told_and_stopped));
     stage.model.push(Reply::text("Done."));
     let mut child = stage
         .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
@@ -199,6 +202,8 @@ async fn one_agent_is_told_something_and_another_is_stopped() {
     talk.say(&json!({"type": "agent_stop", "agent_id": ids["Pears."]}).to_string()).await;
     let first = talk.until("agent_finished").await;
     assert_eq!((first["id"].as_str(), &first["ok"]), (Some(ids["Pears."].as_str()), &json!(false)));
+    // It was told before the other was stopped, so the words are there by now.
+    told_and_stopped.wait().await;
     talk.until("turn_finished").await;
     let asked = stage.asked();
     let told: Vec<&Value> =

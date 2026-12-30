@@ -75,7 +75,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
-| `permissions` | Rules, shell parsing, the decision | `protocol` |
+| `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
@@ -99,10 +99,14 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
 4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once. A call to a tool that was only named brings it in and runs.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
-6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+6. If files changed, and the settings or the model's profile say so, a fresh reviewer checks the work against the task once. It sees the task and the difference, never how the work was done, and changes nothing. What it finds goes back to the agent. The receipt keeps the finding also after a repair, because nobody looked again.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages.
+
+**Attachments.** `@path` in a prompt, `-f` and `-i` add a file as it is now, `@path#20-45` some lines, a folder its list of names, and `@agent` asks for that agent. What a rule forbids to read isn't attached. What can't be attached is said to the person, and the prompt goes on without it. An attached file counts as read.
+
+**Plan mode** denies every change, also for agents. The agent shows its plan with `ExitPlanMode`. Yes carries it out in the mode the person picks, and the plan outlives a summary of the conversation. No goes back with the person's words. Without a person nobody can say yes, so a run with `-p` ends with the plan.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
@@ -152,12 +156,34 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 `Access` in, one of allow, ask or deny out. Order: company deny, any deny, company ask, any ask, allow rules, the mode's default. Rules look like `Bash(git status:*)`, `Read(./secrets/**)`, `Edit(src/**)`, `WebFetch(domain:example.com)`, `mcp__server__tool`.
 
-- A shell command is parsed, not matched as text. Each part of a chain, pipe or substitution must be allowed by itself. What we can't parse, we ask about.
-- Paths are resolved first: symlinks, `..`, case and Unicode form.
+- **A shell command is read, not matched as text.** Every part of a chain, pipe, substitution, loop or function is judged with the words the program really gets, and so is what `env`, `xargs`, `find -exec`, `sh -c` and the like start. Our reader accepts what Bash, Zsh and `sh` read in the same way and asks about the rest.
+- **What each command does stands in [a table](../crates/permissions/src/commands.txt)**: which options only read, which write or start something, which arguments are files. An option that isn't there makes the command one that can do anything.
+- **Files in a command are judged like those of the file tools**: arguments, options, `>` and `tee`. Symlinks, `..`, `~`, patterns, capital letters and Unicode are resolved first.
+- **Reading** is free in the project, in the temporary folder, and where nothing personal is: the system, toolchains, and the sources that package managers keep. Anything else of a person is a question, for every tool alike. Keys and logins are refused unless a rule names the file, and in the project files such as `.env` are a question.
+- **Always a question, whatever a rule says:** changing `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, shell start-up files and others that decide what runs; and deleting a disk, a home folder or a project, in `bypass` too.
+- **What destroys a lot asks**, unless a rule names just that: `Bash(git push --force:*)` does, `Bash(git:*)` doesn't.
+- **A rule for a command** covers its words. It doesn't cover another program that an option starts, a variable such as `PATH` before it, where its output goes, or a word nobody can know before it runs.
+- **"Don't ask again"** offers one rule, and only when that rule would have allowed exactly this call. Never for an interpreter or a program that starts others.
+- A misspelled refusal counts as the one that was meant. When that isn't clear, every call is asked about until it is corrected. A misspelled permission allows nothing.
+- PowerShell and cmd: harmless commands with plain words are known, everything else is a question.
 - The question shows exactly what will run. If the command changes after the answer, it is asked again.
-- `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json` and shell start-up files are always asked about, also in the sandbox.
 
-**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
+**What each mode does with a command**, after refusals, questions and permissions:
+
+| Mode | Changes a file it names | Can do anything, and the sandbox holds it | The same without a sandbox | Needs to leave the sandbox |
+|---|---|---|---|---|
+| `default` | asks | runs | asks | asks |
+| `accept-edits` | runs in the project | runs | asks | asks |
+| `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
+| `auto` | runs in the project | runs | asks | asks |
+| `dont-ask` | refused | runs | refused | refused |
+| `bypass` | runs | runs, still in the sandbox | runs | runs |
+
+Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
+
+**What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
+
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command that isn't known to only read. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
@@ -183,7 +209,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 ## Files on disk
 
-**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search. It is made from the files, and made again in the background when it is missing or damaged; lists work meanwhile. Prompts, answers and names are searched, not thinking and not tool output. A deleted session leaves lists and search at once, and its files go after 30 days.
 
 **Changes:** before a file is changed its old content is saved, once per content, compressed. A deleted file can't be read any more, so **the project is saved before a command that may write starts**, not after it. The first time takes as long as reading the project and happens in the background after the first frame; from then on only files whose size, time or number changed are read. Files over 64 KB are cloned where the disk can share their space (APFS, Btrfs, XFS). A command that comes before the first time is done waits for it, or the person is told that it isn't covered. After the command the project is compared, and what changed is recorded.
 

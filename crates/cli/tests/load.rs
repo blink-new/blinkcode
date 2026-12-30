@@ -299,3 +299,18 @@ mod typing {
         assert!(stage.read("long.json").starts_with("{\"thread\""));
     }
 }
+
+/// The variable with which tests stand in for the company's folder must mean nothing in a program
+/// people get: with it anybody could take the company's rules away.
+#[tokio::test]
+#[ignore = "about the optimised build: run with --release"]
+async fn a_released_program_takes_the_companys_folder_from_nobody() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir(&company).unwrap();
+    std::fs::write(company.join("managed.json"), "broken").unwrap();
+    let mut command = stage.command(&["-p", "hi"]);
+    command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+    let ended = stage.end(command, None).await;
+    assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
+}

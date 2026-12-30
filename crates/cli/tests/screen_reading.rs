@@ -768,6 +768,49 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.wait_for("› my draft").unwrap();
 }
 
+/// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in
+/// turn, the list says who needs somebody, and a few letters find any of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_turn() {
+    let stage = Stage::new([]).await;
+    let task = |n: usize| {
+        let input = json!({"description": format!("part {n}"), "prompt": format!("Work on part {n}."),
+            "run_in_background": true});
+        (format!("c{n}"), input)
+    };
+    let calls: Vec<_> = (1..=200).map(task).collect();
+    let calls: Vec<_> = calls.iter().map(|(id, input)| (id.as_str(), "Task", input.clone())).collect();
+    stage.model.push(Reply::tool_calls(&calls));
+    let path = stage.project.path().join("part.txt");
+    let write = json!({"file_path": path, "content": "x"});
+    stage.model.answer_to("Work on part", Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text("All of them are at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("15 more waiting").unwrap();
+
+    let asks = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains("more waiting"))?;
+        Some(row.split(':').next()?.trim().to_owned())
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let first = asks(&terminal.screen()).unwrap();
+    let mut now = first.clone();
+    for _ in 0..16 {
+        seen.insert(now.clone());
+        terminal.press(Key::Tab).unwrap();
+        let is_next = |screen: &str| asks(screen).is_some_and(|name| name != now);
+        terminal.wait_until("the next one that asks", is_next).unwrap();
+        now = asks(&terminal.screen()).unwrap();
+    }
+    assert_eq!((seen.len(), now), (16, first), "each came once, and then the first again");
+    assert!(!path.exists(), "nobody said yes");
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("200 agents").unwrap();
+    terminal.wait_for("16 need you").unwrap();
+}
+
 /// F-0643: on a light screen every color that carries words has the contrast that reading needs,
 /// the marked theme is seen at once, and the chosen one is there at the next start.
 #[tokio::test(flavor = "multi_thread")]
@@ -851,4 +894,55 @@ fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeS
     }
     _ = (ink, behind);
     pairs
+}
+
+/// F-0556: the steps stand on the screen once, and each change of one is seen in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_steps_follows_each_change() {
+    let stage = Stage::new([]).await;
+    let steps = |id: &str, states: [&str; 3]| {
+        let names =
+            [("Read the parser", "Reading the parser"), ("Move it", "Moving it"), ("Test it", "Testing it")];
+        let todos: Vec<_> = names
+            .iter()
+            .zip(states)
+            .map(|((content, active), status)| json!({"content": content, "activeForm": active, "status": status}))
+            .collect();
+        Reply::tool_calls(&[(id, "TodoWrite", json!({"todos": todos}))])
+    };
+    // Each state stays until the test has seen it.
+    let path = stage.write("a.txt", "one\n");
+    let ask = |id: &str, old: &str, new: &str| {
+        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
+    };
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
+    stage.model.push(steps("s1", ["in_progress", "pending", "pending"]));
+    stage.model.push(ask("e1", "one", "two"));
+    stage.model.push(steps("s2", ["completed", "in_progress", "pending"]));
+    stage.model.push(ask("e2", "two", "three"));
+    stage.model.push(steps("s3", ["completed", "completed", "completed"]));
+    stage.model.push(Reply::text("Moved."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "move the parser");
+    // The row of each step, with its sign.
+    let signs = |screen: &str| {
+        let row =
+            |name: &str| screen.lines().find(|row| row.ends_with(name)).unwrap_or(name).trim().to_owned();
+        ["Read the parser", "Move it", "Test it"].map(row)
+    };
+    let yes = || {
+        let is_marked = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        terminal.wait_until("the question to take a key", is_marked).unwrap();
+        let seen = signs(&terminal.screen());
+        terminal.press(Key::Enter).unwrap();
+        seen
+    };
+    assert_eq!(yes(), ["▸ Read the parser", "○ Move it", "○ Test it"]);
+    terminal.wait_for("three").unwrap();
+    assert_eq!(yes(), ["✓ Read the parser", "▸ Move it", "○ Test it"]);
+    terminal.wait_for("Moved.").unwrap();
+    wait_for_the_end(&terminal);
+    let screen = terminal.screen();
+    assert_eq!(signs(&screen), ["✓ Read the parser", "✓ Move it", "✓ Test it"], "{screen}");
+    assert_eq!(screen.matches("Test it").count(), 1, "one list, not three: {screen}");
 }

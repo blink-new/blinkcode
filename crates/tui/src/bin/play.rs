@@ -19,7 +19,7 @@ use std::{
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
     App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
-    Theme, Trusted, end_by, picture, run, run_plain,
+    Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -39,6 +39,8 @@ struct Arguments {
     typed: String,
     /// What the project would run, from a file.
     held: Option<String>,
+    /// What `/diff` shows in a picture, from a file.
+    changes: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// In the terminal's own scrollback.
@@ -81,6 +83,7 @@ fn arguments() -> Result<Arguments, String> {
         agents: false,
         typed: String::new(),
         held: None,
+        changes: None,
         plain: false,
         inline: false,
         history: None,
@@ -97,6 +100,7 @@ fn arguments() -> Result<Arguments, String> {
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
             "--held" => out.held = Some(value()?),
+            "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
@@ -144,6 +148,9 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     app.set_models(ThisFolder.models());
+    if let Some(path) = &arguments.changes {
+        app.show_changes(&Since::Commit, Ok(read(path)?));
+    }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
@@ -195,7 +202,8 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
             let _ = writeln!(log, "{line}");
         }
     };
-    let ended = if arguments.plain { run_plain(&inbox, send) } else { run(app, &setup, &inbox, send) };
+    let ended =
+        if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
         Ended::Switched(session) => {

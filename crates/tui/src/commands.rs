@@ -64,6 +64,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
+    builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
@@ -129,6 +130,7 @@ pub enum Asked {
     Copy,
     Exit,
     Redo,
+    Plan,
     Agents,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
@@ -157,6 +159,7 @@ pub fn read(line: &str) -> Asked {
         "usage" => Asked::Usage,
         "login" => Asked::Login,
         "logout" => Asked::Logout,
+        "plan" => Asked::Plan,
         "status" => Asked::Status,
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,

@@ -1,0 +1,43 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen(\"plan\", 100, 40)"
+---
+
+
+
+
+
+
+
+  › Orders that time out are charged twice. Fix it.
+
+    Read     src/payments/retry.ts                                                        1 line
+    Search   idempotencyKey                                                              1 match
+
+  ▍ Waiting for you
+
+  ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    Plan                                                          ctrl+g opens it in your editor
+
+    Charge a timed-out order once
+
+    The client makes a new key for every try, so the bank sees two payments.
+
+    1. Make the key once per order in src/payments/retry.ts, and pass it to each try.
+    2. Refuse a call without a key in src/payments/client.ts:41.
+    3. Add a test that times out twice and expects one charge.
+
+    What could go wrong
+
+    • Orders that wait right now have a key of the old kind. They keep it until they are done.
+
+    How I check it
+
+    npm test -- payments, and the new test fails without the change.
+
+  › 1  Yes, and ask before each change                                                     enter
+    2  Yes, and change files without asking
+    3  No, go on planning                                                                    esc
+
+    Plans only   deepseek-v4.1-flash                                              $0.00 of $2.00

@@ -1081,7 +1081,8 @@ fn told(parts: &[Part]) -> Option<String> {
         _ => None,
     })?;
     let text = text.trim().trim_end_matches("</program-note>").trim();
-    Some(format!("Told the model: {}", one_line(text)))
+    // Its beginning says what it is about, and that is enough for a row.
+    Some(format!("Told the model: {}", text::shorten(&one_line(text), 60)))
 }
 
 /// One row of the ledger.
@@ -1249,6 +1250,12 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
+/// What a plan is about: its first line with words, without the signs of a heading.
+fn heading(plan: &str) -> String {
+    let line = plan.lines().map(|line| line.trim_start_matches(['#', ' '])).find(|line| !line.is_empty());
+    one_line(line.unwrap_or_default())
+}
+
 pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
@@ -1266,6 +1273,7 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "WebFetch" => ("Fetch", argument(&["url"])),
         "WebSearch" => ("Web", argument(&["query"])),
         "TodoWrite" => ("Plan", None),
+        "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
         "Skill" => ("Skill", argument(&["skill"])),
         "ToolSearch" => ("Tools", argument(&["query"])),
