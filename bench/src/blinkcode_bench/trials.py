@@ -154,7 +154,10 @@ async def _fit(trial: Planned, home: Path) -> Arm:
     """The arm as it can be installed in this task's container: where there is no internet, from a kit."""
     from . import kits
 
-    if not kits.needs_kit(trial.arm) or not kits.is_offline(home, trial.task.package):
+    if trial.task.path and kits.needs_kit(trial.arm):
+        # It would try to install itself in a container that may have no internet.
+        raise harbor_job.Refused(f"{trial.arm.label} can't be installed for a task from a folder yet")
+    if trial.task.path or not kits.needs_kit(trial.arm) or not kits.is_offline(home, trial.task.package):
         return trial.arm
     return await kits.fitted(trial.arm)
 
@@ -201,8 +204,12 @@ class Bench:
     async def _work(self, planned: Iterable[Planned], at_once: int, until: float, hours: float) -> None:
         # What ended while nobody was looking is taken in first.
         due = [trial for trial in planned if self._due(trial) is not None]
-        for package in sorted({trial.task.package for trial in due}):
-            await self.fetch(package, self._home())
+        for task in sorted({trial.task for trial in due}, key=lambda task: (task.benchmark, task.name)):
+            if task.path:
+                # Harbor knows no hash of a folder, so it is compared here.
+                task.check()
+            else:
+                await self.fetch(task.package, self._home())
         waiting = iter([dataclasses.replace(trial, arm=await self.fit(trial, self._home())) for trial in due])
 
         async def worker() -> None:
@@ -218,6 +225,9 @@ class Bench:
         async with asyncio.TaskGroup() as group:
             for _ in range(at_once):
                 group.create_task(worker())
+
+    def _models(self, trial: Planned) -> tuple[str, ...]:
+        return trial.arm.models or (self.model,)
 
     def _due(self, trial: Planned) -> int | None:
         """The number of the next attempt, after taking in one that ended while nobody was looking."""
@@ -235,13 +245,13 @@ class Bench:
             trial.arm,
             name=name,
             folder=self._jobs(),
-            task={"name": trial.task.package.partition("@")[0], "ref": trial.task.ref},
+            task=trial.task.for_harbor(),
             model=self.model,
             effort=self.effort,
             address=self.address,
             environment=self.environment,
         )
-        token = self.proxy.admit(name, trial.arm.key, self.trial_limit)
+        token = self.proxy.admit(name, trial.arm.key, self.trial_limit, self._models(trial))
         self.ledger.write("begun", trial.key, attempt)
         try:
             finished = await self.start(job, self._home(), token)
@@ -280,8 +290,8 @@ class Bench:
             task=trial.task.name,
             ref=trial.task.ref,
             repeat=trial.repeat,
-            model=self.model,
-            effort=self.effort,
+            model=" + ".join(self._models(trial)),
+            effort=" + ".join(self.proxy.served[name].effort for name in self._models(trial)),
             outcome=outcome,
             why=why,
             score=(1 if outcome == "solved" else 0) if outcome in COUNTED else None,
