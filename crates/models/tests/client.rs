@@ -722,7 +722,7 @@ async fn whole(stream: &mut tokio::net::TcpStream) -> String {
     let mut text = String::new();
     let mut piece = [0; 65_536];
     loop {
-        let count = stream.read(&mut piece).await.unwrap();
+        let count = stream.read(&mut piece).await.expect("the client is still there");
         text.push_str(&String::from_utf8_lossy(&piece[..count]));
         let length =
             text.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse::<usize>().ok());
