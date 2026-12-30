@@ -513,6 +513,7 @@ pub struct Stage {
     pub cwd: std::path::PathBuf,
     pub agents: Agents,
     pub more_tools: Vec<Arc<dyn Tool>>,
+    pub later_tools: Vec<Arc<dyn Tool>>,
     /// Prices of other models than `main`.
     pub prices: std::collections::BTreeMap<String, Price>,
 }
@@ -551,6 +552,7 @@ impl Stage {
             cwd: "/p".into(),
             agents: Agents::default(),
             more_tools: Vec::new(),
+            later_tools: Vec::new(),
             prices: Default::default(),
         }
     }
@@ -580,6 +582,7 @@ impl Stage {
                 .map(|tool| Arc::clone(tool) as Arc<dyn Tool>)
                 .chain(self.more_tools.iter().cloned())
                 .collect(),
+            later_tools: self.later_tools.clone(),
             commands: Arc::new(NoCommands),
             files: self.files.clone(),
             permissions: self.rules.clone(),

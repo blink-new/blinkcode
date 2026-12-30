@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, Isolation, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{Effort, EventBody, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
@@ -26,6 +26,7 @@ use crate::{
     hooks::Moment,
     host::{AgentHost, Input, Wanted},
     lock,
+    toolbox::Toolbox,
 };
 
 const NOTE: &str = include_str!("agent-note.md");
@@ -419,22 +420,19 @@ impl AgentHost {
         }
     }
 
-    fn tools_for(&self, kind: &AgentDefinition) -> Vec<Arc<dyn Tool>> {
+    fn tools_for(&self, kind: &AgentDefinition) -> Toolbox {
         let deepest = self.depth + 1 >= self.shared.crew.limits.depth;
         let listed =
             |list: &[String], name: &str| list.iter().any(|rule| rule.split('(').next() == Some(name));
-        self.tools
-            .iter()
-            .filter(|tool| {
-                let name = tool.spec().name.as_str();
-                // Only the main agent talks with the person about plans.
-                name != "ExitPlanMode"
-                    && !(deepest && name == TASK)
-                    && kind.tools.as_ref().is_none_or(|list| listed(list, name))
-                    && !listed(&kind.without_tools, name)
-            })
-            .cloned()
-            .collect()
+        let wanted = |name: &str| kind.tools.as_ref().is_some_and(|list| listed(list, name));
+        let may_use = |name: &str| {
+            // Only the main agent talks with the person about plans.
+            name != "ExitPlanMode"
+                && !(deepest && name == TASK)
+                && (kind.tools.is_none() || wanted(name))
+                && !listed(&kind.without_tools, name)
+        };
+        self.tools.part(may_use, wanted)
     }
 
     fn wake_agent(self: &Arc<Self>, id: &str, words: &str) -> Result<String, String> {
@@ -584,9 +582,8 @@ impl AgentHost {
                 self.fit_report(id, &words)
             ));
         }
-        if outcome != TurnOutcome::Done {
-            text.push_str(&format!("\n\nTo go on with it, call Task with `resume` set to {id}."));
-        }
+        let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
+        text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
         Report { text, ok: outcome == TurnOutcome::Done }
     }
 

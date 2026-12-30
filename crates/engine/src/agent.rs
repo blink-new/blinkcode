@@ -109,14 +109,8 @@ enum Step {
 
 impl Agent {
     pub fn new(host: Arc<AgentHost>, system: String, opening: Option<String>, limits: Limits) -> Self {
-        let specs: Vec<ToolSpec> = host.tools.iter().map(|tool| tool.spec().clone()).collect();
-        let tools: u64 = specs
-            .iter()
-            .map(|spec| estimate_tokens(&spec.description) + estimate_tokens(&spec.input_schema.to_string()))
-            .sum();
         let using = lock(&host.wanted).clone();
         Self {
-            fixed_tokens: estimate_tokens(&system) + tools,
             host,
             history: History::default(),
             system,
@@ -129,12 +123,27 @@ impl Agent {
             limits,
             using,
             turn: 0,
-            specs,
+            specs: Vec::new(),
+            fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
             notes: Vec::new(),
         }
+    }
+
+    /// Tools that came in are sent from the next call on.
+    fn take_over_tools(&mut self) {
+        if self.fixed_tokens > 0 && self.specs.len() == self.host.tools.count() {
+            return;
+        }
+        self.specs = self.host.tools.specs();
+        let tools = self.specs.iter().map(|spec| {
+            estimate_tokens(&spec.name)
+                + estimate_tokens(&spec.description)
+                + estimate_tokens(&spec.input_schema.to_string())
+        });
+        self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
     }
 
     /// Takes over an earlier conversation.
@@ -151,6 +160,7 @@ impl Agent {
     /// Makes the conversation smaller between two turns, because the person asked for it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let inbox = self.host.take_inbox(&cancel).unwrap_or_default();
+        self.take_over_tools();
         for wishes in self.add_inputs(inbox) {
             if self.history.is_only_the_person() {
                 self.host.emit(EventBody::Notice { text: "There is nothing to summarise yet.".into() });
@@ -232,6 +242,7 @@ impl Agent {
         let mut tries = Tries::default();
         self.hear_start_hooks(cancel).await?;
         loop {
+            self.take_over_tools();
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
@@ -683,7 +694,7 @@ impl Agent {
         }
         // With no call left it could not answer.
         if !tries.doubted && self.limits.turns.is_none_or(|most| tries.calls < most) {
-            let can_run = self.specs.iter().any(|tool| tool.name == "Bash");
+            let can_run = self.host.tools.has("Bash");
             if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
                 tries.doubted = true;
                 self.notes.push(note);

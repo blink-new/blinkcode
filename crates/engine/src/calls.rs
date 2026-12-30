@@ -116,7 +116,7 @@ impl AgentHost {
     }
 
     fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
-        let tool = self.find_tool(&call.name)?;
+        let tool = self.tools.take(&call.name)?;
         let name = tool.spec().name.clone();
         let input = parse_arguments(&call.arguments).map_err(|error| {
             format!(
@@ -127,27 +127,6 @@ impl AgentHost {
         let only_reads = tool.runs_in_parallel(&input);
         let call = ToolCall { id: call.id.clone(), name, arguments: input.to_string() };
         Ok(Ready { call, tool, input, only_reads })
-    }
-
-    /// Finds a tool by its name, also inside the wrappers some models put around it. A name
-    /// that could mean two tools means none.
-    fn find_tool(&self, name: &str) -> Result<Arc<dyn Tool>, String> {
-        if let Some(tool) = self.tools.iter().find(|tool| tool.spec().name == name) {
-            return Ok(Arc::clone(tool));
-        }
-        let bare = name.split("<|").next().unwrap_or(name).trim();
-        let bare = bare.strip_prefix("functions.").unwrap_or(bare);
-        let mut matching = self.tools.iter().filter(|tool| tool.spec().name.eq_ignore_ascii_case(bare));
-        if let (Some(tool), None) = (matching.next(), matching.next()) {
-            return Ok(Arc::clone(tool));
-        }
-        let names: Vec<&str> = self.tools.iter().map(|tool| tool.spec().name.as_str()).collect();
-        let what = if bare.is_empty() {
-            "The call has no tool name.".into()
-        } else {
-            format!("There is no tool named {bare}.")
-        };
-        Err(format!("{what} The tools are: {}.", names.join(", ")))
     }
 
     async fn run_side_by_side(

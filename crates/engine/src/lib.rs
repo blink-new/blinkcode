@@ -29,6 +29,7 @@ mod receipt;
 mod repeat;
 mod retry;
 mod session;
+mod toolbox;
 
 pub use arguments::parse_arguments;
 pub use compaction::Compaction;

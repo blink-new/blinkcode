@@ -43,6 +43,12 @@ use parts::{Log, Models};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
+/// Seldom wanted, so their descriptions are sent only once the model asks for them.
+const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+/// Finds the tools that are only named.
+const SEARCH: &str = "ToolSearch";
+/// What these need is not part of the engine yet, so they are not offered.
+const NOT_YET: [&str; 2] = ["Skill", "ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -131,8 +137,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
-    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
-    choose_tools(cli, &config, &mut tools, &notes);
+    let tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
+    let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
         roots.push(config.paths().resolve(&cwd, folder));
@@ -172,7 +178,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "key_source": provider.key_source,
         "effort": effort,
         "permission_mode": mode,
-        "tools": tools.iter().map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
+        "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
         "budget_usd": budget,
         "price": client.model(&model).prices.as_ref().map(|prices| json!({
@@ -186,6 +192,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         model: Arc::new(client.clone()),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
+        later_tools,
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles(journal)),
         permissions: Arc::new(permissions),
@@ -481,19 +488,38 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
     Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
 }
 
-/// A bare name in a deny rule takes the tool away; `--tools` names the only ones to offer.
-fn choose_tools(cli: &RunArgs, config: &Config, tools: &mut Vec<Arc<dyn Tool>>, notes: &Notes) {
+/// What a session offers its model: tools sent with every request, and tools that are only
+/// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
+/// and those are all sent.
+fn choose_tools(
+    cli: &RunArgs,
+    config: &Config,
+    mut tools: Vec<Arc<dyn Tool>>,
+    attended: bool,
+    notes: &Notes,
+) -> (Vec<Arc<dyn Tool>>, Vec<Arc<dyn Tool>>) {
     let denied = &config.settings().permissions.deny;
-    tools.retain(|tool| !denied.iter().any(|rule| rule == &tool.spec().name));
-    if let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") {
-        let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
-        for name in &wanted {
-            if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
-                notes.add(format!("--tools: there is no tool {name}."));
-            }
+    tools.retain(|tool| {
+        let name = tool.spec().name.as_str();
+        !NOT_YET.contains(&name)
+            && (attended || name != "AskUserQuestion")
+            && !denied.iter().any(|rule| rule == name)
+    });
+    let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {
+        let (later, now): (Vec<_>, Vec<_>) =
+            tools.into_iter().partition(|tool| LATER.contains(&tool.spec().name.as_str()));
+        // Without anything to find, the tool that finds is only a cost.
+        let now = now.into_iter().filter(|tool| !later.is_empty() || tool.spec().name != SEARCH);
+        return (now.collect(), later);
+    };
+    let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
+    for name in &wanted {
+        if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
+            notes.add(format!("--tools: there is no tool {name}."));
         }
-        tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
     }
+    tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));
+    (tools, Vec::new())
 }
 
 fn system_prompt(cli: &RunArgs, for_model: Option<String>) -> Result<SystemPrompt, Failure> {

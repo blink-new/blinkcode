@@ -18,7 +18,10 @@ use serde_json::Value;
 pub struct Parts {
     pub model: Arc<dyn ModelClient>,
     pub catalog: Arc<dyn ModelCatalog>,
+    /// Sent with every request.
     pub tools: Vec<Arc<dyn Tool>>,
+    /// Only named at the start, and brought in when the model wants one.
+    pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,

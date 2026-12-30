@@ -20,13 +20,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, Spent,
     agent::Agent,
-    crew::Crew,
+    crew::{Crew, TASK},
     hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
     lock,
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    toolbox::Toolbox,
 };
 
 /// Commands a front end can send ahead before it has to wait.
@@ -104,13 +105,11 @@ impl Session {
         let hooks = Arc::new(HookSet::new(options.hooks, options.session_id.clone()));
         let earlier = options.resume.as_ref().map_or(0, |resume| resume.agents);
         let crew = Crew::new(options.agents.definitions, options.agents.limits, earlier);
-        // The model learns the kinds of agents here, and the tool list stays the same.
-        let has_task = parts.tools.iter().any(|tool| tool.spec().name == "Task");
-        let kinds = has_task.then(|| crew.describe());
-        let opening = match (options.opening, kinds) {
-            (Some(opening), Some(kinds)) => Some(format!("{opening}\n\n{kinds}")),
-            (opening, kinds) => opening.or(kinds),
-        };
+        let tools = Toolbox::new(parts.tools.clone(), parts.later_tools.clone());
+        // The model learns these here, and the list of tools stays the same.
+        let more = [tools.has(TASK).then(|| crew.describe()), tools.describe_later()];
+        let all: Vec<String> = options.opening.into_iter().chain(more.into_iter().flatten()).collect();
+        let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
         let resume = options.resume;

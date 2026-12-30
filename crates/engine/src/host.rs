@@ -10,7 +10,7 @@ use std::{
     time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, FileJournal, SessionHost, Tool, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, FileJournal, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
     ToolSpec,
@@ -27,6 +27,7 @@ use crate::{
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    toolbox::Toolbox,
 };
 
 /// One session, seen from any of its agents.
@@ -236,7 +237,7 @@ pub(crate) struct AgentHost {
     /// `None` for the main agent.
     pub id: Option<String>,
     pub shared: Arc<Shared>,
-    pub tools: Vec<Arc<dyn Tool>>,
+    pub tools: Toolbox,
     pub files: Arc<dyn FileJournal>,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
@@ -271,7 +272,7 @@ impl AgentHost {
         Arc::new_cyclic(|me| {
             let mut host = Self {
                 id: None,
-                tools: shared.parts.tools.clone(),
+                tools: Toolbox::new(shared.parts.tools.clone(), shared.parts.later_tools.clone()),
                 files: shared.parts.files.for_agent(None),
                 shared,
                 inbox: Mutex::default(),
@@ -416,8 +417,8 @@ impl SessionHost for AgentHost {
         Err(ToolError::Failed(NOT_YET.into()))
     }
 
-    fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
-        Vec::new()
+    fn find_tools(&self, query: &str) -> Vec<ToolSpec> {
+        self.tools.find(query)
     }
 
     fn background_started(&self, id: &str, title: &str) {
