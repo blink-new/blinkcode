@@ -187,6 +187,7 @@ pub fn decode_pieces<'a>(
         provider: "the provider".into(),
         url: String::new(),
         model: model.to_owned(),
+        sign_in: String::new(),
         masker: Masker::default(),
     };
     let to = Emitter::new(origin, Names::default(), prices, None);

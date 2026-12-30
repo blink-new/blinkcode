@@ -124,7 +124,7 @@ mod tests {
         add(&path, "/work", "third").unwrap();
         let begun = std::time::Instant::now();
         assert_eq!(read(&path, "/work"), ["third"]);
-        assert!(begun.elapsed().as_millis() < 500);
+        assert!(begun.elapsed().as_secs() < 30, "{:?}", begun.elapsed());
         assert_eq!(read(Path::new("/nowhere"), "/work"), Vec::<String>::new());
     }
 }

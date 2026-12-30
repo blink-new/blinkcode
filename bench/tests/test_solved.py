@@ -95,16 +95,15 @@ def test_development_results_make_no_claim(tmp_path):
 
 def test_the_newest_run_of_each_set_is_shown(tmp_path):
     design, rows = made_up(24, repeats=1, models=("m1",))
-    for name, which in (
-        ("2027-01-01", "development"),
-        ("2027-01-02", "development"),
-        ("2027-01-01-f", "held_out"),
+    # The one that ended last, whatever its name: "dev-9" comes after "dev-10" in the alphabet.
+    for name, which, hour in (
+        ("dev-10", "development", 2),
+        ("dev-9", "development", 1),
+        ("final", "held_out", 0),
     ):
-        a_run(tmp_path, name, design, rows, which)
-    assert [[f.name for f in folders] for folders in solved.newest(tmp_path)] == [
-        ["2027-01-01-f"],
-        ["2027-01-02"],
-    ]
+        timed = [{**row, "at": 1798650000.0 + 3600 * hour} for row in rows]
+        a_run(tmp_path, name, design, timed, which)
+    assert [[f.name for f in folders] for folders in solved.newest(tmp_path)] == [["final"], ["dev-10"]]
 
 
 def test_runs_of_one_design_on_several_models_are_one_result(tmp_path):
