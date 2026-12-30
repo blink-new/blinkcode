@@ -18,8 +18,8 @@ use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
-    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Profile, ReasoningStyle,
-    Temperature,
+    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
+    ReasoningStyle, Temperature,
     endpoint::safe_address,
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
@@ -199,6 +199,9 @@ impl Client {
             let model = Arc::make_mut(&mut known);
             model.context_window = own.context_window.or(model.context_window);
             model.prices = own.prices.clone().or_else(|| model.prices.take());
+        }
+        if known.prices.is_none() && self.0.endpoint.is_ones_own() {
+            Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
     }

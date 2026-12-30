@@ -268,6 +268,12 @@ impl Endpoint {
         self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
     }
 
+    /// A server on this machine that wants no key belongs to whoever sits here. Nobody sends them a
+    /// bill, so what it answers adds nothing to a total, and no price is missing.
+    pub fn is_ones_own(&self) -> bool {
+        self.is_local() && matches!(self.key, Key::None)
+    }
+
     /// The first form of `preferred` that this endpoint speaks, else its own first.
     pub fn format_for(&self, preferred: &[Format]) -> Format {
         let speaks = |format: &&Format| self.formats.contains(format) || self.urls.contains_key(format);

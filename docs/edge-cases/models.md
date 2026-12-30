@@ -196,7 +196,7 @@ How to read this list: [edge-cases.md](../edge-cases.md).
 | MODEL-180 | Templates do not allow a system message in the middle | System reminder or developer role after the first message; server answers 500 "System message must be at the beginning" | Later instructions go as user text for such models | crash or hang, sometimes | ours |
 | MODEL-181 | A model without tool support is chosen | 400 "does not support tools" on the first message | Said before or at the first call, with models that do; no endless retry | crash or hang, common | [opencode#1034](https://github.com/anomalyco/opencode/issues/1034) |
 | MODEL-182 | The local server is killed for lack of memory while it answers | Connection reset at token 500, then connection refused for ever | After the retry limit: "the server at 127.0.0.1:11434 stopped"; the session stays | crash or hang, sometimes | ours |
-| MODEL-183 | A local model has no price | usage without cost for a model on 127.0.0.1 | Shown as "no price" and not as $0.00 spent with a made-up total; a dollar limit says it can't be applied | money, common | [opencode#17223](https://github.com/anomalyco/opencode/issues/17223) |
+| MODEL-183 | A local model has no price | usage without cost for a model on 127.0.0.1 | The list says "local" where a price would stand; such a call adds nothing to a total and doesn't make it unknown | money, common | [opencode#17223](https://github.com/anomalyco/opencode/issues/17223) |
 
 ## Token counts
 

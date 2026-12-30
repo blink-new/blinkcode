@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{RecordedRequest, Reply};
+use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -168,7 +168,27 @@ async fn dollars_are_tokens_times_the_price_that_counts() {
     is(run(&["--settings", &price(50.0).to_string()]).await, 0.08 + 0.03 + 0.01);
 }
 
-/// F-0397, MODEL-183: nobody knows this price, so nobody is told that it was free.
+/// MODEL-183: what runs on this computer has no price. It adds nothing to the total, which stays
+/// known, and a limit in dollars doesn't stand in its way.
+#[tokio::test]
+async fn a_local_model_adds_nothing_to_the_total() {
+    let stage = Stage::new([]).await;
+    let usage = json!({"prompt_tokens": 100, "completion_tokens": 10});
+    let server = FakeModel::start([counted("Hi.", usage)]).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": [{"id": "qwen4:30b"}]})));
+    settings(&stage, &json!({"providers": {"mine": {"baseUrl": format!("{}/v1", server.url())}}}));
+    let args =
+        ["-p", "go", "--model", "mine:qwen4:30b", "--output-format", "json", "--max-budget-usd", "0.01"];
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let result = ended.result();
+    assert_eq!((&result["total_cost_usd"], &result["cost_is_complete"]), (&json!(0.0), &json!(true)));
+    let ended = stage.run(&["models"]).await;
+    let line = ended.stdout.lines().find(|line| line.starts_with("mine:qwen4:30b")).unwrap();
+    assert!(line.trim_end().ends_with("local") && !line.contains('$'), "{line}");
+}
+
+/// F-0397: nobody knows this price, so nobody is told that it was free.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_without_a_price_is_not_free() {
     let usage = json!({"prompt_tokens": 100, "completion_tokens": 10});
