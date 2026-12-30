@@ -251,8 +251,9 @@ impl Client {
         self.0.options.own.get(model)
     }
 
-    /// What the provider calls this model.
-    fn name_there<'a>(&'a self, model: &'a str) -> &'a str {
+    /// What the provider calls this model. Rules about models are about this name, or anybody could
+    /// get around them with a name of their own.
+    pub fn name_there<'a>(&'a self, model: &'a str) -> &'a str {
         self.own(model).and_then(|own| own.name.as_deref()).unwrap_or(model)
     }
 

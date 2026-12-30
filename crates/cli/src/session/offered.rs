@@ -92,7 +92,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         model.tools != Some(false)
             && model.unavailable.is_none()
             && !model.is_retired(now)
-            && config.policy().model(&provider, &model.id).is_ok()
+            && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
     for model in &mut known {
         let own = config.settings().models.get(&model.id);
