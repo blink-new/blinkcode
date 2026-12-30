@@ -12,6 +12,8 @@ use std::{
     sync::Arc,
 };
 
+use serde::Serialize;
+
 use crate::{
     Config, HeldBack, Hook, McpEntry, McpServer, Origin, State, Transport,
     check::clean,
@@ -35,16 +37,54 @@ const KEPT: usize = 20;
 pub(crate) type Hashes = Arc<BTreeMap<String, String>>;
 
 /// A file of the project that a held back command runs, new or changed since the last yes.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RunFile {
     pub path: PathBuf,
     /// The text the person said yes to before. `None` for a file that is new here.
     pub before: Option<String>,
     /// The text it has now, with hidden characters written out. `None` when it isn't text.
     pub now: Option<String>,
+    #[serde(skip)]
     pub(crate) key: String,
+    #[serde(skip)]
     pub(crate) sha256: String,
+    #[serde(skip)]
     pub(crate) raw: Option<String>,
+}
+
+/// A script can hold a key, and this ends up in logs. So its text is not printed.
+impl fmt::Debug for RunFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunFile")
+            .field("path", &self.path)
+            .field("is_new", &self.before.is_none())
+            .field("is_text", &self.now.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why something may not start now.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// Something it runs is new or changed since the person's yes. This is the whole question:
+    /// pass it on as it is, give it to [`Config::approve`] after the yes, and start again.
+    #[error("{0}")]
+    Held(Box<HeldBack>),
+    /// For the person: what is wrong, and what to do.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<Box<HeldBack>> for Refusal {
+    fn from(question: Box<HeldBack>) -> Self {
+        Self::Held(question)
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
 }
 
 /// Something that is about to be started.
@@ -60,7 +100,7 @@ pub enum Start<'a> {
 }
 
 /// Files a command runs, with the hash of the content that was approved.
-type Approved = Vec<(PathBuf, String)>;
+pub(crate) type Approved = Vec<(PathBuf, String)>;
 
 /// One start of one command. Only [`Config::clear_to_start`] makes it, and [`Cleared::start`]
 /// uses it up. What starts a hook, a server, the status line or a command of a plugin takes this
@@ -68,7 +108,7 @@ type Approved = Vec<(PathBuf, String)>;
 #[must_use = "nothing has started yet"]
 #[derive(Debug)]
 pub struct Cleared {
-    program: Option<Program>,
+    program: Program,
     files: Approved,
 }
 
@@ -109,8 +149,6 @@ pub enum NotStarted<E> {
     /// It was started and is stopped again.
     #[error("{} was changed while it started, so it was stopped.", .0.display())]
     Swapped(PathBuf),
-    #[error("There is no command to start.")]
-    NoCommand,
 }
 
 impl Cleared {
@@ -121,8 +159,7 @@ impl Cleared {
     where
         Running: Future<Output = Result<T, E>>,
     {
-        let program = self.program.ok_or(NotStarted::NoCommand)?;
-        let running = run(program).await.map_err(NotStarted::Failed)?;
+        let running = run(self.program).await.map_err(NotStarted::Failed)?;
         let same = |(path, hash): &(PathBuf, String)| hash_of(path).is_ok_and(|(now, _)| now == *hash);
         match self.files.into_iter().find(|file| !same(file)) {
             None => Ok(running),
@@ -172,9 +209,16 @@ impl Start<'_> {
 impl Config {
     /// The way to start a hook, the program of an MCP server or the command that prints its
     /// headers, or a line of the settings. Ask right before each start in `folder`: it reads the
-    /// files the command runs as they are now. An error is what to show: say yes with
-    /// [`Config::approve`], and start with the new `Config`.
-    pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Box<HeldBack>> {
+    /// files the command runs as they are now. After a yes to [`Refusal::Held`] start with the
+    /// `Config` that [`Config::approve`] gives.
+    pub fn clear_to_start(&self, start: Start<'_>, folder: &Path) -> Result<Cleared, Refusal> {
+        let files = self.check_start(start, folder)?;
+        let program = start.program(folder).ok_or_else(|| "There is no command to start.".to_owned())?;
+        Ok(Cleared { program, files })
+    }
+
+    /// The files behind something that may start, or the question about it.
+    pub(crate) fn check_start(&self, start: Start<'_>, folder: &Path) -> Result<Approved, Box<HeldBack>> {
         // One that waits since the files were read has only its name here.
         if let Start::Server(server) = start
             && server.state == State::Held
@@ -189,8 +233,7 @@ impl Config {
             Start::Server(server) => Item::of_server(server),
             Start::Line { name, line } => Item::of_line(name, line, self.origin(name).unwrap_or_default()),
         };
-        let files = self.checker().check(&item, &folders)?;
-        Ok(Cleared { program: start.program(folder), files })
+        self.checker().check(&item, &folders)
     }
 
     pub(crate) fn checker(&self) -> Checker<'_> {
