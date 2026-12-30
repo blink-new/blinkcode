@@ -14,9 +14,11 @@ use crate::plan::real;
 /// command in a sandbox started is not on it.
 ///
 /// Not found are sockets that are made later, while the command runs, outside `/run`.
-pub fn outside() -> BTreeSet<PathBuf> {
-    let list = std::fs::read("/proc/net/unix").unwrap_or_default();
-    let list = String::from_utf8_lossy(&list);
+///
+/// An empty list is not the same as none that can be read: some containers show only part of
+/// `/proc`.
+pub fn outside(proc: &Path) -> Result<BTreeSet<PathBuf>, String> {
+    let list = read(&proc.join("net/unix"))?;
     // `Num RefCount Protocol Flags Type St Inode Path`, where the path may have spaces.
     let paths = list.lines().skip(1).filter_map(|line| {
         let mut rest = line;
@@ -28,35 +30,43 @@ pub fn outside() -> BTreeSet<PathBuf> {
     let (whole, relative): (Vec<&str>, Vec<&str>) = paths.partition(|path| path.starts_with('/'));
     let mut all: BTreeSet<PathBuf> = whole.into_iter().map(PathBuf::from).collect();
     if !relative.is_empty() {
-        let folders = folders_of_processes();
+        let folders = folders_of_processes(proc);
         all.extend(folders.iter().flat_map(|folder| relative.iter().map(|path| folder.join(path))));
     }
-    all.iter()
+    let there = all
+        .iter()
         .filter(|path| path.symlink_metadata().is_ok_and(|about| about.file_type().is_socket()))
-        .filter_map(|path| path.canonicalize().ok())
-        .collect()
+        .filter_map(|path| path.canonicalize().ok());
+    Ok(there.collect())
+}
+
+fn read(list: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(list).map_err(|error| {
+        format!("{} can't be read ({error}), so what has to be closed isn't known", list.display())
+    })?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A socket may be listed by a name relative to where its program was.
-fn folders_of_processes() -> BTreeSet<PathBuf> {
-    let processes = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+fn folders_of_processes(proc: &Path) -> BTreeSet<PathBuf> {
+    let processes = std::fs::read_dir(proc).into_iter().flatten().flatten();
     processes.filter_map(|process| std::fs::read_link(process.path().join("cwd")).ok()).collect()
 }
 
 /// The same places under other names, when a disk or a part of it is mounted twice.
-pub fn other_ways(places: &[PathBuf]) -> Vec<PathBuf> {
-    let list = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+pub fn other_ways(proc: &Path, places: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let list = read(&proc.join("self/mountinfo"))?;
     let mounts = mounts(&list);
     let same = |a: &Path, b: &Path| match (a.metadata(), b.metadata()) {
         (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
         _ => false,
     };
     let there = places.iter().filter(|place| place.exists());
-    there
+    Ok(there
         .flat_map(|place| other_names(&real(place), &mounts))
         .filter(|(other, place)| same(other, place))
         .map(|(other, _)| other)
-        .collect()
+        .collect())
 }
 
 struct Mount<'a> {
@@ -138,10 +148,22 @@ mod tests {
         let folder = folder.path().canonicalize().unwrap();
         let path = folder.join("with space.sock");
         let _open = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let outside = || super::outside(Path::new("/proc")).unwrap();
         assert!(outside().contains(&path));
         std::env::set_current_dir(&folder).unwrap();
         let _open = std::os::unix::net::UnixListener::bind("near.sock").unwrap();
         assert!(outside().contains(&folder.join("near.sock")));
         assert!(!outside().contains(&folder.join("never.sock")));
+    }
+
+    /// `/proc` mounted with `subset=pid` has neither list, and shown as empty they would leave
+    /// every socket and every second name of a key open.
+    #[test]
+    fn lists_that_are_missing_are_not_empty() {
+        let proc = tempfile::tempdir().unwrap();
+        let why = outside(proc.path()).unwrap_err();
+        assert!(why.contains("net/unix can't be read"), "{why}");
+        let why = other_ways(proc.path(), &["/etc".into()]).unwrap_err();
+        assert!(why.contains("mountinfo can't be read"), "{why}");
     }
 }

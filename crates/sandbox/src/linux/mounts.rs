@@ -9,8 +9,7 @@ use std::{
 
 use super::{Options, sockets};
 use crate::{
-    Grant,
-    plan::{Plan, Rule, real},
+    plan::{Filler, Plan, Rule, real},
     runner::Confined,
 };
 
@@ -23,10 +22,12 @@ const KEPT_OF_RUN: &[&str] = &[
     "/run/media",
 ];
 
-const GRAPHICS: &[&str] = &["dri", "dxg", "kfd", "nvhost", "nvidia"];
-const DOCKER: &str = "/run/docker.sock";
-
-pub fn add(options: &mut Options, plan: &Plan, placeholders: &[PathBuf], confined: &Confined<'_>) {
+pub fn add(
+    options: &mut Options,
+    plan: &Plan,
+    fillers: &[(PathBuf, Filler)],
+    confined: &Confined<'_>,
+) -> Result<(), String> {
     let base = if plan.rules.iter().any(|(path, rule)| path == Path::new("/") && *rule <= Rule::Pinned) {
         "--bind"
     } else {
@@ -34,12 +35,6 @@ pub fn add(options: &mut Options, plan: &Plan, placeholders: &[PathBuf], confine
     };
     // Order matters: `/` brings the computer's own `/dev`, `/proc` and `/run` along.
     options.add([base, "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-    if confined.grants.contains(&Grant::Gpu) {
-        for device in graphics() {
-            options.add([OsStr::new("--dev-bind-try"), device.as_os_str(), device.as_os_str()]);
-        }
-    }
-
     let runs: BTreeSet<PathBuf> =
         ["/run", "/var/run"].iter().map(|run| real(Path::new(run))).filter(|run| run.is_dir()).collect();
     for run in &runs {
@@ -48,11 +43,6 @@ pub fn add(options: &mut Options, plan: &Plan, placeholders: &[PathBuf], confine
     for kept in KEPT_OF_RUN {
         options.add(["--ro-bind-try", kept, kept]);
     }
-    let has_docker = confined.grants.contains(&Grant::Docker);
-    if has_docker {
-        options.add(["--bind-try", DOCKER, DOCKER]);
-    }
-
     for (path, rule) in &plan.rules {
         match rule {
             Rule::Writable | Rule::Pinned if path == Path::new("/") => {}
@@ -61,16 +51,20 @@ pub fn add(options: &mut Options, plan: &Plan, placeholders: &[PathBuf], confine
             Rule::Hidden => hide(options, plan, path),
         }
     }
-    for path in placeholders {
-        cover(options, path, "0555");
+    for (path, filler) in fillers {
+        match filler {
+            Filler::Folder => cover(options, path, "0555"),
+            Filler::File(_) => bind(options, "--ro-bind", path),
+        }
     }
     let is_open = |place: &Path| {
         !runs.iter().any(|run| place.starts_with(run))
             && !["/dev", "/proc"].iter().any(|own| place.starts_with(own))
             && plan.rule(place) != Some(Rule::Hidden)
-            && !(has_docker && place == Path::new(DOCKER))
+            && !confined.sockets.iter().any(|opened| opened == place)
     };
-    let sockets: Vec<_> = sockets::outside().into_iter().filter(|socket| is_open(socket)).collect();
+    let outside = sockets::outside(Path::new("/proc"))?;
+    let sockets: Vec<_> = outside.into_iter().filter(|socket| is_open(socket)).collect();
     let mut covered = BTreeSet::new();
     for socket in &sockets {
         // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those
@@ -83,6 +77,7 @@ pub fn add(options: &mut Options, plan: &Plan, placeholders: &[PathBuf], confine
             None => options.add([OsStr::new("--ro-bind"), OsStr::new("/dev/null"), socket.as_os_str()]),
         }
     }
+    Ok(())
 }
 
 fn has_only(folder: &Path, sockets: &[PathBuf]) -> bool {
@@ -110,15 +105,4 @@ fn hide(options: &mut Options, plan: &Plan, path: &Path) {
     }
     let leads_on = plan.rules.iter().any(|(inner, _)| inner != path && inner.starts_with(path));
     cover(options, path, if leads_on { "0111" } else { "0000" });
-}
-
-fn graphics() -> Vec<PathBuf> {
-    let devices = std::fs::read_dir("/dev").into_iter().flatten().flatten();
-    devices
-        .filter(|device| {
-            let name = device.file_name();
-            GRAPHICS.iter().any(|start| name.to_string_lossy().starts_with(start))
-        })
-        .map(|device| device.path())
-        .collect()
 }

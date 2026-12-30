@@ -15,9 +15,11 @@ fn has_compiler() -> bool {
 #[tokio::test]
 async fn no_new_namespaces() {
     let ground = Ground::new();
-    ground.without("unshare --user --map-root-user true").await.ok();
-    let done = ground.inside("unshare --user --map-root-user true").await;
-    assert!(done.code != 0 && done.err.contains("Operation not permitted"), "{done:?}");
+    // Ubuntu lets only programs with a profile do that, and bubblewrap has one.
+    let new = "bwrap --unshare-user --unshare-net --ro-bind / / true";
+    ground.without(new).await.ok();
+    let done = ground.inside(new).await;
+    assert!(done.code != 0 && done.err.contains("namespace"), "{done:?}");
 }
 
 /// A 32-bit program has other numbers for the same calls. The filter must not be fooled.
@@ -129,6 +131,42 @@ async fn protection_lasts_as_long_as_anything_runs() {
     assert_ne!(first.wait().await.unwrap(), 0);
     drop(first);
     assert!(!place.exists());
+}
+
+/// What a killed run leaves in the project goes when the program next starts, not only once a
+/// command runs there again.
+#[tokio::test]
+async fn a_killed_run_leaves_nothing_for_long() {
+    use blinkcode_api::{CommandRequest, CommandRunner, Confinement};
+    let step = std::env::var("BLINKCODE_TEST_STEP").unwrap_or_default();
+    let runner = blinkcode_sandbox::SandboxRunner::new;
+    if step == "start again" {
+        assert!(runner().can_confine());
+        return;
+    }
+    if step == "be killed" {
+        let cwd = std::env::current_dir().unwrap();
+        let confinement =
+            Confinement::Sandbox { writable: vec![cwd.clone()], unreadable: vec![], network: false };
+        let command = "echo up; read wait".into();
+        let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
+        let mut command = runner().start(request).await.unwrap();
+        support::until(&mut command, "up").await;
+        // SAFETY: ends this process at once, without any clean-up.
+        unsafe { libc::raise(libc::SIGKILL) };
+    }
+    let ground = Ground::new();
+    let run = |step: &str| {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "a_killed_run_leaves_nothing_for_long"]);
+        again.current_dir(&ground.project).env("BLINKCODE_TEST_STEP", step).output().unwrap()
+    };
+    let places = [".claude", ".git", ".mcp.json"].map(|name| ground.project.join(name));
+    assert!(!run("be killed").status.success());
+    assert!(places.iter().all(|place| place.exists()), "nothing was left behind, so this proves nothing");
+    // The sandbox ends by itself, because nobody holds its input any more.
+    let gone = || run("start again").status.success() && !places.iter().any(|place| place.exists());
+    support::eventually("the next start cleans up", gone).await;
 }
 
 /// A mount can't cover a link, and a command could put something else in its place.

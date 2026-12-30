@@ -38,6 +38,7 @@ const HOME: &[&str] = &[
     ".fly",
     ".gem/credentials",
     ".git-credentials",
+    ".gnupg",
     ".huggingface/token",
     ".cache/huggingface/token",
     ".kaggle",
@@ -55,13 +56,15 @@ const HOME: &[&str] = &[
     ".pypirc",
     ".railway",
     ".s3cfg",
+    ".ssh",
     ".supabase",
     ".terraform.d/credentials.tfrc.json",
     ".vault-token",
     ".vercel",
     ".wrangler",
-    // Our own sign-in, and those of other agents.
+    // Our own sign-in and sessions, and the sign-in of other agents.
     ".config/blink",
+    ".local/share/blinkcode",
     ".claude.json",
     ".claude/.credentials.json",
     ".codex/auth.json",
@@ -123,18 +126,13 @@ const SYSTEM: &[&str] = &[
     "Pictures/Photos Library.photoslibrary",
 ];
 
-/// Keys that sign commits and open other computers.
-const SIGNING: &[&str] = &[".ssh", ".gnupg"];
+/// In our data folder, for the skills of plugins that bring a script.
+const PLUGINS: &str = "plugins";
 
 /// Keys, logins, browsers and what people typed: hidden from every command in the sandbox.
 /// Tools that read files themselves should hold to the same list.
 pub fn private_places() -> Vec<PathBuf> {
-    places(&BTreeSet::new())
-}
-
-pub(crate) fn places(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
-    let signing = if grants.contains(&Grant::KeychainGit) { &[] } else { SIGNING };
-    let below = || HOME.iter().chain(SYSTEM).chain(signing);
+    let below = || HOME.iter().chain(SYSTEM);
     let mut all: Vec<PathBuf> =
         homes().iter().flat_map(|home| below().map(|place| home.join(place))).collect();
     // Where the person has moved some of them.
@@ -148,10 +146,7 @@ pub(crate) fn places(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     if let Some(cargo) = folder("CARGO_HOME") {
         all.extend(["credentials", "credentials.toml"].map(|file| cargo.join(file)));
     }
-    if signing.is_empty() {
-        let kept = folder("GNUPGHOME");
-        all.retain(|place| Some(place) != kept.as_ref());
-    }
+    all.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
     // Readable only by root, which is what we are in many containers.
     // SAFETY: only asks for a number.
     if unsafe { libc::getuid() } == 0 {
@@ -161,6 +156,29 @@ pub(crate) fn places(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     all.extend(["/mnt/wsl", "/mnt/wslg"].map(PathBuf::from));
     all
+}
+
+/// What can be read in the private places all the same.
+pub(crate) fn shown(grants: &BTreeSet<Grant>) -> Vec<PathBuf> {
+    let homes = homes();
+    let mut data: Vec<_> = homes.iter().map(|home| home.join(".local/share/blinkcode")).collect();
+    data.extend(folder("XDG_DATA_HOME").map(|folder| folder.join("blinkcode")));
+    data.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
+    let mut all: Vec<_> = data.iter().map(|data| data.join(PLUGINS)).filter(|path| path.is_dir()).collect();
+    if grants.contains(&Grant::KeychainGit) {
+        let files = homes.iter().filter_map(|home| std::fs::read_dir(home.join(".ssh")).ok()).flatten();
+        let public = files.flatten().map(|file| file.path()).filter(|path| {
+            // Not a link, which could lead to the other half.
+            path.extension() == Some(OsStr::new("pub")) && path.symlink_metadata().is_ok_and(|a| a.is_file())
+        });
+        all.extend(public);
+    }
+    all
+}
+
+/// The socket of the agent that holds the person's SSH keys.
+pub(crate) fn ssh_agent() -> Option<PathBuf> {
+    folder("SSH_AUTH_SOCK").and_then(|socket| socket.canonicalize().ok())
 }
 
 /// Each names the file or folder with a tool's keys, when it isn't at its usual place.
@@ -190,8 +208,8 @@ pub(crate) fn home() -> Option<PathBuf> {
     folder("HOME").or_else(home_on_file)
 }
 
-/// Both, so that setting `HOME` to something else shows no keys.
-fn homes() -> BTreeSet<PathBuf> {
+/// Both, so that setting `HOME` to something else shows no keys and unprotects nothing.
+pub(crate) fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 
@@ -232,7 +250,5 @@ mod tests {
             assert!(places.contains(&place.into()), "{place}");
         }
         assert!(places.contains(&real.join(".ssh")) && places.contains(&real.join(".config/blink")));
-        let signing = super::places(&BTreeSet::from([Grant::KeychainGit]));
-        assert!(!signing.contains(&real.join(".ssh")) && signing.contains(&real.join(".aws")));
     }
 }
