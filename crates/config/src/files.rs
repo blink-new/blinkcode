@@ -162,8 +162,7 @@ fn follow(path: &Path) -> io::Result<PathBuf> {
 pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let folder = data.join("locks");
     fs::create_dir_all(&folder)?;
-    let target = follow(target)?;
-    let name = canonical(&target).unwrap_or(target);
+    let name = settled(&follow(target)?);
     let path = folder.join(format!("{}.lock", &hash(name.to_string_lossy().as_bytes())[..16]));
     let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
     let start = Instant::now();
@@ -182,6 +181,19 @@ pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::R
     let result = work();
     drop(lock);
     result
+}
+
+/// The true path of a file that may not be there yet. It must not change when the file appears,
+/// or two programs would hold two locks for one file.
+fn settled(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    for folder in path.ancestors() {
+        if let Ok(real) = canonical(folder) {
+            return missing.iter().rev().fold(real, |at, name| at.join(name));
+        }
+        missing.extend(folder.file_name());
+    }
+    path.to_owned()
 }
 
 /// The one true path: links followed, and without the `\\?\` that Windows puts in front.
@@ -230,6 +242,25 @@ mod tests {
         let content = read(&path, 10).unwrap();
         assert_eq!((content.bytes.len(), content.length), (10, 3 << 30));
         assert!(content.is_cut());
+    }
+
+    /// The lock has one name before and after the file is there, however its path is written.
+    #[test]
+    fn a_new_file_keeps_its_lock() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut paths = vec![folder.path().join("a/b.json"), folder.path().join("./a").join("b.json")];
+        fs::create_dir(folder.path().join("a")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a", folder.path().join("link")).unwrap();
+            paths.push(folder.path().join("link/b.json"));
+        }
+        paths.push(folder.path().join("a").join("b.json"));
+        let before: Vec<_> = paths.iter().map(|path| settled(path)).collect();
+        write(&paths[0], b"x").unwrap();
+        let after: Vec<_> = paths.iter().map(|path| settled(path)).collect();
+        assert_eq!(before, after);
+        assert!(after.iter().all(|path| *path == canonical(&paths[0]).unwrap()), "{after:?}");
     }
 
     /// AGENT-459, AGENT-282: writing through links keeps them, and the file's rights.
