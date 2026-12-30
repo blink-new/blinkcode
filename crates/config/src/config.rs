@@ -341,14 +341,18 @@ impl Config {
 
     /// Every file that sets a key, strongest first, and whether its value counts.
     pub fn explain(&self, key: &str) -> Vec<Candidate> {
-        let path: Vec<&str> = key.split('.').collect();
-        let merged = self.merged.at(&path);
+        self.explain_at(&key.split('.').collect::<Vec<_>>())
+    }
+
+    /// The same for a key with dots in it.
+    pub fn explain_at(&self, path: &[&str]) -> Vec<Candidate> {
+        let merged = self.merged.at(path);
         let mut found: Vec<Candidate> = self
             .sources
             .iter()
             .rev()
             .filter_map(|source| {
-                let node = source.node.at(&path)?;
+                let node = source.node.at(path)?;
                 let origin = Origin { level: source.level, file: source.file.clone(), line: node.line };
                 Some(Candidate {
                     value: node.to_value(),
