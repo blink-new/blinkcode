@@ -3,11 +3,15 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Access, Cost, Message, PermissionMode, ToolCall, ToolResult, Usage, model::Effort};
+use crate::{
+    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, Takeover, ToolCall, ToolResult, Usage,
+    model::Effort,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
-    /// Counts up by one inside a session.
+    /// Counts up by one for each recorded event. A live piece carries the number of the
+    /// recorded event before it.
     pub seq: u64,
     /// Milliseconds since 1970.
     pub at: u64,
@@ -37,6 +41,11 @@ pub enum EventBody {
     MessageAdded {
         message: Message,
     },
+    /// The turn was interrupted before the model read these. They belong to the person again,
+    /// and nothing of them is sent.
+    PromptsReturned {
+        prompts: Vec<Vec<Part>>,
+    },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
         text: String,
@@ -58,11 +67,15 @@ pub enum EventBody {
         call_id: String,
         text: String,
     },
+    /// Comes exactly once for every call, also for one that never started because it was
+    /// refused, unreadable or interrupted.
     ToolFinished {
         call_id: String,
         result: ToolResult,
         duration_ms: u64,
-        /// For the screen only, such as a diff. The model never sees it.
+        /// For the screen only. The model never sees it. All keys are optional: `summary`, a
+        /// few words on what came of it (`12 passed`, `exit 101`); `path` and `diff`, a file
+        /// and its change as a unified diff with three lines around each part.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<Value>,
     },
@@ -80,6 +93,12 @@ pub enum EventBody {
         allowed: bool,
         by: String,
     },
+    /// A rule refused a call, or it needed a person and nobody was there.
+    PermissionDenied {
+        call: ToolCall,
+        access: Access,
+        reason: String,
+    },
     QuestionAsked {
         request_id: String,
         questions: Vec<Question>,
@@ -91,6 +110,7 @@ pub enum EventBody {
     TodosChanged {
         todos: Vec<Todo>,
     },
+    /// What one model call used. The total of a session is the sum of these, over all agents.
     UsageUpdated {
         model: String,
         usage: Usage,
@@ -98,8 +118,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// The call failed and is sent again after `delay_ms`. Whatever this answer had streamed so
+    /// far is void: the next one starts from the beginning.
     Retrying {
         attempt: u32,
+        max_attempts: u32,
         delay_ms: u64,
         reason: String,
     },
@@ -127,6 +150,14 @@ pub enum EventBody {
         #[serde(default = "yes")]
         conversation: bool,
     },
+    /// Another agent left a job half done in this folder. Never written to the session file.
+    TakeoverFound {
+        takeover: Takeover,
+    },
+    /// The answer to `PlanRewind`. Never written to the session file.
+    RewindPlanned {
+        plan: RewindPlan,
+    },
     AgentStarted {
         id: String,
         name: String,
@@ -138,12 +169,29 @@ pub enum EventBody {
         ok: bool,
         summary: String,
     },
+    /// A command that goes on after its tool call returned.
+    BackgroundStarted {
+        id: String,
+        title: String,
+    },
+    BackgroundFinished {
+        id: String,
+        note: String,
+    },
     Notice {
         text: String,
     },
     Error {
+        kind: ErrorKind,
         message: String,
-        retryable: bool,
+        /// Where the person can solve it, such as the page that adds money.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    /// Comes just before the `TurnFinished` of a turn that wasn't stopped.
+    TurnReceipt {
+        turn: u64,
+        receipt: Receipt,
     },
     TurnFinished {
         turn: u64,
@@ -157,7 +205,8 @@ fn yes() -> bool {
 }
 
 impl EventBody {
-    /// False for the live pieces a later event repeats in full.
+    /// False for the live pieces a later event repeats in full, and for offers and answers
+    /// that mean nothing later.
     pub fn is_recorded(&self) -> bool {
         !matches!(
             self,
@@ -165,7 +214,34 @@ impl EventBody {
                 | Self::ReasoningDelta { .. }
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
+                | Self::TakeoverFound { .. }
+                | Self::RewindPlanned { .. }
         )
+    }
+}
+
+/// What a front end offers next: signing in, adding money, trying again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    SignIn,
+    Payment,
+    RateLimited,
+    ContextTooLong,
+    Refused,
+    BadRequest,
+    Unavailable,
+    /// The model said nothing, more than once.
+    EmptyAnswer,
+    /// The session could not be saved.
+    Storage,
+    Internal,
+}
+
+impl ErrorKind {
+    /// Whether sending the same thing again later can work.
+    pub fn may_pass(self) -> bool {
+        matches!(self, Self::RateLimited | Self::Unavailable | Self::EmptyAnswer | Self::Storage)
     }
 }
 
@@ -211,7 +287,7 @@ pub enum TodoStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Part, Role};
+    use crate::{Role, report::Check};
 
     fn round_trip(body: EventBody) -> serde_json::Value {
         let event = Event { seq: 7, at: 1, agent_id: None, body };
@@ -262,7 +338,20 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_survives_the_session_file() {
+        let receipt = Receipt {
+            checks: vec![Check { command: "make test".into(), exit_code: 0, summary: None }],
+            unproved: vec!["the Windows build".into()],
+            ..Receipt::default()
+        };
+        let json = round_trip(EventBody::TurnReceipt { turn: 1, receipt });
+        assert_eq!(json["receipt"]["checks"][0]["exit_code"], 0);
+        assert!(json["receipt"].get("review").is_none());
+    }
+
+    #[test]
     fn live_pieces_are_not_recorded() {
+        assert!(!EventBody::RewindPlanned { plan: RewindPlan::default() }.is_recorded());
         assert!(!EventBody::TextDelta { text: "a".into() }.is_recorded());
         assert!(EventBody::Notice { text: "a".into() }.is_recorded());
     }

@@ -43,6 +43,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 |---|---|---|
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
+| `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
 | `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
@@ -55,7 +56,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
-A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
+Everything that talks to the network does it through `net`, so a proxy or a company certificate is set once. A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
 
 **One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
 
@@ -66,9 +67,10 @@ A leaf crate never depends on the engine, and `tui` never on anything but `proto
 1. Collect the prompt, attachments, and notes about what changed since the last turn.
 2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
-4. For each tool call: repair and validate the arguments, ask `access`, ask the permission engine, run `PreToolUse` hooks, run it, run `PostToolUse` hooks. Calls that only read run side by side.
+4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
