@@ -375,6 +375,7 @@ impl App {
         let name = text.trim_start_matches('/').split_whitespace().next().unwrap_or("").to_owned();
         let asked = commands::read(text);
         match asked {
+            Asked::Prompt => return false,
             Asked::Unknown if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.confirmed_message.as_deref() == Some(text) => {
                 self.confirmed_message = None;
@@ -435,7 +436,7 @@ impl App {
             Asked::Usage => self.show_usage(),
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Ours(command, argument) => self.effects.push(Effect::Ours { command, argument }),
-            Asked::Wrong(_) | Asked::Unknown => {}
+            Asked::Wrong(_) | Asked::Unknown | Asked::Prompt => {}
         }
         true
     }

@@ -54,6 +54,12 @@ pub const BUILTINS: &[Builtin] = &[
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
     builtin("config", &["settings"], "key=value", "See and change a setting"),
+    builtin(
+        "init",
+        &[],
+        "what matters to you",
+        "Write an AGENTS.md for this project, or improve the one there is",
+    ),
     builtin("memory", &[], "file", "The instructions and notes it reads, to open or to switch off"),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
@@ -133,6 +139,8 @@ pub enum Asked {
     Redo,
     Agents,
     Engine(Command),
+    /// A prompt the engine fills in, sent as it was typed.
+    Prompt,
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
     /// Not a command of ours.
@@ -153,6 +161,7 @@ pub fn read(line: &str) -> Asked {
         "help" => Asked::Help,
         "usage" => Asked::Usage,
         "status" => Asked::Status,
+        "init" => Asked::Prompt,
         name if is_ours(name).is_some() => Asked::Ours(name, rest.to_owned()),
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,

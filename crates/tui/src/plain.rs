@@ -262,7 +262,7 @@ impl Plain {
                 | Asked::Ours(..) => {
                     return self.say("This needs the full screen.");
                 }
-                Asked::Unknown => {}
+                Asked::Unknown | Asked::Prompt => {}
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });

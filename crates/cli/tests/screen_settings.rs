@@ -225,3 +225,53 @@ async fn the_screen_says_that_a_file_was_cut() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     assert_eq!(leave(terminal), 0);
 }
+
+/// F-0120: `/init` gives the model the real commands of the project. A file that isn't there is
+/// written, and one that is there changes only after the person saw how.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_agents_file_is_made_and_a_present_one_improved() {
+    let stage = Stage::new([]).await;
+    let path = stage.project.path().join("AGENTS.md");
+    stage.write("package.json", r#"{"scripts": {"build": "tsc -b", "test": "vitest run"}}"#);
+    stage.write("pnpm-lock.yaml", "");
+    let first = "Build: pnpm run build\nTest: pnpm run test\n";
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", json!({"file_path": path, "content": first}))]));
+    stage.model.push(Reply::text("Written."));
+    let terminal = ready(&stage);
+    say(&terminal, "/init the api matters most");
+    terminal.wait_for("AGENTS.md?").unwrap();
+    assert!(!path.exists());
+    let asked = stage.asked()[0].to_string();
+    for part in [
+        "`pnpm run build` runs `tsc -b`",
+        "`pnpm run test` runs `vitest run`",
+        "There is none yet",
+        "the api matters most",
+    ] {
+        assert!(asked.contains(part), "{part} in {asked}");
+    }
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Written.").unwrap();
+    assert_eq!(stage.read("AGENTS.md"), first);
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    let edit =
+        json!({"file_path": path, "old_string": "pnpm run test", "new_string": "pnpm vitest run a.test.ts"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("As it was."));
+    say(&terminal, "/init");
+    terminal.wait_for("Change AGENTS.md?").unwrap();
+    terminal.wait_for("+ Test: pnpm vitest run a.test.ts").unwrap();
+    assert!(stage.asked()[2].to_string().contains("AGENTS.md already"));
+    assert_eq!(stage.read("AGENTS.md"), first, "not before the yes");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    // Escape says no to the call, and pressed a little later it stops the turn as well.
+    let is_over = |screen: &str| screen.contains("As it was.") || screen.contains("Stopped after");
+    terminal.wait_until("the turn to end", is_over).unwrap();
+    assert!(!terminal.screen().contains("every coding agent reads first"), "{}", terminal.screen());
+    assert_eq!(stage.read("AGENTS.md"), first, "and not after a no");
+    assert_eq!(leave(terminal), 0);
+}

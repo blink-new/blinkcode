@@ -13,6 +13,8 @@ use blinkcode_config::{
 };
 use blinkcode_engine::{SkillText, Surroundings};
 
+use super::init;
+
 pub struct Around {
     config: Config,
     found: Extensions,
@@ -58,7 +60,10 @@ impl Around {
 
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
-        let skill = self.found.skill(name)?;
+        let Some(skill) = self.found.skill(name) else {
+            // The person's own skill with this name comes first.
+            return (by_person && name == init::NAME).then(|| Ok(init::text(&self.config, arguments)));
+        };
         let name = &skill.entry.name;
         if by_person && !skill.for_person {
             return Some(Err(format!("{name} is only for the model to use.")));

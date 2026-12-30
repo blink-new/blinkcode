@@ -6,6 +6,7 @@ mod careful;
 mod extensions;
 mod facts;
 mod files;
+mod init;
 mod live;
 mod notes;
 mod parts;

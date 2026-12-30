@@ -928,11 +928,13 @@ impl Body {
 }
 
 /// The parts of a prompt that the person wrote. The program adds parts of its own, each
-/// beginning with one of these tags: the state of the machine in front of the first prompt,
-/// and notes such as the output of a hook.
+/// beginning with one of these tags: the state of the machine in front of the first prompt, the
+/// text of a skill behind its name, and notes such as the output of a hook.
 fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
-        Part::Text { text } => text.starts_with("<environment>\n") || text.starts_with(PROGRAM_NOTE),
+        Part::Text { text } => {
+            ["<environment>\n", "<skill name=\"", PROGRAM_NOTE].iter().any(|start| text.starts_with(start))
+        }
         _ => false,
     };
     // A message of one part is somebody's words, also when they begin like that.
@@ -1252,7 +1254,11 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.set_folder("/work/shop");
         let part = |text: &str| Part::Text { text: text.into() };
-        let parts = vec![part("<environment>\nDate: x\n</environment>"), part("fix it")];
+        let parts = vec![
+            part("<environment>\nDate: x\n</environment>"),
+            part("fix it"),
+            part("<skill name=\"a\" folder=\"/s\">\nlong\n</skill>"),
+        ];
         transcript.message(&Message { role: Role::User, parts }, 0);
         transcript.message(&Message::user("<environment>\nmine"), 0);
         for (id, path) in [("a", "/work/shop/src/a.rs"), ("b", "/work/shopping/b.rs")] {
