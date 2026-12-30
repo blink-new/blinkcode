@@ -138,6 +138,8 @@ class Finished:
     message: str
     #: False if the harness itself was never started.
     agent_ran: bool
+    #: When the harness was done, in seconds since 1970.
+    agent_ended: float | None
     agent_seconds: float | None
     trial_seconds: float | None
     #: The harness's own trajectory in ATIF, if it wrote one.
@@ -158,6 +160,7 @@ def read(job: Path) -> Finished | None:
             exception=trouble.get("exception_type"),
             message=(trouble.get("exception_message") or "")[:500],
             agent_ran=bool((result.get("agent_execution") or {}).get("started_at")),
+            agent_ended=_moment((result.get("agent_execution") or {}).get("finished_at")),
             agent_seconds=_seconds(result.get("agent_execution")),
             trial_seconds=_seconds(result),
             trajectory=trajectory if trajectory.exists() else None,
@@ -165,13 +168,13 @@ def read(job: Path) -> Finished | None:
     return None
 
 
+def _moment(text: str | None) -> float | None:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() if text else None
+
+
 def _seconds(span: dict[str, Any] | None) -> float | None:
-    if not span or not span.get("started_at") or not span.get("finished_at"):
-        return None
-    begin, end = (
-        datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at")
-    )
-    return (end - begin).total_seconds()
+    begin, end = (_moment((span or {}).get(key)) for key in ("started_at", "finished_at"))
+    return None if begin is None or end is None else end - begin
 
 
 async def fetch(package: str, home: Path, target: Path | None = None) -> None:
