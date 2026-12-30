@@ -13,6 +13,7 @@ use tokio::{
     process::{Child, Command},
 };
 
+use super::{CommandLine, HookCommand};
 use crate::lock;
 
 /// More output than this is not an answer.
@@ -36,34 +37,28 @@ impl Done {
     }
 }
 
-pub(super) struct Program<'a> {
-    pub command: &'a str,
-    pub args: Option<&'a [String]>,
-    pub shell: Option<&'a str>,
-}
-
-impl Program<'_> {
+impl CommandLine {
     fn command(&self) -> Command {
-        if let Some(args) = self.args {
-            let mut command = Command::new(self.command);
+        if let Some(args) = &self.args {
+            let mut command = Command::new(&self.command);
             command.args(args);
             return command;
         }
-        let powershell = self.shell.is_some_and(|shell| shell.eq_ignore_ascii_case("powershell"));
-        let (shell, options): (&str, &[&str]) = match self.shell {
+        let powershell = self.shell.as_deref().is_some_and(|shell| shell.eq_ignore_ascii_case("powershell"));
+        let (shell, options): (&str, &[&str]) = match self.shell.as_deref() {
             _ if powershell => ("powershell", &["-NoProfile", "-NonInteractive", "-Command"]),
             Some(shell) => (shell, &["-c"]),
             None if cfg!(windows) => ("cmd", &["/C"]),
             None => ("sh", &["-c"]),
         };
         let mut command = Command::new(shell);
-        command.args(options).arg(self.command);
+        command.args(options).arg(&self.command);
         command
     }
 }
 
 pub(super) async fn command(
-    program: &Program<'_>,
+    hook: &dyn HookCommand,
     cwd: &Path,
     env: Vec<(String, String)>,
     input: &str,
@@ -71,19 +66,23 @@ pub(super) async fn command(
     exported: &Arc<Mutex<Vec<(String, String)>>>,
 ) -> Done {
     let env_file = tempfile::NamedTempFile::new().ok();
-    let mut command = program.command();
-    command.current_dir(cwd).env_clear().envs(env);
-    if let Some(file) = &env_file {
-        command.env("CLAUDE_ENV_FILE", file.path());
-    }
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return Done::failed(format!("it can't be started: {error}")),
+    let env_path = env_file.as_ref().map(|file| file.path().to_owned());
+    let start = move |line: CommandLine| {
+        let mut command = line.command();
+        command.current_dir(cwd).env_clear().envs(env);
+        if let Some(path) = env_path {
+            command.env("CLAUDE_ENV_FILE", path);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command.spawn()?;
+        Ok(Started { _group: Group(child.id()), child })
     };
-    let group = Group(child.id());
+    let Started { _group: group, child } = match hook.start(Box::new(start)).await {
+        Ok(started) => started,
+        Err(problem) => return Done::failed(format!("it can't be started: {problem}")),
+    };
     let done = match tokio::time::timeout(time, talk(child, input)).await {
         Ok(done) => done,
         Err(_) => Done::failed(format!("it took longer than {} s and was ended", time.as_secs_f32())),
@@ -93,6 +92,12 @@ pub(super) async fn command(
         lock(exported).extend(read_exports(&text));
     }
     done
+}
+
+/// A hook that runs. Dropping it ends the program and what that started.
+pub struct Started {
+    child: Child,
+    _group: Group,
 }
 
 /// A hook and everything it started. Dropping it ends what is left.

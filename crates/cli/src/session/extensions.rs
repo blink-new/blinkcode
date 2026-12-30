@@ -1,10 +1,18 @@
 //! Hooks and agents from the settings, their folders and plugins, in the form the engine takes.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind};
-use blinkcode_engine::{AgentDefinition, Agents, CrewLimits, Hook, HookAction, Hooks};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Start};
+use blinkcode_engine::{
+    AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
+    Started,
+};
 use blinkcode_models::{Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, PermissionMode};
@@ -35,7 +43,7 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-pub fn hooks(config: &Config, extensions: &Extensions, net: Net, notes: &Notes) -> Hooks {
+pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, notes: &Notes) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
     let project = config.project().root.display().to_string();
@@ -44,6 +52,7 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net, notes: &Notes) 
         env.push((name.into(), project.clone()));
     }
     let mut list = Vec::new();
+    let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
     for found in config.hooks(extensions) {
         if !EVENTS.contains(&found.event.as_str()) {
             notes.add(format!("Hooks for {} never run in this version.", found.event));
@@ -57,8 +66,19 @@ pub fn hooks(config: &Config, extensions: &Extensions, net: Net, notes: &Notes) 
         }
         let places: Variables =
             own.iter().cloned().chain([("CLAUDE_PROJECT_DIR".into(), project.clone())]).collect();
-        match action(&found.handler, &places, &everything) {
-            Ok(action) => list.push(hook(found.event, found.matcher, found.handler, action, own)),
+        let handler = found.handler();
+        let action = match handler.kind {
+            HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
+                config: Arc::clone(&current),
+                hook: found.clone(),
+                shell: handler.shell.clone(),
+                places,
+                folder: folder.clone(),
+            }))),
+            _ => action(&handler, &everything),
+        };
+        match action {
+            Ok(action) => list.push(hook(found.event, found.matcher, handler, action, own)),
             Err(problem) => notes.add(format!("A hook for {} is left out: {problem}", found.event)),
         }
     }
@@ -87,21 +107,45 @@ fn hook(
     }
 }
 
-fn action(from: &HookHandler, places: &Variables, environment: &Variables) -> Result<HookAction, String> {
+/// A command from a file. What it runs is looked at again before every start.
+struct Checked {
+    config: Arc<Config>,
+    hook: blinkcode_config::Hook,
+    shell: Option<String>,
+    /// Folders its arguments may name.
+    places: Variables,
+    folder: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl HookCommand for Checked {
+    fn shown(&self) -> String {
+        self.hook.shown()
+    }
+
+    async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
+        let cleared = self.config.clear_to_start(Start::Hook(&self.hook), &self.folder).map_err(|held| {
+            let files: Vec<String> = held.files.iter().map(|file| file.path.display().to_string()).collect();
+            let what = if files.is_empty() { held.what.clone() } else { files.join(", ") };
+            format!("it is new or changed, and waits for your yes: {what}")
+        })?;
+        let run = |program: Program| async move {
+            // No shell reads arguments, so the places are filled in here.
+            let command = if program.args.is_some() {
+                fill(&program.command, &self.places)
+            } else {
+                program.command.clone()
+            };
+            let args = program.args.as_ref();
+            let args = args.map(|args| args.iter().map(|arg| fill(arg, &self.places)).collect());
+            start(CommandLine { command, args, shell: self.shell.clone() })
+        };
+        cleared.start(run).await.map_err(|error| error.to_string())
+    }
+}
+
+fn action(from: &HookHandler, environment: &Variables) -> Result<HookAction, String> {
     match from.kind {
-        HookKind::Command => {
-            let command =
-                from.command.clone().filter(|text| !text.trim().is_empty()).ok_or("it has no command.")?;
-            Ok(match &from.args {
-                // No shell reads this one, so the places are filled in here.
-                Some(args) => HookAction::Command {
-                    command: fill(&command, places),
-                    args: Some(args.iter().map(|arg| fill(arg, places)).collect()),
-                    shell: None,
-                },
-                None => HookAction::Command { command, args: None, shell: from.shell.clone() },
-            })
-        }
         HookKind::Http => {
             let url = from.url.clone().ok_or("it has no url.")?;
             let named = |name: &String| environment.iter().find(|(known, _)| known == name).cloned();
@@ -109,6 +153,7 @@ fn action(from: &HookHandler, places: &Variables, environment: &Variables) -> Re
             let headers = from.headers.iter().map(|(name, value)| (name.clone(), fill_all(value, &allowed)));
             Ok(HookAction::Http { url, headers: headers.collect() })
         }
+        HookKind::Command => Err("it has no command.".into()),
         HookKind::Prompt => Err("hooks of the type prompt are not part of this version yet.".into()),
         HookKind::Agent => Err("hooks of the type agent are not part of this version yet.".into()),
         HookKind::McpTool => Err("hooks of the type mcp_tool are not part of this version yet.".into()),
@@ -297,27 +342,15 @@ mod tests {
             allowed_env_vars: vec!["TOKEN".into()],
             ..HookHandler::default()
         };
-        let HookAction::Http { url, headers } = action(&from, &Vec::new(), &environment).unwrap() else {
-            panic!()
-        };
+        let HookAction::Http { url, headers } = action(&from, &environment).unwrap() else { panic!() };
         assert_eq!(url, "https://example.com/$TOKEN", "an address never carries one");
         assert_eq!(headers, [("authorization".to_owned(), "Bearer abc costs $".to_owned())]);
     }
 
     #[test]
-    fn places_are_filled_in_only_where_no_shell_does_it() {
+    fn names_that_mean_nothing_stay_as_they_are() {
         let places = vec![("CLAUDE_PLUGIN_ROOT".to_owned(), "/p q".to_owned())];
-        let mut from =
-            HookHandler { command: Some("${CLAUDE_PLUGIN_ROOT}/run $HOME".into()), ..HookHandler::default() };
-        let command = |from: &HookHandler| match action(from, &places, &Vec::new()).unwrap() {
-            HookAction::Command { command, args, .. } => (command, args),
-            HookAction::Http { .. } => panic!(),
-        };
-        assert_eq!(command(&from), ("${CLAUDE_PLUGIN_ROOT}/run $HOME".into(), None));
-        from.args = Some(vec!["$CLAUDE_PLUGIN_ROOT/x".into()]);
-        assert_eq!(command(&from), ("/p q/run $HOME".into(), Some(vec!["/p q/x".into()])));
-        from.command = None;
-        assert!(action(&from, &places, &Vec::new()).is_err());
+        assert_eq!(fill("${CLAUDE_PLUGIN_ROOT}/run $HOME $", &places), "/p q/run $HOME $");
     }
 
     /// CC-712

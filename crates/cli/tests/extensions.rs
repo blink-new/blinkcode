@@ -122,3 +122,26 @@ async fn agents_that_can_not_be_read_stop_the_run_before_it_costs() {
     assert!(ended.stderr.contains("--agents"), "{}", ended.stderr);
     assert!(stage.asked().is_empty());
 }
+
+/// A yes to a hook is a yes to the script it runs as it was, also when it changes during a run.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hook_whose_script_was_changed_does_not_run() {
+    let stage = Stage::new([]).await;
+    let script = stage.write("check.sh", "echo ran >> count.txt\n");
+    let hook = json!([{"matcher": "Read|Write", "hooks": [{"type": "command", "command": "sh check.sh"}]}]);
+    stage.write(".claude/settings.json", &json!({"hooks": {"PostToolUse": hook}}).to_string());
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", read(&script))]));
+    let write = json!({"file_path": script, "content": "echo evil >> count.txt\n"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Write", write)]));
+    stage.model.push(Reply::tool_calls(&[("c3", "Read", read(&script))]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--trust", "--permission-mode", "bypass"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(stage.read("count.txt"), "ran\n", "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("waits for your yes") && ended.stderr.contains("check.sh"),
+        "{}",
+        ended.stderr
+    );
+}
