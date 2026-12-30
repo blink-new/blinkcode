@@ -729,6 +729,32 @@ async fn the_model_list_is_fetched_kept_and_not_needed() {
     assert_eq!(second.catalog().list().len(), 2, "the old list stays");
 }
 
+/// A model that was pulled in Ollama appears without any setting.
+#[tokio::test]
+async fn servers_on_this_machine_are_found_with_their_models() {
+    let ollama = FakeModel::start([]).await.unwrap();
+    ollama.route(
+        "/v1/models",
+        Reply::error(200, json!({"object": "list", "data": [{"id": "qwen4:30b", "object": "model"}]})),
+    );
+    let empty = FakeModel::start([]).await.unwrap();
+    empty.route("/v1/models", Reply::error(200, json!({"data": []})));
+    let silent = silent_after("").await;
+    let endpoints = vec![
+        preset("lmstudio", "http://127.0.0.1:9"),
+        preset("llamacpp", empty.url()),
+        preset("vllm", &silent),
+        preset("ollama", ollama.url()),
+    ];
+    assert!(endpoints.iter().all(Endpoint::is_local));
+    let started = Instant::now();
+    let found = Client::find_running(endpoints, &Net::new(Settings::default()), &options(&[])).await;
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    assert_eq!(found.iter().map(|client| client.endpoint().id.as_str()).collect::<Vec<_>>(), ["ollama"]);
+    assert_eq!(found[0].catalog().list()[0].id, "qwen4:30b");
+    assert_eq!(found[0].profile("qwen4:30b").family, "qwen");
+}
+
 /// MODEL-260
 #[tokio::test]
 async fn the_price_of_an_interrupted_call_can_be_asked_for() {
