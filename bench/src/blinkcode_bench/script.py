@@ -89,11 +89,20 @@ def _filler(schema: dict[str, Any]) -> Any:
     )
 
 
+#: Codex can offer one tool that runs JavaScript, from which its shell is called.
+_FROM_JAVASCRIPT = """const command = %s;
+const found = await (tools.shell_command
+  ? tools.shell_command({ command })
+  : tools.exec_command({ cmd: command }));
+text(typeof found === "string" ? found : found.output ?? found);"""
+
+
 def shell_call(tools: Sequence[ToolSpec], command: str) -> ToolCall:
     """A call of the agent's own shell tool, with every argument its schema requires."""
     tool = _shell(tools)
     if tool.takes_text:
-        return ToolCall(tool.name, command)
+        javascript = tool.name == "exec"
+        return ToolCall(tool.name, _FROM_JAVASCRIPT % json.dumps(command) if javascript else command)
     properties = tool.schema.get("properties") or {}
     key = next((name for name in ("command", "cmd", "script") if name in properties), None)
     if key is None:

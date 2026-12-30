@@ -17,13 +17,11 @@ from typing import override
 
 from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.agents.installed.claude_code import ClaudeCode as HarborClaudeCode
-from harbor.agents.installed.codex import Codex as HarborCodex
 from harbor.agents.installed.kimi_code import KimiCode as HarborKimiCode
 from harbor.agents.installed.opencode_v2 import OpenCodeV2 as HarborOpenCodeV2
-from harbor.agents.installed.pi import Pi as HarborPi
 from harbor.environments.base import BaseEnvironment
 
-from . import harbor_job
+from . import harbor_job, rivals
 from .harbor_job import BENCH, HARBOR_COMMIT, Arm
 
 EMPTY_TASK = BENCH / "kits" / "empty-task"
@@ -34,9 +32,9 @@ _LEFT_OUT = ("*/cli-linux-*-musl", "*/cli-linux-*-baseline", "root/.nvm/.cache",
 _PLACES = ("root/.nvm", "root/.local", "root/.harbor", "usr/local/bin/node", "usr/local/bin/codex")
 
 
-def kit_file(agent: str, version: str) -> Path:
+def kit_file(name: str, version: str) -> Path:
     """One for each version of the harness and of Harbor."""
-    return FOLDER / f"{agent}-{version}-harbor-{HARBOR_COMMIT[:7]}.tgz"
+    return FOLDER / f"{name}-{version}-harbor-{HARBOR_COMMIT[:7]}.tgz"
 
 
 class _FromKit(BaseInstalledAgent):
@@ -56,7 +54,7 @@ class ClaudeCode(_FromKit, HarborClaudeCode):
     pass
 
 
-class Codex(_FromKit, HarborCodex):
+class Codex(_FromKit, rivals.Codex):
     pass
 
 
@@ -64,7 +62,7 @@ class OpenCodeV2(_FromKit, HarborOpenCodeV2):
     pass
 
 
-class Pi(_FromKit, HarborPi):
+class Pi(_FromKit, rivals.Pi):
     pass
 
 
@@ -72,7 +70,14 @@ class KimiCode(_FromKit, HarborKimiCode):
     pass
 
 
-_CLASSES = {kind.name(): kind for kind in (ClaudeCode, Codex, OpenCodeV2, Pi, KimiCode)}
+#: For each agent of arms.toml the one that installs it from a kit.
+_CLASSES: dict[str, type[_FromKit]] = {
+    "claude-code": ClaudeCode,
+    f"{rivals.__name__}:Codex": Codex,
+    "opencode-v2": OpenCodeV2,
+    f"{rivals.__name__}:Pi": Pi,
+    "kimi-code": KimiCode,
+}
 
 
 def with_kit(arm: Arm) -> Arm:
@@ -111,13 +116,13 @@ _making = asyncio.Lock()
 async def fitted(arm: Arm) -> Arm:
     """The arm with its kit, made now if it is the first time. One at a time: several trials may ask."""
     async with _making:
-        if not kit_file(arm.agent, arm.version).exists():
+        if not kit_file(_CLASSES[arm.agent].name(), arm.version).exists():
             await _make(arm)
     return with_kit(arm)
 
 
 async def _make(arm: Arm) -> None:
-    kit, folder = kit_file(arm.agent, arm.version), FOLDER
+    kit, folder = kit_file(_CLASSES[arm.agent].name(), arm.version), FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     job = harbor_job.config(
         arm, name=f"install-{arm.key}", folder=folder / "jobs", task={"path": str(EMPTY_TASK)},

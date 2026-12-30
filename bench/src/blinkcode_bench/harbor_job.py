@@ -69,8 +69,13 @@ def harbor() -> str:
     return str(command)
 
 
-def _filled(settings: dict[str, Any], effort: str) -> dict[str, Any]:
-    return {name: effort if value == "{effort}" else value for name, value in settings.items()}
+def _filled(settings: Any, words: dict[str, str]) -> Any:
+    """The settings of an arm with `{effort}` and `{model}` put in, also in names."""
+    if isinstance(settings, dict):
+        return {_filled(name, words): _filled(value, words) for name, value in settings.items()}
+    if isinstance(settings, list):
+        return [_filled(value, words) for value in settings]
+    return words.get(settings, settings) if isinstance(settings, str) else settings
 
 
 def config(
@@ -85,14 +90,15 @@ def config(
     environment: str,
 ) -> dict[str, Any]:
     """The job file. Nothing of the task is changed: not its time, its machine or its network."""
+    words = {"{effort}": effort, "{model}": model}
     agent: dict[str, Any] = {
         ("import_path" if ":" in arm.agent else "name"): arm.agent,
         "model_name": f"deepseek/{model}",
         "base_url": address + arm.path,
         "model_api_key_name": TOKEN,
         "model_api_format": _FORMATS[arm.format],
-        "kwargs": {"version": arm.version, **_filled(arm.kwargs, effort)},
-        "env": _filled(arm.env, effort),
+        "kwargs": {"version": arm.version, **_filled(arm.kwargs, words)},
+        "env": _filled(arm.env, words),
     }
     return {
         "job_name": name,

@@ -34,7 +34,14 @@ def a_model(url: str, **more) -> Model:
     provider = Provider(
         "scripted", "SCRIPTED_KEY", ("low", "high"), {**addresses, **more.pop("addresses", {})}
     )
-    settings = {"input": 1.0, "cached_input": 0.1, "output": 10.0, "max_output_tokens": 1000, **more}
+    settings = {
+        "input": 1.0,
+        "cached_input": 0.1,
+        "output": 10.0,
+        "max_output_tokens": 1000,
+        "context": 9000,
+        **more,
+    }
     return Model(name="open-model", upstream_model="open-model-v1", provider=provider, **settings)
 
 

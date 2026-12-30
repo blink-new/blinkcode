@@ -1,7 +1,7 @@
 # The harnesses that are compared, each run by Harbor's own adapter in the task's container.
 # Every arm gets the same model, provider, effort, time, machine and network; the proxy enforces the first
 # three. What is set here is only how to reach the model, its true size, and what its vendor publishes for it.
-# `{effort}` is the effort of the run; each adapter has its own place for it.
+# `{effort}` and `{model}` are those of the run; each adapter has its own place for them.
 # `unattended` says how the harness runs without a person: every command runs without a question and without
 # a sandbox of the harness, because the task's container is the sandbox. It is printed with the results.
 
@@ -22,17 +22,19 @@ version = "2.1.358"
 unattended = "`--permission-mode bypassPermissions`"
 format = "messages"
 # https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code/, read 2026-12-30.
-env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW = "786432" }
+# The output limit is the one the makers of Terminal-Bench use for Claude Code.
+env = { CLAUDE_CODE_AUTO_COMPACT_WINDOW = "786432", CLAUDE_CODE_MAX_OUTPUT_TOKENS = "128000" }
 kwargs = { reasoning_effort = "{effort}" }
 
 [codex]
 label = "Codex CLI"
-agent = "codex"
+# With the catalogue DeepSeek publishes for its models in Codex: size, tools and instructions.
+agent = "blinkcode_bench.rivals:Codex"
 version = "0.180.0"
 unattended = "`--dangerously-bypass-approvals-and-sandbox`"
 format = "responses"
 path = "/v1"
-kwargs = { reasoning_effort = "{effort}" }
+kwargs = { reasoning_effort = "{effort}", config = { model_catalog_json = "/tmp/codex-models.json" } }
 
 [opencode]
 label = "OpenCode"
@@ -41,11 +43,16 @@ version = "2.7.0"
 unattended = "`--auto`"
 format = "chat"
 path = "/v1"
-kwargs = { reasoning_effort = "{effort}" }
+
+[opencode.kwargs]
+reasoning_effort = "{effort}"
+[opencode.kwargs.opencode_config.providers.deepseek.models."{model}"]
+limit = { context = 1000000, output = 384000 }
+capabilities = { tools = true, input = ["text", "image"], output = ["text"] }
 
 [pi]
 label = "Pi"
-agent = "pi"
+agent = "blinkcode_bench.rivals:Pi"
 version = "1.12.0"
 unattended = "asks nothing and has no sandbox"
 format = "chat"
@@ -59,4 +66,4 @@ version = "2.12.0"
 unattended = "`--prompt`, which approves by itself"
 format = "chat"
 path = "/v1"
-env = { KIMI_MODEL_MAX_CONTEXT_SIZE = "1000000", KIMI_MODEL_THINKING_EFFORT = "{effort}" }
+env = { KIMI_MODEL_MAX_CONTEXT_SIZE = "1000000", KIMI_MODEL_THINKING_EFFORT = "{effort}", KIMI_MODEL_CAPABILITIES = "image_in,thinking" }
