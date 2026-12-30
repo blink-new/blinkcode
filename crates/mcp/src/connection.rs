@@ -84,6 +84,8 @@ pub(crate) struct Connection {
     /// It has ended, and no process of it is left.
     pub(crate) ended: CancellationToken,
     ending: Arc<Mutex<Option<Failure>>>,
+    /// `ending` says why, or never will.
+    explained: CancellationToken,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,9 +170,10 @@ impl Connection {
             stop: CancellationToken::new(),
             ended: CancellationToken::new(),
             ending: Arc::default(),
+            explained: CancellationToken::new(),
         };
         let (stop, ended) = (connection.stop.clone(), connection.ended.clone().drop_guard());
-        let ending = Arc::clone(&connection.ending);
+        let (ending, explained) = (Arc::clone(&connection.ending), connection.explained.clone());
         tokio::spawn(async move {
             let _ended = ended;
             let end_service = service.cancellation_token();
@@ -187,6 +190,7 @@ impl Connection {
                     tokio::time::timeout(Duration::from_millis(300), &mut waiting).await.ok();
                 }
             }
+            explained.cancel();
             watch.process.stop().await;
         });
         connection
@@ -453,7 +457,10 @@ impl Connection {
 
     async fn request(&self, request: ClientRequest, limits: &Limits<'_>) -> Result<ServerResult, CallError> {
         let sent = self.peer.send_cancellable_request(request, PeerRequestOptions::no_options());
-        let handle = sent.await.map_err(|error| CallError::Broken(self.why(&error)))?;
+        let handle = match sent.await {
+            Ok(handle) => handle,
+            Err(error) => return Err(CallError::Broken(self.why(&error).await)),
+        };
         let mut progress = self.client.follow_progress(handle.progress_token.clone());
         // Also when whoever waits for this call goes away.
         let mut waiting = Waiting { handle: Some(handle), peer: self.peer.clone() };
@@ -479,13 +486,13 @@ impl Connection {
                         Ok(Ok(result)) => Ok(result),
                         Ok(Err(ServiceError::McpError(error))) => Err(self.refused(error)),
                         Ok(Err(ServiceError::Cancelled { .. })) => Err(CallError::Cancelled),
-                        Ok(Err(error)) => Err(CallError::Broken(self.why(&error))),
-                        Err(_) => Err(CallError::Broken(self.why(&ServiceError::TransportClosed))),
+                        Ok(Err(error)) => Err(CallError::Broken(self.why(&error).await)),
+                        Err(_) => Err(CallError::Broken(self.why(&ServiceError::TransportClosed).await)),
                     };
                 }
                 () = self.ended.cancelled() => {
                     waiting.handle = None;
-                    return Err(CallError::Broken(self.why(&ServiceError::TransportClosed)));
+                    return Err(CallError::Broken(self.why(&ServiceError::TransportClosed).await));
                 }
                 () = tokio::time::sleep_until(silence_ends), if !asking => {
                     waiting.give_up("no sign of life");
@@ -523,7 +530,11 @@ impl Connection {
         }
     }
 
-    fn why(&self, error: &ServiceError) -> String {
+    async fn why(&self, error: &ServiceError) -> String {
+        if matches!(error, ServiceError::TransportClosed | ServiceError::TransportSend(_)) {
+            // The connection closes a moment before we know how the program ended.
+            tokio::time::timeout(Duration::from_secs(1), self.explained.cancelled()).await.ok();
+        }
         self.ending().map_or_else(|| explain(error), |failure| failure.reason)
     }
 

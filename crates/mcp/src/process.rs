@@ -12,12 +12,15 @@ use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{ChildStdin, ChildStdout, Command},
+    task::JoinHandle,
 };
 
 use crate::{text, variables::ReadyLaunch, wire::Flow};
 
 /// Between closing its input and asking it to stop, and between asking and forcing.
 const GRACE: Duration = Duration::from_millis(500);
+
+const LAST_WORDS: Duration = Duration::from_millis(200);
 
 /// Lines of error output kept, and characters of each.
 const KEPT_LINES: usize = 20;
@@ -28,6 +31,7 @@ const KEPT_WIDTH: usize = 500;
 pub(crate) struct Process {
     child: Box<dyn ChildWrapper>,
     output: LastOutput,
+    reading: JoinHandle<()>,
 }
 
 impl Process {
@@ -57,8 +61,8 @@ impl Process {
         let stdout = child.stdout().take().ok_or_else(missing)?;
         let stderr = child.stderr().take().ok_or_else(missing)?;
         let output = LastOutput::default();
-        tokio::spawn(output.clone().read(stderr));
-        Ok((Self { child, output }, stdout, stdin))
+        let reading = tokio::spawn(output.clone().read(stderr));
+        Ok((Self { child, output, reading }, stdout, stdin))
     }
 
     pub(crate) fn output(&self) -> &LastOutput {
@@ -68,6 +72,10 @@ impl Process {
     /// How it ended, when it ended by itself.
     pub(crate) async fn ending(&mut self) -> Option<String> {
         let status = tokio::time::timeout(GRACE, self.child.wait()).await.ok()?.ok()?;
+        // Its last words are the best explanation. What it started may keep the pipe open.
+        if !self.reading.is_finished() {
+            tokio::time::timeout(LAST_WORDS, &mut self.reading).await.ok();
+        }
         Some(match status.code() {
             Some(code) => format!("it stopped with exit code {code}"),
             None => format!("it was ended ({status})"),

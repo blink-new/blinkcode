@@ -3,15 +3,12 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
-use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
-use serde_json::{Value, json};
+use blinkcode_api::Tool;
+use blinkcode_protocol::ToolSpec;
 
 use crate::{
     manager::Inner,
     offer::ToolDef,
-    schema::check_arguments,
-    text::one_line,
     tool::{ListResources, McpTool, ReadResource},
 };
 
@@ -20,7 +17,6 @@ const MAX_IN_FULL: usize = 90;
 /// Characters of names in one note. More servers than that are searched, not listed.
 const NAMES_IN_NOTE: usize = 12_000;
 const FOUND_AT_ONCE: usize = 5;
-const FOUND_AT_MOST: usize = 20;
 
 /// When only the names of tools are given, and the model loads the ones it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,14 +143,11 @@ impl Toolset {
         (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 
-    /// For the next request, in a fixed order. Includes `ToolSearch` when tools are hidden, and
-    /// `ListMcpResources` and `ReadMcpResource` when a server has resources.
+    /// For the next request, in a fixed order. Includes `ListMcpResources` and `ReadMcpResource`
+    /// when a server has resources.
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         let shown = self.shown();
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
-        if shown.searching {
-            tools.push(Arc::new(Search::new(self.clone())));
-        }
         if shown.resources {
             tools.push(Arc::new(ListResources::new(self.mcp.clone())));
             tools.push(Arc::new(ReadResource::new(self.mcp.clone())));
@@ -165,42 +158,28 @@ impl Toolset {
         tools
     }
 
-    /// Load the tools that match and say what they are.
-    fn load(&self, query: &str, most: usize) -> String {
+    /// Whether some tools are known to the model by name only, so that it needs `ToolSearch`.
+    pub fn is_searching(&self) -> bool {
+        self.shown().searching
+    }
+
+    /// Load the tools that match, for `ToolSearch`. They are in [`tools`](Self::tools) from the
+    /// next request on. `select:name,name` loads exactly these; other text searches names and
+    /// descriptions, and a word with a `+` must be there.
+    pub fn find(&self, query: &str) -> Vec<ToolSpec> {
         let mut shown = self.shown();
-        let (names, missing) = match query.trim().strip_prefix("select:") {
-            Some(names) => {
-                let names =
-                    names.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
-                names.partition::<Vec<_>, _>(|name| {
-                    shown.hidden.contains_key(name)
-                        || shown.loaded.iter().any(|tool| tool.full_name() == *name)
-                })
-            }
-            None => (best(query, shown.hidden.values(), most), Vec::new()),
+        let names = match query.trim().strip_prefix("select:") {
+            Some(names) => names.split(',').map(|name| name.trim().to_owned()).collect(),
+            None => best(query, shown.hidden.values(), FOUND_AT_ONCE),
         };
-        let mut lines = Vec::new();
+        let mut found = Vec::new();
         for name in names {
-            match shown.hidden.remove(&name) {
-                Some(tool) => {
-                    lines.push(format!("{name}: {}", one_line(&tool.description, 300)));
-                    shown.loaded.push(tool);
-                }
-                None => lines.push(format!("{name}: is loaded already")),
+            if let Some(tool) = shown.hidden.remove(&name) {
+                shown.loaded.push(tool);
             }
+            found.extend(shown.loaded.iter().find(|tool| tool.full_name() == name).map(|tool| tool.spec()));
         }
-        let mut text = if lines.is_empty() {
-            format!(
-                "No tool matches {query:?}. {} are not loaded; try other words, or a server's name.",
-                shown.hidden.len()
-            )
-        } else {
-            format!("Loaded. You can call them from your next step on:\n{}", lines.join("\n"))
-        };
-        if !missing.is_empty() {
-            text.push_str(&format!("\nThere is no {}.", missing.join(", ")));
-        }
-        text
+        found
     }
 }
 
@@ -256,54 +235,10 @@ fn best<'a>(query: &str, tools: impl Iterator<Item = &'a Arc<ToolDef>>, most: us
     found.into_iter().take(most).map(|(_, name)| name).collect()
 }
 
-struct Search {
-    spec: ToolSpec,
-    tools: Toolset,
-}
-
-impl Search {
-    fn new(tools: Toolset) -> Self {
-        // Never changes: names are told in messages, so that the request stays cached.
-        let spec = ToolSpec {
-            name: "ToolSearch".into(),
-            description: "Load tools of MCP servers that you know only by name. `select:name1,name2` loads \
-                          exactly these. Other text searches names and descriptions and loads the best matches; \
-                          put `+` before a word that must be there. A loaded tool can be called from the next step on."
-                .into(),
-            input_schema: json!({"type": "object", "required": ["query"], "properties": {
-                "query": {"type": "string", "description": "`select:` with names, or words to search for"},
-                "max_results": {"type": "integer", "description": "How many to load at most (default 5, up to 20)"}
-            }}),
-        };
-        Self { spec, tools }
-    }
-}
-
-#[async_trait::async_trait]
-impl Tool for Search {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-
-    fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        check_arguments(&self.spec.input_schema, input).map_err(ToolError::Failed)?;
-        Ok(Access::None)
-    }
-
-    fn title(&self, input: &Value) -> String {
-        one_line(input.get("query").and_then(Value::as_str).unwrap_or_default(), 120)
-    }
-
-    async fn run(&self, input: Value, _context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let query = input.get("query").and_then(Value::as_str).unwrap_or_default();
-        let most =
-            input.get("max_results").and_then(Value::as_u64).and_then(|most| usize::try_from(most).ok());
-        Ok(ToolOutput::text(self.tools.load(query, most.unwrap_or(FOUND_AT_ONCE).clamp(1, FOUND_AT_MOST))))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn tool(name: &str, description: &str) -> Arc<ToolDef> {

@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use blinkcode_protocol::ToolSpec;
 use rmcp::model as wire;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -95,6 +96,14 @@ impl Held {
 impl ToolDef {
     pub(crate) fn full_name(&self) -> String {
         names::full_name(&self.server, &self.part)
+    }
+
+    pub(crate) fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.full_name(),
+            description: self.description.clone(),
+            input_schema: self.schema.clone(),
+        }
     }
 
     /// Roughly, in tokens of a model.

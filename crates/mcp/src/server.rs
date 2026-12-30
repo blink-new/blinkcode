@@ -388,6 +388,13 @@ impl Server {
 
     /// End its connection, if there is one, and wait until no process is left.
     pub(crate) async fn end(&self) {
+        if let Some(connection) = self.let_go() {
+            connection.close().await;
+        }
+    }
+
+    /// From now on it has no connection and isn't starting. What it had must still be closed.
+    pub(crate) fn let_go(&self) -> Option<Arc<Connection>> {
         let connection = {
             let mut live = self.live();
             live.phase = Phase::Idle;
@@ -397,9 +404,7 @@ impl Server {
             live.connection.take()
         };
         self.shared.changed();
-        if let Some(connection) = connection {
-            connection.close().await;
-        }
+        connection
     }
 
     pub(crate) async fn restart(self: &Arc<Self>) -> Result<(), Error> {

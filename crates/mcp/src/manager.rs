@@ -197,10 +197,10 @@ impl Mcp {
                 choices.disabled_servers.insert(name.clone());
             }
         })?;
-        self.reload();
         if !enabled {
             found.end().await;
         }
+        self.reload();
         Ok(())
     }
 
@@ -283,7 +283,7 @@ impl Mcp {
         let (server, uri) = mention
             .match_indices(':')
             .filter_map(|(at, _)| Some((self.inner.by_name(&mention[..at])?, &mention[at + 1..])))
-            .last()?;
+            .next_back()?;
         let content = self.inner.read(&server, uri, "mention", &CancellationToken::new()).await;
         Some(content.map_err(|error| unavailable(&server, error)))
     }
@@ -489,8 +489,8 @@ impl Inner {
                 });
             }
         }
-        for server in ended {
-            self.tasks.spawn(async move { server.end().await });
+        for connection in ended.iter().filter_map(|server| server.let_go()) {
+            self.tasks.spawn(async move { connection.close().await });
         }
         self.shared.changed();
     }

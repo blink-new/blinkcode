@@ -16,12 +16,7 @@ pub(crate) struct McpTool {
 
 impl McpTool {
     pub(crate) fn new(def: Arc<ToolDef>, mcp: Weak<Inner>) -> Self {
-        let spec = ToolSpec {
-            name: def.full_name(),
-            description: def.description.clone(),
-            input_schema: def.schema.clone(),
-        };
-        Self { spec, def, mcp }
+        Self { spec: def.spec(), def, mcp }
     }
 }
 
@@ -31,8 +26,12 @@ impl Tool for McpTool {
         &self.spec
     }
 
-    fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        check_arguments(&self.spec.input_schema, input).map_err(ToolError::Failed)?;
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        check_arguments(&self.spec.input_schema, &input).map_err(ToolError::Failed)?;
+        Ok(input)
+    }
+
+    fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
         Ok(Access::Mcp { server: self.def.server.clone(), tool: self.def.part.clone() })
     }
 
@@ -127,8 +126,12 @@ impl Tool for ListResources {
         &self.spec
     }
 
-    fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        check_arguments(&self.spec.input_schema, input).map_err(ToolError::Failed)?;
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        check_arguments(&self.spec.input_schema, &input).map_err(ToolError::Failed)?;
+        Ok(input)
+    }
+
+    fn access(&self, _input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
         Ok(Access::None)
     }
 
@@ -191,8 +194,12 @@ impl Tool for ReadResource {
         &self.spec
     }
 
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        check_arguments(&self.spec.input_schema, &input).map_err(ToolError::Failed)?;
+        Ok(input)
+    }
+
     fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
-        check_arguments(&self.spec.input_schema, input).map_err(ToolError::Failed)?;
         let name = input.get("server").and_then(Value::as_str).unwrap_or_default();
         let server = self.mcp.upgrade().and_then(|mcp| mcp.by_name(name));
         let part = server.map(|server| server.part.clone()).ok_or_else(|| {
