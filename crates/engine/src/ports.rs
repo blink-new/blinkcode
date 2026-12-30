@@ -46,6 +46,11 @@ pub trait ModelCatalog: Send + Sync {
         Ok(name.to_owned())
     }
 
+    /// Whether this model works with a tool. Some have two for one job, each made for other models.
+    fn fits(&self, _model: &str, _tool: &str) -> bool {
+        true
+    }
+
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
         chosen

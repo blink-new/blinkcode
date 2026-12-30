@@ -46,6 +46,8 @@ const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. Wh
 const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
+/// A conversation shorter than this costs next to nothing to read again.
+const WORTH_A_LINE: u64 = 10_000;
 /// Room for counting errors between our guess and the provider's count.
 pub(crate) const MARGIN: u64 = 2_000;
 
@@ -152,7 +154,10 @@ impl Agent {
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        let specs = self.host.tools.specs();
+        let mut specs = self.host.tools.specs();
+        // The list changes here only with the model, and then its cache is lost anyway.
+        let catalog = &self.host.shared.parts.catalog;
+        specs.retain(|spec| catalog.fits(&self.using.model, &spec.name));
         if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
@@ -587,13 +592,38 @@ impl Agent {
     /// A changed model or effort counts from here, so one call never has the settings of two.
     pub fn take_over_settings(&mut self) {
         let wanted = lock(&self.host.wanted).clone();
-        if wanted.model != self.using.model {
+        let is_new = wanted.model != self.using.model;
+        if is_new {
             self.host.emit(EventBody::ModelChanged { model: wanted.model.clone() });
         }
         if let Some(effort) = wanted.effort.filter(|effort| Some(*effort) != self.using.effort) {
             self.host.emit(EventBody::EffortChanged { effort });
         }
         self.using = wanted;
+        if is_new {
+            self.take_over_tools();
+            self.say_what_the_change_costs();
+        }
+    }
+
+    /// Another model has read nothing yet, so the next request pays for all of the conversation.
+    fn say_what_the_change_costs(&self) {
+        let tokens = self.context_tokens();
+        // A short talk costs next to nothing, and a line about it is only noise.
+        if self.host.id.is_some() || !self.history_was_sent() || tokens < WORTH_A_LINE {
+            return;
+        }
+        let model = &self.using.model;
+        let cost = match self.info().price {
+            Some(price) if price.input > 0.0 => {
+                format!("That costs about ${:.2}.", tokens as f64 * price.input / 1e6)
+            }
+            Some(_) => return,
+            None => "Nobody knows what it costs.".to_owned(),
+        };
+        let text =
+            format!("{model} reads the whole conversation anew, about {}k tokens. {cost}", tokens / 1_000);
+        self.host.emit(EventBody::Notice { text });
     }
 
     /// Gets one whole answer, sending the call again when that can help.

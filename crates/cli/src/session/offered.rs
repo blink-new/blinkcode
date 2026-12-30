@@ -10,10 +10,9 @@ use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
 
-use super::{Notes, connect};
+use super::{BLINK, Notes, connect};
 use crate::{exit::Exit, headless::args::RunArgs};
 
-const BLINK: &str = "blink";
 /// A server on this computer answers at once.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 

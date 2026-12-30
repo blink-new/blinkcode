@@ -30,7 +30,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Request, Switch, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -131,6 +131,7 @@ struct Started {
     /// What the project would run, and may not yet.
     held: HeldBack,
     effort: RealEffort,
+    switch: Switch,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -139,14 +140,14 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, client, effort, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, providers, switch, effort, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
-    let effort = RealEffort::new(client, start["model"].as_str().unwrap_or_default(), effort);
+    let effort = RealEffort::new(providers, start["model"].as_str().unwrap_or_default(), effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -163,7 +164,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, effort, facts, config, _scratch: scratch })
+    Ok(Started { session, id, before, held, effort, switch, facts, config, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -235,24 +236,39 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut effort, mut facts, config, _scratch } = match start.await {
-        Ok(started) => started,
-        Err(Failure { exit, message }) => {
-            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-            // The person reads it, and leaves when they want to.
-            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
-        }
-    };
+    let Started { session, id, before, held, mut effort, switch, mut facts, config, _scratch } =
+        match start.await {
+            Ok(started) => started,
+            Err(Failure { exit, message }) => {
+                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                // The person reads it, and leaves when they want to.
+                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+                return Over { exit, again: None };
+            }
+        };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
+    // While a new provider is made ready, events go on and later commands wait: the next prompt is
+    // for the new model.
+    let mut switching = None;
     loop {
         tokio::select! {
+            ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
+                switching = None;
+                match ready {
+                    Some(Ok(command)) => session.send(command).await,
+                    Some(Err(text)) => {
+                        let body = EventBody::Notice { text };
+                        inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                    }
+                    None => {}
+                }
+            }
             event = session.next_event() => match event {
                 Some(event) => {
                     for event in effort.of(event).into_iter().flatten() {
@@ -267,12 +283,17 @@ async fn relay(
                 }
                 None => break,
             },
-            command = commands.recv(), if !is_leaving => {
+            command = commands.recv(), if !is_leaving && switching.is_none() => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
                 was_used |= matches!(command, Command::Prompt { .. });
-                session.send(command).await;
+                if let Command::SetModel { .. } = command {
+                    let switch = switch.clone();
+                    switching = Some(tokio::spawn(async move { switch.ready(command).await }));
+                } else {
+                    session.send(command).await;
+                }
             }
         }
     }

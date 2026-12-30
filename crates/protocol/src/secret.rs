@@ -1,6 +1,11 @@
 //! Keys and tokens, and keeping them off the screen, out of the log and out of the session file.
 
-use std::{borrow::Cow, fmt, ops::Range};
+use std::{
+    borrow::Cow,
+    fmt,
+    ops::Range,
+    sync::{Arc, PoisonError, RwLock},
+};
 
 /// A key or a token. It can't be serialised, and printing it shows only its kind and its end,
 /// so it never reaches a file or an error message by accident.
@@ -44,19 +49,35 @@ const SHORTEST_KNOWN: usize = 8;
 /// A secret longer than this is found in whole text, and may be missed in a stream.
 const LONGEST_IN_STREAM: usize = 8 * 1024;
 
-/// Takes secrets out of text: every Blink key, and the other values it was told about.
+/// Takes secrets out of text: every Blink key, and the other values it was told about. Clones
+/// share what they know, so a key that comes later is hidden everywhere from then on, also in
+/// what is being printed at that moment.
 #[derive(Debug, Clone, Default)]
 pub struct Masker {
-    /// Longest first, so that a key that begins with another one is hidden whole.
-    known: Vec<Secret>,
+    /// Longest first, so that a key that begins with another one is hidden whole. The list is
+    /// replaced and never changed, so that whoever reads it holds the lock for an instant.
+    known: Arc<RwLock<Arc<[Secret]>>>,
 }
 
 impl Masker {
     pub fn new(known: impl IntoIterator<Item = Secret>) -> Self {
-        let mut known: Vec<Secret> =
-            known.into_iter().filter(|secret| secret.expose().len() >= SHORTEST_KNOWN).collect();
-        known.sort_by_key(|secret| std::cmp::Reverse(secret.expose().len()));
-        Self { known }
+        let masker = Self::default();
+        masker.add(known);
+        masker
+    }
+
+    /// From now on these are hidden too.
+    pub fn add(&self, more: impl IntoIterator<Item = Secret>) {
+        let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        let more = more.into_iter().filter(|secret| secret.expose().len() >= SHORTEST_KNOWN);
+        let mut all: Vec<Secret> = known.iter().cloned().chain(more).collect();
+        all.sort_by_key(|secret| std::cmp::Reverse(secret.expose().len()));
+        all.dedup();
+        *known = all.into();
+    }
+
+    fn known(&self) -> Arc<[Secret]> {
+        Arc::clone(&self.known.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub fn mask<'a>(&self, text: &'a str) -> Cow<'a, str> {
@@ -85,7 +106,7 @@ impl Masker {
     fn spans(&self, text: &str) -> Vec<Range<usize>> {
         let mut spans: Vec<Range<usize>> =
             text.match_indices("blnk_").filter_map(|(at, _)| blink_key(text, at)).collect();
-        for secret in &self.known {
+        for secret in self.known().iter() {
             spans.extend(text.match_indices(secret.expose()).map(|(at, found)| at..at + found.len()));
         }
         spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
@@ -136,7 +157,8 @@ impl MaskStream {
             .find(|key| key.end == text.len())
             .map(|key| key.start);
         let mut from = growing_key.unwrap_or(text.len());
-        let longest = self.masker.known.first().map_or(0, |secret| secret.expose().len());
+        let known = self.masker.known();
+        let longest = known.first().map_or(0, |secret| secret.expose().len());
         let reach = longest.clamp(BLINK_PREFIX + 1, LONGEST_IN_STREAM);
         let start = floor_char_boundary(text, text.len().saturating_sub(reach));
         for (at, _) in text[start..].char_indices().map(|(at, c)| (start + at, c)) {
@@ -146,7 +168,7 @@ impl MaskStream {
             let end = &text[at..];
             let begins =
                 |secret: &Secret| secret.expose().len() > end.len() && secret.expose().starts_with(end);
-            if begins_blink_key(end) || self.masker.known.iter().any(begins) {
+            if begins_blink_key(end) || known.iter().any(begins) {
                 from = at;
                 break;
             }
@@ -199,6 +221,20 @@ mod tests {
     use super::*;
 
     const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTwxyz";
+
+    /// The provider of a session can change, and its key with it.
+    #[test]
+    fn a_key_that_comes_later_is_hidden_in_a_stream_that_runs() {
+        let masker = Masker::new([Secret::new("first-key-123")]);
+        let mut stream = masker.stream();
+        let mut shown = stream.push("first-key-123 second-key-456 ");
+        masker.clone().add([Secret::new("second-key-456"), Secret::new("first-key-123")]);
+        shown += &stream.push("and second-k");
+        shown += &stream.push("ey-456");
+        shown += &stream.finish();
+        assert_eq!(shown, "[hidden] second-key-456 and [hidden]");
+        assert_eq!(masker.mask("first-key-123, second-key-456"), "[hidden], [hidden]");
+    }
 
     #[test]
     fn printing_a_secret_shows_only_its_kind_and_end() {

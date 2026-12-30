@@ -10,6 +10,7 @@ pub mod offered;
 mod own_models;
 mod parts;
 mod stand_ins;
+mod switch;
 
 use std::{
     path::{Path, PathBuf},
@@ -27,7 +28,7 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
     SystemPrompt,
 };
-use blinkcode_models::{Client, Endpoint, Fallback, Key};
+use blinkcode_models::{Client, Endpoint, Fallback, Key, Providers};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Effort, Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -47,11 +48,14 @@ use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
 use stand_ins::StandIns;
+pub use switch::Switch;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+/// The name of the Blink gateway among the providers.
+const BLINK: &str = "blink";
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// The model list is asked for again when it is older than this. It holds the prices, and those are
@@ -113,7 +117,9 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     /// For what depends on the model of the moment, such as the effort it really works at.
-    pub client: Client,
+    pub providers: Providers,
+    /// Every command goes through it on its way to the session.
+    pub switch: Switch,
     /// What somebody chose for this session, if anybody did.
     pub effort: Option<Effort>,
     pub config: Config,
@@ -157,10 +163,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
     let tools = blinkcode_tools::builtin(ToolOptions {
-        edit_form: match client.profile(&model).edit {
-            blinkcode_models::EditForm::Replace => EditForm::Replace,
-            blinkcode_models::EditForm::Patch => EditForm::Patch,
-        },
+        // The model can change, and each gets the way of editing it was made for.
+        edit_form: EditForm::Every,
         net: provider.net,
         search,
         ..ToolOptions::new(&outputs)
@@ -207,7 +211,12 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "key_source": provider.key_source,
         "effort": client.effort(&model, effort).level(),
         "permission_mode": mode,
-        "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
+        "tools": tools
+            .iter()
+            .chain(&later_tools)
+            .map(|tool| tool.spec().name.clone())
+            .filter(|tool| parts::fits(&client, &model, tool))
+            .collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
         "budget_usd": budget,
         "price": client.model(&model).prices.as_ref().map(|prices| json!({
@@ -217,14 +226,19 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
 
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let providers = Providers::new(provider.name, client);
+    let masker = Masker::new(provider.key.into_iter().chain(stand_ins.keys));
+    let shared = Arc::new(config.clone());
+    let switch = Switch {
+        cli: Arc::new(cli.clone()),
+        config: Arc::clone(&shared),
+        providers: providers.clone(),
+        masker: masker.clone(),
+    };
+    let catalog = Models { providers: providers.clone(), settings: settings.models.clone(), config: shared };
     let parts = Parts {
-        model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models {
-            client: client.clone(),
-            settings: settings.models.clone(),
-            config: Arc::new(config.clone()),
-            provider: provider.name,
-        }),
+        model: Arc::new(Fallback::new(providers.clone(), stand_ins.clients)),
+        catalog: Arc::new(catalog),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
@@ -267,7 +281,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
+            masker,
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -281,7 +295,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         start,
         notes: notes.into_kept(),
         scratch: saved.scratch,
-        client,
+        providers,
+        switch,
         effort,
         config,
         held,
@@ -407,7 +422,9 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
     let options = own_models::options(cli, config);
-    if let Some((name, model)) = named.split_once(':')
+    let of_blink = named.strip_prefix("blink:");
+    if of_blink.is_none()
+        && let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
@@ -438,8 +455,8 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
     let client = Client::new(endpoint, net.clone(), options);
     Ok(Provider {
-        name: "blink".into(),
-        model: client.full_name(named),
+        name: BLINK.into(),
+        model: client.full_name(of_blink.unwrap_or(named)),
         client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),

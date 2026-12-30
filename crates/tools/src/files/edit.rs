@@ -63,7 +63,7 @@ struct AnchorEdit {
 impl Edit {
     pub fn new(shared: Arc<Shared>) -> Self {
         let spec = match shared.options.edit_form {
-            EditForm::Replace | EditForm::Patch => replace_spec(),
+            EditForm::Replace | EditForm::Patch | EditForm::Every => replace_spec(),
             EditForm::Anchors => anchor_spec(),
         };
         Self { spec, shared }
@@ -184,7 +184,7 @@ fn change(
     let diff = Diff::of(&name, &before, &after);
     let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
     let shown = match shared.options.edit_form {
-        EditForm::Replace | EditForm::Patch => diff.short(SHORT_DIFF),
+        EditForm::Replace | EditForm::Patch | EditForm::Every => diff.short(SHORT_DIFF),
         EditForm::Anchors => with_anchors(&before, &after),
     };
     let text = format!("Edited {name}, {}{notes}\n{shown}", diff.counts());

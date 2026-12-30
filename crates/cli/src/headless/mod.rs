@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     exit::Exit,
     out::{error, note},
-    session::{self, Assembled, Failure, Request},
+    session::{self, Assembled, Failure, Request, Switch},
 };
 
 pub mod args;
@@ -70,7 +70,7 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch, .. } =
+    let Assembled { session, session_id, start, scratch, switch, .. } =
         session::assemble(Request { args: &args, attended: false }).await?;
     let run = Run {
         _scratch: scratch,
@@ -83,6 +83,7 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         keep_running: false,
         session_id,
         start,
+        switch,
     };
     Ok((session, input, run))
 }
@@ -101,6 +102,7 @@ struct Run {
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
+    switch: Switch,
 }
 
 enum Input {
@@ -193,9 +195,10 @@ async fn drive(
             line = next_line(&mut lines), if lines.is_some() && forced.is_none() => {
                 match line.map(|line| read_command(&line)) {
                     None => lines = None,
-                    Some(Ok(command)) => {
-                        session.send(command).await;
-                    }
+                    Some(Ok(command)) => match run.switch.ready(command).await {
+                        Ok(command) => session.send(command).await,
+                        Err(problem) => note(&problem),
+                    },
                     Some(Err(problem)) => {
                         report.error = Some((ErrorKind::BadRequest, problem, None));
                         return Some(Exit::Usage);

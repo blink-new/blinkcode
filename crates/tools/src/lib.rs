@@ -34,7 +34,9 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(files::Read::new(Arc::clone(&shared))),
         match shared.options.edit_form {
             EditForm::Patch => Arc::new(files::ApplyPatch::new(Arc::clone(&shared))),
-            EditForm::Replace | EditForm::Anchors => Arc::new(files::Edit::new(Arc::clone(&shared))),
+            EditForm::Replace | EditForm::Anchors | EditForm::Every => {
+                Arc::new(files::Edit::new(Arc::clone(&shared)))
+            }
         },
         Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
         Arc::new(search::Grep::new(Arc::clone(&shared))),
@@ -47,6 +49,9 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
     // A patch makes files as well, and a second way to do it only invites mistakes.
     if shared.options.edit_form != EditForm::Patch {
         tools.insert(2, Arc::new(files::Write::new(Arc::clone(&shared))));
+    }
+    if shared.options.edit_form == EditForm::Every {
+        tools.insert(3, Arc::new(files::ApplyPatch::new(Arc::clone(&shared))));
     }
     if !shared.options.search.is_empty() {
         tools.push(Arc::new(web::WebSearch::new(shared)));

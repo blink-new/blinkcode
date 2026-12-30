@@ -1,6 +1,7 @@
 //! Everything Blink Code knows about language models and how to reach them.
 //!
 //! - [`Client`]: the `ModelClient` for one endpoint. One for all sessions is enough.
+//! - [`Providers`]: several of them in one session.
 //! - [`Fallback`]: a client, and others that answer when its model can't.
 //! - [`Endpoint`]: where models are and how to sign in there. Blink's gateway is the default.
 //! - [`Profile`]: what a model family wants, one data file per family.
@@ -21,6 +22,7 @@ mod own;
 mod pictures;
 mod price;
 mod profile;
+mod providers;
 mod reading;
 mod short;
 mod sse;
@@ -34,6 +36,7 @@ pub use fallback::Fallback;
 pub use own::Own;
 pub use price::{Prices, Rates, Tier};
 pub use profile::{ChosenEffort, EditForm, Efforts, Profile, Replay, Temperature, Thinking};
+pub use providers::Providers;
 pub use reading::{decode, decode_pieces};
 pub use short::{full_name, short_names};
 pub use sse::{EventTooLarge, MAX_EVENT_BYTES, SseEvent, SseReader};

@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Format, Key, ModelInfo, Providers};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{
     Effort, FinishReason, Message, ModelEvent, ModelRequest, Part, Role, Secret, ToolCall, ToolContent,
@@ -1025,7 +1025,7 @@ async fn a_chosen_model_ends_the_stand_in() {
     let main = FakeModel::start([busy(), busy(), busy(), Reply::text("mine")]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs"), Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     let ask = async |model: &str| {
         let mut stream = fallback.stream(hello(model)).await?;
         let mut answer = Answer::default();
@@ -1051,7 +1051,7 @@ async fn a_long_wait_goes_to_the_stand_in_and_a_missing_payment_does_not() {
     let main = FakeModel::start([limit, unpaid]).await.unwrap();
     let other = FakeModel::start([Reply::text("theirs")]).await.unwrap();
     let list = vec![(client(preset("vllm", other.url())), "stand-in".to_owned())];
-    let fallback = Fallback::new(client(preset("blink", main.url())), list);
+    let fallback = Fallback::new(Providers::new("blink", client(preset("blink", main.url()))), list);
     assert!(fallback.stream(hello("m")).await.is_ok());
     assert_eq!((main.requests().len(), other.requests().len()), (1, 1));
     let next = request("m", vec![Message::user("hi"), Message::assistant("theirs"), Message::user("more")]);
