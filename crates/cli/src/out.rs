@@ -1,7 +1,7 @@
 //! Words for the person who runs a command. Results go to standard output, so they can be piped;
 //! everything else goes to standard error.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 
 /// A line of the result.
 pub fn line(text: &str) {
@@ -12,6 +12,15 @@ pub fn line(text: &str) {
 /// Something beside the result.
 pub fn note(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Asks a yes-or-no question. Enter alone is a no.
+pub fn ask(question: &str) -> io::Result<bool> {
+    write!(io::stderr(), "{question}")?;
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().lock().read_line(&mut answer)?;
+    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 /// Progress on one line, in place of what the last call wrote there. Only for a terminal.

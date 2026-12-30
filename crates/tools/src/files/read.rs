@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,7 +19,7 @@ use super::{
 use crate::{
     EditForm,
     args::parse,
-    tool::{Shared, floor, from_spec, shown, spec},
+    tool::{Form, Shared, floor, from_spec, shown, spec},
 };
 
 const LINES: u64 = 2_000;
@@ -33,7 +33,7 @@ const LARGEST_PICTURE: u64 = 128 * 1024 * 1024;
 const FOLDER_ENTRIES: usize = 500;
 
 pub struct Read {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -48,21 +48,18 @@ struct Args {
 impl Read {
     pub fn new(shared: Arc<Shared>) -> Self {
         let lines = match shared.options.edit_form {
-            EditForm::Replace => "Lines come as `number<tab>text`.",
+            EditForm::Replace | EditForm::Patch => "Lines come as `number<tab>text`.",
             EditForm::Anchors => "Lines come as `number:check|text`; Edit names them as `number:check`.",
         };
         Self {
             spec: spec(
                 "Read",
-                &format!(
-                    "Read a file: text ({LINES} lines at a time), pictures, PDFs, notebooks, or the \
-                     names in a folder. {lines} Read several files in one answer."
-                ),
+                &format!("Read a file (text, picture, PDF, notebook) or list a folder. {lines}"),
                 json!({
                     "file_path": {"type": "string"},
-                    "offset": {"type": "integer", "description": "First line; negative counts from the end"},
+                    "offset": {"type": "integer"},
                     "limit": {"type": "integer", "minimum": 1},
-                    "pages": {"type": "string", "description": "For a PDF: `3` or `1-5`"},
+                    "pages": {"type": "string"},
                 }),
                 &["file_path"],
             ),

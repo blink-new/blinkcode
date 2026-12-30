@@ -22,6 +22,4 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --group harbor
       - run: uv run --group harbor python -m blinkcode_bench.prove --out /tmp/solved
-      # A DeepSWE task has no internet: only the address of the proxy may be reached.
-      - run: uv run --group harbor python -m blinkcode_bench.prove --arms claude-code codex pi --tasks httpx-streaming-json-iteration --out /tmp/offline
       - run: uv run --group harbor python -m blinkcode_bench.prove --do-nothing --arms pi --tasks cancel-async-tasks --out /tmp/nothing

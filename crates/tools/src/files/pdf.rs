@@ -1,9 +1,6 @@
 //! The text of a PDF, page by page.
 
-use std::{
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::sync::Arc;
 
 use blinkcode_api::{ToolError, ToolOutput};
 use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect};
@@ -16,27 +13,15 @@ use hayro_interpret::{
     interpret_page,
 };
 
+use crate::tool::guarded;
+
 /// Without `pages` a longer document gives its first ones and says how to go on.
 const PAGES: usize = 10;
 const TEXT: usize = 60_000;
-const STACK: usize = 32 * 1024 * 1024;
-const LONGEST: Duration = Duration::from_secs(30);
 
-/// A file made to do harm can nest without end or never finish. It gets a thread with room
-/// and a limit of time, so that it can't take the program along.
 pub fn read(name: &str, bytes: Vec<u8>, pages: Option<&str>) -> Result<ToolOutput, ToolError> {
-    let (done, wait) = mpsc::sync_channel(1);
     let (thread_name, pages) = (name.to_owned(), pages.map(str::to_owned));
-    let work = move || {
-        // Nobody listens any more once the time is up.
-        let _ = done.send(read_pages(&thread_name, bytes, pages.as_deref()));
-    };
-    std::thread::Builder::new()
-        .name("pdf".into())
-        .stack_size(STACK)
-        .spawn(work)
-        .map_err(|error| ToolError::Failed(format!("{name}: {error}")))?;
-    wait.recv_timeout(LONGEST).unwrap_or_else(|_| {
+    guarded(move || read_pages(&thread_name, bytes, pages.as_deref())).unwrap_or_else(|| {
         Err(ToolError::Failed(format!("{name} is a PDF that can't be read; try `pdftotext` in Bash.")))
     })
 }

@@ -63,6 +63,19 @@ impl How {
         })
     }
 
+    /// The command that removes it, when a package manager owns it.
+    pub fn removal(self) -> Option<(&'static str, String)> {
+        Some(match self {
+            Self::Ours => return None,
+            Self::Homebrew => ("Homebrew", "brew uninstall blinkcode".into()),
+            Self::Npm => ("npm", format!("npm uninstall -g {NPM_PACKAGE}")),
+            Self::Pnpm => ("pnpm", format!("pnpm remove -g {NPM_PACKAGE}")),
+            Self::Bun => ("Bun", format!("bun remove -g {NPM_PACKAGE}")),
+            Self::Cargo => ("Cargo", "cargo uninstall blinkcode".into()),
+            Self::Nix => ("Nix", "the way you installed it, such as `nix profile remove blinkcode`".into()),
+        })
+    }
+
     pub(crate) fn must_be_ours(self, version: &Version) -> Result<(), UpdateError> {
         match self.command(version) {
             None => Ok(()),
@@ -90,5 +103,6 @@ mod tests {
             assert_eq!(install_method(Path::new(path)), how, "{path}");
         }
         assert_eq!(How::Ours.command(&Version::new(1, 0, 0)), None);
+        assert_eq!(How::Ours.removal(), None);
     }
 }
