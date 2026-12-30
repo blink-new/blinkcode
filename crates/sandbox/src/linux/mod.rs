@@ -2,6 +2,7 @@
 //! namespaces leave open.
 
 mod mounts;
+mod net;
 mod placeholders;
 mod seccomp;
 mod sockets;
@@ -18,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use net::Session;
 use placeholders::Placeholders;
 use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
@@ -36,10 +38,6 @@ const SETSID: &[&str] = &["/usr/bin/setsid", "/bin/setsid", "/run/current-system
 fn installed(places: &[&'static str]) -> Option<&'static str> {
     places.iter().copied().find(|place| Path::new(place).is_file())
 }
-
-/// Nothing here belongs to a session.
-#[derive(Debug, Default)]
-pub struct Session;
 
 /// Our ends of the pipes to bubblewrap.
 pub struct Setup {
@@ -75,11 +73,16 @@ impl Walls {
     }
 }
 
-pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), String> {
     let bwrap = installed(BWRAP).ok_or(
         "bubblewrap is not installed. Install the package `bubblewrap`, for example with \
          `sudo apt install bubblewrap`",
     )?;
+    let system = |error: io::Error| error.to_string();
+    let net = confined.session.net(bwrap, confined.network).await?;
+    if let Some(port) = net.proxy() {
+        confined.reach_through(port);
+    }
     let locks = crate::folders::cache().join("locks");
     let mut hidden = confined.hidden.to_vec();
     hidden.push(locks.clone());
@@ -97,7 +100,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let placeholders = turn.hold(&plan.missing)?;
 
     let mut options = Options::default();
-    options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);
+    options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts"]);
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
     mounts::add(&mut options, &plan, &placeholders.places, confined);
@@ -106,7 +109,6 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         options.add([OsStr::new("--setenv"), name, value]);
     }
 
-    let system = |error: io::Error| error.to_string();
     let (status, status_theirs) = crate::spawn::pipe().map_err(system)?;
     let (hold_theirs, hold) = crate::spawn::pipe().map_err(system)?;
     let filter = file("filter", &seccomp::filter()).map_err(system)?;
@@ -140,7 +142,8 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let mut args = vec!["--args".into(), number.to_string().into(), "--".into()];
     args.extend(crate::spawn::entrance("/bin/sh", command));
     // Its own variables are none: `LD_PRELOAD` would bring code in before the walls are up.
-    let launch = Launch { program: PathBuf::from(bwrap), args, environment: vec![], keep, terminal: None };
+    let namespaces = net.namespaces().map_err(system)?;
+    let launch = Launch { program: PathBuf::from(bwrap), args, keep, namespaces, ..Launch::default() };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
     Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
 }
@@ -148,23 +151,28 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
 impl Setup {
     /// Takes hold of the sandbox before anything runs in it. `None` when bubblewrap gave up.
     pub async fn enter(&mut self, _: Option<i32>) -> io::Result<Option<Walls>> {
-        let mut said = Vec::new();
-        while !said.contains(&b'}') {
-            if self.status.read_buf(&mut said).await? == 0 {
-                return Ok(None);
-            }
-        }
-        // `{ "child-pid": 123, …`, where the namespaces that follow depend on the version.
-        let said = String::from_utf8_lossy(&said);
-        let pid = said.split_once("\"child-pid\":").and_then(|(_, rest)| {
-            let rest = rest.trim_start();
-            rest[..rest.find(|digit: char| !digit.is_ascii_digit())?].parse().ok()
-        });
-        let pid = pid.ok_or_else(|| io::Error::other(format!("bubblewrap said {said}")))?;
+        let Some(pid) = read_pid(&mut self.status).await? else { return Ok(None) };
         let space = Space::open(pid)?;
         drop(self.hold.take());
         Ok(Some(Walls { space, _placeholders: self.placeholders.take() }))
     }
+}
+
+/// The first process of a new sandbox, as bubblewrap tells it: `{ "child-pid": 123, …`, where
+/// what follows depends on the version. `None` when it gave up before that.
+async fn read_pid(info: &mut pipe::Receiver) -> io::Result<Option<i32>> {
+    let mut said = Vec::new();
+    while !said.contains(&b'}') {
+        if info.read_buf(&mut said).await? == 0 {
+            return Ok(None);
+        }
+    }
+    let said = String::from_utf8_lossy(&said);
+    let pid = said.split_once("\"child-pid\":").and_then(|(_, rest)| {
+        let rest = rest.trim_start();
+        rest[..rest.find(|digit: char| !digit.is_ascii_digit())?].parse().ok()
+    });
+    pid.map(Some).ok_or_else(|| io::Error::other(format!("bubblewrap said {said}")))
 }
 
 /// Arguments as bubblewrap reads them from a file, each with a zero byte at its end. There is no
