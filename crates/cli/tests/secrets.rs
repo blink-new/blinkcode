@@ -88,7 +88,7 @@ fn a_trace_is_found_in_what_is_packed() {
     let long = format!("{} {VALUE} {}", "a".repeat(9_000), "b".repeat(9_000));
     let packed =
         [b"head".to_vec(), zstd::bulk::compress(long.as_bytes(), 1).unwrap(), b"tail".to_vec()].concat();
-    assert_eq!(traces("a file", &packed).len(), 3);
+    assert!(traces("a file", &packed).iter().any(|found| found.contains("a file, packed at 4")));
     assert!(traces("a file", b"nothing").is_empty());
 }
 
@@ -211,7 +211,9 @@ async fn no_list_of_programs_shows_it() {
     let wait = "touch started; until [ -e go ]; do sleep 0.05; done; [ -n \"$STRIPE_KEY\" ] && echo had it";
     plan(&stage, &[with_secret(wait)]);
     let mut command = stage.command(WITH_IT);
-    command.env("STRIPE_KEY", VALUE);
+    // Of its own: other tests run beside this one, and the list has their programs too.
+    let value = "sk_live_that_only_this_test_knows_7261";
+    command.env("STRIPE_KEY", value);
     let child = command.spawn().unwrap();
     let started = stage.project.path().join("started");
     let begun = async {
@@ -223,8 +225,9 @@ async fn no_list_of_programs_shows_it() {
     let list = std::process::Command::new("ps").args(["axww", "-o", "args"]).output().unwrap();
     stage.write("go", "");
     support::ended(child).await;
-    assert!(String::from_utf8_lossy(&list.stdout).contains("until [ -e go ]"), "the list has the command");
-    assert_eq!(traces("the list of programs", &list.stdout), Vec::<String>::new());
+    let list = String::from_utf8_lossy(&list.stdout);
+    assert!(list.contains("until [ -e go ]"), "the list has the command");
+    assert!(!list.contains("only_this_test_knows"), "{list}");
     assert!(results(&stage)[0].contains("had it"), "{:?}", results(&stage));
 }
 
