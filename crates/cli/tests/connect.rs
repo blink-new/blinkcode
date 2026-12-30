@@ -85,7 +85,7 @@ fn all(output: &Output) -> String {
 
 /// Requests as they stand in the documentation of 24 providers are read right: address,
 /// form, key, header and model. Nothing is asked and nothing is written.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn curl_examples_of_real_providers_are_read_as_they_stand() {
     let computer = Computer::new().await;
     let table = include_str!("examples/curl.txt").replace('\r', "");
@@ -113,14 +113,13 @@ async fn curl_examples_of_real_providers_are_read_as_they_stand() {
 
 /// An example with `blinkcode connect` in front of it. Its key goes to the private
 /// file, the settings have the address alone, and the next session uses both.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_curl_example_with_two_words_before_it_connects_a_provider() {
     let computer = Computer::new().await;
     let (address, bearer) = (computer.address(), format!("Authorization: Bearer {SECRET}"));
     let route = format!("{address}/chat/completions");
     let body = r#"{"model": "org/coder", "messages": []}"#;
-    let words =
-        ["connect", "--name", "acme", "--in-file", "curl", "-X", "POST", &route, "-H", &bearer, "-d", body];
+    let words = ["connect", "--in-file", "acme", "curl", "-X", "POST", &route, "-H", &bearer, "-d", body];
     let done = computer.run(&words, &[], "");
     assert_eq!(done.status.code(), Some(0), "{}", all(&done));
     assert!(all(&done).contains("--model acme:org/coder"), "{}", all(&done));
@@ -136,7 +135,7 @@ async fn a_curl_example_with_two_words_before_it_connects_a_provider() {
 }
 
 /// A key in a variable stays there, and nothing is asked twice.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_address_and_a_variable_are_enough_for_a_script() {
     let computer = Computer::new().await;
     let words = ["connect", &computer.address(), "--name", "acme", "--key-env", "ACME", "--json"];
@@ -157,7 +156,7 @@ async fn an_address_and_a_variable_are_enough_for_a_script() {
 
 /// F-0011: a key goes only to the address it was saved for. When the settings name another one,
 /// nothing is sent there, and the person hears what to do.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_saved_key_never_goes_to_another_address() {
     let computer = Computer::new().await;
     let words = ["connect", &computer.address(), "--name", "acme", "--with-key", "--in-file"];
@@ -179,7 +178,7 @@ async fn a_saved_key_never_goes_to_another_address() {
 }
 
 /// What goes wrong is said in plain words, and nothing is left behind.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_mistake_changes_nothing_and_names_the_way_on() {
     let computer = Computer::new().await;
     let address = computer.address();
@@ -208,7 +207,7 @@ async fn a_mistake_changes_nothing_and_names_the_way_on() {
 
 /// F-0695: keys in variables and the settings of three other tools are found, each with its
 /// place. No key is shown, and a project's files don't count.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn what_is_on_the_computer_is_found_and_taken_over_by_name() {
     let computer = Computer::new().await;
     let address = computer.address();
@@ -247,7 +246,7 @@ async fn what_is_on_the_computer_is_found_and_taken_over_by_name() {
 
 /// With a company's gateway in a variable, the key beside it belongs to the gateway. It
 /// is not offered as the maker's, and goes to the gateway alone.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_gateway_in_a_variable_keeps_its_own_key() {
     let computer = Computer::new().await;
     let more = [("ANTHROPIC_BASE_URL", computer.server.url()), ("ANTHROPIC_API_KEY", SECRET)];

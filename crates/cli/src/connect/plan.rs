@@ -2,7 +2,7 @@
 
 use blinkcode_account::ProviderKeys;
 use blinkcode_config::{Config, Edit, Protocol};
-use blinkcode_models::{Endpoint, Format};
+use blinkcode_models::Endpoint;
 use serde_json::{Map, Value, json};
 use url::Url;
 
@@ -141,14 +141,6 @@ pub fn word_for(protocol: Protocol) -> &'static str {
         Protocol::Chat => "chat",
         Protocol::Responses => "responses",
         Protocol::Messages => "messages",
-    }
-}
-
-pub fn format_of(protocol: Protocol) -> Format {
-    match protocol {
-        Protocol::Chat => Format::Chat,
-        Protocol::Responses => Format::Responses,
-        Protocol::Messages => Format::Messages,
     }
 }
 

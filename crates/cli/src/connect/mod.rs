@@ -32,7 +32,7 @@ const EXAMPLES: &str = "Examples:
 
 /// A provider's name, an address or an example is enough. What is missing is asked for.
 #[derive(clap::Args)]
-#[command(args_conflicts_with_subcommands = true, after_help = EXAMPLES)]
+#[command(after_help = EXAMPLES)]
 pub struct Arguments {
     /// A provider's name, an address, or - to read an example from a pipe
     #[arg(value_name = "NAME OR ADDRESS")]
@@ -107,7 +107,9 @@ pub fn run(arguments: Arguments) -> Exit {
         let plan = match &arguments.example {
             Some(Example::Curl { words }) => {
                 let wish = read::from_words(words).map_err(wrong)?;
-                vec![Plan::from_wish(wish, None, &here.config).map_err(wrong)?]
+                // `blinkcode connect acme curl …` reads as it is meant.
+                let name = arguments.name.as_deref().or(arguments.what.as_deref());
+                vec![Plan::from_wish(wish, name, &here.config).map_err(wrong)?]
             }
             None => match &arguments.what {
                 Some(what) => plans(&here, &arguments, what)?,
