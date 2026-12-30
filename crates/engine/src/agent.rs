@@ -309,7 +309,8 @@ impl Agent {
     /// Starts the hooks of a new, resumed or compacted conversation.
     pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
         let host = Arc::clone(host);
-        tokio::spawn(async move {
+        // The session waits for them at its end, also when no prompt comes any more.
+        host.shared.hooks.aside.clone().spawn(async move {
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
