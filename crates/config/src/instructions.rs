@@ -20,7 +20,7 @@ use std::{
 use globset::{GlobBuilder, GlobMatcher};
 
 use crate::{
-    Config, HeldBack, Level, Origin,
+    Config, HeldBack, Level, Levels, Origin,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     front,
@@ -118,6 +118,7 @@ pub enum InstructionChange {
 }
 
 /// The instruction files of one session.
+#[derive(Clone)]
 pub struct Instructions {
     files: Vec<InstructionFile>,
     held: Vec<HeldBack>,
@@ -394,6 +395,7 @@ pub(crate) fn is_dependency(name: &str) -> bool {
     DEPENDENCIES.contains(&name)
 }
 
+#[derive(Clone)]
 struct Reader {
     /// The base branch, when that is read in place of the checkout.
     view: Option<Arc<View>>,
@@ -402,6 +404,7 @@ struct Reader {
     main: PathBuf,
     home: Option<PathBuf>,
     claude: bool,
+    levels: Levels,
     file_bytes: u64,
     room: u64,
     approved: BTreeSet<String>,
@@ -421,6 +424,7 @@ struct Reader {
 }
 
 /// A rule that waits for files.
+#[derive(Clone)]
 struct Rule {
     file: PathBuf,
     base: PathBuf,
@@ -470,6 +474,7 @@ impl Reader {
             main: project.main.clone(),
             home: config.paths().home.clone(),
             claude: settings.claude_files != Some(false),
+            levels: config.levels(),
             file_bytes: limits.max_file_bytes.unwrap_or(FILE_BYTES),
             room: limits.max_total_bytes.unwrap_or(TOTAL_BYTES),
             approved: config.trust().approved.clone(),
@@ -563,6 +568,9 @@ impl Reader {
     }
 
     fn names(&mut self, folder: &Path, names: &[&str], level: Level, refuses: &Refuses) {
+        if !self.levels.has(level) {
+            return;
+        }
         for name in names {
             let path = folder.join(name);
             let stamp = std::fs::symlink_metadata(&path).ok();
@@ -584,6 +592,9 @@ impl Reader {
     }
 
     fn rules_in(&mut self, folder: &Path, base: &Path, level: Level, refuses: &Refuses) {
+        if !self.levels.has(level) {
+            return;
+        }
         self.stamps.push((folder.into(), Stamp::of(folder)));
         for file in markdown_in(folder, RULES_DEPTH) {
             self.rule(&file, base, level, refuses);

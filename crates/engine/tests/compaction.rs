@@ -291,7 +291,7 @@ async fn words_survive_a_restart_and_another_summary() {
 
 /// A session of 20,000 messages that is far larger than the window. Work that grows with the
 /// square of them would take minutes before the first request leaves.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_huge_session_is_summarised_before_anybody_gives_up() {
     let mut stage = Stage::new([say("Here I am.")]).summarises([say("A long story.")]);
     let words = "a few words of a long story that nobody reads to its end ".repeat(4);
@@ -308,7 +308,7 @@ async fn a_huge_session_is_summarised_before_anybody_gives_up() {
         }
     };
     // Far more than it needs. It only ends a test that would go on for ever.
-    tokio::time::timeout(std::time::Duration::from_secs(60), answered).await.expect("it is done in time");
+    tokio::time::timeout(HANGS, answered).await.expect("it is done in time");
     assert_eq!(stage.requests().len(), 1);
     let summary = stage.model.summary_requests.lock().unwrap()[0].messages.len();
     assert!(summary > 1 && summary < 20_000, "{summary}");

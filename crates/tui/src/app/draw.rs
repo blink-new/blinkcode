@@ -100,7 +100,9 @@ impl App {
         let agent = self.agent_in_view();
         let (meter, model) = agent.map_or((&self.meter, &self.model), |agent| (&agent.meter, &agent.model));
         let effort = self.effort.filter(|_| agent.is_none());
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        // Better nothing than a mode that turns out to be another.
+        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
+        let mut left = Line::new(mode, mode_style(self.mode));
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let most = place.width.saturating_sub(meter.line(0).width() + 3);
         let model = text::exact(model.rsplit('/').next().unwrap_or(model));
@@ -109,7 +111,7 @@ impl App {
         let agents = self.agents.running();
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
-        let model_width = left.width() - text::width(mode_name(self.mode)) - 3;
+        let model_width = left.width() - text::width(mode) - 3;
         let (mut effort_name, mut agents_at) = (String::new(), None);
         for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
             if words.is_empty() || left.width() + gap.len() + words.len() > most {
@@ -123,7 +125,7 @@ impl App {
         let room = place.width.saturating_sub(left.width() + 3);
         let right = meter.line(room);
         let end = screen.put_line(place.left, row, place.right, &left);
-        let mode = text::width(mode_name(self.mode));
+        let mode = text::width(mode);
         let model = mode + 3..mode + 3 + model_width;
         let mut parts = vec![(0..mode, Hit::List("/mode ")), (model.clone(), Hit::List("/model "))];
         parts.extend(
@@ -600,7 +602,7 @@ pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "Plans only",
         PermissionMode::Auto => "Auto",
         PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
+        PermissionMode::Bypass => "No questions",
     }
 }
 

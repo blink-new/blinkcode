@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     Result, StoreError, meta,
-    session::{Builder, Record, RecordBody, SessionReader, visible},
+    session::{Builder, Record, RecordBody, SessionReader, said_by_person, visible},
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -215,6 +215,9 @@ fn markdown_message(
     options: &ExportOptions,
     to: &mut dyn Write,
 ) -> io::Result<()> {
+    if message.role == Role::User && said_by_person(message).is_none() {
+        return Ok(());
+    }
     match message.role {
         Role::User => writeln!(to, "\n## You, {}", date(at))?,
         Role::Assistant => writeln!(to, "\n## Assistant")?,
@@ -222,6 +225,9 @@ fn markdown_message(
     }
     for part in &message.parts {
         match part {
+            // The program's own notes beside a prompt are for the model.
+            Part::Text { text }
+                if message.role == Role::User && !message.words_of_person().any(|words| words == text) => {}
             Part::Text { text } => writeln!(to, "\n{}", plain(text))?,
             Part::Reasoning { text, .. } if options.reasoning && !text.is_empty() => {
                 writeln!(to, "\n> *Thinking*\n>\n> {}", plain(text).replace('\n', "\n> "))?;
@@ -367,7 +373,7 @@ pub(crate) fn read(path: &Path, begin: impl FnOnce(About) -> Result<Builder>) ->
 /// Events point to each other by number, so the numbers stay.
 fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
     let number = |name: &str| event.get(name).and_then(Value::as_u64);
-    let (Some(seq), Some(_), true) =
+    let (Some(seq), Some(at), true) =
         (number("seq"), number("at"), event.get("type").is_some_and(Value::is_string))
     else {
         return Err(StoreError::Export("an event has no number, time or type".into()));
@@ -376,7 +382,7 @@ fn add(builder: &mut Builder, event: Value, last: &mut u64) -> Result<()> {
         return Err(StoreError::Export(format!("event {seq} comes after event {last}")));
     }
     *last = seq;
-    builder.add_as_is(event)
+    builder.add_as_is(event, seq, at)
 }
 
 #[cfg(test)]

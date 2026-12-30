@@ -47,7 +47,7 @@ pub enum PermissionMode {
     Auto,
     /// Never ask; refuse whatever no rule allows. For scripts and CI.
     DontAsk,
-    /// Nothing asks and nothing is held back.
+    /// Nothing asks. Commands stay in the sandbox, unless they give a reason to leave it.
     Bypass,
 }
 

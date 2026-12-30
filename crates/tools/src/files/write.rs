@@ -125,5 +125,13 @@ pub fn write(
         format!("Wrote {name}, {}\n{}", diff.counts(), diff.short(SHORT_DIFF))
     };
     let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
-    Ok((output, Some(Changed { path: path.to_owned(), before: (!is_new).then_some(old), after: content })))
+    Ok((
+        output,
+        Some(Changed {
+            path: path.to_owned(),
+            before: (!is_new).then_some(old),
+            after: content,
+            is_moved: false,
+        }),
+    ))
 }
