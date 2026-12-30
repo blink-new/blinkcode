@@ -49,6 +49,56 @@ fn receipt_of_a_turn() {
     insta::assert_snapshot!(screen("receipt", 80, 34));
 }
 
+/// What the project would run is shown with the lines that changed, and Enter leaves it off.
+#[test]
+fn trust_shows_what_would_run() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    let open = || {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        let held = fs::read_to_string(format!("{folder}/held.json")).unwrap();
+        app.set_time(10_000);
+        app.hold(serde_json::from_str(&held).unwrap());
+        for code in "/trust".chars().map(Code::Char).chain([Code::Enter]) {
+            app.input(Input::Key(Key::new(code)));
+        }
+        let mut screen = Screen::new(80, 30);
+        app.settle_for_picture(&mut screen);
+        (app, screen.text())
+    };
+    let (mut app, shown) = open();
+    insta::assert_snapshot!(shown);
+    app.input(Input::Key(Key::new(Code::Enter)));
+    assert!(!app.take_effects().iter().any(|effect| matches!(effect, Effect::Trust(_))));
+    let (mut app, _) = open();
+    app.input(Input::Key(Key::new(Code::Char('y'))));
+    assert!(app.take_effects().contains(&Effect::Trust(vec![0, 1])));
+
+    // Too early it is no answer, and it doesn't stop a later one either.
+    let (mut app, _) = open();
+    let key = |code| Input::Key(Key::new(code));
+    app.input(key(Code::Char('n')));
+    let text = |app: &mut App| {
+        let mut screen = Screen::new(80, 30);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let shown = text(&mut app);
+    assert!(shown.contains("› n") && shown.contains("/trust asks again"), "{shown}");
+    let (mut app, _) = open();
+    app.input(key(Code::Up));
+    app.set_time(10_100);
+    app.input(key(Code::Char('3')));
+    let mut screen = Screen::new(80, 30);
+    app.draw(&mut screen);
+    app.shown();
+    app.input(key(Code::Char('y')));
+    assert!(!app.take_effects().iter().any(|effect| matches!(effect, Effect::Trust(_))));
+    app.set_time(20_000);
+    app.input(key(Code::Char('y')));
+    assert!(text(&mut app).contains("Trust this? 2 of 2"));
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

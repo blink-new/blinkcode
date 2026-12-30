@@ -36,7 +36,7 @@ fn join(argument: Option<&str>, piped: Option<&str>) -> Result<String, String> {
 }
 
 /// `None` when there is a task already and the pipe says nothing.
-fn read_pipe(has_task: bool) -> Result<Option<String>, String> {
+pub fn read_pipe(has_task: bool) -> Result<Option<String>, String> {
     let (pieces, received) = mpsc::channel();
     // It may wait for ever on a silent pipe. It holds nothing, and ends with the program.
     thread::spawn(move || {
