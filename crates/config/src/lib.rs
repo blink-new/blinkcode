@@ -25,9 +25,11 @@ mod extension;
 mod files;
 mod fill;
 mod front;
+mod git;
 mod instructions;
 mod jsonc;
 mod load_extensions;
+mod managed;
 mod memory;
 mod merge;
 mod origin;
@@ -35,6 +37,7 @@ mod paths;
 mod plugins;
 mod policy;
 mod project;
+mod pull_request;
 mod runs;
 mod secrets;
 mod settings;
@@ -52,6 +55,7 @@ pub use instructions::{
 };
 pub use jsonc::Edit;
 pub use load_extensions::{Extensions, unknown_tools};
+pub use managed::Managed;
 pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
 pub use origin::{Level, Origin, Problem, Severity};
 pub use paths::{NoHome, Paths};
@@ -60,8 +64,9 @@ pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };
 pub use project::Project;
+pub use pull_request::{ProjectFiles, PullRequest};
 pub use secrets::{has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
-pub use start::{Cleared, RunFile, Start};
+pub use start::{Cleared, NotStarted, Program, RunFile, Start};
 pub use trust::Trust;

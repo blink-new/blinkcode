@@ -53,6 +53,36 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
 
+/// A choice that may follow a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub value: String,
+    pub detail: String,
+}
+
+/// What may follow, where that is known here. Models come from outside.
+pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
+    match find(name).map(|builtin| builtin.name) {
+        Some("effort") => &[
+            ("off", "Answers at once"),
+            ("minimal", "A moment"),
+            ("low", "Quick and cheap"),
+            ("medium", "For most work"),
+            ("high", "For hard problems"),
+            ("xhigh", "Longer, and it costs more"),
+            ("max", "As long as it takes"),
+        ],
+        Some("mode") => &[
+            ("default", "Asks before it writes, runs or reaches the network"),
+            ("accept-edits", "Edits inside the project go through, the rest asks"),
+            ("plan", "Reads and thinks, and ends with a plan"),
+            ("auto", "Works in the sandbox by itself, asks to leave it"),
+            ("dont-ask", "Never asks, and refuses what no rule allows"),
+        ],
+        _ => &[],
+    }
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
@@ -132,6 +162,16 @@ mod tests {
         assert!(matches!(read("/mode bypass"), Asked::Wrong(_)), "TUI-275");
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
+    }
+
+    #[test]
+    fn every_choice_in_a_list_is_understood() {
+        for name in ["effort", "mode"] {
+            for (value, _) in choices(name) {
+                assert!(matches!(read(&format!("/{name} {value}")), Asked::Engine(_)), "/{name} {value}");
+            }
+        }
+        assert!(!choices("mode").iter().any(|(value, _)| *value == "bypass"), "TUI-275");
     }
 
     #[test]

@@ -2,33 +2,46 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    ops::Deref,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc},
+    time::Duration,
 };
 
 use blinkcode_api::{ToolContext, ToolError};
 use blinkcode_protocol::ToolSpec;
 use serde_json::{Value, json};
 
-use crate::ToolOptions;
+use crate::{ToolOptions, shell::Shells};
 
 /// What the tools of one session share.
 pub struct Shared {
     pub(crate) options: ToolOptions,
     /// Where the shell of each agent is. Absent while it is in the project folder.
     folders: Mutex<HashMap<Option<String>, PathBuf>>,
-    /// Where the path of each call led when it asked for permission.
-    pub(crate) asked: Mutex<HashMap<String, PathBuf>>,
+    /// Where the paths of each call led when it asked for permission.
+    pub(crate) asked: Mutex<HashMap<String, Vec<PathBuf>>>,
+    pub(crate) shells: Shells,
 }
 
 impl Shared {
     pub(crate) fn new(options: ToolOptions) -> Self {
-        Self { options, folders: Mutex::default(), asked: Mutex::default() }
+        let shells = Shells::new(options.keep_running);
+        Self { options, folders: Mutex::default(), asked: Mutex::default(), shells }
     }
 
     /// The folder relative paths start from: where the agent's last command left the shell.
     pub fn folder(&self, context: &ToolContext) -> PathBuf {
         lock(&self.folders).get(&context.agent_id).cloned().unwrap_or_else(|| context.cwd.clone())
+    }
+
+    pub(crate) fn set_folder(&self, context: &ToolContext, folder: &Path) {
+        let mut folders = lock(&self.folders);
+        if folder == context.cwd {
+            folders.remove(&context.agent_id);
+        } else {
+            folders.insert(context.agent_id.clone(), folder.to_owned());
+        }
     }
 }
 
@@ -37,8 +50,37 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
-    ToolSpec {
+/// A tool's definition, twice: whole, to repair and to explain arguments with, and short, as
+/// it is sent. Every request carries the short one, so it leaves out what an error can say
+/// when it matters.
+pub struct Form {
+    whole: ToolSpec,
+    sent: ToolSpec,
+}
+
+impl Form {
+    pub fn sent(&self) -> &ToolSpec {
+        &self.sent
+    }
+}
+
+impl Deref for Form {
+    type Target = ToolSpec;
+
+    fn deref(&self) -> &ToolSpec {
+        &self.whole
+    }
+}
+
+/// An argument that is understood and not advertised: models that were trained on it send it,
+/// and the others don't need it.
+pub fn quiet(mut schema: Value) -> Value {
+    schema["quiet"] = Value::Bool(true);
+    schema
+}
+
+pub fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Form {
+    let whole = ToolSpec {
         name: name.to_owned(),
         description: description.to_owned(),
         input_schema: json!({
@@ -47,6 +89,29 @@ pub fn spec(name: &str, description: &str, properties: Value, required: &[&str])
             "required": required,
             "additionalProperties": false,
         }),
+    };
+    let mut sent = whole.clone();
+    if let Some(schema) = sent.input_schema.as_object_mut() {
+        schema.shift_remove("additionalProperties");
+        shorten(&mut schema["properties"]);
+    }
+    Form { whole, sent }
+}
+
+/// Below the top a schema keeps its names and types. Limits and what is required are checked
+/// here anyway, and the answer to a mistake says them.
+fn shorten(properties: &mut Value) {
+    let Some(fields) = properties.as_object_mut() else { return };
+    fields.retain(|_, schema| schema["quiet"] != true);
+    for schema in fields.values_mut() {
+        let Some(schema) = schema.as_object_mut() else { continue };
+        schema.retain(|key, _| !matches!(key.as_str(), "minItems" | "maxItems" | "minimum" | "maximum"));
+        if let Some(Value::Object(items)) = schema.get_mut("items") {
+            items.shift_remove("required");
+            if let Some(inner) = items.get_mut("properties") {
+                shorten(inner);
+            }
+        }
     }
 }
 
@@ -54,7 +119,7 @@ pub fn spec(name: &str, description: &str, properties: Value, required: &[&str])
 macro_rules! from_spec {
     () => {
         fn spec(&self) -> &blinkcode_protocol::ToolSpec {
-            &self.spec
+            self.spec.sent()
         }
 
         fn prepare(&self, input: serde_json::Value) -> Result<serde_json::Value, blinkcode_api::ToolError> {
@@ -64,7 +129,7 @@ macro_rules! from_spec {
 }
 pub(crate) use from_spec;
 
-/// An argument as text for a title, on one line.
+/// An argument as text for a title, on one line, with characters that hide something shown.
 pub fn shown(input: &Value, name: &str) -> String {
     let text = input[name].as_str().unwrap_or_default();
     let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -72,7 +137,7 @@ pub fn shown(input: &Value, name: &str) -> String {
         words.truncate(floor(&words, 200));
         words.push('…');
     }
-    words
+    crate::paths::printable(&words)
 }
 
 /// The largest cut at or below `at` that does not split a character.
@@ -101,4 +166,16 @@ pub async fn blocking<T: Send + 'static>(
         Ok(done) => done,
         Err(error) => Err(ToolError::Failed(format!("the tool stopped unexpectedly: {error}"))),
     }
+}
+
+/// Read a document somebody else made. One made to do harm can nest without end or never
+/// finish, so it gets a thread with room and a limit of time, and can't take the program along.
+pub fn guarded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    const ROOM: usize = 32 * 1024 * 1024;
+    const LONGEST: Duration = Duration::from_secs(30);
+    let (done, wait) = mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new().name("document".into()).stack_size(ROOM);
+    // When the time is up nobody listens any more.
+    thread.spawn(move || drop(done.send(work()))).ok()?;
+    wait.recv_timeout(LONGEST).ok()
 }

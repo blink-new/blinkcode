@@ -85,6 +85,11 @@ impl Reply {
         Self { pieces: vec![bytes.into()], ..Self::sse(Vec::new()) }
     }
 
+    /// A whole JSON body, such as a model list.
+    pub fn json(body: Value) -> Self {
+        Self::error(200, body)
+    }
+
     pub fn error(status: u16, body: Value) -> Self {
         Self {
             status,
