@@ -315,7 +315,7 @@ impl Driver {
         hello: Value,
         mut messages: mpsc::UnboundedReceiver<Value>,
     ) {
-        let mut output = std::mem::replace(command.output(), mpsc::unbounded_channel().1);
+        let mut output = std::mem::replace(command.output(), mpsc::channel(1).1);
         let mut reader = Reader::default();
         let mut idle = Instant::now() + IDLE;
         let mut is_well = command.write(&framed(&hello)).await.is_ok();

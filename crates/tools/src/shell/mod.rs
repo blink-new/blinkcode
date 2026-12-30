@@ -230,7 +230,7 @@ impl Bash {
             cwd: folder.to_owned(),
             env: ENVIRONMENT.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
             confinement: context.confinement.clone(),
-            terminal: args.tty.then_some((120, 40)),
+            terminal: args.tty.then_some((40, 120)),
         };
         let command =
             context.commands.start(request).await.map_err(|error| ToolError::Failed(error.to_string()))?;

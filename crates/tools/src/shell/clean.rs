@@ -150,7 +150,8 @@ fn is_plain(byte: u8) -> bool {
 /// Text, without the control codes some programs write as two-byte characters.
 fn decode(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    if text.chars().any(is_hidden_control) {
+    // All of them start with this byte.
+    if memchr::memchr(0xc2, bytes).is_some() && text.chars().any(is_hidden_control) {
         text.chars().filter(|c| !is_hidden_control(*c)).collect()
     } else {
         text.into_owned()

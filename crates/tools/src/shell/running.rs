@@ -293,7 +293,7 @@ impl Driver {
     async fn drive(mut self, mut input: mpsc::Receiver<Vec<u8>>) {
         let Some(command) = &mut self.command else { return };
         // Taken out, so that output can be read while we wait for the end.
-        let mut output = std::mem::replace(command.output(), mpsc::unbounded_channel().1);
+        let mut output = std::mem::replace(command.output(), mpsc::channel(1).1);
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let stop = self.running.stop.clone();
@@ -376,7 +376,7 @@ impl Driver {
     }
 
     /// The shell is gone, a server it started is not.
-    async fn follow_the_rest(&mut self, mut output: mpsc::UnboundedReceiver<CommandOutput>, mut open: bool) {
+    async fn follow_the_rest(&mut self, mut output: mpsc::Receiver<CommandOutput>, mut open: bool) {
         let mut look = tokio::time::interval(Duration::from_millis(500));
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let stop = self.running.stop.clone();

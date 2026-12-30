@@ -10,7 +10,7 @@ use blinkcode_api::{CommandError, CommandOutput, CommandRequest, CommandRunner, 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    sync::mpsc::{UnboundedReceiver, unbounded_channel},
+    sync::mpsc::{Receiver, channel},
 };
 
 pub struct RealShell;
@@ -18,7 +18,7 @@ pub struct RealShell;
 struct Group {
     child: Child,
     id: i32,
-    output: UnboundedReceiver<CommandOutput>,
+    output: Receiver<CommandOutput>,
     input: Option<tokio::fs::File>,
     detached: bool,
 }
@@ -29,11 +29,11 @@ impl CommandRunner for RealShell {
         let start = |error: std::io::Error| CommandError::Start(error.to_string());
         let mut command = Command::new("bash");
         command.arg("-c").arg(&request.command).current_dir(&request.cwd).envs(request.env);
-        let (sender, output) = unbounded_channel();
+        let (sender, output) = channel(16);
         let mut from: Vec<(Stream, tokio::fs::File)> = Vec::new();
         let mut input = None;
         let file = |fd: OwnedFd| tokio::fs::File::from_std(std::fs::File::from(fd));
-        if let Some((columns, rows)) = request.terminal {
+        if let Some((rows, columns)) = request.terminal {
             let size = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
             let (mut ours, mut theirs) = (0, 0);
             // SAFETY: openpty fills in both numbers, and we own them from then on.
@@ -80,7 +80,7 @@ impl CommandRunner for RealShell {
                 let mut buffer = vec![0; 64 * 1024];
                 // A terminal answers with an error when its last user is gone.
                 while let Ok(count @ 1..) = file.read(&mut buffer).await {
-                    if sender.send(CommandOutput { stream, bytes: buffer[..count].to_vec() }).is_err() {
+                    if sender.send(CommandOutput { stream, bytes: buffer[..count].to_vec() }).await.is_err() {
                         break;
                     }
                 }
@@ -104,7 +104,7 @@ impl Group {
 
 #[async_trait::async_trait]
 impl RunningCommand for Group {
-    fn output(&mut self) -> &mut UnboundedReceiver<CommandOutput> {
+    fn output(&mut self) -> &mut Receiver<CommandOutput> {
         &mut self.output
     }
 

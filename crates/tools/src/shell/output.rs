@@ -45,9 +45,8 @@ impl Output {
 
     pub fn line(&mut self, line: &str) {
         self.file.write(line, true, self.limit);
-        for shown in self.folder.next(line) {
-            self.keep(&shown);
-            self.keep("\n");
+        if let Some(done) = self.folder.next(line) {
+            self.show(&done);
         }
         // Repeats can be told in a few words. Dropped steps of a progress display can't.
         if self.folder.steps > 0 {
@@ -109,9 +108,23 @@ impl Output {
     }
 
     fn settle(&mut self) {
-        for shown in self.folder.settle() {
-            self.keep(&shown);
-            self.keep("\n");
+        if let Some(done) = self.folder.held.take() {
+            self.show(&done);
+        }
+    }
+
+    fn show(&mut self, held: &Held) {
+        self.keep(&held.line);
+        self.keep("\n");
+        match held.repeats {
+            0 => {}
+            // Nobody misses an empty line.
+            _ if held.line.trim().is_empty() => {}
+            1 => {
+                self.keep(&held.line);
+                self.keep("\n");
+            }
+            more => self.keep(&format!("[the line above {more} more times]\n")),
         }
     }
 
@@ -233,38 +246,34 @@ struct Held {
 }
 
 impl Folder {
-    fn next(&mut self, line: &str) -> Vec<String> {
+    /// Take in a line, and give the one before it when that is finished.
+    fn next(&mut self, line: &str) -> Option<Held> {
+        if let Some(held) = &mut self.held
+            && held.line == line
+        {
+            held.repeats += 1;
+            return None;
+        }
         let shape = progress_shape(line);
-        if let Some(held) = &mut self.held {
-            if held.line == line {
-                held.repeats += 1;
-                return Vec::new();
-            }
-            if shape.is_some() && held.shape == shape {
-                line.clone_into(&mut held.line);
-                self.steps += 1;
-                return Vec::new();
-            }
+        if let Some(held) = &mut self.held
+            && shape.is_some()
+            && held.shape == shape
+        {
+            line.clone_into(&mut held.line);
+            self.steps += 1;
+            return None;
         }
-        let done = self.settle();
-        self.held = Some(Held { line: line.to_owned(), shape, repeats: 0 });
-        done
-    }
-
-    fn settle(&mut self) -> Vec<String> {
-        let Some(held) = self.held.take() else { return Vec::new() };
-        match held.repeats {
-            0 => vec![held.line],
-            1 => vec![held.line.clone(), held.line],
-            _ if held.line.trim().is_empty() => vec![held.line],
-            more => vec![held.line, format!("[the line above {more} more times]")],
-        }
+        self.held.replace(Held { line: line.to_owned(), shape, repeats: 0 })
     }
 }
 
 /// `Downloading 12% [==>   ]` and `Downloading 97% [=====>]` have one shape. A list of
 /// numbers has none: it is data, not progress.
 fn progress_shape(line: &str) -> Option<String> {
+    // Most lines have none of these signs, and there can be millions of them.
+    if !line.contains(['%', '=', '#', '█', '━', '.']) {
+        return None;
+    }
     let has_percent = line.bytes().zip(line.bytes().skip(1)).any(|(a, b)| a.is_ascii_digit() && b == b'%');
     let has_bar = ["===", "###", "███", "━━━", "...."].iter().any(|bar| line.contains(bar))
         && line.bytes().any(|b| b.is_ascii_digit());
