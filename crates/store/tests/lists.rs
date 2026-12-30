@@ -253,6 +253,40 @@ fn a_new_session_is_first_whatever_the_clock_says() {
     assert_eq!(titles(&place.store, &ListQuery::default()), ["new", "from the future"]);
 }
 
+/// What the program puts beside a prompt is no prompt, no title, not found and not exported.
+#[test]
+fn only_the_persons_own_words_count() {
+    let place = Place::new();
+    let session = place.start();
+    let say = |parts: &[&str]| {
+        let parts = parts.iter().map(|text| Part::Text { text: (*text).into() }).collect();
+        add(&session, EventBody::MessageAdded { message: Message { role: Role::User, parts } })
+    };
+    say(&["<environment>\nWorking folder: /secretfolder\n</environment>"]);
+    let asked = say(&["<environment>\nDate: today\n</environment>", "make it faster"]);
+    add(&session, assistant("done"));
+    let id = session.id().clone();
+    let prompts = session.reader().unwrap().prompts().unwrap();
+    assert_eq!(
+        prompts.iter().map(|p| (p.seq, p.text.as_str())).collect::<Vec<_>>(),
+        [(asked, "make it faster")]
+    );
+    drop(session);
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        assert_eq!(titles(&place.store, &ListQuery::default()), ["make it faster"]);
+    }
+    assert!(found(&place.store, "secretfolder").is_empty() && found(&place.store, "today").is_empty());
+    assert_eq!(found(&place.store, "faster").len(), 1);
+    let mut out = Vec::new();
+    place.store.export(&id, &ExportOptions::default(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("make it faster") && !text.contains("environment"), "{text}");
+    assert_eq!(text.matches("## You").count(), 1);
+}
+
 /// CC-006, CC-059, CX-022.
 #[test]
 fn a_session_is_found_by_id_name_or_file() {

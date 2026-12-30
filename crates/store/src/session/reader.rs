@@ -5,11 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_protocol::{EventBody, Part};
+use blinkcode_protocol::EventBody;
 
 use super::{
     EventKind, Header, LongText, Prompt, Record, RecordBody, Recovery, Replay, SessionId, line, line::Entry,
-    log, pack, replay,
+    log, pack, replay, said_by_person,
 };
 use crate::{Result, StoreError, fsio};
 
@@ -382,14 +382,9 @@ impl SessionReader {
             for position in range.filter(|&p| self.kind(p) == Some(EventKind::Prompt)) {
                 for record in self.records(position..position + 1)? {
                     let Some(EventBody::MessageAdded { message }) = record.known() else { continue };
-                    let mut text = message.words_of_person().collect::<Vec<_>>().join("\n");
-                    if text.is_empty() {
-                        let pictures =
-                            message.parts.iter().filter(|p| matches!(p, Part::Image { .. })).count();
-                        text =
-                            if pictures == 1 { "[picture]".into() } else { format!("[{pictures} pictures]") };
+                    if let Some(text) = said_by_person(message) {
+                        prompts.push(Prompt { seq: record.seq, at: record.at, text });
                     }
-                    prompts.push(Prompt { seq: record.seq, at: record.at, text });
                 }
             }
         }
