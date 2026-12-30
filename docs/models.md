@@ -90,18 +90,18 @@ A conversation is summarised when it fills 90% of the window. Models whose cache
 Each family has a profile, a data file in `crates/models/src/profiles/` that names its sources. This is what a request through Blink has for one model of each:
 
 <!-- made by the test `table` -->
-| Family | Tried with | Protocol | Edits with | Your temperature | Effort | Longest answer | Words of its own |
-|---|---|---|---|---|---|---|---|
-| deepseek | `deepseek/deepseek-v4.1-flash-1214` | Chat Completions | `Edit` | fixed by its maker | none low high max | 131,072 | none |
-| kimi | `moonshotai/kimi-k3.2-flash` | Chat Completions | `Edit` | fixed by its maker | low medium high xhigh max | 131,072 | none |
-| glm | `zai/glm-5.4` | Chat Completions | `Edit` | used | low high max | 131,072 | none |
-| qwen | `alibaba/qwen4-max` | Chat Completions | `Edit` | used | none low high xhigh | 65,536 | none |
-| minimax | `minimax/minimax-m4` | Chat Completions | `Edit` | fixed by its maker | low medium high xhigh max | 131,072 | none |
-| claude | `anthropic/claude-opus-5.6` | Messages | `Edit` | fixed by its maker | low medium high xhigh max | 64,000 | none |
-| gpt | `openai/gpt-6.2-sol` | Responses | `apply_patch` | fixed by its maker | low medium high xhigh max | 128,000 | none |
-| gpt-oss | `openai/gpt-oss-120b` | Chat Completions | `Edit` | used | low medium high | 32,768 | none |
-| gemini | `google/gemini-4-neon` | Chat Completions | `Edit` | used | low medium high xhigh | 65,536 | none |
-| default | `mistral/devstral-2` | Chat Completions | `Edit` | used | none | up to the provider | none |
+| Family | Tried with | Protocol | Edits with | Your temperature | Effort | Longest answer | Makes room at | Words of its own |
+|---|---|---|---|---|---|---|---|---|
+| deepseek | `deepseek/deepseek-v4.1-flash-1214` | Chat Completions | `Edit` | fixed by its maker | none low high max | 131,072 | 786,432 | none |
+| kimi | `moonshotai/kimi-k3.2-flash` | Chat Completions | `Edit` | fixed by its maker | low medium high xhigh max | 131,072 | 400,000 | none |
+| glm | `zai/glm-5.4` | Chat Completions | `Edit` | used | low high max | 131,072 | 400,000 | none |
+| qwen | `alibaba/qwen4-max` | Chat Completions | `Edit` | used | none low high xhigh | 65,536 | 90% of its window | none |
+| minimax | `minimax/minimax-m4` | Chat Completions | `Edit` | fixed by its maker | low medium high xhigh max | 131,072 | 90% of its window | none |
+| claude | `anthropic/claude-opus-5.6` | Messages | `Edit` | fixed by its maker | low medium high xhigh max | 64,000 | 400,000 | none |
+| gpt | `openai/gpt-6.2-sol` | Responses | `apply_patch` | fixed by its maker | low medium high xhigh max | 128,000 | 400,000 | none |
+| gpt-oss | `openai/gpt-oss-120b` | Chat Completions | `Edit` | used | low medium high | 32,768 | 90% of its window | none |
+| gemini | `google/gemini-4-neon` | Chat Completions | `Edit` | used | low medium high xhigh | 65,536 | 90% of its window | none |
+| default | `mistral/devstral-2` | Chat Completions | `Edit` | used | none | up to the provider | 90% of its window | none |
 <!-- end -->
 
 "Words of its own" are added to the system prompt. No family has any so far: only what a measurement proves to help gets in.

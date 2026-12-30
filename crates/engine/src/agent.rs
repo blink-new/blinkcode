@@ -34,6 +34,7 @@ use crate::{
 
 /// How often an answer without a word or a call is asked for again.
 const EMPTY_AGAIN: u32 = 4;
+const THOUGHT_AGAIN: u32 = 2;
 /// How often an answer that ran into the output limit is continued.
 const CONTINUE_AGAIN: u32 = 5;
 /// How often the model is told that it wrote a call as text.
@@ -872,11 +873,15 @@ impl Agent {
     ) -> Step {
         tries.empty += 1;
         let limit = answer.finish == FinishReason::Length;
-        if tries.empty > EMPTY_AGAIN {
+        // Thinking that used up its room is no overload: waiting doesn't help it, and each time it is
+        // paid for in full.
+        let thought = limit || answer.has_reasoning();
+        let most = if thought { THOUGHT_AGAIN } else { EMPTY_AGAIN };
+        if tries.empty > most {
             let message = if limit {
                 "The model used its whole output limit for thinking and never answered. Try a lower effort."
             } else {
-                "The model gave no answer, five times in a row."
+                "The model gave no answer, again and again."
             };
             return Step::Stop(Stop::Failed {
                 kind: ErrorKind::EmptyAnswer,
@@ -884,12 +889,10 @@ impl Agent {
                 url: None,
             });
         }
-        // Thinking that used up its room is no overload, and waiting doesn't help it.
-        let thought = limit || answer.has_reasoning();
         let delay = if thought { Duration::ZERO } else { self.host.shared.retry.after_nothing(tries.empty) };
         self.host.emit(EventBody::Retrying {
             attempt: tries.empty,
-            max_attempts: EMPTY_AGAIN,
+            max_attempts: most,
             delay_ms: delay.as_millis() as u64,
             reason: "The model gave no answer.".into(),
         });
