@@ -5,15 +5,16 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::SystemTime,
 };
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
-    ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
+    RuleScope, Todo, ToolCall, ToolSpec,
+    report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
 use tokio::{
@@ -23,7 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, SkillText, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -39,15 +40,25 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    /// Who used what, for the person who asks.
+    pub usage: Mutex<UsageReport>,
     pub masker: Masker,
     pub retry: RetryPolicy,
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
     pub evidence: Evidence,
+    /// How changes are reviewed. `None` when they are not.
+    pub review: Option<ReviewOptions>,
+    /// The model that reviews. `None` is the one that does the work.
+    pub reviewer: Option<String>,
+    /// The plan the person said yes to. It outlives a summary.
+    pub plan: Mutex<Option<String>>,
     pub crew: Crew,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
+    /// What we add to every beginning: kinds of agents, and tools that are only named.
+    pub lists: Vec<String>,
     /// The instruction files alone.
     #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
@@ -62,6 +73,8 @@ pub(crate) struct Shared {
     pub cwd: PathBuf,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// A prompt runs that came by itself, so nobody may be looking.
+    pub is_alone: AtomicBool,
     pub mode: Mutex<PermissionMode>,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
@@ -81,6 +94,9 @@ pub(crate) enum OpenRequest {
     Question {
         answer: oneshot::Sender<Vec<String>>,
     },
+    Plan {
+        answer: oneshot::Sender<PlanAnswer>,
+    },
 }
 
 /// The answer to a permission question and who gave it.
@@ -90,6 +106,11 @@ pub(crate) struct Answered {
 }
 
 impl Shared {
+    /// Whether a question would reach somebody now.
+    pub fn is_attended(&self) -> bool {
+        self.attended && !self.is_alone.load(Ordering::Relaxed)
+    }
+
     /// Ends every wait for a provider.
     pub fn try_now(&self) {
         *lock(&self.quiet_until) = None;
@@ -158,7 +179,9 @@ impl Shared {
     /// The person answered a permission question. An answer to one that is gone is ignored,
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else {
+        let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
+        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
+        else {
             return;
         };
         let rule = match &decision {
@@ -172,16 +195,37 @@ impl Shared {
     }
 
     pub fn answer_question(&self, request_id: &str, answers: Vec<String>) {
-        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, false) {
+        let is_question = |open: &OpenRequest| matches!(open, OpenRequest::Question { .. });
+        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, is_question) {
             answer.send(answers).ok();
         }
     }
 
-    fn take_request(&self, request_id: &str, permission: bool) -> Option<OpenRequest> {
+    pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
+        let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
+        if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
+            answer.send(given).ok();
+        }
+    }
+
+    /// What the person writes while a plan waits for an answer is what they think of the plan.
+    pub fn object_to_plan(&self, parts: &[Part]) -> bool {
+        let words: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| if let Part::Text { text } = part { Some(text.as_str()) } else { None })
+            .collect();
+        let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
+        let open = lock(&self.open).iter().find(|(_, open)| is_plan(open)).map(|(id, _)| id.to_string());
+        // A picture can't go along in an answer, so such a prompt waits for its turn.
+        let Some(id) = open.filter(|_| words.len() == parts.len()) else { return false };
+        self.answer_plan(&id, PlanAnswer::Revise { feedback: Some(words.join("\n")) });
+        true
+    }
+
+    fn take_request(&self, request_id: &str, fits: impl Fn(&OpenRequest) -> bool) -> Option<OpenRequest> {
         let id: u64 = request_id.parse().ok()?;
         let mut open = lock(&self.open);
-        let fits = matches!(open.get(&id)?, OpenRequest::Permission { .. }) == permission;
-        if fits { open.remove(&id) } else { None }
+        if fits(open.get(&id)?) { open.remove(&id) } else { None }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) {
@@ -198,6 +242,19 @@ impl Shared {
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+    }
+
+    /// Asks first from now on, if `from` is still the mode.
+    pub fn fall_back(&self, from: PermissionMode, why: String) {
+        {
+            let mut mode = lock(&self.mode);
+            if *mode != from {
+                return;
+            }
+            *mode = PermissionMode::Default;
+        }
+        self.outbox.emit(None, EventBody::Notice { text: why });
+        self.outbox.emit(None, EventBody::PermissionModeChanged { mode: PermissionMode::Default });
     }
 
     /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
@@ -241,12 +298,14 @@ pub(crate) enum Input {
     Aside(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
+    /// The person wants to know what fills the context.
+    Look,
 }
 
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_))
+        !matches!(self, Self::Aside(_) | Self::Look)
     }
 }
 
@@ -277,6 +336,12 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// What the next request holds because of a skill or a server, in tokens.
+    pub extras: Mutex<BTreeMap<(ContextKind, String), u64>>,
+    /// What was sent last, to go on from in another place.
+    pub last_request: Mutex<Option<ModelRequest>>,
+    /// The last answer is there, and only the end of the turn is left.
+    pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
     me: Weak<AgentHost>,
@@ -300,7 +365,7 @@ impl AgentHost {
             };
             let mut host = Self {
                 id: None,
-                tools: Toolbox::new(shared.parts.tools.clone(), shared.parts.later_tools.clone()),
+                tools: Toolbox::default(),
                 place,
                 purses: Purses::of_session(&shared.meter),
                 shared,
@@ -316,6 +381,9 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                extras: Mutex::default(),
+                last_request: Mutex::default(),
+                is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
             };
@@ -348,6 +416,7 @@ impl AgentHost {
 
     /// Like `emit`, and returns the number of the event.
     pub fn record(&self, body: EventBody) -> u64 {
+        lock(&self.shared.usage).take(self.id.as_deref(), &body);
         self.shared.outbox.emit(self.id.as_deref(), body)
     }
 
@@ -393,6 +462,14 @@ impl AgentHost {
         lock(&self.inbox).iter().any(Input::wakes)
     }
 
+    /// Takes out the wish to see what fills the context. True when there was one.
+    pub fn has_look(&self) -> bool {
+        let mut inbox = lock(&self.inbox);
+        let before = inbox.len();
+        inbox.retain(|input| *input != Input::Look);
+        inbox.len() < before
+    }
+
     pub fn has_prompt(&self) -> bool {
         lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
     }
@@ -409,12 +486,14 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
     prompts
 }
 
-const NOT_YET: &str = "This is not part of this version yet. Go on without it.";
-
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
+    fn permission_mode(&self) -> PermissionMode {
+        self.mode()
+    }
+
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
-        if !self.shared.attended {
+        if !self.shared.is_attended() {
             return Err(ToolError::Failed(
                 "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed."
                     .into(),
@@ -441,8 +520,51 @@ impl SessionHost for AgentHost {
         self.emit(EventBody::TodosChanged { todos });
     }
 
-    async fn propose_plan(&self, _plan: String) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn propose_plan(&self, plan: String) -> Result<ToolOutput, ToolError> {
+        let failed = |text: &str| Err(ToolError::Failed(text.into()));
+        if plan.trim().is_empty() {
+            return failed("The plan is empty. Write it as Markdown.");
+        }
+        if self.mode() != PermissionMode::Plan {
+            return failed(
+                "Plan mode is off, so no plan was shown and none was approved. You have the same rights as before.",
+            );
+        }
+        if !self.shared.is_attended() {
+            return Ok(ToolOutput::text(
+                "Nobody is here to approve it. Don't change anything. End now, with the whole plan as your answer.",
+            ));
+        }
+        let cancel = lock(&self.turn).clone();
+        let (answer, answered) = oneshot::channel();
+        let request_id = self.shared.open_request(OpenRequest::Plan { answer });
+        self.emit(EventBody::PlanProposed { request_id: request_id.to_string(), plan: plan.clone() });
+        let answer = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            answer = answered => answer.ok(),
+        };
+        lock(&self.shared.open).remove(&request_id);
+        let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
+        self.emit(EventBody::PlanAnswered { request_id: request_id.to_string(), approved });
+        match answer {
+            None => Err(ToolError::Interrupted("the plan was not answered".into())),
+            Some(PlanAnswer::Approve { mode }) => {
+                *lock(&self.shared.plan) = Some(plan);
+                // A yes to a plan that left us planning would mean nothing.
+                self.shared.set_mode(if mode == PermissionMode::Plan {
+                    PermissionMode::Default
+                } else {
+                    mode
+                });
+                Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
+            }
+            Some(PlanAnswer::Revise { feedback }) => {
+                let said = feedback.filter(|text| !text.trim().is_empty());
+                let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
+                failed(&format!("The person did not approve the plan.{said} Change it and show it again."))
+            }
+        }
     }
 
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {

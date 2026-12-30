@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
-    Cost, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult, Usage, event::Todo,
-    model::Effort,
+    Cost, EventBody, Goal, GoalEnd, Message, Part, PermissionMode, Role, Schedule, ToolCall, ToolResult,
+    Usage, event::Todo, model::Effort, report::UsageReport,
 };
 
 use super::{EventKind, SessionReader};
@@ -28,6 +28,12 @@ pub struct Replay {
     /// Permission questions without an answer, from the last turn.
     pub open_permissions: Vec<EventBody>,
     pub todos: Vec<Todo>,
+    /// The last plan the person said yes to.
+    pub plan: Option<String>,
+    /// A goal that was not reached yet.
+    pub goal: Option<Goal>,
+    /// Prompts that were still to come by themselves.
+    pub schedules: Vec<Schedule>,
     /// The last one chosen. Going back in the conversation does not change it back.
     pub model: Option<String>,
     pub effort: Option<Effort>,
@@ -38,9 +44,12 @@ pub struct Replay {
     /// How many agents were started, also in turns that were rewound, so that new ones get
     /// names of their own.
     pub agents: u64,
-    /// Everything that was spent, rewound turns and subagents included, by model. A budget
-    /// goes on counting from here.
+    /// Everything that was spent in this session, rewound turns and subagents included, by
+    /// model. A budget goes on counting from here. What a fork copied was paid for in the
+    /// session it comes from, and is not in it.
     pub spent: BTreeMap<String, Spent>,
+    /// The same by agent, skill and server.
+    pub usage: UsageReport,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -94,15 +103,27 @@ pub(crate) fn visible(reader: &SessionReader, upto: usize) -> Result<Vec<Range<u
 
 pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>) -> Result<Replay> {
     let mut state = Replay::default();
+    let mut standing = Vec::new();
     for at in (0..upto).filter(|&p| matches!(reader.kind(p), Some(EventKind::State | EventKind::Usage))) {
         for record in reader.records(at..at + 1)? {
             let ours = record.agent_id.as_deref() == agent_id;
-            state.settle(record.known(), ours);
+            let paid_here = record.seq > reader.header().copied();
+            if paid_here || reader.kind(at) != Some(EventKind::Usage) {
+                state.settle(record.known(), ours);
+                if let Some(body) = record.known() {
+                    state.usage.take(record.agent_id.as_deref(), body);
+                }
+            }
+            if let Some(body) = record.known().filter(|body| ours && stands(body)) {
+                standing.push((at, body.clone()));
+            }
         }
     }
 
     let ranges = visible(reader, upto)?;
     let positions: Vec<usize> = ranges.into_iter().flatten().collect();
+    // Also from before a summary, but not what was rewound.
+    state.stand(standing.into_iter().filter(|(at, _)| positions.binary_search(at).is_ok()));
     // Only what the last compaction kept, and what follows it, goes to the model.
     let mut start = 0;
     let mut cleared_before = 0;
@@ -177,7 +198,6 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
             Some(EventBody::ToolFinished { call_id, .. }) => {
                 finished.insert(call_id.clone(), record);
             }
-            Some(EventBody::TodosChanged { todos }) => state.todos = todos.clone(),
             Some(EventBody::TurnStarted { .. }) => state.open_permissions.clear(),
             Some(body @ EventBody::PermissionRequested { .. }) => state.open_permissions.push(body.clone()),
             Some(EventBody::PermissionResolved { request_id, .. }) => {
@@ -211,6 +231,14 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
         }
     });
     Ok(state)
+}
+
+/// What holds until something else takes its place, however long ago it was said.
+fn stands(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::TodosChanged { .. } | EventBody::PlanProposed { .. } | EventBody::PlanAnswered { .. }
+    )
 }
 
 /// Every model API wants a result for each call, right after the message that makes them,
@@ -250,6 +278,20 @@ fn answer_every_call(
 }
 
 impl Replay {
+    fn stand(&mut self, bodies: impl Iterator<Item = (usize, EventBody)>) {
+        let mut shown = BTreeMap::new();
+        for (_, body) in bodies {
+            match body {
+                EventBody::TodosChanged { todos } => self.todos = todos,
+                EventBody::PlanProposed { request_id, plan } => drop(shown.insert(request_id, plan)),
+                EventBody::PlanAnswered { request_id, approved: true } => {
+                    self.plan = shown.remove(&request_id).or(self.plan.take());
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// What holds for the whole session, rewound or not.
     fn settle(&mut self, body: Option<&EventBody>, ours: bool) {
         match body {
@@ -266,6 +308,16 @@ impl Replay {
                 self.permission_mode = Some(*permission_mode);
             }
             Some(EventBody::AgentStarted { .. }) => self.agents += 1,
+            Some(EventBody::Scheduled { schedule }) => {
+                self.schedules.retain(|known| known.id != schedule.id);
+                self.schedules.push(schedule.clone());
+            }
+            Some(EventBody::Goal { goal }) => self.goal = Some(goal.clone()),
+            Some(EventBody::GoalEnded { goal, end, .. }) => {
+                let is_over = matches!(end, GoalEnd::Reached | GoalEnd::Impossible);
+                self.goal = (!is_over).then(|| goal.clone());
+            }
+            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),

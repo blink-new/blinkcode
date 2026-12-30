@@ -13,7 +13,7 @@ use crate::{
     secret_field::{Input, SecretField},
 };
 
-#[derive(clap::Args)]
+#[derive(Default, clap::Args)]
 pub struct Arguments {
     /// Save the key of another provider, such as `openai`, instead of signing in to Blink
     #[arg(value_name = "PROVIDER", conflicts_with_all = ["ai_only", "profile", "no_browser"])]
@@ -64,6 +64,34 @@ async fn login(here: Here, arguments: Arguments) -> Result<Exit, Failure> {
     };
     save(&here, &arguments, &done)?;
     Ok(Exit::Done)
+}
+
+/// A new key that runs AI and nothing else, saved nowhere. `None` when the person cancelled.
+pub async fn key_for_automation(
+    here: &Here,
+    limit: Option<u32>,
+    no_browser: bool,
+) -> Result<Option<SignedIn>, Failure> {
+    let arguments = Arguments {
+        provider: None,
+        in_file: false,
+        ai_only: true,
+        limit,
+        profile: None,
+        with_key: false,
+        no_browser,
+    };
+    let done = in_browser(here, &arguments).await?;
+    if let Some(done) = &done {
+        may_pay(here, done)?;
+    }
+    Ok(done)
+}
+
+/// A company that names its workspaces means: no others, also none we can't name.
+fn may_pay(here: &Here, done: &SignedIn) -> Result<(), Failure> {
+    here.config.policy().workspace(done.workspace_id.as_deref().unwrap_or("of this key"))?;
+    Ok(())
 }
 
 async fn from_input(account: &Account) -> Result<SignedIn, Failure> {
@@ -122,8 +150,7 @@ async fn in_browser(here: &Here, arguments: &Arguments) -> Result<Option<SignedI
 }
 
 fn save(here: &Here, arguments: &Arguments, done: &SignedIn) -> Result<(), Failure> {
-    // A company that names its workspaces means: no others, also none we can't name.
-    here.config.policy().workspace(done.workspace_id.as_deref().unwrap_or("of this key"))?;
+    may_pay(here, done)?;
     let profile = done.profile(arguments.profile.as_deref());
     here.profiles.save(&profile)?;
     here.active.set(Some(profile.name.as_str()).filter(|name| *name != Profiles::DEFAULT))?;

@@ -1,0 +1,852 @@
+//! What rules mean, in which order they count, and what "don't ask again" offers.
+#![cfg(unix)]
+
+mod common;
+
+use std::path::Path;
+
+use blinkcode_config::{Behavior, Level, Origin};
+use blinkcode_permissions::{
+    Action::{self, Allow, Ask, Deny},
+    Call, Evaluation, Hold, PermissionEngine, PolicyFile, RuleSet, Sandbox, Shell,
+};
+use blinkcode_protocol::{
+    Access,
+    PermissionMode::{self, AcceptEdits, Auto, Bypass, Default, DontAsk, Plan},
+};
+use common::World;
+use serde_json::{Value, json};
+
+fn allow(rules: &[&str]) -> RuleSet {
+    rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Allow, rule))
+}
+
+fn touch(engine: &PermissionEngine, tool: &str, mode: PermissionMode, path: &Path) -> Evaluation {
+    let paths = vec![path.to_path_buf()];
+    let access = match tool {
+        "Read" | "Grep" | "Glob" => Access::Read { paths },
+        _ => Access::Write { paths },
+    };
+    engine.decide(&Call { tool, input: &Value::Null, access: &access, mode })
+}
+
+fn call(engine: &PermissionEngine, tool: &str, input: Value, access: Access) -> Evaluation {
+    engine.decide(&Call { tool, input: &input, access: &access, mode: Default })
+}
+
+fn rule_of(evaluation: Evaluation) -> Option<String> {
+    evaluation.offer.map(|offer| offer.rule)
+}
+
+/// SAFE-086 SAFE-087: a refusal beats a question, a question beats a permission, whatever file
+/// or line they are in, and the company's rule is the one that is named.
+#[test]
+fn a_refusal_beats_a_question_and_a_question_beats_a_permission() {
+    let world = World::new();
+    let add = |order: &[(Behavior, &str, Level)]| {
+        let mut set = RuleSet::new();
+        for (line, (behavior, text, level)) in (1..).zip(order) {
+            set.add(*behavior, text, Origin { level: *level, file: "/settings.json".into(), line });
+        }
+        world.engine(set, false)
+    };
+    let narrow = (Behavior::Allow, "Bash(aws s3 ls)", Level::Project);
+    let wide = (Behavior::Deny, "Bash(aws *)", Level::User);
+    for order in [[narrow, wide], [wide, narrow]] {
+        let got = world.run(&add(&order), Default, "aws s3 ls");
+        assert_eq!(got.action, Deny);
+        assert_eq!(got.rule.unwrap().text, "Bash(aws *)");
+    }
+    let engine = add(&[
+        (Behavior::Allow, "Bash(npm test)", Level::User),
+        (Behavior::Ask, "Bash(npm:*)", Level::User),
+        (Behavior::Deny, "Bash(npm publish:*)", Level::User),
+        (Behavior::Deny, "Bash(npm publish:*)", Level::Company),
+    ]);
+    assert_eq!(world.run(&engine, Default, "npm test").action, Ask);
+    assert_eq!(world.run(&engine, Bypass, "npm test").action, Ask, "you asked to be asked");
+    for mode in [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass] {
+        let got = world.run(&engine, mode, "npm publish --tag x");
+        assert_eq!((got.action, got.rule.unwrap().origin.level), (Deny, Level::Company));
+        assert!(got.reason.starts_with("Your company's rule"), "{}", got.reason);
+    }
+}
+
+/// SAFE-088 SAFE-089 SAFE-090 SAFE-091 SAFE-092: a rule names one program, and its words are
+/// whole words.
+#[test]
+fn permissions_for_commands_are_about_whole_words() {
+    let world = World::new();
+    for (rule, command, wanted) in [
+        ("Bash(mytool build:*)", "mytool build", Allow),
+        ("Bash(mytool build:*)", "mytool build --fast x", Allow),
+        ("Bash(mytool build:*)", "mytool buildx", Ask),
+        ("Bash(mytool build:*)", "mytool --fast build", Ask),
+        ("Bash(mytool build)", "mytool build", Allow),
+        ("Bash(mytool build)", "mytool build x", Ask),
+        ("Bash(mytool *)", "mytool", Allow),
+        ("Bash(mytool *)", "mytool a b", Allow),
+        ("Bash(mytool *)", "mytools", Ask),
+        ("Bash(mytool*)", "mytool-evil", Ask),
+        ("Bash(mytool * main)", "mytool push main", Allow),
+        ("Bash(mytool * main)", "mytool push other", Ask),
+        ("Bash(mytool \"a b\":*)", "mytool 'a b' c", Allow),
+        ("Bash(mytool \"a b\":*)", "mytool a b", Ask),
+        ("Bash(mytool:*)", "\u{43c}ytool", Ask),
+        ("Bash(mytool:*)", "MyTool x", Ask),
+        ("Bash(mytool:*)", "./mytool x", Ask),
+        ("Bash(git status:*)", "/usr/bin/git status", Allow),
+        ("Bash(/usr/bin/*)", "/usr/bin/../../bin/evil", Ask),
+        ("Bash(./scripts/x.sh:*)", "./scripts/x.sh a", Allow),
+        ("Bash(./scripts/x.sh:*)", "scripts/../scripts/x.sh a", Allow),
+        ("Bash(./scripts/x.sh:*)", "cd src && ./scripts/x.sh", Ask),
+        ("Bash(mytool:*)", "timeout 5 mytool x", Allow),
+        ("Bash(mytool:*)", "NODE_ENV=x mytool x", Allow),
+        ("Bash(mytool:*)", "env NODE_ENV=x nice mytool x", Allow),
+        ("Bash(mytool:*)", "bash -c 'mytool x'", Allow),
+        ("Bash(mytool:*)", "sudo mytool x", Ask),
+        ("Bash(sudo mytool:*)", "sudo mytool x", Allow),
+        ("Bash(xargs:*)", "ls | xargs evil", Ask),
+        ("Bash(xargs evil:*)", "ls | xargs evil", Allow),
+        ("Bash(bash:*)", "bash -c 'evil'", Ask),
+        ("Bash(bash scripts/x.sh:*)", "bash scripts/x.sh a", Allow),
+        ("Bash(GIT_SSH_COMMAND=x git fetch:*)", "GIT_SSH_COMMAND=x git fetch", Allow),
+        ("Bash(GIT_SSH_COMMAND=x git fetch:*)", "GIT_SSH_COMMAND=y git fetch", Ask),
+        ("Bash(cd src && evil x)", "cd src && evil x", Allow),
+        ("Bash(cd src && evil x)", "cd src && evil y", Ask),
+        ("Bash(git push --force:*)", "git push --force origin x", Allow),
+        ("Bash(rm -rf src)", "rm -rf src", Allow),
+        ("Bash(rm:*)", "rm -rf src", Ask),
+        ("Bash(rm:*)", "rm README.md", Allow),
+        ("Bash", "evil $X", Allow),
+        ("Bash", "PATH=/x evil", Allow),
+        ("Bash", "rm -rf src", Ask),
+        ("Bash", "echo x > .git/config", Ask),
+        ("Bash", "echo $((x[$(evil)]))", Ask),
+    ] {
+        let got = world.run(&world.engine(allow(&[rule]), false), Default, command);
+        assert_eq!(got.action, wanted, "{rule} for {command}: {}", got.reason);
+    }
+}
+
+/// A refusal finds its command however it is written.
+#[test]
+fn refusals_for_commands_see_through_spelling() {
+    let world = World::new();
+    for (rule, command, wanted) in [
+        ("Bash(evil:*)", "evil x", Deny),
+        ("Bash(evil:*)", "/opt/evil x", Deny),
+        ("Bash(evil:*)", "e''vil x", Deny),
+        ("Bash(evil:*)", "echo a && evil", Deny),
+        ("Bash(evil:*)", "echo $(evil)", Deny),
+        ("Bash(evil:*)", "sudo evil", Deny),
+        ("Bash(evil:*)", "find . -exec evil {} +", Deny),
+        ("Bash(evil:*)", "ls | xargs -n1 evil", Deny),
+        ("Bash(evil:*)", "sh -c 'sh -c evil'", Deny),
+        ("Bash(evil:*)", "f() { evil; }; f", Deny),
+        ("Bash(evil:*)", "X=evil; $X", Deny),
+        ("Bash(evil:*)", "$X y", Ask),
+        ("Bash(evil:*)", "evils", Ask),
+        ("Bash(rm -rf:*)", "rm -fr x", Deny),
+        ("Bash(rm -rf:*)", "rm -r -f x", Deny),
+        ("Bash(rm -rf:*)", "rm --recursive --force x", Deny),
+        ("Bash(rm -rf:*)", "rm x -rf", Deny),
+        ("Bash(git push:*)", "git -C src push", Deny),
+        ("Bash(git push:*)", "git --no-pager push origin", Deny),
+        ("Bash(git push:*)", "git $X", Ask),
+        ("Bash(git push --force:*)", "git push origin main -f", Deny),
+        ("Bash(git push --force:*)", "git push origin main", Ask),
+        ("Bash(*evil*)", "echo evil", Deny),
+        ("Bash(git push)", "git push origin", Ask),
+        ("Bash", "ls", Deny),
+        ("Bash(echo 'ok)", "echo 'ok", Deny),
+    ] {
+        let set = RuleSet::new().with(Behavior::Deny, rule);
+        let got = world.run(&world.engine(set.clone(), false), Default, command);
+        assert_eq!(got.action, wanted, "{rule}: {command}: {}", got.reason);
+        // A mode without questions still refuses.
+        let bypass = world.run(&world.engine(set, false), Bypass, command).action;
+        assert_eq!(bypass == Deny, wanted == Deny, "{rule}: {command}");
+    }
+    let engine = world.engine(allow(&["Bash(git:*)"]).with(Behavior::Deny, "Bash(git push:*)"), false);
+    assert_eq!(world.run(&engine, Default, "git $X").action, Ask);
+    assert_eq!(world.run(&engine, Bypass, "git $X").action, Ask, "it may be the refused command");
+    assert_eq!(world.run(&engine, Bypass, "echo 'open").action, Ask, "a line nobody can read may hold it");
+}
+
+/// SAFE-040 AGENT-110: patterns start from the disk, the home folder or the folder of
+/// the rule, and a refused file stays closed to every tool and command.
+#[test]
+fn path_patterns() {
+    let world = World::new();
+    std::fs::write(world.root.join("src/.env"), "x").unwrap();
+    for (rule, path, covered) in [
+        ("Read(.env)", "ROOT/.env", true),
+        ("Read(.env)", "ROOT/src/.env", true),
+        ("Read(.env)", "ROOT/src/.ENV", true),
+        ("Read(.env)", "ROOT/src/../.env", true),
+        ("Read(.env)", "ROOT/.env.example", false),
+        ("Read(*.pem)", "ROOT/server.pem", true),
+        ("Read(./src/**)", "ROOT/src/main.rs", true),
+        ("Read(/src/**)", "ROOT/src/main.rs", true),
+        ("Read(src/*)", "ROOT/src/main.rs", true),
+        ("Read(src)", "ROOT/src/main.rs", false),
+        ("Read(./src/)", "ROOT/src/main.rs", true),
+        ("Read(/src/**)", "ROOT/docs/a.md", false),
+        ("Read(~/notes.txt)", "HOME/notes.txt", true),
+        ("Read(~/**)", "OUT/secret.txt", false),
+        ("Read(/OUT/**)", "OUT/secret.txt", true),
+        ("Read(/OUT/**)", "ROOT/links/out/secret.txt", true),
+        ("Read(//etc/hosts)", "/etc/hosts", true),
+        ("Read(/etc/hosts)", "/etc/hosts", true),
+    ] {
+        // A bare name of a folder covers what is in it as well.
+        let covered = covered || rule == "Read(src)";
+        let rule = world.fill(rule);
+        let engine = world.engine(RuleSet::new().with(Behavior::Deny, &rule), true);
+        let path = Path::new(&world.fill(path)).to_path_buf();
+        for tool in ["Read", "Edit"] {
+            let got = touch(&engine, tool, Bypass, &path);
+            assert_eq!(
+                got.action == Deny,
+                covered,
+                "{rule} for {tool} of {}: {}",
+                path.display(),
+                got.reason
+            );
+        }
+        let shown = path.display();
+        for command in [
+            format!("cat {shown}"),
+            format!("python3 x.py {shown}"),
+            format!("tool --file={shown}"),
+            format!("cat < {shown}"),
+        ] {
+            let got = world.run(&engine, Bypass, &command);
+            assert_eq!(got.action == Deny, covered, "{rule} for {command}: {}", got.reason);
+        }
+        assert_eq!(engine.refuses_reading(&path).is_some(), covered, "{rule}");
+    }
+    // One file out of many.
+    let set = RuleSet::new().with(Behavior::Deny, "Read(.env*)").with(Behavior::Deny, "Read(!.env.example)");
+    let engine = world.engine(set, false);
+    assert_eq!(touch(&engine, "Read", Default, &world.root.join(".env.example")).action, Allow);
+    assert_eq!(touch(&engine, "Read", Default, &world.root.join(".env.local")).action, Deny);
+}
+
+/// AGENT-114: a permission for files counts where the file really is.
+#[test]
+fn permissions_for_files() {
+    let world = World::new();
+    let read = |rule: &str, path: &Path| {
+        touch(&world.engine(allow(&[&world.fill(rule)]), false), "Read", Default, path).action
+    };
+    assert_eq!(read("Read(/OUT/**)", &world.out.join("secret.txt")), Allow);
+    assert_eq!(read("Edit(/OUT/**)", &world.out.join("secret.txt")), Allow, "who may change it may read it");
+    assert_eq!(read("Read(**)", &world.out.join("secret.txt")), Ask);
+    assert_eq!(read("Read(**)", &world.root.join("links/out/secret.txt")), Ask, "the link leads outside");
+    assert_eq!(read("Read(**)", &world.root.join(".env")), Ask, "a wide rule isn't about keys");
+    assert_eq!(read("Read(.env)", &world.root.join(".env")), Allow, "this one is");
+    let edit = |rule: &str, path: &str| {
+        touch(&world.engine(allow(&[rule]), false), "Edit", Default, &world.root.join(path)).action
+    };
+    assert_eq!(edit("Edit(src/**)", "src/main.rs"), Allow);
+    assert_eq!(edit("Edit(src/**)", "src/new/file.rs"), Allow);
+    assert_eq!(edit("Read(src/**)", "src/main.rs"), Ask);
+    assert_eq!(edit("Edit(src/**)", "src/../.git/config"), Ask);
+    assert_eq!(edit("Edit(.git/**)", ".git/config"), Ask, "no rule lifts this one");
+    assert_eq!(edit("Edit", "links/git/config"), Ask);
+    assert_eq!(edit("Edit", "docs/a.md"), Allow);
+}
+
+/// AGENT-326: what each mode does with files.
+#[test]
+fn files_in_every_mode() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let modes = [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass];
+    for (tool, path, wanted) in [
+        ("Read", "ROOT/src/main.rs", [Allow; 6]),
+        ("Read", "/tmp/build.log", [Allow; 6]),
+        ("Read", "OUT/secret.txt", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Read", "ROOT/.env", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Glob", "ROOT", [Allow; 6]),
+        ("Grep", "ROOT", [Allow; 6]),
+        ("Edit", "ROOT/src/main.rs", [Ask, Allow, Deny, Allow, Deny, Allow]),
+        ("Write", "OUT/x", [Ask, Ask, Deny, Ask, Deny, Allow]),
+        ("Write", "ROOT/.git/hooks/pre-commit", [Ask, Ask, Deny, Ask, Deny, Allow]),
+        ("Write", "ROOT/links/git/config", [Ask, Ask, Deny, Ask, Deny, Allow]),
+        ("Edit", "ROOT/AGENTS.md", [Ask, Ask, Deny, Ask, Deny, Allow]),
+        ("Write", "/dev/sda", [Deny; 6]),
+    ] {
+        for (mode, wanted) in modes.into_iter().zip(wanted) {
+            let got = touch(&engine, tool, mode, Path::new(&world.fill(path)));
+            assert_eq!(got.action, wanted, "{tool} {path} in {mode:?}: {}", got.reason);
+        }
+    }
+    let engine = world.engine(allow(&["Edit(AGENTS.md)"]), false);
+    assert_eq!(touch(&engine, "Edit", Default, &world.root.join("AGENTS.md")).action, Allow);
+}
+
+/// A search through a folder doesn't show a refused file in it.
+#[test]
+fn a_refused_file_in_a_folder_that_is_searched() {
+    let world = World::new();
+    let set = || RuleSet::new().with(Behavior::Deny, "Read(./docs/**)");
+    let open = world.engine(set(), false);
+    assert_eq!(
+        world.run(&open, Default, "grep -r needle .").action,
+        Ask,
+        "without a sandbox a person must know"
+    );
+    assert_eq!(world.run(&open, Default, "grep -r needle src").action, Allow);
+    assert_eq!(world.run(&open, Default, "ls -R .").action, Allow, "names aren't what is in it");
+    // Handing the files over one by one is no way round.
+    for line in ["find docs | xargs cat", "find docs -name '*.md' -exec cat {} +", "cat docs/**/*.md"] {
+        assert_eq!(world.run(&open, Default, line).action, Deny, "{line}");
+    }
+    assert_eq!(world.run(&open, Default, "find . -name '*.md' | xargs grep needle").action, Ask);
+    assert_eq!(world.run(&open, Default, "find src -name '*.rs' | xargs grep needle").action, Allow);
+    let one = world.engine(RuleSet::new().with(Behavior::Deny, "Read(.env)"), false);
+    assert_eq!(world.run(&one, Default, "find . -name '*.rs' | xargs grep needle").action, Allow);
+    assert_eq!(world.run(&one, Default, "find . -name '.e*' | xargs grep needle").action, Ask);
+    let held = world.run(&world.engine(set(), true), Default, "grep -r needle .");
+    assert_eq!(held.action, Allow);
+    assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
+    assert_eq!(
+        world.engine(set(), true).refused_files().files,
+        [world.root.join("docs")],
+        "for the sandbox to hide"
+    );
+}
+
+/// Scripts as people write them. What can't be followed in them is held by the sandbox, so none
+/// needs a question there. `true`: it only reads, so it needs none without a sandbox either.
+#[test]
+fn ordinary_scripts_need_no_question() {
+    let world = World::new();
+    let (held, open) = (world.engine(RuleSet::new(), true), world.engine(RuleSet::new(), false));
+    let mut wrong = Vec::new();
+    for (reads, line) in [
+        (
+            true,
+            "log() { echo \"[$1] $2\"; }; log info a; for f in src/*.rs; do wc -l \"$f\"; done; log info b",
+        ),
+        (true, "show() { local f=\"$1\"; echo \"== $f\"; cat \"$f\"; }; show README.md; show docs/a.md"),
+        (true, "time ls src"),
+        (true, "exec 2>&1; ls src"),
+        (true, "bash -c 'for i in 1 2; do echo $((i + 1)); done'"),
+        (true, "x=1; while [ $x -lt 3 ]; do echo $x; x=$((x+1)); done; echo $x"),
+        (true, "n=0; for f in README.md docs/a.md; do [ -f \"$f\" ] && n=$((n+1)); done; echo \"$n\""),
+        (true, "name=$(basename \"$PWD\"); echo \"${name%.git}\""),
+        (true, "f=README.md; head -5 \"$f\"; f=docs/a.md; head -5 \"$f\""),
+        (true, "export LC_ALL=C; f=README.md; sort \"$f\" | uniq -c"),
+        (true, "if [ -f README.md ]; then f=README.md; cat \"$f\"; else echo none; fi"),
+        (true, "for d in src docs; do (cd \"$d\" && ls); done"),
+        (false, "set -euo pipefail; out=target/x; mkdir -p \"$out\"; cp README.md \"$out/\""),
+        (
+            false,
+            "run() { local name=$1; shift; echo \"== $name\"; \"$@\"; }; run a cargo test; run b cargo clippy",
+        ),
+        (false, "trap 'rm -f out.txt' EXIT; cargo test > out.txt"),
+        (false, "n=3 bash -c 'echo $((n))'"),
+        (false, "bench() { cargo run --release -- \"$1\"; }; time bench a"),
+        (false, "while IFS= read -r line; do echo \"$line\"; done < README.md"),
+        (false, "a=$(git rev-parse HEAD); b=$(git rev-parse HEAD~1); git diff \"$b\" \"$a\" --stat"),
+    ] {
+        let mut check = |engine, mode| {
+            let got = world.run(engine, mode, line);
+            if got.action != Allow {
+                wrong.push(format!("{mode:?}: {line}: {}", got.reason));
+            }
+        };
+        check(&held, AcceptEdits);
+        if reads {
+            check(&open, Default);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A permission was for the program. The same name can mean a function of the line, and then a
+/// refusal counts for what the function does.
+#[test]
+fn a_function_with_the_name_of_a_program() {
+    let world = World::new();
+    let line = "mytool() { $1 docs/a.md; }; mytool cat; time mytool rm";
+    let allowed = || allow(&["Bash(mytool:*)", "Bash(cargo test:*)"]);
+    let engine = world.engine(allowed(), false);
+    assert_eq!(world.run(&engine, Default, "time mytool rm").action, Allow);
+    let got = world.run(&engine, Default, line);
+    assert_eq!(got.action, Ask);
+    // A plain call needs no permission: what it does is judged.
+    assert_eq!(world.run(&engine, Default, "mytool() { $1 docs/a.md; }; mytool cat").action, Allow);
+    let tested = "check() { cargo test \"$1\"; }; check a; check b";
+    assert_eq!(world.run(&engine, Default, tested).action, Allow);
+    assert_eq!(world.run(&world.engine(allow(&["Bash(*)"]), false), Default, line).action, Allow);
+    // In the sandbox nothing is asked, but what a rule refuses is still seen.
+    assert_eq!(world.run(&world.engine(allowed(), true), Default, line).action, Allow);
+    let refusing = world.engine(allowed().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [line, "trap 'mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat"] {
+        assert_ne!(world.run(&refusing, Default, line).action, Allow, "{line}");
+    }
+}
+
+/// A refused file is hidden wherever it is in the project, and a search doesn't show it.
+#[test]
+fn a_refused_file_deep_in_the_project() {
+    let world = World::new();
+    let write = |path: &str| {
+        let path = world.root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        path
+    };
+    let deep = write("packages/web/app/.env");
+    let key = write("packages/web/keys/a/b.txt");
+    write("packages/web/node_modules/x/.env");
+    std::fs::write(world.home.join("notes.key"), "x").unwrap();
+    let set = |rules: &[&str]| rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Deny, rule));
+    let hidden = |rules: &[&str]| world.engine(set(rules), true).refused_files();
+    let env = hidden(&["Read(.env)"]);
+    assert_eq!((env.files, env.unseen), (vec![world.root.join(".env"), deep.clone()], None));
+    assert_eq!(hidden(&["Read(**/keys/**)"]).files, [key.parent().unwrap().parent().unwrap()]);
+    assert_eq!(hidden(&["Read(packages/*/app/.e*)"]).files, [deep]);
+    assert_eq!(hidden(&["Read(~/*.key)"]).files, [world.home.join("notes.key")], "outside the project too");
+    assert_eq!(hidden(&["Edit(.env)"]).files, Vec::<std::path::PathBuf>::new(), "it may be read");
+    // Without a sandbox nothing hides it, so a person has to know.
+    let engine = world.engine(set(&["Read(.env)"]), false);
+    let got = world.run(&engine, Default, "grep -r needle packages");
+    assert_eq!(got.action, Ask);
+    assert!(got.reason.contains("packages/web/app/.env"), "{}", got.reason);
+    assert_eq!(world.run(&engine, Default, "grep -r needle packages/web/keys").action, Allow);
+}
+
+#[test]
+fn web_pages() {
+    let world = World::new();
+    let page = |rules: RuleSet, url: &str| {
+        call(&world.engine(rules, false), "WebFetch", Value::Null, Access::Network { url: url.into() })
+    };
+    let wild = || allow(&["WebFetch(domain:*.example.com)"]);
+    let first = page(RuleSet::new(), "https://Example.com:443/a");
+    assert_eq!((first.action, rule_of(first).as_deref()), (Ask, Some("WebFetch(domain:example.com)")));
+    assert_eq!(page(wild(), "https://a.b.example.com/x").action, Allow);
+    for other in [
+        "https://example.com/x",
+        "https://a.example.com.evil.com/x",
+        "https://a.example.com@evil.com/x",
+        "https://evil.com/?x=a.example.com",
+        "https://evil.com\\@a.example.com/",
+    ] {
+        assert_eq!(page(wild(), other).action, Ask, "{other}");
+    }
+    let all = || allow(&["WebFetch"]);
+    assert_eq!(page(all(), "https://example.com").action, Allow);
+    for private in [
+        "http://127.0.0.1:8080",
+        "http://[::1]/",
+        "http://localhost",
+        "http://169.254.169.254/latest",
+        "http://10.0.0.1",
+        "http://2130706433/",
+        "http://printer/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://0x7f.1/",
+    ] {
+        assert_eq!(page(all(), private).action, Ask, "{private}");
+    }
+    assert_eq!(page(allow(&["WebFetch(domain:localhost)"]), "http://localhost:3000").action, Allow);
+    let refused = all().with(Behavior::Deny, "WebFetch(domain:example.com)");
+    assert_eq!(page(refused, "https://example.com").action, Deny);
+}
+
+#[test]
+fn servers_agents_and_skills() {
+    let world = World::new();
+    let mcp = |rules: RuleSet, server: &str, tool: &str| {
+        let access = Access::Mcp { server: server.into(), tool: tool.into() };
+        call(&world.engine(rules, false), &format!("mcp__{server}__{tool}"), Value::Null, access)
+    };
+    assert_eq!(mcp(allow(&["mcp__a__*"]), "a", "read").action, Allow);
+    assert_eq!(mcp(allow(&["mcp__a"]), "a", "read").action, Allow);
+    assert_eq!(mcp(allow(&["mcp__a"]), "ab", "read").action, Ask);
+    assert_eq!(mcp(allow(&["mcp__a__*"]), "b", "read").action, Ask);
+    assert_eq!(mcp(allow(&["mcp__a__read"]), "a", "write").action, Ask);
+    assert_eq!(mcp(allow(&["mcp__a"]).with(Behavior::Deny, "mcp__a__write"), "a", "write").action, Deny);
+    assert_eq!(mcp(RuleSet::new().with(Behavior::Deny, "mcp__*"), "b", "x").action, Deny);
+    assert_eq!(rule_of(mcp(RuleSet::new(), "a", "read")).as_deref(), Some("mcp__a__read"));
+
+    let deny = |rule: &str| world.engine(RuleSet::new().with(Behavior::Deny, rule), false);
+    let task = |engine: &PermissionEngine, name: &str| {
+        call(engine, "Task", json!({"subagent_type": name}), Access::None).action
+    };
+    assert_eq!(task(&deny("Task(Explore)"), "Explore"), Deny);
+    assert_eq!(task(&deny("Agent(explore)"), "Explore"), Deny, "a refusal doesn't mind capital letters");
+    assert_eq!(task(&deny("Task(Explore)"), "Plan"), Allow);
+    let skill = call(&deny("Skill(deploy:*)"), "Skill", json!({"skill": "deploy"}), Access::None);
+    assert_eq!(skill.action, Deny);
+    let command =
+        || Access::Execute { command: "ls".into(), cwd: world.root.clone(), unconfined_reason: None };
+    let background = deny("Bash(run_in_background:true)");
+    assert_eq!(call(&background, "Bash", json!({"run_in_background": true}), command()).action, Deny);
+    assert_eq!(call(&background, "Bash", json!({"run_in_background": false}), command()).action, Allow);
+}
+
+/// When a refusal can't be read, everything is a question, reading too, and permissions rest.
+#[test]
+fn a_rule_that_cant_be_read_makes_every_call_a_question() {
+    let world = World::new();
+    let set = allow(&["Bash(git:*)", "Edit"]).with(Behavior::Deny, "Frobnicate(x)");
+    let engine = world.engine(set, false);
+    for command in ["ls", "git status"] {
+        assert_eq!(world.run(&engine, Default, command).action, Ask);
+        assert_eq!(world.run(&engine, Bypass, command).action, Ask);
+        assert_eq!(world.run(&engine, DontAsk, command).action, Deny);
+    }
+    assert_eq!(touch(&engine, "Read", Default, &world.root.join("README.md")).action, Ask);
+    assert_eq!(call(&engine, "TodoWrite", Value::Null, Access::None).action, Ask);
+}
+
+/// AGENT-455: the rule that is offered is narrow, and never a key to everything.
+#[test]
+fn what_dont_ask_again_offers() {
+    let world = World::new();
+    for (command, offered) in [
+        ("npm run build", Some("Bash(npm run build:*)")),
+        ("npm run build -- --fast", Some("Bash(npm run build:*)")),
+        ("npm test", Some("Bash(npm test)")),
+        ("cargo test --workspace", Some("Bash(cargo test:*)")),
+        ("git commit -m 'a b'", Some("Bash(git commit:*)")),
+        ("docker compose up -d", Some("Bash(docker compose up:*)")),
+        ("timeout 60 cargo test", Some("Bash(cargo test:*)")),
+        ("cd src && cargo test", Some("Bash(cargo test:*)")),
+        ("cargo test 2>&1 | tail -5", Some("Bash(cargo test:*)")),
+        ("./scripts/x.sh a 'b c'", Some("Bash(./scripts/x.sh a 'b c')")),
+        ("make test", Some("Bash(make test)")),
+        ("yarn build --fast", Some("Bash(yarn build:*)")),
+        ("pnpm test", Some("Bash(pnpm test:*)")),
+        ("rm README.md", Some("Bash(rm README.md)")),
+        ("cat OUT/secret.txt", Some("Read(/OUT/secret.txt)")),
+        ("echo x > notes.txt", Some("Edit(/ROOT/notes.txt)")),
+        // A star in the command is only a star in the rule.
+        ("'*'", Some("Bash(\\*)")),
+        ("mytool '*'", Some("Bash(mytool \\*)")),
+        ("mytool ':*'", Some("Bash(mytool :\\*)")),
+        ("mytool 'a *'", Some("Bash(mytool 'a \\*')")),
+        // Two different rules would be needed.
+        ("npm test && cargo test", None),
+        // Interpreters and programs that start others.
+        ("python3 x.py", None),
+        ("node x.js", None),
+        ("bash scripts/x.sh", None),
+        ("npx prettier .", None),
+        ("sudo ls", None),
+        ("find . -exec evil {} +", None),
+        ("ssh host ls", None),
+        ("docker run ubuntu", None),
+        ("docker exec web ls", None),
+        ("uv run x.py", None),
+        // `xargs` gives words nobody knows.
+        ("ls | xargs evil", None),
+        // What no rule may allow, or what nobody can know.
+        ("git push --force", None),
+        ("rm -rf src", None),
+        ("echo x > .git/config", None),
+        ("evil $X", None),
+        ("echo 'open", None),
+        (concat!("mytool --token=sk", "-proj-abcdefghijklmnopqrstuvwxyz0123456789"), None),
+    ] {
+        let got = world.run(&world.engine(RuleSet::new(), false), Default, &world.fill(command));
+        assert_eq!(got.action, Ask, "{command}");
+        // `npm test` has no words after it, so the exact call and its beginning are the same.
+        let wanted = if command == "npm test" { Some("Bash(npm test:*)") } else { offered };
+        let rule = rule_of(got);
+        assert_eq!(rule, wanted.map(|rule| world.fill(rule)), "{command}");
+        if let Some(rule) = rule {
+            let more = world.engine(allow(&[&rule]), false);
+            assert_eq!(world.run(&more, Default, "./evil").action, Ask, "{rule} opens more than {command}");
+            assert_eq!(world.run(&more, Default, "mytool x").action, Ask, "{rule} opens more than {command}");
+        }
+    }
+    let secret = touch(&world.engine(RuleSet::new(), false), "Read", Default, &world.root.join(".env"));
+    assert_eq!(rule_of(secret), Some(world.fill("Read(/ROOT/.env)")));
+}
+
+/// An agent in a worktree works there as in the project, and what it may do ends there.
+#[test]
+fn an_agent_in_a_worktree() {
+    let world = World::new();
+    let engine = world.engine(allow(&["Edit(src/**)"]), false);
+    let worktree = world.out.join("worktree");
+    let there = engine.in_folder(&worktree);
+    assert_eq!(touch(&engine, "Read", Default, &worktree.join("README.md")).action, Ask);
+    assert_eq!(touch(&there, "Read", Default, &worktree.join("README.md")).action, Allow);
+    assert_eq!(touch(&there, "Edit", Default, &worktree.join("src/a.rs")).action, Allow);
+    assert_eq!(touch(&there, "Edit", AcceptEdits, &worktree.join("docs/a.md")).action, Allow);
+    assert_eq!(touch(&there, "Edit", AcceptEdits, &world.out.join("secret.txt")).action, Ask);
+}
+
+/// A permission given now counts for the next call of everybody.
+#[test]
+fn a_permission_of_this_session() {
+    let world = World::new();
+    let mut engine = world.engine(RuleSet::new(), false);
+    let rule = rule_of(world.run(&engine, Default, "cargo test")).unwrap();
+    engine.allow(&rule, Origin::default()).unwrap();
+    assert_eq!(world.run(&engine, Default, "cargo test -- x").action, Allow);
+    assert!(engine.allow("Bsah(x)", Origin::default()).unwrap_err().contains("Bash(x)"));
+}
+
+/// Nothing leaves the sandbox without a yes, and the answer says what holds a command.
+#[test]
+fn the_sandbox_and_the_way_out_of_it() {
+    let world = World::new();
+    let leave = |engine: &PermissionEngine, mode, command: &str| {
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: world.root.clone(),
+            unconfined_reason: Some("it needs the daemon".into()),
+        };
+        engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
+    };
+    let with = |rules: &[&str], sandbox| world.engine(allow(rules), true).with_sandbox(sandbox);
+    let on = || Sandbox { works: true, ..Sandbox::default() };
+    let inside = || Some(Hold::Sandbox { also_writable: Vec::new() });
+    let got = |engine: &PermissionEngine, mode, command: &str| {
+        let got = world.run(engine, mode, &world.fill(command));
+        (got.action, got.hold)
+    };
+
+    // A reason to leave is a question of its own, whatever a rule for the command says.
+    let engine = with(&["Bash(npm test:*)", "Bash"], on());
+    assert_eq!(got(&engine, Default, "npm test"), (Allow, inside()));
+    for mode in [Default, AcceptEdits, Auto] {
+        let asked = leave(&engine, mode, "npm test");
+        assert!(asked.reason.contains("it needs the daemon"), "{}", asked.reason);
+        assert_eq!((asked.action, asked.hold, asked.offer), (Ask, Some(Hold::Outside), None));
+    }
+    assert_eq!(leave(&engine, DontAsk, "npm test").action, Deny);
+    let bypassed = leave(&engine, Bypass, "npm test");
+    assert_eq!((bypassed.action, bypassed.hold), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Bypass, "./evil"), (Allow, inside()), "`bypass` leaves the sandbox on");
+    let refusing = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(npm test:*)"), true);
+    assert_eq!(leave(&refusing, Bypass, "npm test").action, Deny);
+
+    // What can't work inside leaves it after a yes, or with a rule that names it.
+    let engine = with(&["Bash(docker ps:*)", "Bash(git:*)", "Bash(git fetch:*)"], on());
+    assert_eq!(got(&engine, Default, "docker ps -a"), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "docker images"), (Ask, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "git fetch"), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "git push"), (Ask, Some(Hold::Outside)), "`git:*` doesn't say so");
+    assert_eq!(got(&engine, Default, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
+    assert_eq!(got(&engine, Default, "docker ps; ./evil").0, Ask, "the rest would go with it");
+    assert_eq!(got(&engine, Bypass, "docker images"), (Allow, Some(Hold::Outside)));
+    let offer = world.run(&engine, Default, "docker images").offer.unwrap();
+    assert_eq!(offer.rule, "Bash(docker images:*)");
+
+    assert_eq!(offer.covers, "commands that start with docker images, outside the sandbox");
+    let engine = with(&["Bash(curl:*)"], on());
+    assert_eq!(got(&engine, Default, "curl https://example.com").0, Allow);
+    assert_eq!(got(&engine, Default, "curl -o OUT/x https://example.com").0, Ask, "that is another place");
+
+    // The settings can keep everything inside, in every mode.
+    let shut = with(&["Bash(docker ps:*)"], Sandbox { may_leave: false, ..on() });
+    for mode in [Default, AcceptEdits, Plan, Auto, DontAsk, Bypass] {
+        assert_eq!(leave(&shut, mode, "npm test").action, Deny, "{mode:?}");
+        assert_eq!(got(&shut, mode, "docker ps").0, Deny, "{mode:?}");
+        assert_eq!(got(&shut, mode, "npm install").0, Deny, "{mode:?}");
+    }
+    let shut = with(&[], Sandbox { may_leave: false, excluded: vec!["mytool".into()], ..on() });
+    assert_eq!(got(&shut, Default, "mytool x").0, Deny, "an exception is a way out too");
+    let none = with(&[], Sandbox { required: true, ..Sandbox::default() });
+    assert_eq!(got(&none, Bypass, "ls").0, Deny, "no sandbox, no commands");
+    let excluded = with(&[], Sandbox { excluded: vec!["mytool".into()], ..on() });
+    assert_eq!(got(&excluded, Default, "mytool x"), (Ask, Some(Hold::Outside)));
+    assert_eq!(got(&excluded, Default, "./evil"), (Allow, inside()));
+    let asks = with(&[], Sandbox { auto_allow: false, ..on() });
+    assert_eq!(got(&asks, Default, "./evil"), (Ask, inside()));
+    assert_eq!(got(&asks, Auto, "./evil"), (Allow, inside()));
+
+    // In `bypass` nobody said yes to a place, so the sandbox opens none. What needs one fails,
+    // comes back with a reason, and `bypass` answers that.
+    let engine = with(&[], on());
+    std::fs::create_dir_all(world.home.join("Documents")).unwrap();
+    for line in [
+        "rm -r ~/Documents",
+        "echo x >> ~/.zshrc",
+        "echo x > .git/hooks/pre-commit",
+        "echo x > .git/commondir",
+        "ln -s ~/Documents k",
+        "docker ps; rm -r ~/Documents",
+        "curl -O https://x.example; rm -r ~/Documents",
+        "curl -o HOME/.zshrc https://x.example",
+        "docker ps; echo x > a.txt",
+        "docker ps; ./evil",
+    ] {
+        assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
+    }
+    assert_eq!(got(&engine, Bypass, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
+    assert_eq!(leave(&engine, Bypass, "docker ps; ./evil").hold, Some(Hold::Outside));
+    // Keys and logins stay shut there too, for a file tool as for a command.
+    let key = world.home.join(".ssh/id_rsa");
+    assert_eq!(touch(&engine, "Read", Bypass, &key).action, Deny);
+    assert_eq!(got(&engine, Bypass, "cat ~/.ssh/id_rsa").0, Deny);
+    assert_eq!(
+        touch(&world.engine(RuleSet::new(), false), "Read", Bypass, &key).action,
+        Allow,
+        "no wall there"
+    );
+    // A rule for a command was made for the sandbox. Out of it leads one that names the file.
+    let engine = with(&["Bash(cp:*)"], on());
+    assert_eq!(got(&engine, Default, "cp README.md docs/x"), (Allow, inside()));
+    assert_eq!(got(&engine, Default, "cp README.md OUT/x").0, Ask);
+    let named = with(&[&world.fill("Bash(cp README.md OUT/x)")], on());
+    assert_eq!(
+        got(&named, Default, "cp README.md OUT/x"),
+        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")] }))
+    );
+
+    // A plan changes nothing, so it lets nothing out that could.
+    let engine = with(&[], on());
+    assert_eq!(got(&engine, Plan, "./scripts/x.sh"), (Allow, inside()));
+    assert_eq!(got(&engine, Plan, "npm install").0, Deny);
+    assert_eq!(leave(&engine, Plan, "npm test").action, Deny);
+
+    // After a yes a file outside is open, and a protected place alone, but never what moves Git.
+    let also = |command: &str| match got(&engine, Default, command) {
+        (Ask, Some(Hold::Sandbox { also_writable })) => also_writable,
+        other => panic!("{command}: {other:?}"),
+    };
+    assert_eq!(also("cp README.md OUT/x"), [world.out.join("x")]);
+    assert_eq!(also("echo x > .git/hooks/pre-commit"), [world.root.join(".git/hooks/pre-commit")]);
+    assert_eq!(also("echo x > a.txt"), Vec::<std::path::PathBuf>::new());
+    for file in [".git/commondir", ".git/worktrees/a/config.worktree", ".git/worktrees/a/gitdir"] {
+        assert_eq!(got(&engine, Default, &format!("echo x > {file}")), (Ask, Some(Hold::Outside)), "{file}");
+    }
+}
+
+fn plain_only(shell: Shell, lines: &[(&str, Action)]) {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), false).with_shell(shell);
+    for (command, wanted) in lines {
+        let got = world.run(&engine, Default, command);
+        assert_eq!(got.action, *wanted, "{shell:?} {command}: {}", got.reason);
+    }
+}
+
+/// SAFE-045 SAFE-046 SAFE-047 SAFE-048
+#[test]
+fn powershell_knows_plain_commands_only() {
+    plain_only(
+        Shell::PowerShell,
+        &[
+            ("Get-ChildItem", Allow),
+            ("gci src -Recurse", Allow),
+            ("Get-Content README.md", Allow),
+            ("git status", Allow),
+            ("git push --force", Ask),
+            ("Get-Content .env", Ask),
+            ("Remove-Item src -Recurse", Ask),
+            ("Write-Output ok; Remove-Item x", Ask),
+            ("Write-Output $(Get-Content x)", Ask),
+            ("Write-Output --% & whoami", Ask),
+            ("powershell -EncodedCommand VwByAGk", Ask),
+            ("Get-Content README.md -OutVariable x", Ask),
+            ("sort README.md", Ask),
+            ("ls | iex", Ask),
+        ],
+    );
+}
+
+/// SAFE-049 SAFE-050 SAFE-051
+#[test]
+fn cmd_knows_plain_commands_only() {
+    plain_only(
+        Shell::Cmd,
+        &[
+            ("dir", Allow),
+            ("dir /s src", Allow),
+            ("type README.md", Allow),
+            ("echo safe ^& whoami", Ask),
+            ("echo %PATH%", Ask),
+            ("echo !VAR!", Ask),
+            ("del README.md", Ask),
+            ("dir & del x", Ask),
+            ("find x", Ask),
+        ],
+    );
+}
+
+/// Reasons are sentences for a person, and name the command and the file.
+#[test]
+fn reasons_are_clear() {
+    let world = World::new();
+    let engine = world.engine(allow(&["Bash(git:*)"]), false);
+    for (command, reason) in [
+        ("rm -rf src", "It deletes a folder and everything in it."),
+        ("ls && rm -rf src", "`rm -rf src` deletes a folder and everything in it."),
+        ("rm -rf ~", "It takes your whole home folder HOME."),
+        ("cat OUT/secret.txt", "It reads OUT/secret.txt, which is outside the project."),
+        ("cat .env | head", "`cat .env` reads .env, which can hold keys or passwords."),
+        ("ls && evil x", "`evil x` isn't a command we know, so it can do anything."),
+        ("./evil", "It starts a program of its own, which can do anything."),
+        ("git status; echo x | npm test", "`npm test` can change files and start other programs."),
+        ("echo 'a", "It can't be checked: a quote is not closed."),
+        ("git push --force", "It overwrites or removes what is on the server."),
+        ("curl https://example.com", "It goes online, which needs your yes in this mode."),
+        ("sort --foo x", "It has the option `--foo`, and what that does isn't known."),
+        ("echo x > a.txt", "It changes a.txt, which needs your yes in this mode."),
+        ("git status", "Your rule `Bash(git:*)` allows it."),
+        ("evil $X", "It depends on `$X`, which nobody can know before it runs."),
+        (
+            "echo x > .git/config",
+            "It changes .git/config, which can start programs or decide what is allowed.",
+        ),
+    ] {
+        let got = world.run(&engine, Default, &world.fill(command)).reason;
+        assert_eq!(got, world.fill(reason), "{command}");
+    }
+    let held = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(git push:*)"), true);
+    for (command, reason) in [
+        ("curl https://example.com", "It needs the network, so after a yes it runs outside the sandbox."),
+        ("git fetch && git push", "Your rule `Bash(git push:*)` refuses `git push`."),
+    ] {
+        assert_eq!(world.run(&held, Default, command).reason, reason, "{command}");
+    }
+    let edit = touch(&held, "Edit", Default, &world.root.join("README.md"));
+    assert_eq!(edit.reason, "Changing files needs your yes in this mode.");
+}
+
+/// What "don't ask again for …" says next to the exact rule.
+#[test]
+fn an_offer_says_in_words_what_it_allows() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), false);
+    for (command, covers) in [
+        ("cargo test --lib", "commands that start with cargo test"),
+        ("make lint", "exactly make lint"),
+        ("cat OUT/secret.txt", "reading OUT/secret.txt"),
+        ("cat OUT/*", "reading OUT/secret.txt"),
+        ("ls OUT", "exactly ls OUT"),
+        ("echo x > new.txt", "changing ROOT/new.txt"),
+    ] {
+        let offer = world.run(&engine, Default, &world.fill(command)).offer.unwrap();
+        assert_eq!(offer.covers, world.fill(covers), "{command}");
+    }
+}
+
+#[test]
+fn a_policy_file_checks_its_own_examples() {
+    let world = World::new();
+    let text = "# what our team agreed on\nallow Bash(git log:*)\ncompany deny Bash(git push:*)\n\
+                deny Read(.env)\n\nexample allow Bash(git log -5)\nexample deny Bash(git push origin)\n\
+                example deny Read(.env)\nexample ask Bash(npm test)\nexample allow Bash(npm install)\n";
+    let file = PolicyFile::parse(text, Path::new("/policy")).unwrap();
+    let check = file.check(Default, &world.root);
+    assert_eq!(check.checked, 5);
+    let [failure] = check.failures.as_slice() else { panic!("{check:?}") };
+    assert_eq!((failure.example.line, failure.got), (10, Ask));
+    let wrong = PolicyFile::parse("allow Bash(ls)\npermit x", Path::new("/policy")).unwrap_err();
+    assert!(wrong.to_string().starts_with("line 2:"), "{wrong}");
+}

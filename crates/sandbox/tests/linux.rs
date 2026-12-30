@@ -5,6 +5,9 @@
 
 mod support;
 
+use std::path::Path;
+
+use blinkcode_api::CommandRunner;
 use support::{Ground, has, write};
 
 fn has_compiler() -> bool {
@@ -133,11 +136,72 @@ async fn protection_lasts_as_long_as_anything_runs() {
     assert!(!place.exists());
 }
 
+/// Two sessions in one project, whose settings and caches lie in different folders. When one
+/// ends, what the other still needs stays.
+#[tokio::test]
+async fn sessions_with_different_homes_know_of_each_other() {
+    let ground = Ground::new();
+    let mut first = ground.start("echo up; read end", ground.sandbox()).await;
+    support::until(&mut first, "up").await;
+    // SAFETY: no other thread reads variables now.
+    unsafe {
+        std::env::set_var("XDG_CACHE_HOME", ground.outside.join("cache"));
+        std::env::set_var("BLINKCODE_HOME", ground.outside.join("own"));
+    }
+    let make = "echo up; read go; mkdir -p .claude; echo x > .claude/settings.json && echo made";
+    let mut second = ground.start(make, ground.sandbox()).await;
+    support::until(&mut second, "up").await;
+    first.write(b"\n").await.unwrap();
+    support::finish(first).await.ok();
+    second.write(b"\n").await.unwrap();
+    let done = support::finish(second).await;
+    assert!(done.code != 0 && !done.out.contains("made"), "{done:?}");
+    assert!(!ground.project.join(".claude").exists(), "nothing stays behind");
+}
+
+/// `/tmp` is open to commands, and the folder with the locks lies there, also for a session with
+/// another temporary folder. Without the locks the next session would take away what this one needs.
+#[tokio::test]
+async fn nobody_gets_at_the_locks() {
+    let ground = Ground::new();
+    let elsewhere = ground.outside.join("tmp");
+    std::fs::create_dir(&elsewhere).unwrap();
+    // SAFETY: no other thread reads variables now, and the call only gives a number.
+    let me = unsafe {
+        std::env::set_var("TMPDIR", &elsewhere);
+        libc::getuid()
+    };
+    let runner = blinkcode_sandbox::SandboxRunner::new;
+    let make = "echo up; read go; mkdir -p .claude; echo x > .claude/settings.json && echo made";
+    let mut first = runner().start(ground.request(make, ground.sandbox())).await.unwrap();
+    support::until(&mut first, "up").await;
+
+    // All tests share this folder, so it has to come back whatever happens.
+    let (locks, moved) = (format!("/tmp/blinkcode-{me}"), format!("/tmp/moved-{}", std::process::id()));
+    let secret = Path::new(&locks).join(format!("other-{}", std::process::id()));
+    std::fs::write(&secret, "SECRET").unwrap();
+    let attack = format!("cat {}; mv {locks} {moved}; mkdir -p {locks}/locks/made", secret.display());
+    let done =
+        support::finish(runner().start(ground.request(&attack, ground.sandbox())).await.unwrap()).await;
+    let was_moved = Path::new(&moved).exists();
+    support::finish(runner().start(ground.request("true", ground.sandbox())).await.unwrap()).await.ok();
+    first.write(b"\n").await.unwrap();
+    let after = support::finish(first).await;
+    if was_moved {
+        std::fs::remove_dir_all(&locks).unwrap();
+        std::fs::rename(&moved, &locks).unwrap();
+    }
+    std::fs::remove_file(&secret).unwrap();
+    assert!(!was_moved, "it was moved: {done:?}");
+    assert!(!after.out.contains("made"), "{after:?}");
+    assert!(!done.out.contains("SECRET"), "what other sessions have there can be read: {done:?}");
+}
+
 /// What a killed run leaves in the project goes when the program next starts, not only once a
 /// command runs there again.
 #[tokio::test]
 async fn a_killed_run_leaves_nothing_for_long() {
-    use blinkcode_api::{CommandRequest, CommandRunner, Confinement};
+    use blinkcode_api::{CommandRequest, Confinement};
     let step = std::env::var("BLINKCODE_TEST_STEP").unwrap_or_default();
     let runner = blinkcode_sandbox::SandboxRunner::new;
     if step == "start again" {
@@ -146,8 +210,14 @@ async fn a_killed_run_leaves_nothing_for_long() {
     }
     if step == "be killed" {
         let cwd = std::env::current_dir().unwrap();
-        let confinement =
-            Confinement::Sandbox { writable: vec![cwd.clone()], unreadable: vec![], network: false };
+        let confinement = Confinement::Sandbox {
+            writable: vec![cwd.clone()],
+            unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        };
         let command = "echo up; read wait".into();
         let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
         let mut command = runner().start(request).await.unwrap();
@@ -174,7 +244,6 @@ async fn a_killed_run_leaves_nothing_for_long() {
 async fn a_link_in_a_protected_place_is_refused_with_the_reason() {
     let ground = Ground::new();
     std::os::unix::fs::symlink(&ground.outside, ground.project.join(".claude")).unwrap();
-    use blinkcode_api::CommandRunner;
     let error = ground.runner.start(ground.request("true", ground.sandbox())).await.err().unwrap();
     assert!(error.to_string().contains(".claude is a symbolic link"), "{error}");
 }

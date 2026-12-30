@@ -65,8 +65,8 @@ pub enum ToolContent {
 }
 
 /// How texts of the program inside a message of the person begin: facts about the place, notices,
-/// and the instructions of a skill.
-pub const PROGRAM_MARKS: [&str; 3] = ["<environment>\n", "<program-note>\n", "<skill name="];
+/// the instructions of a skill, and what a prompt named with `@`.
+pub const PROGRAM_MARKS: [&str; 4] = ["<environment>\n", "<program-note>\n", "<skill name=", "<attached "];
 
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
@@ -88,12 +88,17 @@ impl Message {
         })
     }
 
-    /// Makes room: long tool results are replaced by a line that says so. Whoever replays a
+    /// Makes room: long tool results are replaced by a line that says so, but not a skill. Whoever replays a
     /// session does the same, so that a resumed conversation is byte for byte what it was.
     pub fn clear_results(&mut self) {
         const CLEARED: &str = "[This result was cleared to make room. Run the call again if you need it.]";
         for part in &mut self.parts {
             let Part::ToolResult(result) = part else { continue };
+            // What the work goes by is no old result.
+            let is_skill = |content: &ToolContent| matches!(content, ToolContent::Text { text } if text.starts_with("<skill name="));
+            if result.content.first().is_some_and(is_skill) {
+                continue;
+            }
             let size: usize = result
                 .content
                 .iter()

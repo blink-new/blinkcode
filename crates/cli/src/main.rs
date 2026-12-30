@@ -3,22 +3,29 @@
 
 mod account;
 mod auth;
+mod completion;
+mod debug_log;
+mod doctor;
 mod exit;
 mod headless;
 mod interactive;
 mod login;
 mod logout;
+mod models;
 mod out;
+mod plugin;
 mod provider_key;
+mod review;
 mod secret_field;
 mod servers;
 mod session;
+mod typos;
 mod uninstall;
 mod update;
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
 
@@ -52,8 +59,19 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Check the installation, settings, network and sign-in; it changes nothing
+    Doctor(doctor::Arguments),
+    /// List the models you can use, each with its window and price
+    Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Let a fresh agent look at a change: what isn't committed, a branch, a commit or a pull request
+    Review(Box<review::Arguments>),
+    /// Print a script with which your shell completes our commands and options
+    Completion(completion::Arguments),
+    /// Install, switch, update and remove plugins, and add places to get them from
+    #[command(alias = "plugins")]
+    Plugin(plugin::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -63,11 +81,30 @@ enum Command {
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
+    let given: Vec<_> = std::env::args_os().skip(1).collect();
+    let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
+    if is_plain
+        && let command = Arguments::command()
+        && let Some((typed, meant)) = typos::meant(
+            &given,
+            command.get_subcommands().flat_map(clap::Command::get_name_and_visible_aliases),
+        )
+    {
+        out::error(&format!(
+            "There is no command {typed}. Did you mean `blinkcode {meant}`? To send the word to the agent, write \
+             `blinkcode -- {typed}`."
+        ));
+        return Exit::Usage;
+    }
     let arguments = Arguments::parse();
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
     {
         out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
+    if let Err(problem) = debug_log::start_if_asked(&arguments.run) {
+        out::error(&format!("--debug: {problem}"));
         return Exit::Usage;
     }
     match arguments.command {
@@ -76,7 +113,12 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Doctor(arguments)) => doctor::run(&arguments),
+        Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::Review(arguments)) => review::run(*arguments),
+        Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
+        Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

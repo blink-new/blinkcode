@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::Grant;
+use crate::{
+    Grant,
+    plan::{Kept, real},
+};
 
 /// Below the home folder, on every system.
 const HOME: &[&str] = &[
@@ -194,10 +197,27 @@ fn settings() -> Vec<PathBuf> {
     config.map(|config| config.join("blinkcode")).chain(folder("BLINKCODE_HOME")).collect()
 }
 
-/// The folders of our own that the sandbox relies on: with its locks, and with the settings. The
-/// scripts of skills lie there too, so commands can read them.
-pub(crate) fn kept() -> Vec<PathBuf> {
-    settings().into_iter().chain([crate::folders::cache()]).collect()
+/// The folders with what counts in every project: our settings, those of the person that all
+/// agents share, and our cache with that of each project. Commands can read them, because the
+/// scripts of skills lie there too.
+pub(crate) fn kept() -> Vec<Kept> {
+    let shared = homes().into_iter().flat_map(|home| [".claude", ".agents"].map(|name| home.join(name)));
+    let folders = settings().into_iter().map(Kept::settings).chain(shared.map(Kept::shared));
+    folders.chain([Kept::cache(crate::folders::cache())]).collect()
+}
+
+/// Takes those off the list that the caller names, and gives what is to be shown then: they, and
+/// what was named inside a hidden place that stays.
+pub(crate) fn open(hidden: &mut Vec<PathBuf>, readable: &[PathBuf], unreadable: &[PathBuf]) -> Vec<PathBuf> {
+    // Looking up all of them takes a while, and nearly nobody names any.
+    if readable.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<_> = hidden.iter().chain(unreadable).map(|place| real(place)).collect();
+    let mut named: Vec<_> = readable.iter().map(|place| real(place)).collect();
+    hidden.retain(|place| !named.contains(&real(place)));
+    named.retain(|path| around.iter().any(|place| path.starts_with(place)));
+    named
 }
 
 /// The socket of the agent that holds the person's SSH keys.
@@ -237,8 +257,13 @@ pub(crate) fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 
-/// What the system has in its list of users.
+/// What the system has in its list of users. It stays the same while we run.
 fn home_on_file() -> Option<PathBuf> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home_on_file).clone()
+}
+
+fn find_home_on_file() -> Option<PathBuf> {
     let mut space = vec![0; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: the entry points into `space`, which is as long as we say and outlives the copy.

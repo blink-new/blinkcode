@@ -1,0 +1,24 @@
+[package]
+name = "blinkcode-permissions"
+description = "Decides before a tool runs: allow, ask or deny, and says why."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+blinkcode-config.workspace = true
+blinkcode-protocol.workspace = true
+memchr = "2.8.4"
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+proptest = "1"
+tempfile.workspace = true
+
+[lints]
+workspace = true

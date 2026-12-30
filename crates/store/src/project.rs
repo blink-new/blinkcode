@@ -18,6 +18,11 @@ impl ProjectId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// From the name of a folder in `sessions/`, such as a setting or a script may hold it.
+    pub fn from_folder_name(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,7 +254,7 @@ mod tests {
         path
     }
 
-    /// STATE-041, STATE-042: known again after a move, never confused by a name.
+    /// STATE-005, STATE-041, STATE-042: known again after a move, never confused by a name.
     #[test]
     fn a_moved_project_is_found_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -297,6 +302,22 @@ mod tests {
         let fresh = find(&sessions, &old).unwrap();
         assert_ne!(fresh.id, first.id);
         assert_eq!(fresh.moved_from, None);
+    }
+
+    /// STATE-080: a worktree is a project of its own, not the repository it belongs to.
+    #[test]
+    fn a_worktree_is_its_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let main = project(dir.path(), "main", Some("https://example.com/a/b"));
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}/.git/worktrees/tree\n", main.display())).unwrap();
+        let first = find(&sessions, &main).unwrap();
+        remember(&sessions, &first).unwrap();
+        let second = find(&sessions, &tree).unwrap();
+        assert_ne!(first.id, second.id);
+        assert!(second.maybe_moved_from.is_empty());
     }
 
     /// STATE-198: on another machine only the remote is the same, and that is a question.

@@ -4,11 +4,22 @@ name: Bench proof
 # Docker Hub, npm and Harbor's registry, and their bad days must not hold up other work.
 on:
   pull_request:
-    paths: ["bench/**", "crates/cli/src/headless/**", ".github/workflows/bench-proof.yml"]
+    paths: ["bench/**", ".github/workflows/bench-proof.yml"]
+  # Once a day for everything else: four machines for half an hour are too much for each push.
+  schedule: [{ cron: "17 9 * * *" }]
   workflow_dispatch:
+
+concurrency:
+  group: bench-proof-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
+
+env:
+  # Quicker to build. No time measured here is published.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   prove:
@@ -22,29 +33,45 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --locked --group harbor
       - run: uv run --group harbor python -m blinkcode_bench.prove --out /tmp/solved
-      - run: uv run --group harbor python -m blinkcode_bench.prove --do-nothing --arms pi --tasks cancel-async-tasks --out /tmp/nothing
+      - run: uv run --group harbor python -m blinkcode_bench.prove --do-nothing --arms pi --tasks sparql-university --out /tmp/nothing
 
-  # Blink Code itself, built from this checkout. It solves the tasks with the tool that writes files,
-  # because it runs no commands yet.
+  # Blink Code itself, built from this checkout.
   blinkcode:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: bench
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-        with: { shared-key: bench-proof }
+        with: { shared-key: bench-proof, save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: astral-sh/setup-uv@v10.4.2
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - run: uv sync --locked --group harbor
-      - run: uv run --group harbor python -m blinkcode_bench.prove --arms blinkcode --by-writing --tasks cancel-async-tasks schemelike-metacircular-eval --out /tmp/blinkcode
+      - run: uv run --group harbor python -m blinkcode_bench.prove --arms blinkcode --out /tmp/blinkcode
+
+  # One short round of the speed test over every real program. Its times aren't published: only that each
+  # program can still be measured.
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: bench-proof, save-if: "${{ github.ref == 'refs/heads/main' }}" }
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - run: uv sync --locked
+      - run: uv run pytest -m real
 
   # A DeepSWE task has no internet: only the address of the proxy can be reached.
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: bench

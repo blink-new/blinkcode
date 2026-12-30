@@ -12,11 +12,17 @@ use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
-use blinkcode_store::{ChangeJournal, CommandWatch, OnConflict, RewindScope, SessionWriter, StoreError};
+use blinkcode_store::{
+    ChangeJournal, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+};
+use similar::TextDiff;
 
 /// How long the first command waits for the project to be saved. What isn't by then can't be
 /// taken back for that command.
 const FIRST_LOOK: Duration = Duration::from_secs(10);
+
+/// What a reviewer gets to read, in bytes.
+const LONGEST_DIFF: usize = 120_000;
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -70,6 +76,35 @@ impl Files for ProjectFiles {
         count
     }
 
+    fn diff_since(&self, event: u64) -> String {
+        let mut diff = String::new();
+        let mut left_out = Vec::new();
+        for file in self.journal.changed_since(event).unwrap_or_default() {
+            if is_by_the_way(&file.path) {
+                continue;
+            }
+            let name = file.path.display().to_string();
+            let part = self.text_of(&file.before).zip(self.text_of(&file.after)).map(|(before, after)| {
+                let lines = TextDiff::from_lines(&before, &after);
+                lines.unified_diff().header(&format!("a/{name}"), &format!("b/{name}")).to_string()
+            });
+            match part {
+                Some(part) if diff.len() + part.len() <= LONGEST_DIFF => diff.push_str(&part),
+                _ => left_out.push(name),
+            }
+        }
+        if !left_out.is_empty() {
+            diff.push_str(&format!("Changed too, and not shown here: {}\n", left_out.join(", ")));
+        }
+        diff
+    }
+
+    fn changed_files(&self) -> Vec<String> {
+        let files = self.journal.changed_since(0).unwrap_or_default();
+        let ours = files.iter().filter(|file| !is_by_the_way(&file.path) && file.before != file.after);
+        ours.map(|file| file.path.display().to_string()).collect()
+    }
+
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));
@@ -107,6 +142,19 @@ impl Files for ProjectFiles {
         });
         let event = event.ok_or("The session file does not have the step back.")?;
         Ok(WentBack { event, now: super::replay(&self.session).map_err(words)? })
+    }
+}
+
+impl ProjectFiles {
+    /// `None` for what isn't text or is too long to read.
+    fn text_of(&self, state: &FileState) -> Option<String> {
+        match state {
+            FileState::Absent => Some(String::new()),
+            FileState::File { content, bytes, .. } if *bytes <= LONGEST_DIFF as u64 => {
+                String::from_utf8(self.journal.content(content).ok()?).ok()
+            }
+            _ => None,
+        }
     }
 }
 

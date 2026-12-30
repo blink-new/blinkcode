@@ -2,6 +2,7 @@
 //! namespaces leave open.
 
 mod mounts;
+mod net;
 mod placeholders;
 mod seccomp;
 mod sockets;
@@ -16,14 +17,16 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
+pub use net::Session;
 use placeholders::Placeholders;
 use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
-    plan::{Filler, Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -36,10 +39,6 @@ const SETSID: &[&str] = &["/usr/bin/setsid", "/bin/setsid", "/run/current-system
 fn installed(places: &[&'static str]) -> Option<&'static str> {
     places.iter().copied().find(|place| Path::new(place).is_file())
 }
-
-/// Nothing here belongs to a session.
-#[derive(Debug, Default)]
-pub struct Session;
 
 /// Our ends of the pipes to bubblewrap.
 pub struct Setup {
@@ -65,49 +64,80 @@ impl Walls {
         Some(self.space.is_alive())
     }
 
+    /// Until something may have ended. The system says when, so this is never too long.
+    pub fn pause(&self, longest: Duration) {
+        if self.space.is_alive() {
+            self.space.is_alive_after(longest);
+        } else {
+            // Bubblewrap itself is on its way out.
+            std::thread::sleep(crate::running::PAUSE);
+        }
+    }
+
     pub fn kill(&self) {
         self.space.kill();
     }
 }
 
-pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
+pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), String> {
     let bwrap = installed(BWRAP).ok_or(
         "the package `bubblewrap` is not installed (`sudo apt install bubblewrap` or the like does it)",
     )?;
-    let locks = crate::folders::cache().join("locks");
-    // Which places are missing, and that they stay so, is settled in one go.
-    let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
-    turn.sweep();
+    let system = |error: io::Error| error.to_string();
+    let net = confined.session.net(bwrap, confined.network).await?;
+    if let Some(port) = net.proxy() {
+        confined.reach_through(port);
+    }
+    let lookup = Lookup::default();
+    let shared = crate::folders::shared().map_err(|error| error.to_string())?;
+    let locks = shared.join("locks");
+    // Which places are missing, and that they stay so, is settled in one go. A command that can
+    // write nowhere can make none of them. It still clears away what a killed run left, and where
+    // none has been it leaves no file of ours behind.
+    let turn = if confined.writable.is_empty() && !locks.join("made").is_dir() {
+        None
+    } else {
+        Some(Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?)
+    };
+    if let Some(turn) = &turn {
+        turn.sweep();
+    }
     let mut hidden = confined.hidden.to_vec();
-    hidden.push(locks.clone());
+    // As a whole, also when the temporary folder of this session lies elsewhere.
+    hidden.push(shared);
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
-    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
+    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: &hidden,
         shown: confined.shown,
         ours: confined.ours,
         at_home: confined.at_home,
         kept: confined.kept,
-        is_placeholder: &|place| turn.is_placeholder(place),
+        is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
+        lookup: &lookup,
     })?;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
     let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
-    let placeholders = turn.hold(&make)?;
+    let placeholders = match turn {
+        Some(turn) => turn.hold(&make)?,
+        None if make.is_empty() => Placeholders::default(),
+        None => return Err("a place has to be kept from being made, and nothing is writable".into()),
+    };
 
     let mut options = Options::default();
-    options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);
+    options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts"]);
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
-    mounts::add(&mut options, &plan, &placeholders.places, confined)?;
+    mounts::add(&mut options, &plan, &placeholders.places, confined, &lookup)?;
     options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
     for (name, value) in &confined.environment {
         options.add([OsStr::new("--setenv"), name, value]);
     }
 
-    let system = |error: io::Error| error.to_string();
     let (status, status_theirs) = crate::spawn::pipe().map_err(system)?;
     let (hold_theirs, hold) = crate::spawn::pipe().map_err(system)?;
     let filter = file("filter", &seccomp::filter()).map_err(system)?;
@@ -140,14 +170,9 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let mut args = vec!["--args".into(), number.to_string().into(), "--".into()];
     args.extend(crate::spawn::entrance("/bin/sh", command));
     // Its own variables are none: `LD_PRELOAD` would bring code in before the walls are up.
-    let launch = Launch {
-        program: PathBuf::from(bwrap),
-        args,
-        environment: vec![],
-        folder: "/".into(),
-        keep,
-        terminal: None,
-    };
+    let namespaces = net.namespaces().map_err(system)?;
+    let (program, folder) = (PathBuf::from(bwrap), PathBuf::from("/"));
+    let launch = Launch { program, args, folder, keep, namespaces, ..Launch::default() };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
     Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
 }
@@ -155,23 +180,28 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
 impl Setup {
     /// Takes hold of the sandbox before anything runs in it. `None` when bubblewrap gave up.
     pub async fn enter(&mut self, _: Option<i32>) -> io::Result<Option<Walls>> {
-        let mut said = Vec::new();
-        while !said.contains(&b'}') {
-            if self.status.read_buf(&mut said).await? == 0 {
-                return Ok(None);
-            }
-        }
-        // `{ "child-pid": 123, …`, where the namespaces that follow depend on the version.
-        let said = String::from_utf8_lossy(&said);
-        let pid = said.split_once("\"child-pid\":").and_then(|(_, rest)| {
-            let rest = rest.trim_start();
-            rest[..rest.find(|digit: char| !digit.is_ascii_digit())?].parse().ok()
-        });
-        let pid = pid.ok_or_else(|| io::Error::other(format!("bubblewrap said {said}")))?;
+        let Some(pid) = read_pid(&mut self.status).await? else { return Ok(None) };
         let space = Space::open(pid)?;
         drop(self.hold.take());
         Ok(Some(Walls { space, _placeholders: self.placeholders.take() }))
     }
+}
+
+/// The first process of a new sandbox, as bubblewrap tells it: `{ "child-pid": 123, …`, where
+/// what follows depends on the version. `None` when it gave up before that.
+async fn read_pid(info: &mut pipe::Receiver) -> io::Result<Option<i32>> {
+    let mut said = Vec::new();
+    while !said.contains(&b'}') {
+        if info.read_buf(&mut said).await? == 0 {
+            return Ok(None);
+        }
+    }
+    let said = String::from_utf8_lossy(&said);
+    let pid = said.split_once("\"child-pid\":").and_then(|(_, rest)| {
+        let rest = rest.trim_start();
+        rest[..rest.find(|digit: char| !digit.is_ascii_digit())?].parse().ok()
+    });
+    pid.map(Some).ok_or_else(|| io::Error::other(format!("bubblewrap said {said}")))
 }
 
 /// Arguments as bubblewrap reads them from a file, each with a zero byte at its end. There is no

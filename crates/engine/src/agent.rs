@@ -2,16 +2,17 @@
 //! stops calling.
 
 use std::{
-    collections::VecDeque,
-    sync::Arc,
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, atomic::Ordering},
     time::{Instant, SystemTime},
 };
 
 use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
-    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
-    ToolResult, ToolSpec, TurnOutcome, Usage,
+    ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    report::{ContextKind, Review},
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -20,7 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
-    compaction::{Compaction, Room, Why, words_in},
+    compaction::{Compaction, Room, Why},
+    crew::{Order, PLAN},
+    filling::estimate_spec,
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -28,7 +31,10 @@ use crate::{
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
+    record::{server_of, words_in},
     retry::{Failures, Next, random, wait},
+    review::{self, REVIEW},
+    unseen,
 };
 
 /// How often an answer without a word or a call is asked for again.
@@ -41,6 +47,10 @@ const TEXT_CALL_AGAIN: u32 = 2;
 const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer.
 const OVERFLOWS: u32 = 2;
+const PLAN_MODE: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, call ExitPlanMode with a plan the person can judge: the steps in order, the files of each, what could go wrong, and how you will check the result. A question that needs no change is simply answered.";
+/// Where no tool shows a plan.
+const PLAN_MODE_AS_ANSWER: &str = "Plan mode is on: look and think, and change nothing. When you know how to do the task, end with the whole plan as your answer: the steps in order, the files of each, what could go wrong, and how you will check the result. The person switches the mode when it is to be carried out. A question that needs no change is simply answered.";
+const PLAN_MODE_OF_AGENT: &str = "Plan mode is on: look and think, and change nothing.";
 /// How often in a row hooks may keep a turn from ending.
 const HOLD_AGAIN: u32 = 8;
 /// Room for counting errors between our guess and the provider's count.
@@ -59,6 +69,8 @@ pub(crate) struct Agent {
     pub using: Wanted,
     pub turn: u64,
     specs: Vec<ToolSpec>,
+    /// Tokens of the tools of each server.
+    of_servers: BTreeMap<(ContextKind, String), u64>,
     /// Tokens of the prompt and the tools.
     pub fixed_tokens: u64,
     pub compaction: Compaction,
@@ -72,7 +84,14 @@ pub(crate) struct Agent {
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
     /// Told to the model with the next message.
-    notes: Vec<String>,
+    pub notes: Vec<String>,
+    /// Whether the model was told that plan mode is on.
+    pub is_planning: bool,
+    /// Whether a turn has run since the program started.
+    has_begun: bool,
+    /// Where this turn began, and what a reviewer said about it at which moment.
+    began: Option<Mark>,
+    review: Option<(Review, u64)>,
 }
 
 /// Why a turn ends before the model is done.
@@ -99,6 +118,7 @@ struct Tries {
     pushed: bool,
     /// Told that a claim has no proof.
     doubted: bool,
+    reviewed: bool,
     /// How often in a row a hook did not let the turn end.
     held: u32,
 }
@@ -127,26 +147,42 @@ impl Agent {
             using,
             turn: 0,
             specs: Vec::new(),
+            of_servers: BTreeMap::new(),
             fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
             notes: Vec::new(),
+            is_planning: false,
+            has_begun: false,
+            began: None,
+            review: None,
+        }
+    }
+
+    /// Takes a conversation over as it was sent, so that the next request begins with the same
+    /// bytes.
+    pub fn go_on_from(&mut self, request: ModelRequest) {
+        self.conversation = request.conversation;
+        for message in request.messages {
+            self.history.push(Message::clone(&message), None);
         }
     }
 
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
-        if self.fixed_tokens > 0 && self.specs.len() == self.host.tools.count() {
+        let specs = self.host.tools.specs();
+        if self.fixed_tokens > 0 && self.specs == specs {
             return;
         }
-        self.specs = self.host.tools.specs();
-        let tools = self.specs.iter().map(|spec| {
-            estimate_tokens(&spec.name)
-                + estimate_tokens(&spec.description)
-                + estimate_tokens(&spec.input_schema.to_string())
-        });
+        self.specs = specs;
+        let tools = self.specs.iter().map(estimate_spec);
         self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
+        self.of_servers.clear();
+        for (spec, server) in self.specs.iter().filter_map(|spec| Some((spec, server_of(&spec.name)?))) {
+            let key = (ContextKind::Server, server.to_owned());
+            *self.of_servers.entry(key).or_default() += estimate_spec(spec);
+        }
     }
 
     /// Takes over an earlier conversation.
@@ -189,6 +225,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
+        (self.began, self.review) = (Some(mark), None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -219,6 +256,7 @@ impl Agent {
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
+        self.host.is_ending.store(true, Ordering::Relaxed);
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
@@ -237,22 +275,39 @@ impl Agent {
         let files = Arc::clone(&shared.parts.files);
         let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
         let answer = self.history.last_answer();
-        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), reading);
+        let review = self.review.clone().map(|(mut review, at)| {
+            // Whether the repair was right, nobody but the checks can tell.
+            if !review.passed && shared.evidence.changed_after(at) {
+                review.summary.push_str(" Changed after that, and not reviewed again.");
+            }
+            review
+        });
+        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
+        self.host.hear_of_hooks().await;
+        self.notes.extend(self.host.tools.update());
+        if self.host.id.is_none() && self.history.is_empty() {
+            self.tell_setup().await;
+        }
         loop {
-            self.take_over_tools();
+            if self.host.has_look() {
+                self.show_filling();
+            }
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
+            let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
-            let inbox = self.bring_skills(inbox).await;
+            let inbox = self.bring_skills(inbox, cancel).await?;
+            let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
             }
+            self.hear_of_plan_mode();
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
@@ -269,6 +324,7 @@ impl Agent {
                 Step::Again => {}
                 // Words that arrived during the last answer are read now, not lost.
                 Step::Done if self.host.has_work() => {}
+                Step::Done if self.review_the_change(&mut tries, cancel).await? => {}
                 Step::Done => {
                     if !self.hooks_hold_the_turn(&mut tries, cancel).await? {
                         return Ok(TurnOutcome::Done);
@@ -291,6 +347,18 @@ impl Agent {
 
     /// Waits for what the first message needs: facts about the folder, and hooks.
     async fn get_ready(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        let shared = Arc::clone(&self.host.shared);
+        if let Some(servers) = shared.parts.servers.as_ref().filter(|_| !self.has_begun) {
+            let told = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                told = servers.ready() => told,
+            };
+            for text in told.into_iter().filter(|_| self.host.id.is_none()) {
+                self.host.emit(EventBody::Notice { text });
+            }
+        }
+        self.has_begun = true;
         if let Some(rest) = &mut self.opening_rest {
             let rest = tokio::select! {
                 biased;
@@ -316,6 +384,25 @@ impl Agent {
         self.start_hooks = None;
         self.notes.extend(said.context.into_iter().map(from_hook));
         said.stop.map_or(Ok(()), |text| Err(Stop::Hook(text)))
+    }
+
+    /// The model reads what the person has read, and nothing that came along unseen.
+    fn take_out_unseen(&self, mut inputs: Vec<Input>) -> Vec<Input> {
+        let mut taken = 0;
+        for input in &mut inputs {
+            let Input::Prompt(parts) = input else { continue };
+            for part in parts {
+                if let Part::Text { text } = part {
+                    let (clean, count) = unseen::take_out(text);
+                    (*text, taken) = (clean, taken + count);
+                }
+            }
+        }
+        if taken > 0 && self.host.id.is_none() {
+            let text = format!("{taken} characters that nobody can see were taken out of your prompt.");
+            self.host.emit(EventBody::Notice { text });
+        }
+        inputs
     }
 
     /// A hook can refuse a prompt, which then goes back to the person, or add to it.
@@ -356,9 +443,58 @@ impl Agent {
         Ok(allowed)
     }
 
+    /// Lets somebody who hasn't seen the work compare it with the task, once in a turn. True
+    /// when there is something to look at.
+    async fn review_the_change(
+        &mut self,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Stop> {
+        let shared = Arc::clone(&self.host.shared);
+        let (Some(options), Some(began)) = (&shared.review, self.began) else { return Ok(false) };
+        let has_calls_left = self.limits.turns.is_none_or(|most| tries.calls < most);
+        let is_ours = self.host.id.is_none() && !tries.reviewed && has_calls_left;
+        if !is_ours || !shared.evidence.changed_after(began.now) {
+            return Ok(false);
+        }
+        tries.reviewed = true;
+        let files = Arc::clone(&shared.parts.files);
+        let change = tokio::task::spawn_blocking(move || files.diff_since(began.event)).await;
+        let change = change.unwrap_or_default();
+        if change.is_empty() {
+            return Ok(false);
+        }
+        let task = self.words.last().cloned().unwrap_or_default();
+        let reviewed = self.host.review(&task, &change, options).await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        match reviewed {
+            Ok(reviewed) => {
+                self.review = Some((reviewed.review, shared.evidence.now()));
+                let has_more = reviewed.note.is_some();
+                self.notes.extend(reviewed.note);
+                Ok(has_more)
+            }
+            Err(why) => {
+                let text =
+                    format!("The review did not come to an end, so nobody else looked at this change. {why}");
+                self.host.emit(EventBody::Notice { text });
+                Ok(false)
+            }
+        }
+    }
+
     /// `/name and more` starts a skill or a command of the person's own. Anything else that
     /// begins with a slash is just text.
-    async fn bring_skills(&self, inputs: Vec<Input>) -> Vec<Input> {
+    ///
+    /// One that wants an agent of its own gets it, and its report is the answer. The words of
+    /// the person never go to the model alone when what they named can't be done.
+    async fn bring_skills(
+        &mut self,
+        inputs: Vec<Input>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
         for mut input in inputs {
             if let Input::Prompt(parts) = &mut input
@@ -366,14 +502,77 @@ impl Agent {
                 && let Some((name, arguments)) = skill_call(text)
                 && let Some(skill) = self.host.shared.skill(name, arguments, true).await
             {
-                match skill {
-                    Ok(skill) => parts.insert(1, Part::Text { text: skill.text }),
-                    Err(problem) => self.host.emit(EventBody::Notice { text: problem }),
+                let skill = skill.map_err(cant_be_done)?;
+                if let Some(kind) = skill.fork {
+                    let order =
+                        self.host.order_for(name, kind.as_deref(), skill.text).map_err(cant_be_done)?;
+                    self.add(Message { role: Role::User, parts: std::mem::take(parts) });
+                    self.answer_through(order, cancel).await?;
+                    continue;
                 }
+                parts.insert(1, Part::Text { text: skill.text });
             }
             ready.push(input);
         }
-        ready
+        Ok(ready)
+    }
+
+    /// Lets an agent do what the person asked for, and makes its report our answer.
+    async fn answer_through(&mut self, order: Order, cancel: &CancellationToken) -> Result<(), Stop> {
+        let is_review = order.kind.name == REVIEW;
+        let (_, work) = self.host.start_order(order).map_err(cant_be_done)?;
+        let done = work.await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        let mut words = done.words;
+        if is_review && done.outcome == TurnOutcome::Done {
+            let (review, _) = review::read(&words);
+            self.review = Some((review, self.host.shared.evidence.now()));
+            words = review::without_verdict(&words);
+        }
+        let text = match (done.outcome, done.error) {
+            (TurnOutcome::Done, _) => words,
+            (_, Some(error)) => return Err(cant_be_done(error)),
+            (_, None) => {
+                format!("{words}\n\nIt was stopped here, before it was done.").trim_start().to_owned()
+            }
+        };
+        self.host.emit(EventBody::TextDelta { text: text.clone() });
+        self.add(Message::assistant(text));
+        Ok(())
+    }
+
+    /// What the model may do changed, and it has to know before it plans its next step.
+    fn hear_of_plan_mode(&mut self) {
+        let is_planning = self.host.mode() == PermissionMode::Plan;
+        if is_planning && !self.is_planning {
+            self.host.tools.find(&format!("select:{PLAN}"));
+            let note = match self.host.id {
+                Some(_) => PLAN_MODE_OF_AGENT,
+                None if self.host.tools.has(PLAN) => PLAN_MODE,
+                None => PLAN_MODE_AS_ANSWER,
+            };
+            self.notes.push(note.into());
+        } else if self.is_planning && !is_planning {
+            self.notes.push("Plan mode is off. You may change files now.".into());
+        }
+        self.is_planning = is_planning;
+        self.take_over_tools();
+    }
+
+    /// Adds the files and other things the person named with `@`, as they are now.
+    async fn bring_mentions(&self, mut inputs: Vec<Input>) -> Vec<Input> {
+        // The task of an agent is written by a model, which can read files itself.
+        if self.host.id.is_none() {
+            for input in &mut inputs {
+                if let Input::Prompt(parts) = input {
+                    let attached = self.host.attach_mentions(parts).await;
+                    parts.extend(attached);
+                }
+            }
+        }
+        inputs
     }
 
     /// Instruction files that are different now. At the start of a turn, because one look
@@ -393,6 +592,7 @@ impl Agent {
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
+        *lock(&self.host.shared.plan) = now.plan;
         self.resume(now.messages, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
     }
@@ -455,6 +655,7 @@ impl Agent {
                     parts.extend(prompt);
                 }
                 Input::Compact(wishes) => compact.push(wishes),
+                Input::Look => {}
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -485,6 +686,7 @@ impl Agent {
 
     /// Gets one whole answer, sending the call again when that can help.
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
+        self.host.is_ending.store(false, Ordering::Relaxed);
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
@@ -507,6 +709,7 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
@@ -527,6 +730,13 @@ impl Agent {
                     overflows += 1;
                     self.shrink(Why::Refused, cancel).await?;
                 }
+                Heard::Failed { error: ModelError::BadRequest { message }, .. }
+                    if speaks_of_pictures(&message) && self.history.drop_new_pictures() =>
+                {
+                    let message = shared.masker.mask(&message);
+                    let text = format!("The provider refused a picture, so it was left out: {message}");
+                    self.host.emit(EventBody::Notice { text });
+                }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
@@ -536,6 +746,7 @@ impl Agent {
                                 max_attempts: shared.retry.attempts,
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
+                                status: error.status(),
                             });
                             if !wait(delay, &shared.retry_now, cancel).await {
                                 return Err(Stop::Interrupted);
@@ -587,6 +798,11 @@ impl Agent {
     }
 
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+        let mut extras = self.of_servers.clone();
+        for (part, tokens) in self.history.extras() {
+            *extras.entry(part.clone()).or_default() += tokens;
+        }
+        *lock(&self.host.extras) = extras;
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: self.using.model.clone(),
@@ -613,6 +829,8 @@ impl Agent {
 
     fn add_answer(&mut self, answer: &Answer, counted: Option<Usage>) {
         if answer.has_text() || answer.has_calls() {
+            // Before anybody sees it: they may want to go back at once.
+            self.host.is_ending.store(!answer.has_calls(), Ordering::Relaxed);
             self.add(answer.message.clone());
             if let Some(usage) = counted {
                 self.history.counted(&usage, self.fixed_tokens);
@@ -660,6 +878,8 @@ impl Agent {
         let calls = answer.message.tool_calls().cloned().collect();
         let host = Arc::clone(&self.host);
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        // A plan that was approved is told of in its own result.
+        self.hear_of_plan_mode();
         self.add_results(done.results);
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
@@ -731,6 +951,7 @@ impl Agent {
             max_attempts: EMPTY_AGAIN,
             delay_ms: 0,
             reason: "The model gave no answer.".into(),
+            status: None,
         });
         if limit || answer.has_reasoning() {
             self.notes.push(
@@ -789,6 +1010,11 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
 }
 
 /// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+/// What the person asked for by its name can't be done, and nothing was sent.
+fn cant_be_done(message: String) -> Stop {
+    Stop::Failed { kind: ErrorKind::BadRequest, message, url: None }
+}
+
 fn skill_call(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start().strip_prefix('/')?;
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
@@ -828,6 +1054,11 @@ fn writes_a_call(text: &str) -> bool {
 
 /// What to say when the last words announce work that was not done. A question always waits
 /// for the person.
+fn speaks_of_pictures(refusal: &str) -> bool {
+    let refusal = refusal.to_lowercase();
+    ["image", "picture", "media_type", "media type"].iter().any(|word| refusal.contains(word))
+}
+
 fn unfinished(text: &str, todos: &[Todo]) -> Option<String> {
     let last = text.trim_end().lines().last().unwrap_or_default().trim();
     if last.contains('?') {

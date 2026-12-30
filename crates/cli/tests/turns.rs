@@ -117,9 +117,7 @@ async fn a_killed_program_loses_nothing_that_was_finished() {
     talk.say(&said("Read the file")).await;
     talk.until("tool_finished").await;
     // The next request is on its way when the end comes.
-    while stage.asked().len() < 3 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    stage.until_asked(3).await;
     child.kill().await.unwrap();
 
     let sessions = stage.home.path().join("blinkcode");
@@ -206,4 +204,119 @@ async fn a_long_conversation_makes_room_by_itself() {
     let id = lines[0]["session_id"].as_str().unwrap();
     let file = find(&stage.home.path().join("blinkcode"), &format!("{id}.jsonl")).unwrap();
     assert!(std::fs::read_to_string(file).unwrap().contains("Step 0."), "the file keeps everything");
+}
+
+/// CC-549, CC-568: a run in plan mode changes no file and gives the plan as its answer.
+#[tokio::test]
+async fn plan_mode_changes_nothing_and_answers_with_the_plan() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one");
+    let new = stage.project.path().join("b.txt");
+    let plan = "1. Change a.txt.\n2. Add b.txt.";
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    let write = json!({"file_path": new, "content": "x"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit), ("c3", "Write", write)]));
+    stage.model.push(Reply::tool_calls(&[("c4", "ExitPlanMode", json!({"plan": plan}))]));
+    stage.model.push(Reply::text(plan));
+    let ended = stage.run(&["-p", "change both", "--permission-mode", "plan"]).await;
+    assert_eq!((ended.code, ended.stdout.trim_end()), (Some(0), plan), "{}", ended.stderr);
+    assert_eq!((stage.read("a.txt").as_str(), new.exists()), ("one", false));
+    let asked = stage.asked();
+    assert!(asked[0]["tools"].to_string().contains("ExitPlanMode"));
+    assert!(last_text(&asked[2]).contains("Plan mode changes no file"));
+}
+
+/// F-0207: a mistake is named by somebody who hasn't seen the work, and repaired before the
+/// receipt.
+#[tokio::test]
+async fn a_change_is_reviewed_once_and_repaired() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("dates.py", "def days(a, b):\n    return 0\n");
+    let edit = |id: &str, old: &str, new: &str| {
+        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
+    };
+    stage.model.push(read_call(&stage, "c1", "dates.py"));
+    stage.model.push(edit("c2", "return 0", "return b - a"));
+    stage.model.push(Reply::text("days() works."));
+    let found =
+        "It is negative when a is later.\n\n1. `dates.py:2`: days(3, 1) gives -2.\n\nVERDICT: problems";
+    stage.model.answer_to("Check the change against the task.", Reply::text(found));
+    stage.model.push(edit("c3", "return b - a", "return abs(b - a)"));
+    stage.model.push(Reply::text("days() works in both directions."));
+    let settings = r#"{"review": {"auto": true}}"#;
+    let args = ["-p", "Count the days between two dates", "--permission-mode", "bypass"];
+    let more = ["--output-format", "json", "--settings", settings];
+    let ended = stage.run(&[&args[..], &more[..]].concat()).await;
+    let result = ended.result();
+    assert_eq!(result["result"], "days() works in both directions.", "{}", ended.stderr);
+    assert_eq!(stage.read("dates.py"), "def days(a, b):\n    return abs(b - a)\n");
+    let review = &result["receipt"]["review"];
+    assert_eq!(review["passed"], false, "nobody looked at the repair: {result}");
+    assert!(review["summary"].as_str().unwrap().starts_with("It is negative when a is later."));
+    let asked = stage.asked();
+    let look = asked.iter().map(last_text).find(|text| text.contains("Check the change against")).unwrap();
+    assert!(look.contains("Count the days between two dates"));
+    assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
+    assert!(!look.contains("days() works."));
+}
+
+/// F-0225: nothing is asked of a model for it, and the parts add up.
+#[tokio::test]
+async fn the_person_sees_what_fills_the_context() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 60_000)]);
+    stage.write("AGENTS.md", &"Name every function after what it gives back. ".repeat(900));
+    stage.write("long.txt", &"one more line of the log that nobody reads twice\n".repeat(1_500));
+    stage.model.push(read_call(&stage, "c1", "long.txt"));
+    stage.model.push(Reply::text("Read."));
+    let first = stage.run(&["-p", "Read the log", "--output-format", "json"]).await;
+    let id = first.result()["session_id"].as_str().unwrap().to_owned();
+    let ended = stage.run(&["-p", "/context", "--resume", &id, "--output-format", "stream-json"]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(0), 2), "{}", ended.stderr);
+    let shown = ended.lines().into_iter().find(|line| line["type"] == "context").unwrap();
+    let report = &shown["report"];
+    let parts = report["parts"].as_array().unwrap();
+    let sum: u64 = parts.iter().map(|part| part["tokens"].as_u64().unwrap()).sum();
+    assert_eq!((sum, &report["window"]), (report["used"].as_u64().unwrap(), &json!(60_000)));
+    let has = |kind: &str, name: &str| {
+        parts.iter().any(|part| part["kind"] == kind && part["name"].as_str().unwrap().contains(name))
+    };
+    assert!(has("instructions", "AGENTS.md") && has("tool", "Read") && has("program", ""), "{report}");
+    assert!(has("result", "long.txt") && has("prompts", ""), "{report}");
+    let advice = report["advice"].to_string();
+    assert!(advice.contains("AGENTS.md") && advice.contains("long.txt"), "{advice}");
+    let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
+    assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
+}
+
+/// F-0239: the work goes on meanwhile, and its next request knows nothing of the question.
+#[tokio::test]
+async fn a_question_beside_the_work_leaves_no_trace_in_it() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    stage.model.push(Reply::text("It is a shop."));
+    talk.say(&said("What is this project?")).await;
+    talk.until("result").await;
+    stage.model.answer_to("What did I ask first?", Reply::text("What this project is."));
+    // The work doesn't end before the question was answered.
+    stage.model.push(Reply::text("working ").with_pause(std::time::Duration::from_secs(600)));
+    talk.say(&said("Work on it")).await;
+    stage.until_asked(2).await;
+    talk.say(r#"{"type":"beside","question":"What did I ask first?"}"#).await;
+    let beside = talk.until("beside").await;
+    assert_eq!(beside["answer"], "What this project is.");
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("result").await;
+    stage.model.push(Reply::text("Done."));
+    talk.say(&said("Go on")).await;
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+    let asked = stage.asked();
+    assert!(asked[2]["messages"].to_string().contains("It is a shop."), "it knows the conversation");
+    assert!(!asked[3]["messages"].to_string().contains("ask first"), "{}", asked[3]["messages"]);
 }

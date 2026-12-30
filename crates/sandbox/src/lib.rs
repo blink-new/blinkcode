@@ -5,6 +5,7 @@
 
 mod environment;
 mod grant;
+mod network;
 mod runner;
 #[cfg(windows)]
 mod windows;
@@ -20,9 +21,15 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as system;
 #[cfg(unix)]
+mod neighbours;
+#[cfg(unix)]
 mod plan;
 #[cfg(unix)]
 mod private;
+#[cfg(unix)]
+mod proxy;
+#[cfg(all(test, unix))]
+mod proxy_tests;
 #[cfg(unix)]
 mod repository;
 #[cfg(unix)]
@@ -30,7 +37,10 @@ mod running;
 #[cfg(unix)]
 mod spawn;
 
+#[cfg(unix)]
+pub use folders::cache as cache_folder;
 pub use grant::Grant;
+pub use network::NetworkPolicy;
 #[cfg(unix)]
 pub use private::private_places;
 #[cfg(unix)]

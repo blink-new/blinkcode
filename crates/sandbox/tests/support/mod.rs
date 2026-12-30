@@ -26,6 +26,9 @@ pub struct Ground {
     pub home: PathBuf,
     pub hidden: Vec<PathBuf>,
     pub writable: Vec<PathBuf>,
+    pub read_only: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub unix_sockets: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
     pub runner: SandboxRunner,
 }
@@ -66,7 +69,8 @@ impl Ground {
             std::env::remove_var("XDG_CACHE_HOME");
             std::env::remove_var("XDG_CONFIG_HOME");
         }
-        let options = SandboxOptions { grants: grants.iter().copied().collect() };
+        let options =
+            SandboxOptions { grants: grants.iter().copied().collect(), ..SandboxOptions::default() };
         let runner = SandboxRunner::with_options(options);
         // Never left out in silence: these tests prove nothing where nothing is confined.
         assert!(runner.can_confine(), "no sandbox here: {:?}", runner.why_unconfined());
@@ -79,6 +83,9 @@ impl Ground {
             outside,
             home,
             hidden: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             env: vec![],
             runner,
         }
@@ -87,7 +94,10 @@ impl Ground {
     pub fn sandbox(&self) -> Confinement {
         Confinement::Sandbox {
             writable: self.writable.clone(),
+            read_only: self.read_only.clone(),
             unreadable: self.hidden.clone(),
+            readable: self.readable.clone(),
+            unix_sockets: self.unix_sockets.clone(),
             network: false,
         }
     }
@@ -104,6 +114,14 @@ impl Ground {
 
     pub async fn start(&self, command: &str, confinement: Confinement) -> Box<dyn RunningCommand> {
         self.runner.start(self.request(command, confinement)).await.unwrap()
+    }
+
+    /// Why this isn't even started.
+    pub async fn runner_refuses(&self, command: &str) -> String {
+        match self.runner.start(self.request(command, self.sandbox())).await {
+            Ok(_) => panic!("it was started: {command}"),
+            Err(why) => why.to_string(),
+        }
     }
 
     pub async fn inside(&self, command: &str) -> Done {

@@ -28,7 +28,7 @@ impl App {
         if self.is_searching() {
             self.go_on_searching();
         }
-        let mut bottom = screen.rows();
+        let mut bottom = self.draw_own_lines(screen, &place);
         bottom = self.draw_meter(screen, &place, bottom);
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
@@ -56,9 +56,25 @@ impl App {
         self.draw_menu(screen, &place, above_rule);
     }
 
+    /// The person's own lines stand at the very bottom, when there is room for them.
+    fn draw_own_lines(&self, screen: &mut Screen, place: &Place) -> usize {
+        let count = self.own_lines.len();
+        if count == 0 || screen.rows() < 16 + count {
+            return screen.rows();
+        }
+        let top = screen.rows() - count - 1;
+        for (at, line) in self.own_lines.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, line);
+        }
+        // The line of the meter keeps its place right above, without the blank row between.
+        top + 1
+    }
+
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        // Better nothing than a mode that turns out to be another.
+        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
+        let mut left = Line::new(mode, mode_style(self.mode));
         let model = self.model.rsplit('/').next().unwrap_or(&self.model);
         left.push("   ", TEXT);
         left.push(&text::exact(model), TEXT);
@@ -270,6 +286,7 @@ impl App {
             draw_rows(screen, place, height + 1, (rows, mark));
             return;
         }
+        let mut is_welcome = self.transcript.has_not_begun();
         if self.transcript.is_empty() {
             return self.draw_welcome(screen, place, height);
         }
@@ -280,6 +297,8 @@ impl App {
         let top = height - rows.len();
         self.places.transcript = (top, rows.len());
         self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
+        // With no room left above the notes, they matter more.
+        is_welcome &= top > 8;
         let marked = self.reading.as_ref().map(|reading| reading.item);
         let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
         for (at, row) in rows.iter().enumerate() {
@@ -302,6 +321,9 @@ impl App {
                 let col = place.right.saturating_sub(clock.len());
                 screen.put(col, top + at, place.right, &clock, SOFT);
             }
+        }
+        if is_welcome {
+            self.draw_welcome(screen, place, top - 1);
         }
     }
 
@@ -335,7 +357,7 @@ impl App {
             fact("Trust", &trust::notice(&self.held), None);
         }
         if self.options.can_undo {
-            fact("Undo", "/undo takes back every change, also what commands did", None);
+            fact("Undo", "/undo takes back changes to files, also those a command made", None);
         }
         for (index, idea) in self.options.ideas.iter().enumerate() {
             fact(if index == 0 { "Try" } else { "" }, idea, None);
@@ -422,14 +444,14 @@ impl Place {
     }
 }
 
-fn mode_name(mode: PermissionMode) -> &'static str {
+pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Default => "Asks first",
         PermissionMode::AcceptEdits => "Edits freely",
         PermissionMode::Plan => "Plans only",
         PermissionMode::Auto => "Auto",
         PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
+        PermissionMode::Bypass => "No questions",
     }
 }
 
@@ -440,7 +462,7 @@ fn mode_style(mode: PermissionMode) -> Style {
     }
 }
 
-fn effort_name(effort: Effort) -> &'static str {
+pub(super) fn effort_name(effort: Effort) -> &'static str {
     match effort {
         Effort::Off => "no thinking",
         Effort::Minimal => "minimal",

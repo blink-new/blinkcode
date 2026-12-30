@@ -4,27 +4,38 @@ use std::{
     fs,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
 use crate::{
-    ChangeJournal, ChangeLimits, ForkPoint, IndexState, ListQuery, NewSession, Page, Project, ProjectId,
-    Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter, StoreError,
-    fsio, meta, project,
-    session::{Header, Lock, Origin, Paths},
+    ChangeJournal, ChangeLimits, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, Page, Project,
+    ProjectId, Result, SearchHit, SearchQuery, SessionId, SessionReader, SessionSummary, SessionWriter,
+    StoreError, export, fsio,
+    index::Index,
+    meta, project,
+    session::{Builder, Header, Imported, Lock, Origin, Paths},
 };
 
 /// All sessions of this person. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct Store {
-    pub(crate) data: PathBuf,
+    data: PathBuf,
+    index: Arc<Index>,
+    /// A thread of ours makes the index right now.
+    building: Arc<AtomicBool>,
 }
 
 impl Store {
     /// `data` is the data folder of the program. Makes nothing until there is something to
     /// save, and works read-only when the disk doesn't take writes.
     pub fn open(data: impl Into<PathBuf>) -> Result<Self> {
-        Ok(Self { data: data.into() })
+        let data = data.into();
+        let index = Arc::new(Index::new(data.join("sessions")));
+        Ok(Self { data, index, building: Arc::default() })
     }
 
     /// The data folder.
@@ -37,7 +48,7 @@ impl Store {
     }
 
     /// Choose the place of a new session.
-    fn place(&self, new: NewSession) -> Result<(Paths, Header)> {
+    pub(crate) fn place(&self, new: NewSession) -> Result<(Paths, Header)> {
         let project = self.project(&new.cwd)?;
         let id = match new.id {
             Some(id) if self.locate(&id).is_ok() => return Err(StoreError::SessionExists(id.to_string())),
@@ -49,7 +60,7 @@ impl Store {
             title: new.title.map(|t| meta::one_line(&t)).filter(|t| !t.is_empty()),
             cwd: project.path.to_string_lossy().into_owned(),
             created_at: now,
-            order: now,
+            order: self.index.next_order(),
             ..Header::unknown(&id)
         };
         // Without a disk the session lives in memory, and the project is remembered later.
@@ -62,15 +73,24 @@ impl Store {
 
     /// The files of a session, in whatever project it is.
     fn locate(&self, id: &SessionId) -> Result<Paths> {
-        project::folders(&self.sessions())
+        let place = |project: &ProjectId| Paths::new(self.sessions().join(project.as_str()), id.clone());
+        // The index knows where to look first, and is not believed without looking.
+        let first = self.index.project_of(id).map(|project| place(&project));
+        first
             .into_iter()
-            .map(|project| Paths::new(self.sessions().join(project.as_str()), id.clone()))
+            .chain(project::folders(&self.sessions()).iter().map(place))
             .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
             .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
     }
 
     fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {
-        meta::change(&self.locate(id)?, change).map(|_| ())
+        let paths = self.locate(id)?;
+        meta::change(&paths, change)?;
+        // A deleted session has to be gone from the search now, so this failure counts.
+        match self.index.update(&paths) {
+            Err(e) if self.index.state() != IndexState::Unavailable => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// The project of a folder: the folder itself, never one with the same name elsewhere.
@@ -91,7 +111,7 @@ impl Store {
     /// Start a session. Nothing is on the disk before its first event.
     pub fn create(&self, new: NewSession) -> Result<SessionWriter> {
         let (paths, header) = self.place(new)?;
-        SessionWriter::create(paths, header)
+        SessionWriter::create(paths, header, Some(Arc::clone(&self.index)))
     }
 
     /// Go on with a session. [`StoreError::InUse`] when another program has it open.
@@ -100,7 +120,16 @@ impl Store {
         if meta::read(&paths).deleted_at.is_some() {
             return Err(StoreError::Deleted(id.to_string()));
         }
-        SessionWriter::resume(paths)
+        self.resume_at(paths)
+    }
+
+    /// A session that was brought in from the same place, when that hasn't changed since.
+    pub(crate) fn imported_before(&self, from: &Imported) -> Option<SessionId> {
+        self.index.imported(from).filter(|id| self.locate(id).is_ok())
+    }
+
+    pub(crate) fn resume_at(&self, paths: Paths) -> Result<SessionWriter> {
+        SessionWriter::resume(paths, Some(Arc::clone(&self.index)))
     }
 
     /// Read a session without taking it.
@@ -109,13 +138,53 @@ impl Store {
     }
 
     /// The session of this project that was used last, for `--continue`.
-    pub fn latest(&self, _project: &ProjectId) -> Result<Option<SessionSummary>> {
-        Err(StoreError::Unfinished("lists"))
+    pub fn latest(&self, project: &ProjectId) -> Result<Option<SessionSummary>> {
+        let query = ListQuery { project: Some(project.clone()), limit: 1, ..ListQuery::default() };
+        Ok(self.list(&query)?.sessions.pop())
     }
 
     /// Find a session by its id, the beginning of its id, its name, or the path of its file.
-    pub fn find(&self, _text: &str, _project: Option<&ProjectId>) -> Result<SessionId> {
-        Err(StoreError::Unfinished("lists"))
+    ///
+    /// A name is looked for in `project` first, then everywhere.
+    pub fn find(&self, text: &str, project: Option<&ProjectId>) -> Result<SessionId> {
+        let text = text.trim();
+        let path = Path::new(text);
+        if path.extension().is_some_and(|e| e == "jsonl") {
+            let id: SessionId = path.file_stem().unwrap_or_default().to_string_lossy().parse()?;
+            let here = self.locate(&id)?.log();
+            let same =
+                path.components().count() == 1 || project::real(path).ok() == project::real(&here).ok();
+            return if same { Ok(id) } else { Err(StoreError::NotASession(path.into())) };
+        }
+        if let Ok(id) = text.parse::<SessionId>()
+            && self.locate(&id).is_ok()
+        {
+            return Ok(id);
+        }
+        let by_id =
+            |s: &SessionSummary| text.len() >= 4 && s.id.as_str().starts_with(&text.to_ascii_lowercase());
+        let by_name = |s: &SessionSummary| s.named && s.title.to_lowercase() == text.to_lowercase();
+        for project in project.map(Some).into_iter().chain([None]) {
+            let mut found = Vec::new();
+            for archived in [false, true] {
+                let mut query =
+                    ListQuery { project: project.cloned(), archived, limit: 1000, ..ListQuery::default() };
+                loop {
+                    let page = self.list(&query)?;
+                    found.extend(page.sessions.into_iter().filter(|s| by_id(s) || by_name(s)).map(|s| s.id));
+                    query.after = page.next;
+                    if query.after.is_none() {
+                        break;
+                    }
+                }
+            }
+            match found.len() {
+                0 => {}
+                1 => return Ok(found.swap_remove(0)),
+                _ => return Err(StoreError::AmbiguousName(text.into())),
+            }
+        }
+        Err(StoreError::NoSuchSession(text.into()))
     }
 
     /// Copy a session up to a point into a new one, which this program then holds. Works
@@ -136,7 +205,7 @@ impl Store {
         fsio::private_dir(to.dir()).map_err(StoreError::io(to.dir()))?;
         copy_long_texts(&from, &to)?;
         copy_events(&from, &reader, count, &header, &to)?;
-        SessionWriter::resume(to)
+        self.resume_at(to)
     }
 
     /// Give a session a name of up to 200 characters. An empty one takes the name away.
@@ -184,49 +253,163 @@ impl Store {
         for path in [paths.log(), paths.meta(), paths.pack(), paths.offsets()] {
             gone(path.clone(), fs::remove_file(&path))?;
         }
-        gone(paths.outputs(), fs::remove_dir_all(paths.outputs()))?;
+        // A fork may still name the files in there. They go when the last fork is gone.
+        if !self.index.has_forks(id) {
+            gone(paths.outputs(), fs::remove_dir_all(paths.outputs()))?;
+        }
+        if let Err(e) = self.index.remove(id)
+            && self.index.state() != IndexState::Unavailable
+        {
+            return Err(e);
+        }
         // An open file can't be removed on Windows; `clean` takes the empty lock later.
         let _ = fs::remove_file(paths.lock());
         Ok(())
     }
 
-    /// Remove what is past its time. Run it in the background after the first frame.
-    pub fn clean(&self, _rules: &CleanRules) -> Result<CleanReport> {
-        Err(StoreError::Unfinished("cleaning"))
+    /// Remove what is past its time. Run it in the background after the first frame. Does
+    /// nothing when the clock has jumped since the last time.
+    pub fn clean(&self, rules: &CleanRules) -> Result<CleanReport> {
+        let mut report = CleanReport::default();
+        let now = fsio::now_ms();
+        if !rules.dry_run && self.clock_jumped(now) {
+            return Ok(report);
+        }
+        for project in project::folders(&self.sessions()) {
+            let dir = self.sessions().join(project.as_str());
+            for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
+                let age = modified.and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                let Some(id) = name.strip_suffix(".jsonl").and_then(|id| id.parse::<SessionId>().ok()) else {
+                    let old = age > Duration::from_secs(24 * 60 * 60);
+                    if !rules.dry_run && old && self.is_left_over(&dir, &name) {
+                        let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
+                    }
+                    continue;
+                };
+                let paths = Paths::new(dir.clone(), id.clone());
+                let deleted =
+                    meta::read(&paths).deleted_at.map(|at| Duration::from_millis(now.saturating_sub(at)));
+                if deleted.is_some_and(|since| since > rules.keep_deleted) {
+                    let bytes = paths.size();
+                    // One that is open somewhere stays until next time.
+                    if rules.dry_run || self.erase(&id).is_ok() {
+                        report.erased.push(id);
+                        report.bytes += bytes;
+                    }
+                } else if deleted.is_none() && rules.delete_unused_after.is_some_and(|limit| age > limit) {
+                    if !rules.dry_run {
+                        self.delete(&id)?;
+                    }
+                    report.deleted.push(id);
+                }
+            }
+        }
+        report.erased.sort();
+        report.deleted.sort();
+        Ok(report)
     }
 
-    pub fn list(&self, _query: &ListQuery) -> Result<Page> {
-        Err(StoreError::Unfinished("lists"))
+    /// Whether more time seems to have passed since the last cleaning than is believable, or
+    /// less than none. A clock that is wrong by a year must not delete anything. After a long
+    /// holiday this only puts it off until the next time.
+    fn clock_jumped(&self, now: u64) -> bool {
+        const BELIEVABLE: u64 = 14 * 24 * 60 * 60 * 1000;
+        let path = self.sessions().join(".cleaned");
+        let last = fs::read_to_string(&path).ok().and_then(|text| text.trim().parse::<u64>().ok());
+        // Not being able to write it down is no reason not to clean.
+        let _ = fsio::replace(&path, now.to_string().as_bytes());
+        last.is_some_and(|last| now < last || now - last > BELIEVABLE)
+    }
+
+    /// Whether a file is what a crash left of a session that is gone.
+    fn is_left_over(&self, dir: &Path, name: &str) -> bool {
+        if name.starts_with('.') {
+            return name.ends_with(".tmp");
+        }
+        let Some((id, ending)) = name.split_once('.') else { return false };
+        let Ok(id) = id.parse::<SessionId>() else { return false };
+        ["meta.json", "big", "idx", "lock", "out"].contains(&ending)
+            && !Paths::new(dir.into(), id.clone()).log().exists()
+            && (ending != "out" || !self.index.has_forks(&id))
+    }
+
+    pub fn list(&self, query: &ListQuery) -> Result<Page> {
+        self.build_index_if_missing();
+        self.index.list(query)
     }
 
     /// Sessions with these words in a title, a prompt or an answer, newest match first.
-    pub fn search(&self, _query: &SearchQuery) -> Result<Vec<SearchHit>> {
-        Err(StoreError::Unfinished("search"))
+    pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
+        self.build_index_if_missing();
+        self.index.search(query)
+    }
+
+    /// Lists and search work without waiting for it.
+    fn build_index_if_missing(&self) {
+        let missing = matches!(self.index.state(), IndexState::Building { .. });
+        if !missing || self.building.swap(true, SeqCst) {
+            return;
+        }
+        let (index, building) = (Arc::clone(&self.index), Arc::clone(&self.building));
+        let build = move || {
+            // It is tried again with the next list.
+            let _ = index.refresh();
+            building.store(false, SeqCst);
+        };
+        if std::thread::Builder::new().name("session-index".into()).spawn(build).is_err() {
+            self.building.store(false, SeqCst);
+        }
     }
 
     /// Bring the index up to date with the files, or make it again. Run it in the
     /// background after the first frame; lists and search work meanwhile.
     pub fn refresh_index(&self) -> Result<()> {
-        Err(StoreError::Unfinished("the index"))
+        self.index.refresh()
     }
 
     pub fn index_state(&self) -> IndexState {
-        IndexState::Unavailable
+        self.index.state()
     }
 
     /// Write a session as Markdown or JSON.
-    pub fn export(&self, _id: &SessionId, _options: &ExportOptions, _to: &mut dyn Write) -> Result<()> {
-        Err(StoreError::Unfinished("exporting"))
+    pub fn export(&self, id: &SessionId, options: &ExportOptions, to: &mut dyn Write) -> Result<()> {
+        let paths = self.locate(id)?;
+        export::write(&SessionReader::open(paths.clone())?, &meta::read(&paths), options, to)
     }
 
     /// The same, into a new file. Never overwrites one, and leaves no half file behind.
-    pub fn export_to(&self, _id: &SessionId, _options: &ExportOptions, _path: &Path) -> Result<()> {
-        Err(StoreError::Unfinished("exporting"))
+    pub fn export_to(&self, id: &SessionId, options: &ExportOptions, path: &Path) -> Result<()> {
+        let failed = |e: io::Error| StoreError::io(path)(e);
+        // Taking the name first keeps it from everybody else, and a link in its place counts
+        // as a file that exists.
+        drop(fsio::private_file().write(true).create_new(true).open(path).map_err(failed)?);
+        let temporary = fsio::temporary_beside(path).map_err(failed)?;
+        let write = || {
+            let file = fsio::private_file().write(true).create_new(true).open(&temporary).map_err(failed)?;
+            let mut file = io::BufWriter::new(file);
+            self.export(id, options, &mut file)?;
+            file.flush().and_then(|()| file.get_ref().sync_all()).map_err(failed)?;
+            drop(file);
+            fs::rename(&temporary, path).map_err(failed)
+        };
+        write().inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+            let _ = fs::remove_file(path);
+        })
     }
 
     /// Bring in a JSON export, made here or on another machine, as a new session.
-    pub fn import_export(&self, _path: &Path, _new: NewSession) -> Result<SessionWriter> {
-        Err(StoreError::Unfinished("importing"))
+    pub fn import_export(&self, path: &Path, new: NewSession) -> Result<SessionWriter> {
+        let builder = export::read(path, |about| {
+            let title = new.title.clone().or(about.title);
+            let (paths, mut header) = self.place(NewSession { title, ..new })?;
+            header.imported_from =
+                Some(Imported { agent: "blinkcode".into(), id: about.id, used_at: about.created_at });
+            Builder::new(paths, &header)
+        })?;
+        self.resume_at(builder.finish()?)
     }
 
     /// The journal for the files of this session. `roots` are the folders it may write in:
@@ -320,21 +503,4 @@ pub struct CleanReport {
     /// Newly deleted because nobody used them; they can be brought back.
     pub deleted: Vec<SessionId>,
     pub bytes: u64,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ExportFormat {
-    #[default]
-    Markdown,
-    /// Every event, complete. [`Store::import_export`] reads it.
-    Json,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ExportOptions {
-    pub format: ExportFormat,
-    /// Leave out what was said, read and written; keep the shape, tools, times and cost.
-    pub without_content: bool,
-    /// Put the model's thinking into Markdown. JSON always has it.
-    pub reasoning: bool,
 }

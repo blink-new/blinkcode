@@ -18,11 +18,13 @@ blinkcode-mcp.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
+blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
 blinkcode-tui.workspace = true
 blinkcode-update.workspace = true
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+clap_complete = { version = "4.6.12", default-features = false }
 crossterm = "0.29"
 ignore = "0.4"
 jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -32,7 +34,11 @@ serde_json.workspace = true
 similar = "3.3"
 tempfile.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
 base64 = "0.23"

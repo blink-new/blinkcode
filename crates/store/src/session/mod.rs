@@ -1,5 +1,6 @@
 //! One session: its writer, its reader, and what they hand out.
 
+mod build;
 mod id;
 mod line;
 mod lock;
@@ -11,15 +12,17 @@ mod writer;
 
 use std::{ops::Range, path::PathBuf};
 
-use blinkcode_protocol::EventBody;
+use blinkcode_protocol::{EventBody, Message, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) use build::Builder;
 pub use id::SessionId;
-pub(crate) use line::{Header, Origin};
+pub(crate) use line::{Header, Imported, Origin};
 pub(crate) use lock::Lock;
 pub(crate) use reader::Paths;
 pub use reader::SessionReader;
+pub(crate) use replay::visible;
 pub use replay::{Replay, Spent};
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 
@@ -123,6 +126,19 @@ pub struct BrokenLine {
     /// The program was stopped while it wrote this line, so nothing that was ever reported
     /// as done is missing.
     pub half_written: bool,
+}
+
+/// What the person said in a message, or `[picture]`. `None` when the program wrote all of it.
+pub(crate) fn said_by_person(message: &Message) -> Option<String> {
+    let words = message.words_of_person().collect::<Vec<_>>().join("\n");
+    if !words.trim().is_empty() {
+        return Some(words);
+    }
+    match message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count() {
+        0 => None,
+        1 => Some("[picture]".into()),
+        pictures => Some(format!("[{pictures} pictures]")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

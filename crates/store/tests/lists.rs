@@ -1,0 +1,556 @@
+//! Lists, search, names, export, and cleaning up.
+
+#![allow(clippy::unwrap_used, clippy::print_stdout, reason = "a panic is a failed test")]
+
+mod common;
+
+use std::{fs, path::Path, time::Duration};
+
+use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult};
+use blinkcode_store::{
+    CleanRules, ExportFormat, ExportOptions, ForkPoint, IndexState, ListQuery, NewSession, SearchQuery,
+    SessionId, Store, StoreError,
+};
+use common::*;
+
+/// A finished session with these messages, person and model in turn.
+fn talk(place: &Place, project: &Path, messages: &[&str]) -> SessionId {
+    let session = place.store.create(new_in(project)).unwrap();
+    add(&session, started(project));
+    for (i, text) in messages.iter().enumerate() {
+        add(&session, if i % 2 == 0 { user(text) } else { assistant(text) });
+    }
+    session.id().clone()
+}
+
+fn titles(store: &Store, query: &ListQuery) -> Vec<String> {
+    store.list(query).unwrap().sessions.into_iter().map(|s| s.title).collect()
+}
+
+fn found(store: &Store, text: &str) -> Vec<String> {
+    let hits = store.search(&SearchQuery { text: text.into(), ..SearchQuery::default() }).unwrap();
+    hits.into_iter().map(|hit| hit.session.title).collect()
+}
+
+fn index_file(place: &Place) -> std::path::PathBuf {
+    place.store.data().join("sessions/index-v1.sqlite")
+}
+
+/// CC-732, CX-198, AG-032, STATE-002, STATE-031, STATE-043.
+#[test]
+fn sessions_are_listed_newest_first_and_found_by_text() {
+    let place = Place::new();
+    let other = place.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    talk(&place, &place.project, &["fix the login bug", "Done: the session cookie was wrong."]);
+    let second = talk(&place, &other, &["add a Größe field\nplease", "数据库迁移完成了"]);
+    talk(&place, &place.project, &["bug", "which one? snake_case_name"]);
+    talk(&place, &place.project, &[]);
+    // From the files, and then from the index: the same.
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+            assert_eq!(place.store.index_state(), IndexState::Ready);
+        }
+        assert_eq!(
+            titles(&place.store, &ListQuery::default()),
+            ["bug", "add a Größe field please", "fix the login bug"]
+        );
+        let project = place.store.project(&place.project).unwrap().id;
+        let here = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+        assert_eq!(titles(&place.store, &here), ["bug", "fix the login bug"]);
+        assert_eq!(place.store.latest(&project).unwrap().unwrap().title, "bug");
+        let part = ListQuery { title: Some("LOGIN".into()), ..ListQuery::default() };
+        assert_eq!(titles(&place.store, &part), ["fix the login bug"]);
+        // Page by page.
+        let mut query = ListQuery { limit: 1, ..ListQuery::default() };
+        let mut all = Vec::new();
+        loop {
+            let page = place.store.list(&query).unwrap();
+            all.extend(page.sessions.into_iter().map(|s| s.title));
+            query.after = page.next;
+            if query.after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(all.len(), 3, "{all:?}");
+    }
+    let store = &place.store;
+    assert_eq!(found(store, "bug"), ["bug", "fix the login bug"]);
+    assert_eq!(found(store, "cookie sess"), ["fix the login bug"], "words in any order, the last unfinished");
+    assert_eq!(found(store, "grosse"), Vec::<String>::new());
+    assert_eq!(found(store, "grö"), ["add a Größe field please"]);
+    assert_eq!(found(store, "迁移"), ["add a Größe field please"]);
+    assert_eq!(found(store, "snake_case"), ["bug"]);
+    assert_eq!(found(store, "--"), Vec::<String>::new());
+    let hit = &store.search(&SearchQuery { text: "WRONG".into(), ..SearchQuery::default() }).unwrap()[0];
+    assert_eq!((hit.seq, hit.snippet.as_str()), (Some(3), "Done: the session cookie was wrong."));
+    assert_eq!(&hit.snippet[hit.matches[0].clone()], "wrong");
+    let there = store.project(&other).unwrap().id;
+    let query = SearchQuery { text: "a".into(), project: Some(there), limit: 0 };
+    assert_eq!(store.search(&query).unwrap()[0].session.id, second);
+}
+
+/// CC-734, CC-752, CX-024, STATE-029, STATE-034, STATE-204.
+#[test]
+fn names_tags_archive_and_delete_show_at_once() {
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["my password is hunter2", "noted"]);
+    talk(&place, &place.project, &["other"]);
+    place.store.refresh_index().unwrap();
+    let store = &place.store;
+    store.rename(&id, "Secrets\u{1b}[2J\nof mine").unwrap();
+    store.set_tags(&id, &["Work".into()]).unwrap();
+    assert_eq!(titles(store, &ListQuery::default()), ["other", "Secrets[2J of mine"]);
+    assert_eq!(found(store, "secrets"), ["Secrets[2J of mine"]);
+    let tagged = ListQuery { tag: Some("Work".into()), ..ListQuery::default() };
+    assert_eq!(titles(store, &tagged).len(), 1);
+    store.set_archived(&id, true).unwrap();
+    assert_eq!(titles(store, &ListQuery::default()), ["other"]);
+    assert_eq!(titles(store, &ListQuery { archived: true, ..ListQuery::default() }).len(), 1);
+    store.set_archived(&id, false).unwrap();
+
+    store.delete(&id).unwrap();
+    assert_eq!(titles(store, &ListQuery::default()), ["other"]);
+    assert!(found(store, "hunter2").is_empty() && found(store, "secrets").is_empty());
+    assert_eq!(titles(store, &ListQuery { deleted: true, ..ListQuery::default() }).len(), 1);
+    store.undelete(&id).unwrap();
+    assert_eq!(found(store, "hunter2").len(), 1);
+    store.rename(&id, " ").unwrap();
+    assert_eq!(titles(store, &ListQuery::default())[1], "my password is hunter2");
+    store.erase(&id).unwrap();
+    assert!(found(store, "hunter2").is_empty());
+    // Not even in the bytes of the index, once SQLite has put its log into the file.
+    let db = rusqlite::Connection::open(index_file(&place)).unwrap();
+    let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    for ending in ["sqlite", "sqlite-wal"] {
+        let raw = fs::read(index_file(&place).with_extension(ending)).unwrap_or_default();
+        assert!(memchr::memmem::find(&raw, b"hunter2").is_none(), "{ending}");
+    }
+}
+
+fn wait_until_ready(store: &Store) {
+    let start = std::time::Instant::now();
+    while store.index_state() != IndexState::Ready {
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", store.index_state());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// STATE-002, STATE-033, STATE-168, STATE-169: the files are the truth.
+#[test]
+fn an_index_that_is_behind_catches_up() {
+    let place = Place::new();
+    let first = talk(&place, &place.project, &["first question"]);
+    let gone = talk(&place, &place.project, &["gone question"]);
+    place.store.refresh_index().unwrap();
+    // Behind the back of the index: one less, one more.
+    let folder = sessions_folder(place.store.data());
+    fs::remove_file(folder.join(format!("{gone}.jsonl"))).unwrap();
+    let text = fs::read_to_string(folder.join(format!("{first}.jsonl"))).unwrap();
+    fs::write(folder.join("copy.jsonl"), text.replace(first.as_str(), "copy")).unwrap();
+    place.store.refresh_index().unwrap();
+    assert_eq!(found(&place.store, "question").len(), 2);
+}
+
+fn sessions_folder(data: &Path) -> std::path::PathBuf {
+    fs::read_dir(data.join("sessions")).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap()
+}
+
+/// STATE-002: whatever happens to the index, the list is complete at once and the search soon.
+#[test]
+fn a_missing_or_damaged_index_is_made_again() {
+    let made = Place::new();
+    talk(&made, &made.project, &["first question"]);
+    talk(&made, &made.project, &["second question"]);
+    let folder = sessions_folder(made.store.data());
+    for damage in ["missing", "table", "empty", "not a database", "half", "twice"] {
+        // A data folder that no program has open, as after a restart.
+        let place = Place::new();
+        let to = place.store.data().join("sessions").join(folder.file_name().unwrap());
+        fs::create_dir_all(&to).unwrap();
+        for entry in fs::read_dir(&folder).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+        {
+            let store = Store::open(place.store.data()).unwrap();
+            store.refresh_index().unwrap();
+            assert_eq!(found(&store, "question").len(), 2);
+        }
+        let path = index_file(&place);
+        let rounds = if damage == "twice" { 2 } else { 1 };
+        for _ in 0..rounds {
+            // The one in use is the one with the highest number.
+            let last = (1..9).map(|n| path.with_extension(format!("{n}.sqlite"))).rfind(|p| p.exists());
+            let path = last.unwrap_or(path.clone());
+            match damage {
+                "missing" => fs::remove_file(&path).unwrap(),
+                "table" => {
+                    let db = rusqlite::Connection::open(&path).unwrap();
+                    db.execute_batch("DROP TABLE sessions").unwrap();
+                }
+                "empty" => fs::write(&path, "").unwrap(),
+                "half" => {
+                    let half = fs::metadata(&path).unwrap().len() / 2;
+                    fs::File::options().write(true).open(&path).unwrap().set_len(half).unwrap();
+                }
+                _ => fs::write(&path, "not a database ".repeat(1000)).unwrap(),
+            }
+            let store = Store::open(place.store.data()).unwrap();
+            assert_eq!(titles(&store, &ListQuery::default()).len(), 2, "complete at once after {damage:?}");
+            store.refresh_index().unwrap();
+            wait_until_ready(&store);
+            assert_eq!(found(&store, "question").len(), 2, "after {damage:?}");
+        }
+    }
+}
+
+/// STATE-028, STATE-143: one bad session hides no other, and strangers are not sessions.
+#[test]
+fn a_damaged_session_is_marked_and_the_others_are_fine() {
+    let place = Place::new();
+    let bad = talk(&place, &place.project, &["bad", "x"]);
+    talk(&place, &place.project, &["good"]);
+    let sessions = place.store.data().join("sessions");
+    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let path = folder.join(format!("{bad}.jsonl"));
+    fs::copy(&path, folder.join(format!("{bad} (conflicted copy).jsonl"))).unwrap();
+    fs::create_dir(folder.join("folder.jsonl")).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replacen("\"seq\":2", "\"seq\":\"two\"", 1)).unwrap();
+    fs::write(folder.join("nonsense.jsonl"), "x\ny\n").unwrap();
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        let mut all = place.store.list(&ListQuery::default()).unwrap().sessions;
+        all.sort_by(|a, b| a.title.cmp(&b.title));
+        let seen: Vec<_> = all.iter().map(|s| (s.title.as_str(), s.damaged)).collect();
+        // The prompt of the first is lost, so from its file alone it has nothing to be listed
+        // by. The index saw it when it was whole.
+        let from_file = [("(can't be read)", true), ("good", false)];
+        let from_index = [("(can't be read)", true), ("bad", true), ("good", false)];
+        assert_eq!(seen, if refreshed { &from_index[..] } else { &from_file[..] });
+    }
+}
+
+/// STATE-043: a clock that was set back does not put new sessions behind old ones.
+#[test]
+fn a_new_session_is_first_whatever_the_clock_says() {
+    let place = Place::new();
+    let old = talk(&place, &place.project, &["from the future"]);
+    let sessions = place.store.data().join("sessions");
+    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let path = folder.join(format!("{old}.jsonl"));
+    let text = fs::read_to_string(&path).unwrap();
+    let at =
+        text.lines().nth(2).unwrap().split("\"at\":").nth(1).unwrap().split(',').next().unwrap().to_owned();
+    fs::write(&path, text.replace(&format!("\"at\":{at}"), "\"at\":4102444800000")).unwrap();
+    place.store.refresh_index().unwrap();
+    fs::remove_file(folder.join(format!("{old}.idx"))).unwrap();
+    talk(&place, &place.project, &["new"]);
+    assert_eq!(titles(&place.store, &ListQuery::default()), ["new", "from the future"]);
+}
+
+/// What the program puts beside a prompt is no prompt, no title, not found and not exported.
+#[test]
+fn only_the_persons_own_words_count() {
+    let place = Place::new();
+    let session = place.start();
+    let say = |parts: &[&str]| {
+        let parts = parts.iter().map(|text| Part::Text { text: (*text).into() }).collect();
+        add(&session, EventBody::MessageAdded { message: Message { role: Role::User, parts } })
+    };
+    say(&["<environment>\nWorking folder: /secretfolder\n</environment>"]);
+    let asked = say(&["<environment>\nDate: today\n</environment>", "make it faster"]);
+    add(&session, assistant("done"));
+    let id = session.id().clone();
+    let prompts = session.reader().unwrap().prompts().unwrap();
+    assert_eq!(
+        prompts.iter().map(|p| (p.seq, p.text.as_str())).collect::<Vec<_>>(),
+        [(asked, "make it faster")]
+    );
+    drop(session);
+    for refreshed in [false, true] {
+        if refreshed {
+            place.store.refresh_index().unwrap();
+        }
+        assert_eq!(titles(&place.store, &ListQuery::default()), ["make it faster"]);
+    }
+    assert!(found(&place.store, "secretfolder").is_empty() && found(&place.store, "today").is_empty());
+    assert_eq!(found(&place.store, "faster").len(), 1);
+    let mut out = Vec::new();
+    place.store.export(&id, &ExportOptions::default(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("make it faster") && !text.contains("environment"), "{text}");
+    assert_eq!(text.matches("## You").count(), 1);
+}
+
+/// CC-006, CC-059, CX-022.
+#[test]
+fn a_session_is_found_by_id_name_or_file() {
+    let place = Place::new();
+    let one = talk(&place, &place.project, &["one"]);
+    let two = talk(&place, &place.project, &["two"]);
+    let store = &place.store;
+    store.refresh_index().unwrap();
+    store.rename(&one, "Login work").unwrap();
+    assert_eq!(store.find(one.as_str(), None).unwrap(), one);
+    assert_eq!(store.find(&two.as_str()[..25], None).unwrap(), two);
+    assert_eq!(store.find("login WORK", None).unwrap(), one);
+    let file = file_of(&place, &store.resume(&two).unwrap());
+    assert_eq!(store.find(file.to_str().unwrap(), None).unwrap(), two);
+    assert!(matches!(store.find(&one.as_str()[..4], None), Err(StoreError::AmbiguousName(_))));
+    assert!(matches!(store.find("nothing", None), Err(StoreError::NoSuchSession(_))));
+    store.rename(&two, "Login work").unwrap();
+    assert!(matches!(store.find("login work", None), Err(StoreError::AmbiguousName(_))));
+}
+
+fn everything(place: &Place) -> SessionId {
+    let session =
+        place.store.create(NewSession { title: Some("All".into()), ..new_in(&place.project) }).unwrap();
+    add(&session, started(&place.project));
+    let picture = Part::Image { media_type: "image/png".into(), data: noise(40_000, 5) };
+    let text = Part::Text { text: "look\u{1b}[2J at `this`".into() };
+    add(
+        &session,
+        EventBody::MessageAdded { message: Message { role: Role::User, parts: vec![text, picture] } },
+    );
+    let thinking = Part::Reasoning { text: "hmm".into(), opaque: Some(serde_json::json!({"sig": "s3cret"})) };
+    let made = call("c1", "cat x");
+    let parts = vec![thinking, Part::Text { text: "I will".into() }, Part::ToolCall(made.clone())];
+    add(&session, EventBody::MessageAdded { message: Message { role: Role::Assistant, parts } });
+    add(&session, tool_started(&made));
+    let output = format!("```\nfenced\n```\n{}", noise(60_000, 6));
+    add(&session, tool_finished("c1", &output));
+    add(&session, results(vec![ToolResult::ok("c1", output)]));
+    let oops = add(&session, user("oops, never mind"));
+    add(&session, EventBody::Rewound { to_event: oops, files: vec![], conversation: true });
+    add(&session, user("thanks"));
+    session.id().clone()
+}
+
+/// CC-746, CX-106, STATE-035, STATE-036, STATE-171.
+#[test]
+fn markdown_is_for_people() {
+    let place = Place::new();
+    let id = everything(&place);
+    place.store.refresh_index().unwrap();
+    assert!(found(&place.store, "hmm").is_empty(), "STATE-051: thinking is not searched");
+    let path = place.dir.path().join("out.md");
+    place.store.export_to(&id, &ExportOptions::default(), &path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    for part in [
+        "# All",
+        "## You, 20",
+        "look at `this`",
+        "[Picture: image/png, 29 KB.",
+        "**Bash**",
+        "\"command\": \"cat x\"",
+        "````\n```\nfenced",
+        "more characters. The JSON export has them.]",
+        "thanks",
+    ] {
+        assert!(text.contains(part), "{part} is missing in\n{}", &text[..2000]);
+    }
+    for part in ["\u{1b}", "hmm", "s3cret", "oops"] {
+        assert!(!text.contains(part), "{part}");
+    }
+    let thinking = ExportOptions { reasoning: true, ..ExportOptions::default() };
+    let mut out = Vec::new();
+    place.store.export(&id, &thinking, &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("> hmm"));
+
+    assert!(place.store.export_to(&id, &ExportOptions::default(), &path).is_err(), "never over a file");
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    #[cfg(unix)]
+    {
+        let link = place.dir.path().join("link.md");
+        std::os::unix::fs::symlink(place.dir.path().join("target"), &link).unwrap();
+        assert!(place.store.export_to(&id, &ExportOptions::default(), &link).is_err());
+        assert!(!place.dir.path().join("target").exists());
+    }
+    let nobody = "nobody".parse().unwrap();
+    assert!(
+        place.store.export_to(&nobody, &ExportOptions::default(), &place.dir.path().join("no.md")).is_err()
+    );
+    assert!(!place.dir.path().join("no.md").exists(), "no empty file is left");
+}
+
+/// OC-008, OC-009, STATE-036, STATE-037, STATE-197.
+#[test]
+fn json_is_complete_and_comes_back() {
+    let place = Place::new();
+    let id = everything(&place);
+    let json = ExportOptions { format: ExportFormat::Json, ..ExportOptions::default() };
+    let path = place.dir.path().join("out.json");
+    place.store.export_to(&id, &json, &path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let whole: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(whole["events"].as_array().unwrap().len(), 9);
+
+    let elsewhere = Place::new();
+    let events = |store: &Store, id: &SessionId| {
+        let reader = store.read(id).unwrap();
+        let all = reader.records(0..reader.len()).unwrap();
+        all.iter().map(|r| reader.whole(r).unwrap()).collect::<Vec<_>>()
+    };
+    let pretty = place.dir.path().join("pretty.json");
+    fs::write(&pretty, serde_json::to_string_pretty(&whole).unwrap()).unwrap();
+    for path in [&path, &pretty] {
+        let session = elsewhere.store.import_export(path, new_in(&elsewhere.project)).unwrap();
+        assert_eq!(events(&elsewhere.store, session.id()), events(&place.store, &id));
+        assert_eq!(add(&session, user("and on")), 10);
+    }
+    elsewhere.store.refresh_index().unwrap();
+    let listed = elsewhere.store.list(&ListQuery::default()).unwrap().sessions;
+    assert_eq!((listed[0].title.as_str(), listed[0].imported_from.as_deref()), ("All", Some("blinkcode")));
+
+    let before = listed.len();
+    for broken in [
+        text.replacen(":1", ":99", 1),
+        text[..text.len() / 2].into(),
+        "[]".into(),
+        text.replacen("\"seq\":3", "\"seq\":1", 1),
+    ] {
+        fs::write(&pretty, broken).unwrap();
+        assert!(elsewhere.store.import_export(&pretty, new_in(&elsewhere.project)).is_err());
+    }
+    elsewhere.store.refresh_index().unwrap();
+    assert_eq!(
+        elsewhere.store.list(&ListQuery::default()).unwrap().sessions.len(),
+        before,
+        "nothing half is left"
+    );
+
+    let mut out = Vec::new();
+    let without = ExportOptions { without_content: true, ..json };
+    place.store.export(&id, &without, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap();
+    assert!(text.contains("\"name\":\"Bash\"") && text.contains("characters]"));
+    for secret in ["look", "s3cret", "cat x", "fenced", "thanks", "All", place.project.to_str().unwrap()] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
+
+/// CC-748, CC-016, AG-038, STATE-137.
+#[test]
+fn cleaning_keeps_what_is_wanted() {
+    let place = Place::new();
+    let store = &place.store;
+    let [kept, deleted, old] = ["kept", "deleted", "old"].map(|name| talk(&place, &place.project, &[name]));
+    store.refresh_index().unwrap();
+    store.delete(&deleted).unwrap();
+    assert_eq!(store.clean(&CleanRules::default()).unwrap(), Default::default(), "nothing is due");
+    let rules = CleanRules {
+        keep_deleted: Duration::ZERO,
+        delete_unused_after: Some(Duration::from_secs(86_400)),
+        dry_run: true,
+    };
+    let sessions = store.data().join("sessions");
+    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let ago = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+    let age = |name: String| {
+        fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(ago).unwrap()
+    };
+    age(format!("{old}.jsonl"));
+    fs::write(folder.join("orphan.big"), "x").unwrap();
+    age("orphan.big".into());
+    std::thread::sleep(Duration::from_millis(5));
+    let report = store.clean(&rules).unwrap();
+    assert_eq!(
+        (report.erased.as_slice(), report.deleted.as_slice()),
+        ([deleted.clone()].as_slice(), [old.clone()].as_slice())
+    );
+    assert!(report.bytes > 0 && store.read(&deleted).is_ok(), "a dry run changes nothing");
+    store.clean(&CleanRules { dry_run: false, ..rules }).unwrap();
+    assert!(store.read(&deleted).is_err() && !folder.join("orphan.big").exists());
+    assert!(store.read(&old).is_ok(), "an unused one can still be brought back");
+    assert!(matches!(store.resume(&old), Err(StoreError::Deleted(_))));
+    assert_eq!(titles(store, &ListQuery::default()), ["kept"]);
+    store.resume(&kept).unwrap();
+
+    // AGENT-487: the clock is wrong by a year, in either direction.
+    store.delete(&kept).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let year = 365 * 86_400_000;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let rules = CleanRules { keep_deleted: Duration::ZERO, ..CleanRules::default() };
+    for last in [now - year, now + year] {
+        fs::write(sessions.join(".cleaned"), last.to_string()).unwrap();
+        assert_eq!(store.clean(&rules).unwrap(), Default::default());
+        assert!(store.read(&kept).is_ok());
+    }
+    assert!(store.clean(&rules).unwrap().erased.contains(&kept), "and the next time it is clean again");
+}
+
+/// STATE-054: a project whose name is not Unicode is listed and searched like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_with_an_odd_name_is_found() {
+    use std::os::unix::ffi::OsStrExt;
+    let place = Place::new();
+    let odd = place.dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9 \xff"));
+    fs::create_dir(&odd).unwrap();
+    talk(&place, &odd, &["a question about it"]);
+    place.store.refresh_index().unwrap();
+    assert_eq!(found(&place.store, "question"), ["a question about it"]);
+    let project = place.store.project(&odd).unwrap().id;
+    assert!(place.store.latest(&project).unwrap().is_some());
+}
+
+/// STATE-176: files a fork still names stay as long as the fork.
+#[test]
+fn output_files_live_as_long_as_the_last_fork() {
+    let place = Place::new();
+    place.store.refresh_index().unwrap();
+    let session = place.start();
+    add(&session, user("x"));
+    let path = session.output_file("a").unwrap().path().to_owned();
+    place.store.refresh_index().unwrap();
+    let fork = place.store.fork(session.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let (parent, child) = (session.id().clone(), fork.id().clone());
+    add(&fork, user("y"));
+    drop((session, fork));
+    place.store.erase(&parent).unwrap();
+    assert!(path.exists());
+    place.store.erase(&child).unwrap();
+    let ago = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+    let _ = fs::File::open(path.parent().unwrap()).and_then(|f| f.set_modified(ago));
+    place.store.clean(&CleanRules::default()).unwrap();
+    assert!(cfg!(windows) || !path.exists());
+}
+
+/// STATE-163, STATE-193: a disk that takes no writes still shows everything.
+#[cfg(unix)]
+#[test]
+fn a_read_only_data_folder_still_lists() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let id = talk(&place, &place.project, &["still here"]);
+    let _ = fs::remove_file(index_file(&place));
+    let sessions = place.store.data().join("sessions");
+    let folder = fs::read_dir(&sessions).unwrap().map(|e| e.unwrap().path()).find(|p| p.is_dir()).unwrap();
+    let mode = |mode| {
+        [&folder, &sessions].map(|p| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap())
+    };
+    let files: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect();
+    let file_mode =
+        |mode| files.iter().for_each(|p| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap());
+    file_mode(0o400);
+    mode(0o500);
+    let store = Store::open(place.store.data()).unwrap();
+    let listed = titles(&store, &ListQuery::default());
+    let state = store.index_state();
+    let session = store.resume(&id).map(|session| session.append(None, user("more")).unwrap());
+    mode(0o700);
+    file_mode(0o600);
+    assert_eq!(listed, ["still here"]);
+    // Root may write everywhere.
+    if !rustix::process::geteuid().is_root() {
+        assert_eq!(state, IndexState::Unavailable);
+        assert!(session.unwrap().unsaved.unwrap().reason.contains("can't be written"));
+    }
+}

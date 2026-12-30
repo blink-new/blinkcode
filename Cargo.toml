@@ -21,6 +21,7 @@ blinkcode-lsp = { path = "crates/lsp" }
 blinkcode-net = { path = "crates/net" }
 blinkcode-protocol = { path = "crates/protocol" }
 blinkcode-testkit = { path = "crates/testkit" }
+blinkcode-sandbox = { path = "crates/sandbox" }
 blinkcode-store = { path = "crates/store" }
 blinkcode-tui = { path = "crates/tui" }
 blinkcode-update = { path = "crates/update" }
@@ -36,6 +37,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process", "fs", "signal"] }
 tokio-util = "0.7"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 url = "2"
 
 [workspace.lints.rust]

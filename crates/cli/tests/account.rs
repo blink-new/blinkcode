@@ -241,6 +241,48 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     assert!(computer.saved().contains(KEY));
 }
 
+/// F-0006
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_for_automation_is_shown_once_and_saved_nowhere() {
+    let computer = Computer::new("pro").await;
+    let limited = "blnk_oa_3333333333333333thr3";
+    computer.service.route("/api/v1/ai/auth/keys", Reply::error(200, json!({"key": limited})));
+    computer.run(&["login", "--with-key"], &[], KEY);
+    let before = files(computer.home.path());
+    let mut terminal = computer
+        .terminal(&["auth", "token", "--limit", "5"], &[("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")]);
+    terminal.wait_for("Paste here").unwrap();
+    let screen = terminal.screen();
+    let address = screen.split_whitespace().find(|word| word.contains("/auth?")).unwrap();
+    assert!(address.contains("limit=5"), "{address}");
+    let after = |name: &str| address.split(name).nth(1).unwrap().split('&').next().unwrap();
+    let port: String = after("localhost%3A").chars().take_while(char::is_ascii_digit).collect();
+    let state = after("&state=");
+    terminal.paste(&format!("http://localhost:{port}/callback?code=c0de&state={state}")).unwrap();
+    terminal.wait_for("Pasted,").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
+    terminal.wait_for("not shown again").unwrap();
+    assert_eq!(terminal.screen().matches(limited).count(), 1, "{}", terminal.screen());
+    assert_eq!(files(computer.home.path()), before, "no file changes");
+    assert!(computer.saved().contains(KEY), "the sign-in is as it was");
+}
+
+/// Every file under a folder and what is in it.
+fn files(folder: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            all.push((path.clone(), fs::read(&path).unwrap()));
+        }
+    }
+    all.sort();
+    all
+}
+
 /// MODEL-276
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -330,4 +372,28 @@ async fn without_a_keychain_the_other_ways_are_named() {
     assert_eq!(refused.status.code(), Some(1));
     assert!(err(&refused).contains("blinkcode login openai --in-file"), "{}", err(&refused));
     assert!(!computer.home.path().join("provider-keys.json").exists(), "never in a file by itself");
+}
+
+/// F-0574, F-0001: from an empty home folder to the prompt with a pasted key and Enter. The next
+/// start asks nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_start_signs_in_and_opens_the_screen() {
+    let computer = Computer::new("pro").await;
+    let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
+    let mut first = computer.terminal_of(&[], &ssh, 110);
+    first.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    first.wait_for("paste a key").unwrap();
+    first.paste(KEY).unwrap();
+    first.press(Key::Enter).unwrap();
+    first.wait_for("Ask for anything").unwrap();
+    assert!(!first.screen().contains("Sign in"), "{}", first.screen());
+    for _ in 0..2 {
+        first.press(Key::Ctrl('d')).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(first.wait_for_exit().unwrap(), 0);
+
+    let second = computer.terminal_of(&[], &ssh, 110);
+    second.wait_for("Ask for anything").unwrap();
+    assert!(!String::from_utf8_lossy(&second.raw_output()).contains("Welcome to Blink Code."));
 }

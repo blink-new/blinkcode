@@ -130,7 +130,14 @@ async fn nothing_claims_to_be_confined() {
     assert!(!runner.can_confine() && runner.why_unconfined().unwrap().contains("on Windows"));
     let folder = tempfile::tempdir().unwrap();
     let mut asked = request(folder.path(), "echo x > ran");
-    asked.confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: false };
+    asked.confinement = Confinement::Sandbox {
+        writable: vec![],
+        read_only: vec![],
+        unreadable: vec![],
+        readable: vec![],
+        unix_sockets: vec![],
+        network: false,
+    };
     assert!(matches!(runner.start(asked).await, Err(CommandError::Sandbox(_))));
     let mut asked = request(folder.path(), "echo x > ran");
     asked.terminal = Some((24, 80));
