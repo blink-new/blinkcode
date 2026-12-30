@@ -14,7 +14,7 @@ pub mod report;
 pub mod secret;
 pub mod usage;
 
-pub use access::{Access, Decision, PermissionMode, RuleScope};
+pub use access::{Access, Decision, PermissionMode, PlanAnswer, RuleScope};
 pub use command::Command;
 pub use event::{
     ErrorKind, Event, EventBody, HookOutcome, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,

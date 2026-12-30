@@ -63,7 +63,10 @@ pub fn main(args: RunArgs) -> Exit {
 async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
     let schema = args.output_schema.as_deref().map(Schema::read).transpose().map_err(Failure::usage)?;
     let input = match args.input_format {
-        InputFormat::Text => Input::Task(stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?),
+        InputFormat::Text => {
+            let attached = attached(&args)?;
+            Input::Task(stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?, attached)
+        }
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, start, scratch, .. } =
@@ -100,7 +103,8 @@ struct Run {
 }
 
 enum Input {
-    Task(String),
+    /// The words of the person, and the files that go with them.
+    Task(String, Option<String>),
     /// Commands, one JSON object a line, until stdin ends.
     Lines,
 }
@@ -146,11 +150,16 @@ async fn drive(
 ) -> Option<Exit> {
     let mut lines = None;
     match input {
-        Input::Task(task) => {
+        Input::Task(task, attached) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
             let command = match compact(&task) {
                 Some(instructions) => Command::Compact { instructions },
-                None => prompt(task + &schema.unwrap_or_default()),
+                None => Command::Prompt {
+                    parts: std::iter::once(task + &schema.unwrap_or_default())
+                        .chain(attached)
+                        .map(|text| Part::Text { text })
+                        .collect(),
+                },
             };
             session.send(command).await;
         }
@@ -223,6 +232,16 @@ async fn drive(
             }
         }
     }
+}
+
+/// `-f` and `-i` name files as `@` does in a prompt, and one that isn't there ends the run.
+fn attached(args: &RunArgs) -> Result<Option<String>, Failure> {
+    let files: Vec<&PathBuf> = args.file.iter().chain(&args.image).collect();
+    if let Some(missing) = files.iter().find(|file| !file.exists()) {
+        return Err(Failure::usage(format!("There is no file {} to attach.", missing.display())));
+    }
+    let names: Vec<String> = files.iter().map(|file| format!("@\"{}\"", file.display())).collect();
+    Ok((!names.is_empty()).then(|| format!("Attached: {}", names.join(" "))))
 }
 
 /// `/compact` makes room, and what stands behind it says what matters.

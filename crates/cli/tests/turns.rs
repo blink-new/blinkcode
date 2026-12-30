@@ -207,3 +207,58 @@ async fn a_long_conversation_makes_room_by_itself() {
     let file = find(&stage.home.path().join("blinkcode"), &format!("{id}.jsonl")).unwrap();
     assert!(std::fs::read_to_string(file).unwrap().contains("Step 0."), "the file keeps everything");
 }
+
+/// CC-549, CC-568: a run in plan mode changes no file and gives the plan as its answer.
+#[tokio::test]
+async fn plan_mode_changes_nothing_and_answers_with_the_plan() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one");
+    let new = stage.project.path().join("b.txt");
+    let plan = "1. Change a.txt.\n2. Add b.txt.";
+    stage.model.push(read_call(&stage, "c1", "a.txt"));
+    let edit = json!({"file_path": path, "old_string": "one", "new_string": "two"});
+    let write = json!({"file_path": new, "content": "x"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit), ("c3", "Write", write)]));
+    stage.model.push(Reply::tool_calls(&[("c4", "ExitPlanMode", json!({"plan": plan}))]));
+    stage.model.push(Reply::text(plan));
+    let ended = stage.run(&["-p", "change both", "--permission-mode", "plan"]).await;
+    assert_eq!((ended.code, ended.stdout.trim_end()), (Some(0), plan), "{}", ended.stderr);
+    assert_eq!((stage.read("a.txt").as_str(), new.exists()), ("one", false));
+    let asked = stage.asked();
+    assert!(asked[0]["tools"].to_string().contains("ExitPlanMode"));
+    assert!(last_text(&asked[2]).contains("Plan mode changes no file"));
+}
+
+/// F-0207: a mistake is named by somebody who hasn't seen the work, and repaired before the
+/// receipt.
+#[tokio::test]
+async fn a_change_is_reviewed_once_and_repaired() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("dates.py", "def days(a, b):\n    return 0\n");
+    let edit = |id: &str, old: &str, new: &str| {
+        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
+    };
+    stage.model.push(read_call(&stage, "c1", "dates.py"));
+    stage.model.push(edit("c2", "return 0", "return b - a"));
+    stage.model.push(Reply::text("days() works."));
+    let found =
+        "It is negative when a is later.\n\n1. `dates.py:2`: days(3, 1) gives -2.\n\nVERDICT: problems";
+    stage.model.answer_to("Check the change against the task.", Reply::text(found));
+    stage.model.push(edit("c3", "return b - a", "return abs(b - a)"));
+    stage.model.push(Reply::text("days() works in both directions."));
+    let settings = r#"{"review": {"auto": true}}"#;
+    let args = ["-p", "Count the days between two dates", "--permission-mode", "bypass"];
+    let more = ["--output-format", "json", "--settings", settings];
+    let ended = stage.run(&[&args[..], &more[..]].concat()).await;
+    let result = ended.result();
+    assert_eq!(result["result"], "days() works in both directions.", "{}", ended.stderr);
+    assert_eq!(stage.read("dates.py"), "def days(a, b):\n    return abs(b - a)\n");
+    let review = &result["receipt"]["review"];
+    assert_eq!(review["passed"], true, "{result}");
+    assert!(review["summary"].as_str().unwrap().starts_with("It is negative when a is later."));
+    let asked = stage.asked();
+    let look = asked.iter().map(last_text).find(|text| text.contains("Check the change against")).unwrap();
+    assert!(look.contains("Count the days between two dates"));
+    assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
+    assert!(!look.contains("days() works."));
+}
