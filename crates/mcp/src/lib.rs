@@ -43,6 +43,7 @@ mod variables;
 mod wire;
 
 pub use admin::{NewServer, add, add_json, remove, reset};
+pub use blinkcode_config::Refusal;
 pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
 pub use error::Error;
 pub use host::{
