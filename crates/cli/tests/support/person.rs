@@ -1,0 +1,52 @@
+//! A person at the real program, in a terminal of the test.
+
+use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
+
+use super::Stage;
+
+/// The program in a terminal, with the home and the project of the stage.
+pub fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    open_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, args, more)
+}
+
+/// The same in a terminal that gives these answers.
+pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    let given = stage.command(&[]);
+    let mut env: Vec<(String, String)> = given
+        .as_std()
+        .get_envs()
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
+        .collect();
+    env.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
+    env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
+    env.retain(|(_, value)| !value.is_empty());
+    let options = TerminalOptions {
+        program: env!("CARGO_BIN_EXE_blinkcode").into(),
+        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
+        cwd: stage.project.path().into(),
+        env,
+        rows: 40,
+        cols: 100,
+    };
+    Terminal::start_with(options, answers).unwrap()
+}
+
+pub fn say(terminal: &Terminal, text: &str) {
+    terminal.type_text(text).unwrap();
+    terminal.wait_for(&format!("› {text}")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+}
+
+/// The person's own words in the last message of a request. In front of the first ones stands
+/// what the program says about the computer.
+pub fn own_words(request: &serde_json::Value) -> String {
+    let text = super::last_text(request);
+    text.rsplit_once("</environment>\n\n").map_or(text.clone(), |(_, words)| words.to_owned())
+}
+
+pub fn leave(mut terminal: Terminal) -> u32 {
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for("ctrl+c again leaves").unwrap();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    terminal.wait_for_exit().unwrap()
+}

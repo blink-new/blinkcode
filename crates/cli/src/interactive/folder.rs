@@ -97,6 +97,10 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn status(&self) -> Vec<(String, String)> {
+        self.waiting.status()
+    }
+
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
     }

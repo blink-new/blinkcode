@@ -247,6 +247,10 @@ impl Window<'_> {
                             inbox.system(Message::Said(said));
                         });
                     }
+                    Effect::Status => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Status(host.status())));
+                    }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         // It reads and writes files, and may start what was off.
@@ -322,6 +326,10 @@ impl Window<'_> {
                 Message::Models(models) => app.set_models(models),
                 Message::Look(look) => {
                     app.set_look(look);
+                    self.is_dirty = true;
+                }
+                Message::Status(more) => {
+                    app.show_status(&more);
                     self.is_dirty = true;
                 }
                 Message::Held(held) => {

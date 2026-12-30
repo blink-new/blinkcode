@@ -46,6 +46,7 @@ pub enum Message {
     History(Vec<String>),
     Models(Vec<Choice>),
     Look(Look),
+    Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// What a yes to some of it did, or why it did nothing.

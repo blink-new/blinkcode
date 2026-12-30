@@ -9,42 +9,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
 use serde_json::json;
-use support::*;
-
-/// The program in a terminal, with the home and the project of the stage.
-fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
-    let given = stage.command(&[]);
-    let mut env: Vec<(String, String)> = given
-        .as_std()
-        .get_envs()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
-        .collect();
-    env.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
-    env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
-    env.retain(|(_, value)| !value.is_empty());
-    let options = TerminalOptions {
-        program: env!("CARGO_BIN_EXE_blinkcode").into(),
-        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
-        cwd: stage.project.path().into(),
-        env,
-        rows: 40,
-        cols: 100,
-    };
-    Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
-}
-
-fn say(terminal: &Terminal, text: &str) {
-    terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
-    terminal.press(Key::Enter).unwrap();
-}
-
-fn leave(mut terminal: Terminal) -> u32 {
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("ctrl+c again leaves").unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for_exit().unwrap()
-}
+use support::{person::*, *};
 
 /// CC-001, CC-169: asked, allowed, changed, answered.
 #[tokio::test(flavor = "multi_thread")]

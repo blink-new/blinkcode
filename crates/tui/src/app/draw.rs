@@ -422,7 +422,7 @@ impl Place {
     }
 }
 
-fn mode_name(mode: PermissionMode) -> &'static str {
+pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Default => "Asks first",
         PermissionMode::AcceptEdits => "Edits freely",
@@ -440,7 +440,7 @@ fn mode_style(mode: PermissionMode) -> Style {
     }
 }
 
-fn effort_name(effort: Effort) -> &'static str {
+pub(super) fn effort_name(effort: Effort) -> &'static str {
     match effort {
         Effort::Off => "no thinking",
         Effort::Minimal => "minimal",

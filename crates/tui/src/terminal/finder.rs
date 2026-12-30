@@ -30,6 +30,12 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Names and values for `/status` that the screen doesn't know itself. Must not wait for
+    /// the network.
+    fn status(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())

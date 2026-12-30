@@ -6,6 +6,7 @@
 mod earlier;
 mod folder;
 mod look;
+mod status;
 mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
@@ -130,7 +131,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    Ok(Started { session, id, before, held: waiting.hold(config, held) })
+    Ok(Started { session, id, before, held: waiting.hold(config, held, start) })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.

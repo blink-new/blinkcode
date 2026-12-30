@@ -255,7 +255,8 @@ impl Plain {
                 | Asked::Agents
                 | Asked::Trust
                 | Asked::Switch(_)
-                | Asked::Theme(_) => {
+                | Asked::Theme(_)
+                | Asked::Status => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}
