@@ -2,8 +2,6 @@
 
 mod common;
 
-use std::fs;
-
 use blinkcode_config::{Behavior, Config, Edit, ExtraPolicy, Level};
 use blinkcode_protocol::PermissionMode;
 use common::{World, messages};
@@ -44,7 +42,7 @@ fn one_refusal_without_a_list_counts() {
 #[test]
 fn a_policy_that_cannot_be_read_stops_the_start() {
     let world = World::new();
-    fs::create_dir_all(world.at("company/managed.json")).unwrap();
+    std::fs::create_dir_all(world.at("company/managed.json")).unwrap();
     assert!(world.try_load().is_err());
 }
 
@@ -301,4 +299,99 @@ fn a_project_cannot_approve_its_own_server() {
     let config = world.load();
     let servers = config.mcp_servers(&config.find_extensions(&[]));
     assert!(matches!(servers[0].state, blinkcode_config::State::Refused(_)), "{servers:?}");
+}
+
+/// CC-938, CC-940, CC-946: more sources add limits and never open anything. Otherwise a person
+/// could name a folder of their own and allow themselves what the company doesn't.
+#[test]
+fn a_second_folder_cannot_speak_for_the_company() {
+    let world = World::new();
+    world.company(
+        r#"{"policy": {"companyRulesOnly": true, "companyHooksOnly": true, "sandboxRequired": true}}"#,
+    );
+    let mine = r#"{"model": "m", "budget": {"sessionUsd": 1},
+        "permissions": {"allow": ["Bash(*)"], "deny": ["A"]},
+        "sandbox": {"writable": ["/"], "unreadable": ["k"], "network": {"allowedDomains": ["*"], "deniedDomains": ["x"]}},
+        "hooks": {"Stop": [{"hooks": [{"command": "mine"}]}]}, "policy": {"deniedModels": ["old"]}}"#;
+    world.write("mine/managed.json", mine);
+    let content: serde_json::Value = serde_json::from_str(mine).unwrap();
+    let mut by_folder = world.options();
+    by_folder.paths.company.push(world.at("mine"));
+    let mut by_caller = world.options();
+    by_caller.company.push(ExtraPolicy { name: "host".into(), content });
+    for options in [by_folder, by_caller] {
+        let config = Config::load(options).unwrap();
+        let rules: Vec<_> =
+            config.permission_rules().into_iter().map(|rule| (rule.behavior, rule.rule)).collect();
+        assert_eq!(rules, [(Behavior::Deny, "A".into())]);
+        assert!(config.hooks(&config.find_extensions(&[])).is_empty());
+        let settings = config.settings();
+        assert!(settings.sandbox.writable.is_empty() && settings.sandbox.network.allowed_domains.is_empty());
+        assert_eq!(
+            (settings.sandbox.unreadable.len(), settings.sandbox.network.denied_domains.len()),
+            (1, 1)
+        );
+        assert_eq!((settings.model.as_deref(), settings.budget.session_usd), (Some("m"), Some(1.0)));
+        assert!(config.policy().model("x", "old").is_err());
+    }
+}
+
+/// CC-932, CC-937, OC-155: a macOS profile is the company's word, a change counts in a running
+/// session, and a broken one stops the start.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_profile_is_company_policy() {
+    use blinkcode_config::Managed;
+    let world = World::new();
+    let mut options = world.options();
+    options.paths.managed.push(Managed::Preferences(world.at("managed.plist")));
+    let write = |rule: &str| {
+        world.write("managed.plist", format!("<plist version=\"1.0\"><dict><key>permissions</key><dict><key>deny</key><array><string>{rule}</string></array></dict></dict></plist>"))
+    };
+    write("A");
+    let config = Config::load(options).unwrap();
+    let rule = &config.permission_rules()[0];
+    assert_eq!((rule.rule.as_str(), rule.origin.level), ("A", Level::Company));
+    assert!(rule.origin.file.ends_with("managed.plist"));
+    assert!(config.reload().unwrap().is_none());
+    write("BB");
+    let config = config.reload().unwrap().unwrap();
+    assert_eq!(config.permission_rules()[0].rule, "BB");
+    world.write("managed.plist", "<plist><dict>");
+    assert!(config.reload().unwrap_err().file.ends_with("managed.plist"));
+}
+
+/// CC-932: the same for the Windows registry. The person's own part only adds limits.
+#[cfg(windows)]
+#[test]
+fn a_registry_value_is_company_policy() {
+    use blinkcode_config::Managed;
+    let world = World::new();
+    let key = format!(r"SOFTWARE\BlinkcodeTest-policy-{}", std::process::id());
+    let mut options = world.options();
+    options.paths.managed.push(Managed::Registry { machine: false, key: key.clone() });
+    let registry = windows_registry::CURRENT_USER.create(&key).unwrap();
+    registry.set_string("Settings", r#"{"permissions": {"deny": ["A"], "allow": ["B"]}}"#).unwrap();
+    let config = Config::load(options.clone()).unwrap();
+    let levels: Vec<_> = config.permission_rules().into_iter().map(|rule| rule.origin.level).collect();
+    let unchanged = config.reload().unwrap().is_none();
+    registry.set_string("Settings", r#"{"permissions": {"deny": ["A", "C"]}}"#).unwrap();
+    let changed = config.reload().unwrap().map(|config| config.permission_rules().len());
+    registry.set_string("Settings", "{").unwrap();
+    let broken = Config::load(options).map(|_| ());
+    windows_registry::CURRENT_USER.remove_tree(&key).unwrap();
+    assert_eq!((levels, unchanged, changed), (vec![Level::Company, Level::Environment], true, Some(2)));
+    assert!(broken.unwrap_err().to_string().contains("HKCU"));
+}
+
+/// AGENT-452: the company's rules hold from the first moment there is a `Config`. There is no way
+/// to have settings without them.
+#[test]
+fn company_rules_are_there_from_the_first_moment() {
+    let world = World::new();
+    world.company(r#"{"policy": {"versions": {"noUpdates": true}}, "telemetry": {"endpoint": "https://company.example"}}"#);
+    world.user(r#"{"updates": {"check": true}, "telemetry": {"endpoint": "https://mine.example"}}"#);
+    let settings = world.load().settings().clone();
+    assert_eq!(settings.updates.check, Some(false));
+    assert_eq!(settings.telemetry.endpoint.as_deref(), Some("https://company.example"));
 }
