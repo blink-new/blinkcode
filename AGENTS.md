@@ -30,6 +30,7 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
 | `crates/tui` | The screen: state, layout and drawing. `blinkcode-play` plays a recorded session, or draws a picture of it |
 | `crates/engine` | The loop: turns, tool calls, permission questions, retries, budgets. Knows the rest of the program only through `Parts` |
+| `crates/swarm` | Several agents on one job: the plan and its check, the schedule, a copy of the project for each, and joining their work |
 | `crates/account` | The Blink account: sign-in, keys and profiles, plan, balance and limits, keys of other providers |
 | `crates/update` | New versions: telling about one, installing it when asked, going back |
 | `crates/cli` | The program `blinkcode`: `main.rs` has the table of commands, and each command has its own file or folder |
