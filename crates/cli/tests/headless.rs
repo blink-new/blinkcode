@@ -616,5 +616,5 @@ async fn the_first_request_is_small() {
         .collect();
     let all = system + opening + tools.iter().map(|(_, tokens)| tokens).sum::<u64>();
     println!("instructions {system}, opening {opening}, tools {tools:?}: {all}");
-    assert!(all <= 3_400, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
+    assert!(all <= 2_500, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
 }
