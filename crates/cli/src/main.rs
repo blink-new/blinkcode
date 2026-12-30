@@ -3,11 +3,13 @@
 
 mod account;
 mod auth;
+mod doctor;
 mod exit;
 mod headless;
 mod interactive;
 mod login;
 mod logout;
+mod models;
 mod out;
 mod provider_key;
 mod secret_field;
@@ -46,6 +48,10 @@ enum Command {
     Logout(logout::Arguments),
     /// Show, list and switch sign-ins
     Auth(auth::Arguments),
+    /// Check the installation, settings, network and sign-in; it changes nothing
+    Doctor(doctor::Arguments),
+    /// List the models you can use, each with its window and price
+    Models(models::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -62,6 +68,8 @@ fn main() -> Exit {
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
+        Some(Command::Doctor(arguments)) => doctor::run(&arguments),
+        Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
