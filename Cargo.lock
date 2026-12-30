@@ -505,6 +505,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-testkit",
  "encoding_rs",
  "globset",
  "grep-matcher",

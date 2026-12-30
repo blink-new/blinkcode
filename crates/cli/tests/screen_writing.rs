@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use blinkcode_testkit::{Answers, Key, Reply, Terminal, pdf};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -376,7 +376,7 @@ async fn shortcuts_of_ones_own() {
 /// One black point, as any program would save it.
 const POINT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
 
-/// A picture from the clipboard reaches the model whole, and one that was taken away again
+/// F-0582: a picture from the clipboard reaches the model whole, and one that was taken away again
 /// doesn't. Text comes in with the same key.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(target_os = "linux")]
@@ -512,4 +512,59 @@ async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_for("Ask for anything").unwrap();
     assert_eq!(leave(terminal), 0);
+}
+
+/// F-0584: some letters behind `@` find a file, its text goes with the prompt without a call, and
+/// what Git ignores isn't offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_found_by_some_letters_and_goes_with_the_prompt() {
+    let stage = Stage::new([Reply::text("It starts the shop.")]).await;
+    let git =
+        std::process::Command::new("git").args(["init", "-q"]).current_dir(stage.project.path()).status();
+    assert!(git.unwrap().success());
+    stage.write(".gitignore", "built/\n");
+    stage.write("built/main.rs", "never offered");
+    stage.write("src/main.rs", "fn main() { open_the_shop(); }\n");
+    stage.write("docs/manual.md", "How to sell.\n");
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.type_text("explain @mai").unwrap();
+    terminal.wait_for("› src/main.rs").unwrap();
+    assert!(!terminal.screen().contains("built/"), "{}", terminal.screen());
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("› explain @src/main.rs").unwrap();
+    terminal.type_text("in a word").unwrap();
+    terminal.wait_for("in a word").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("It starts the shop.").unwrap();
+    let asked = stage.asked();
+    assert_eq!(asked.len(), 1, "no call was needed");
+    let request = asked[0].to_string();
+    assert!(request.contains("open_the_shop()") && request.contains("explain @src/main.rs"), "{request}");
+    // The person sees what they wrote, and not the text of the file.
+    assert!(!terminal.screen().contains("open_the_shop"), "{}", terminal.screen());
+}
+
+/// F-0582: a PDF from another folder, with spaces in its name, is dragged into the window. Its
+/// pages reach the model.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pdf_is_dragged_in_and_its_pages_reach_the_model() {
+    let stage = Stage::new([Reply::text("Sales went up.")]).await;
+    let folder = stage.home.path().join("My Downloads");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Q3 report.pdf");
+    std::fs::write(&path, pdf(&["Sales of the summer", "They went up by a third"])).unwrap();
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.paste(&format!("'{}'", path.display())).unwrap();
+    terminal.wait_for("Q3 report.pdf\"").unwrap();
+    terminal.type_text("sum it up").unwrap();
+    terminal.wait_for("sum it up").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Sales went up.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(
+        request.contains("Sales of the summer") && request.contains("They went up by a third"),
+        "{request}"
+    );
 }
