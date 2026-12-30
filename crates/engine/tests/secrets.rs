@@ -1,6 +1,8 @@
 //! Secrets with a person beside them: who is asked what, for how long a yes counts, and that the
 //! value is in nothing the session says, saves or sends.
 
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
 mod support;
 
 use std::{
@@ -21,10 +23,13 @@ use support::*;
 
 const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
 
+/// A command and the secrets it was given.
+type Ran = (String, Vec<(String, Secret)>);
+
 /// Runs nothing, and keeps what it was given.
 struct Shell {
     spec: ToolSpec,
-    got: Mutex<Vec<(String, Vec<(String, Secret)>)>>,
+    got: Mutex<Vec<Ran>>,
 }
 
 /// Asks as `RequestSecret` does.
