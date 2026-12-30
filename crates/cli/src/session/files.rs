@@ -141,7 +141,7 @@ impl Files for ProjectFiles {
             Some(Event { seq: record.seq, at: record.at, agent_id: record.agent_id.clone(), body })
         });
         let event = event.ok_or("The session file does not have the step back.")?;
-        Ok(WentBack { event, now: super::replay(&self.session).map_err(words)? })
+        Ok(WentBack { event, now: super::saved::replay(&self.session).map_err(words)? })
     }
 }
 

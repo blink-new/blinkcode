@@ -9,7 +9,19 @@ use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 use serde_json::{Value, json};
 
+use super::{Draft, Ground};
 use crate::servers::{self, ServerFiles, Servers};
+
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    if ground.cli.bare {
+        return;
+    }
+    if let Some(servers) = SessionServers::start(&ground.config, ground.outputs.join("servers")) {
+        draft.handles.servers = Some(servers.0.clone());
+        draft.start["mcp_servers"] = shown(&servers);
+        draft.parts.servers = Some(servers);
+    }
+}
 
 /// How long the first request waits for them. One that is slower comes in at a later prompt.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -96,7 +108,6 @@ impl ToolSource for OfAgent {
 }
 
 /// For the first event of a run.
-pub fn shown(servers: Option<&SessionServers>) -> Value {
-    let list = servers.map(SessionServers::list).unwrap_or_default().into_iter();
-    list.map(|(name, state)| json!({"name": name, "status": state})).collect()
+fn shown(servers: &SessionServers) -> Value {
+    servers.list().into_iter().map(|(name, state)| json!({"name": name, "status": state})).collect()
 }
