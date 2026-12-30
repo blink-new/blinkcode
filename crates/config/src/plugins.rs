@@ -147,11 +147,25 @@ struct Known {
 pub struct Plugins<'a> {
     config: &'a Config,
     root: PathBuf,
+    web: Web<'a>,
+}
+
+/// Gets a file from a web address, or says in words for the person why not.
+pub type Download<'a> = dyn Fn(&str) -> Result<Vec<u8>, String> + 'a;
+
+/// This crate has no network, so the caller brings it.
+#[derive(Clone, Copy, Default)]
+struct Web<'a>(Option<&'a Download<'a>>);
+
+impl std::fmt::Debug for Web<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Web").field(&self.0.is_some()).finish()
+    }
 }
 
 impl Config {
     pub fn plugins(&self) -> Plugins<'_> {
-        Plugins { config: self, root: self.paths().data.join("plugins") }
+        Plugins { config: self, root: self.paths().data.join("plugins"), web: Web::default() }
     }
 
     /// Plugins that are switched on and not installed here, with the version a project asks
@@ -386,6 +400,13 @@ impl Extensions {
     }
 }
 
+impl<'a> Plugins<'a> {
+    /// The same, with a way to get a marketplace from a web address.
+    pub fn with_web(self, download: &'a Download<'a>) -> Self {
+        Self { web: Web(Some(download)), ..self }
+    }
+}
+
 impl Plugins<'_> {
     /// Marketplaces the person or a trusted project added, with what they offer.
     pub fn marketplaces(&self) -> Result<Vec<MarketplaceInfo>, PluginError> {
@@ -419,13 +440,14 @@ impl Plugins<'_> {
             .collect())
     }
 
-    /// Adds a marketplace: `owner/repo`, `owner/repo#branch`, a Git address, or a folder. At
+    /// Adds a marketplace: `owner/repo`, `owner/repo#branch`, a Git address, the web address of its
+    /// `marketplace.json`, or a folder. At
     /// project level it goes into the shared settings, so that others get it too.
     pub fn add_marketplace(&self, source: &str, level: Level) -> Result<(String, Config), PluginError> {
         let place = Source::read(source, &self.config.project().cwd, self.config)?;
         self.config.policy().plugin_source(&place.address())?;
         let draft = self.draft()?;
-        let commit = place.fetch(&draft.0)?;
+        let commit = place.fetch(&draft.0, self.web)?;
         let list = read_marketplace(&draft.0)?;
         let name = list.name.clone();
         self.change(|installed| {
@@ -449,7 +471,7 @@ impl Plugins<'_> {
         let place = Source::read(&known.source, &self.config.project().cwd, self.config)?;
         self.config.policy().plugin_source(&place.address())?;
         let draft = self.draft()?;
-        let commit = place.fetch(&draft.0)?;
+        let commit = place.fetch(&draft.0, self.web)?;
         if read_marketplace(&draft.0)?.name != name {
             return refused(format!(
                 "The marketplace at {} has another name now. Remove `{name}` and add it again.",
@@ -545,6 +567,11 @@ impl Plugins<'_> {
             }
             None => (Source::read(what, &self.config.project().cwd, self.config)?, None, DIRECT),
         };
+        if let Source::Web(url) = &place {
+            return refused(format!(
+                "{url} is the list of a marketplace. Add it with `blinkcode plugin marketplace add {url}`."
+            ));
+        }
         if let (Some(pin), Source::Git { commit, .. }) = (pin, &mut place) {
             commit.clone_from(&pin.commit);
         }
@@ -552,7 +579,7 @@ impl Plugins<'_> {
             self.config.policy().plugin_source(&place.address())?;
         }
         let whole = self.draft()?;
-        let mut commit = place.fetch(&whole.0)?;
+        let mut commit = place.fetch(&whole.0, self.web)?;
         let inner = place.inside(&whole.0)?;
         if let (Source::Folder(_), Some(_)) = (&place, named) {
             commit = self.read()?.marketplaces.get(market).and_then(|known| known.commit.clone());
@@ -706,7 +733,7 @@ impl Plugins<'_> {
             let place = Source::read(&source, &self.config.project().root, self.config)?;
             self.config.policy().plugin_source(&place.address())?;
             let draft = self.draft()?;
-            let commit = place.fetch(&draft.0)?;
+            let commit = place.fetch(&draft.0, self.web)?;
             if read_marketplace(&draft.0)?.name != market {
                 return refused(format!("The marketplace at {source} is not called {market}."));
             }
@@ -1156,6 +1183,8 @@ enum Source {
         /// The folder inside the repository.
         inside: Option<String>,
     },
+    /// The list of a marketplace that is no repository.
+    Web(String),
 }
 
 impl Source {
@@ -1184,11 +1213,14 @@ impl Source {
                 refused(format!("There is no folder {}.", folder.display()))
             };
         }
-        if address.starts_with("http://") {
+        // What stands before an `@` is a name to sign in with, and the host comes after it.
+        let on_this_computer = !address.contains('@')
+            && ["http://127.0.0.1:", "http://localhost:"].iter().any(|start| address.starts_with(start));
+        if address.starts_with("http://") && !on_this_computer {
             return refused("An address with http:// can be changed on the way. Use https://.");
         }
-        if address.starts_with("https://") && address.ends_with(".json") {
-            return refused("Give the repository or folder that holds the marketplace, not its JSON file.");
+        if (address.starts_with("https://") || on_this_computer) && address.ends_with(".json") {
+            return Ok(Self::Web(address.to_owned()));
         }
         if ["https://", "ssh://", "file://", "git@"].iter().any(|start| address.starts_with(start)) {
             return Ok(git(address.to_owned(), reference));
@@ -1255,13 +1287,21 @@ impl Source {
         match self {
             Self::Folder(path) => path.display().to_string(),
             Self::Git { url, reference: Some(reference), .. } => format!("{url}#{reference}"),
-            Self::Git { url, .. } => url.clone(),
+            Self::Git { url, .. } | Self::Web(url) => url.clone(),
         }
     }
 
     /// Puts the files into an empty folder and says which commit they are.
-    fn fetch(&self, target: &Path) -> Result<Option<String>, PluginError> {
+    fn fetch(&self, target: &Path, web: Web<'_>) -> Result<Option<String>, PluginError> {
         match self {
+            Self::Web(url) => {
+                let Web(Some(download)) = web else {
+                    return refused(format!("{url} can't be read here. `blinkcode plugin marketplace` can."));
+                };
+                let list = download(url).map_err(PluginError::Refused)?;
+                files::write(&target.join(MARKETPLACE), &list)?;
+                Ok(None)
+            }
             Self::Folder(folder) => {
                 copy_tree(folder, target)?;
                 Ok(None)

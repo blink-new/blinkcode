@@ -285,3 +285,44 @@ async fn a_plugin_can_be_checked_while_it_is_made() {
     let first = &ended.lines()[0];
     assert!(first["file"].as_str().unwrap().ends_with("helper.md") && first["line"] == 3, "{first}");
 }
+
+/// F-0168: a plugin installs from a folder, from Git, from a tag, and from a list at a web address.
+#[tokio::test]
+async fn a_marketplace_can_be_anywhere() {
+    let shop = Shop::new().await;
+    shop.git(&["init", "-q", "-b", "main"]);
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-q", "-m", "one"]);
+    shop.git(&["tag", "v1"]);
+    shop.version("2.0.0", "echo two");
+    shop.git(&["add", "."]);
+    shop.git(&["commit", "-q", "-m", "two"]);
+    shop.version("3.0.0-draft", "echo three");
+    let git = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, shop.path().replace('\\', "/"));
+    let list = json!({"name": "shop", "plugins": [
+        {"name": "greet", "source": {"source": "git-subdir", "url": git, "path": "greet", "ref": "v1"}},
+    ]});
+    shop.stage.model.route("/shop/marketplace.json", Reply::json(list));
+    let web = format!("{}/shop/marketplace.json", shop.stage.model.url());
+    for (address, version) in [
+        (shop.path().to_owned(), "3.0.0-draft"),
+        (git.clone(), "2.0.0"),
+        (format!("{git}#v1"), "1.0.0"),
+        (web.clone(), "1.0.0"),
+    ] {
+        shop.ok(&["marketplace", "add", &address]).await;
+        let ended = shop.ok(&["install", "greet@shop", "--yes", "--json"]).await;
+        assert_eq!(last(&ended)["data"]["version"], version, "{address}");
+        shop.ok(&["remove", "greet"]).await;
+        shop.ok(&["marketplace", "remove", "shop"]).await;
+    }
+    for wrong in [
+        "http://example.com/marketplace.json",
+        "http://localhost:1@example.com/marketplace.json",
+        "ext::sh -c touch% ran",
+        "--upload-pack=x",
+    ] {
+        let ended = shop.plugin(&["marketplace", "add", "--", wrong]).await;
+        assert_eq!(ended.code, Some(2), "{wrong}: {}", ended.stderr);
+    }
+}

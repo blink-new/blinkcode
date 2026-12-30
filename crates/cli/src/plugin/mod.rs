@@ -1,11 +1,12 @@
 //! `blinkcode plugin`: what a plugin would run is shown before anything of it is installed, and
 //! installing runs nothing.
 
+mod download;
 mod show;
 
 use std::io::IsTerminal;
 
-use blinkcode_config::{Config, Fetched, Kind, Level, Options, Paths, Plugin, PluginError, Switch};
+use blinkcode_config::{Config, Fetched, Kind, Level, Options, Paths, Plugin, PluginError, Plugins, Switch};
 use clap::ValueEnum;
 use serde_json::{Value, json};
 
@@ -79,7 +80,7 @@ enum Command {
 
 #[derive(clap::Subcommand)]
 enum Marketplace {
-    /// Add one: `owner/repo`, `owner/repo#tag`, a Git address, or a folder
+    /// Add one: `owner/repo`, `owner/repo#tag`, a Git address, the web address of its JSON, or a folder
     Add {
         source: String,
         #[command(flatten)]
@@ -180,8 +181,13 @@ fn load() -> Result<Config, Failure> {
     Ok(Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?)
 }
 
+/// The store of plugins, with our own way to the network.
+fn from(config: &Config) -> Plugins<'_> {
+    config.plugins().with_web(&download::get)
+}
+
 fn work(config: &Config, command: Command, as_json: bool) -> Result<Done, Failure> {
-    let plugins = config.plugins();
+    let plugins = from(config);
     match command {
         Command::Install { plugin, place, yes } => {
             let fetched = plugins.fetch(&plugin).map_err(refused)?;
@@ -242,11 +248,11 @@ fn work(config: &Config, command: Command, as_json: bool) -> Result<Done, Failur
 }
 
 fn marketplace(config: &Config, command: Marketplace, as_json: bool) -> Result<Done, Failure> {
-    let plugins = config.plugins();
+    let plugins = from(config);
     match command {
         Marketplace::Add { source, place } => {
             let (name, config) = plugins.add_marketplace(&source, place.level()).map_err(refused)?;
-            let known = config.plugins().marketplaces().map_err(refused)?;
+            let known = from(&config).marketplaces().map_err(refused)?;
             let count = known.iter().find(|known| known.name == name).map_or(0, |known| known.plugins.len());
             Done::new(
                 format!(
@@ -310,11 +316,11 @@ fn update(config: &Config, plugin: Option<&str>, yes: bool, as_json: bool) -> Re
     };
     let mut done = Vec::new();
     for plugin in all {
-        let Some(fetched) = config.plugins().update(&plugin.id).map_err(refused)? else { continue };
+        let Some(fetched) = from(config).update(&plugin.id).map_err(refused)? else { continue };
         agree(&fetched, Some(&plugin.version), "in place of the one you have", yes, as_json)?;
         done.push(json!({"id": fetched.id, "from": plugin.version, "to": fetched.version}));
         // It stays at the level that switched it on.
-        load()?.plugins().install(fetched, plugin.origin.level).map_err(refused)?;
+        from(&load()?).install(fetched, plugin.origin.level).map_err(refused)?;
     }
     let words = match done.len() {
         0 => "Everything is up to date.".to_owned(),
