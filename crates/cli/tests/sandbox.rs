@@ -511,24 +511,25 @@ async fn a_long_output_is_kept_whole() {
     assert!(got[2].contains("[exit code") && !got[2].contains("SECRET"), "{}", got[2]);
 }
 
-/// All saved outputs together have a limit, counted by the room they take. A command can write
-/// there too, and a length without content must not cost other sessions theirs.
+/// All saved outputs together have a limit. A command can write among those of its session, and
+/// whatever it puts there costs no other session its own.
 #[tokio::test]
-async fn a_length_without_content_moves_no_saved_output() {
+async fn a_session_never_costs_another_one_its_outputs() {
     let stage = stage().await;
     let old = |name: &str, length: u64, days: u64| {
-        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/old.out/commands/{name}"), "kept\n");
+        let path = at_home(&stage, &format!("blinkcode/data/sessions/p/{name}"), "kept\n");
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_len(length).unwrap();
         file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400)).unwrap();
         std::path::PathBuf::from(path)
     };
-    let (older, newer) = (old("a.txt", 5, 9), old("b.txt", 5, 2));
-    let long = old("c.txt", 1 << 40, 1);
+    // Older than everything of the session that has far too much. On some disks it really counts.
+    let victim = old("good.out/commands/shell_1.txt", 5, 30);
+    old("bad.out/commands/shell_1.txt", 1 << 40, 9);
+    old("bad.out/commands/shell_2.txt", 1 << 40, 8);
     let got = call(&stage, &[run("for i in $(seq 1 5000); do echo \"row $i\"; done")]).await;
     assert!(got[0].contains("The whole output is in "), "{}", got[0]);
-    let there = [&older, &newer, &long].map(|path| path.exists());
-    assert_eq!(there, [true; 3], "{:?}", older.parent().map(|folder| folder.read_dir().map(Iterator::count)));
+    assert!(victim.exists());
 }
 
 /// A disk that is almost full: the saved part stops growing, and the result says so. The command
