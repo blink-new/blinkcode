@@ -66,5 +66,5 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 - One feature or fix, with its test. Branch names describe the change: `feat/session-resume`, `fix/sse-split-utf8`.
 - The title says what a user gets, in the form `feat(tui): …` or `fix(models): …`.
 - The body says what changed, how it was proved, and what is left out. A change to the screen shows it.
-- Squash merge, once CI is green on Linux, macOS and Windows.
+- `gh pr merge --squash` puts it in the merge queue, once CI is green on Linux, macOS and Windows. The queue tests it together with the pull requests ahead of it, so two that are green alone can't break `main` together. Thrown out of the queue? Merge `origin/main`, fix, and queue again.
 - Stage files by name. Never commit `.env` files, keys or recorded sessions with personal content.
