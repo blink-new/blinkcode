@@ -29,34 +29,30 @@ impl Folder {
 
     /// `~/code/orders`
     pub fn name(&self) -> String {
-        name_of(&self.path)
+        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
+            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+            None => self.path.display().to_string(),
+        }
     }
 
-    /// The Git branch, read from its file: no program is started before the first frame.
     pub fn branch(&self) -> Option<String> {
-        let git = self.path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
-        // In a worktree `.git` is a file that names the real folder.
-        let git = match fs::read_to_string(&git) {
-            Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
-            Err(_) => git,
-        };
-        let head = fs::read_to_string(git.join("HEAD")).ok()?;
-        let head = head.trim();
-        Some(
-            head.strip_prefix("ref: refs/heads/")
-                .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
-        )
+        branch(&self.path)
     }
 }
 
-/// `~/code/orders`
-pub fn name_of(path: &Path) -> String {
-    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        None => path.display().to_string(),
-    }
+/// The Git branch, read from its file: no program is started before the first frame.
+pub fn branch(path: &Path) -> Option<String> {
+    let git = path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
+    // In a worktree `.git` is a file that names the real folder.
+    let git = match fs::read_to_string(&git) {
+        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+        Err(_) => git,
+    };
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 impl Host for Folder {
@@ -104,6 +100,10 @@ impl Host for Folder {
         };
         // A list that can't be read is an empty one, and the session goes on.
         find().unwrap_or_default()
+    }
+
+    fn status(&self) -> Vec<(String, String)> {
+        self.waiting.status()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {

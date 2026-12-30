@@ -77,24 +77,25 @@ pub fn add(path: &Path, folder: &str, text: &str) -> io::Result<()> {
     file.write_all(&line)
 }
 
-fn is_of(line: &[u8], folders: &[String]) -> bool {
-    serde_json::from_slice::<Entry>(line).is_ok_and(|entry| folders.contains(&entry.folder))
+fn is_of(line: &[u8], mut wanted: impl FnMut(&str) -> bool) -> bool {
+    serde_json::from_slice::<Entry>(line).is_ok_and(|entry| wanted(&entry.folder))
 }
 
-/// How many prompts of these folders are kept.
-pub fn count(path: &Path, folders: &[String]) -> usize {
+/// How many prompts of the wanted folders are kept. `wanted` gets the folder as it was shown on the
+/// screen, such as `~/code/orders`.
+pub fn count(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> usize {
     let bytes = fs::read(path).unwrap_or_default();
-    bytes.split(|byte| *byte == b'\n').filter(|line| is_of(line, folders)).count()
+    bytes.split(|byte| *byte == b'\n').filter(|line| is_of(line, &mut wanted)).count()
 }
 
-/// Take the prompts of these folders out. Those of others stay as they are.
-pub fn forget(path: &Path, folders: &[String]) -> io::Result<()> {
-    if count(path, folders) == 0 {
+/// Take the prompts of the wanted folders out. Those of others stay as they are.
+pub fn forget(path: &Path, mut wanted: impl FnMut(&str) -> bool) -> io::Result<()> {
+    if count(path, &mut wanted) == 0 {
         return Ok(());
     }
     let bytes = fs::read(path)?;
     let mut others = Vec::with_capacity(bytes.len());
-    for line in bytes.split_inclusive(|byte| *byte == b'\n').filter(|line| !is_of(line, folders)) {
+    for line in bytes.split_inclusive(|byte| *byte == b'\n').filter(|line| !is_of(line, &mut wanted)) {
         others.extend_from_slice(line);
     }
     // In one step, so that a crash leaves the old file or the new one.

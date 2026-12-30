@@ -139,6 +139,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Attach a file, or a folder's list of names
+    #[arg(short = 'f', long = "file", value_name = "FILE")]
+    pub file: Vec<PathBuf>,
+
+    /// Attach a picture
+    #[arg(short = 'i', long = "image", value_name = "FILE")]
+    pub image: Vec<PathBuf>,
+
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]

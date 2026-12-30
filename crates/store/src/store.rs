@@ -244,6 +244,15 @@ impl Store {
         names.filter_map(|name| name.strip_suffix(".jsonl")?.parse().ok()).collect()
     }
 
+    /// The folders that hold something of a project now: its sessions, and what undo knows.
+    pub fn files_of(&self, project: &ProjectId) -> Vec<PathBuf> {
+        self.folders_of(project).into_iter().filter(|folder| folder.exists()).collect()
+    }
+
+    fn folders_of(&self, project: &ProjectId) -> [PathBuf; 2] {
+        [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
+    }
+
     /// Remove every session of a project and what undo knows about it, now and for good. A session
     /// that is open somewhere stops it before anything is removed.
     pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
@@ -254,9 +263,7 @@ impl Store {
         for id in &all {
             self.erase(id)?;
         }
-        for folder in
-            [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
-        {
+        for folder in self.folders_of(project) {
             match fs::remove_dir_all(&folder) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(StoreError::io(folder)(e)),
                 _ => {}

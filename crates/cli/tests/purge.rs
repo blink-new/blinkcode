@@ -40,10 +40,8 @@ async fn work_in(stage: &Stage, folder: &Path, word: &str) {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let history = data(stage).join("history.jsonl");
     let mut text = std::fs::read_to_string(&history).unwrap_or_default();
-    text.push_str(&format!(
-        "{}\n",
-        json!({"text": format!("{word}-typed"), "folder": folder.canonicalize().unwrap()})
-    ));
+    // As the screen writes it: the folder as it was given, which need not be its real name.
+    text.push_str(&format!("{}\n", json!({"text": format!("{word}-typed"), "folder": folder})));
     std::fs::write(history, text).unwrap();
 }
 
@@ -91,6 +89,7 @@ async fn one_project_goes_and_the_others_stay() {
     }
     let ended = purge(&stage, &mine, &["--yes"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("nothing of it is left"), "{}", ended.stdout);
     for word in
         ["mine-prompt", "mine-typed", "mine-content", "inside-prompt", "inside-typed", "inside-content"]
     {
@@ -105,7 +104,7 @@ async fn one_project_goes_and_the_others_stay() {
 #[tokio::test]
 async fn a_project_whose_folder_is_gone_can_be_purged() {
     let stage = Stage::new([]).await;
-    let gone = stage.project.path().canonicalize().unwrap().join("gone");
+    let gone = stage.project.path().join("gone");
     work_in(&stage, &gone, "gone").await;
     work_in(&stage, &stage.project.path().join("other"), "other").await;
     std::fs::remove_dir_all(&gone).unwrap();
@@ -115,4 +114,60 @@ async fn a_project_whose_folder_is_gone_can_be_purged() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(about(&stage, "gone-"), Vec::<PathBuf>::new());
     assert!(!about(&stage, "other-").is_empty());
+}
+
+/// One folder with several names: a link to it, and its place below the home folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn every_name_of_the_folder_is_the_same_project() {
+    let stage = Stage::new([]).await;
+    let folder = stage.home.path().join("work/app");
+    work_in(&stage, &folder, "real").await;
+    let link = stage.project.path().join("link");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    let history = data(&stage).join("history.jsonl");
+    let mut text = std::fs::read_to_string(&history).unwrap();
+    text.push_str(&format!("{}\n", json!({"text": "short-typed", "folder": "~/work/app"})));
+    text.push_str(&format!("{}\n", json!({"text": "link-typed", "folder": link})));
+    std::fs::write(&history, text).unwrap();
+    let ended = purge(&stage, &link, &["--yes"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    for word in ["real-prompt", "real-typed", "short-", "link-"] {
+        assert_eq!(about(&stage, word), Vec::<PathBuf>::new(), "{word}");
+    }
+}
+
+/// "Deleted" is only said when it is true.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_cannot_be_deleted_is_named_and_the_exit_code_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([]).await;
+    let mine = stage.project.path().join("mine");
+    work_in(&stage, &mine, "mine").await;
+    let is_log = |path: &PathBuf| path.extension().is_some_and(|ending| ending == "jsonl");
+    let log = about(&stage, "mine-prompt").into_iter().find(is_log);
+    let folder = log.unwrap().parent().unwrap().to_owned();
+    let mode = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let ended = purge(&stage, &mine, &["--yes"]).await;
+    mode(0o700);
+    assert_eq!(ended.code, Some(1), "{}", ended.stdout);
+    assert!(!ended.stdout.contains("Deleted"), "{}", ended.stdout);
+    assert!(
+        ended.stderr.contains("still there") && ended.stderr.contains("Sessions started in"),
+        "{}",
+        ended.stderr
+    );
+}
+
+#[tokio::test]
+async fn a_misspelled_folder_is_an_error_and_not_all_clean() {
+    let stage = Stage::new([]).await;
+    let mine = stage.project.path().join("mine");
+    work_in(&stage, &mine, "mine").await;
+    let ended = purge(&stage, &stage.project.path().join("elsewhere/mine"), &["--yes"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(2), ""));
+    assert!(ended.stderr.contains("Did you mean"), "{}", ended.stderr);
+    assert!(!about(&stage, "mine-prompt").is_empty());
 }
