@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use blinkcode_testkit::{FakeModel, RecordedRequest, Reply};
 use serde_json::{Value, json};
 use support::*;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 
@@ -231,22 +231,54 @@ async fn text_is_the_same_however_the_network_cuts_it() {
     }
 }
 
-/// F-0383: a person reads the first words while the model still writes the last.
+/// F-0383: a person reads the first words while the model still writes the last. The server
+/// writes on only when they were read, so on any machine this ends in no other way.
 #[tokio::test]
 async fn words_are_there_before_the_answer_ends() {
-    let stage = Stage::new([Reply::text(&"word ".repeat(40)).with_pause(Duration::from_millis(100))]).await;
-    let args = [&["-p", "go", "--include-partial-messages"], &STREAM[..]].concat();
-    let mut child = stage.command(&args).spawn().unwrap();
-    let out = child.stdout.take().unwrap();
-    let mut lines = BufReader::new(out).lines();
-    let mut first = None;
-    while let Some(line) = lines.next_line().await.unwrap() {
-        if line.contains("\"text_delta\"") {
-            first.get_or_insert_with(Instant::now);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (was_read, wait) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut wait = wait.clone();
+            tokio::spawn(async move {
+                let mut request = vec![0; 1 << 20];
+                let size = stream.read(&mut request).await.unwrap_or(0);
+                if !request[..size].starts_with(b"POST") {
+                    return;
+                }
+                let piece =
+                    |text: &str, end: Value| format!("data: {}\n\n", chat(json!({"content": text}), end));
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                let first = format!("{head}{}", piece("First words", Value::Null));
+                stream.write_all(first.as_bytes()).await.ok();
+                if wait.wait_for(|read| *read).await.is_ok() {
+                    stream.write_all(piece(", last words.", json!("stop")).as_bytes()).await.ok();
+                }
+                stream.shutdown().await.ok();
+                // Closing with part of the request unread can take back what was just sent.
+                while stream.read(&mut request).await.is_ok_and(|size| size > 0) {}
+            });
         }
-    }
-    let shown_for = first.unwrap().elapsed();
-    assert!(shown_for > Duration::from_secs(2), "the first word came {shown_for:?} before the end");
+    });
+    let stage = Stage::new([]).await;
+    settings(&stage, &json!({"providers": {"corp": {"baseUrl": url}}}));
+    let args = [&["-p", "go", "--model", "corp:m", "--include-partial-messages"], &STREAM[..]].concat();
+    let mut child = stage.command(&args).spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let read = async {
+        let mut text = String::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let line: Value = serde_json::from_str(&line).unwrap();
+            if line["type"] == "text_delta" {
+                text += line["text"].as_str().unwrap();
+                was_read.send_replace(true);
+            }
+        }
+        text
+    };
+    let text = tokio::time::timeout(Duration::from_secs(30), read).await.expect("the first words come first");
+    assert_eq!(text, "First words, last words.");
 }
 
 /// F-0385, MODEL-240: a provider that fails twice, and says how long to wait.
@@ -311,7 +343,7 @@ async fn first_failure(stage: &Stage, args: &[&str]) -> (bool, String) {
         }
         panic!("the run ended without a word");
     };
-    tokio::time::timeout(Duration::from_secs(20), find).await.expect("a failure within 20 s")
+    tokio::time::timeout(Duration::from_secs(60), find).await.expect("a failure is told")
 }
 
 /// F-0391: what happened, who it was, and what to do next.

@@ -6,6 +6,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+mod stand_ins;
 
 use std::{
     path::{Path, PathBuf},
@@ -40,6 +41,7 @@ use crate::{
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
+use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -128,8 +130,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
-    let main = (provider.name.as_str(), &client);
-    let (others, other_keys) = fallbacks(cli, &config, &notes, main).await;
+    let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -207,7 +208,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
-        model: Arc::new(Fallback::new(client.clone(), others)),
+        model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         later_tools,
@@ -247,7 +248,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key.into_iter().chain(other_keys)),
+            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -368,41 +369,6 @@ struct Provider {
     net: Net,
     /// The search that belongs to the account.
     search: Vec<Arc<dyn SearchProvider>>,
-}
-
-/// The models that answer when the first one can't. One that can't be used here is left out and
-/// named: it must not keep anybody from working with the first.
-async fn fallbacks(
-    cli: &RunArgs,
-    config: &Config,
-    notes: &Notes,
-    (main, client): (&str, &Client),
-) -> (Vec<(Client, String)>, Vec<Secret>) {
-    let (mut clients, mut keys) = (Vec::new(), Vec::new());
-    for named in &config.settings().fallback_models {
-        let elsewhere = named.split_once(':').is_some_and(|(name, _)| other_provider(config, name).is_some());
-        if main == "blink" && !elsewhere {
-            // The same account, so the same connections, and nothing is said twice.
-            match config.policy().model(main, named) {
-                Ok(()) => clients.push((client.clone(), named.clone())),
-                Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
-            }
-            continue;
-        }
-        let usable = async {
-            let provider = connect(cli, config, named, notes).await?;
-            config.policy().model(&provider.name, &provider.model).map_err(usage)?;
-            Ok::<_, Failure>(provider)
-        };
-        match usable.await {
-            Ok(provider) => {
-                clients.push((provider.client, provider.model));
-                keys.extend(provider.key);
-            }
-            Err(failure) => notes.add(format!("{named} can't stand in: {}", failure.message)),
-        }
-    }
-    (clients, keys)
 }
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
