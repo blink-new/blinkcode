@@ -1141,6 +1141,12 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// What a tool does, in one word, and to what.
+/// What a plan is about: its first line with words, without the signs of a heading.
+fn heading(plan: &str) -> String {
+    let line = plan.lines().map(|line| line.trim_start_matches(['#', ' '])).find(|line| !line.is_empty());
+    one_line(line.unwrap_or_default())
+}
+
 pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
     let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let argument = |names: &[&str]| {
@@ -1158,6 +1164,7 @@ pub fn describe(call: &ToolCall, title: &str) -> (String, String) {
         "WebFetch" => ("Fetch", argument(&["url"])),
         "WebSearch" => ("Web", argument(&["query"])),
         "TodoWrite" => ("Plan", None),
+        "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
         "Skill" => ("Skill", argument(&["skill"])),
         "ToolSearch" => ("Tools", argument(&["query"])),
