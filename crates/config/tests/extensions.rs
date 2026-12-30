@@ -1,0 +1,420 @@
+//! Skills, commands, agents and output styles, found in real folders.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+use blinkcode_config::{
+    Config, Extensions, FillContext, FillError, FilledPart, Kind, Level, MemoryScope, Skill, State, Switch,
+    unknown_tools,
+};
+use blinkcode_protocol::PermissionMode;
+use common::World;
+
+fn told(found: &Extensions) -> String {
+    found.problems().iter().map(|problem| format!("{problem}\n")).collect()
+}
+
+fn names(found: &Extensions) -> Vec<&str> {
+    found.skills().iter().map(|skill| skill.entry.name.as_str()).collect()
+}
+
+fn text(config: &Config, skill: &Skill, args: &str) -> String {
+    let filled = config.fill(skill, None, FillContext { args, ..FillContext::default() }).unwrap();
+    let parts = filled.parts.iter().map(|part| match part {
+        FilledPart::Text(text) => text.clone(),
+        FilledPart::Shell { command, .. } => format!("<{command}>"),
+    });
+    parts.collect()
+}
+
+/// CC-657, CC-660, CC-666, CX-176, OC-102: the public formats work as they are.
+#[test]
+fn skills_and_commands_of_every_folder_are_found() {
+    let world = World::new();
+    world.write("config/skills/own/SKILL.md", "---\ndescription: mine\nargument-hint: [file]\n---\nBody $1");
+    world.write("home/.claude/skills/claude/SKILL.md", "---\nname: claude\ndescription: theirs\n---\nx");
+    world.write("home/.agents/skills/agents/SKILL.md", "Do it.\n");
+    world.write("home/.claude/commands/git/commit.md", "Commit $ARGUMENTS");
+    world.write("home/.claude/skills/notes/README.md", "no skill here");
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    assert_eq!(names(&found), ["agents", "claude", "git:commit", "own"], "{}", told(&found));
+    let own = found.skill("/own").unwrap();
+    assert_eq!((own.entry.description.as_str(), own.argument_hint.as_deref()), ("mine", Some("[file]")));
+    assert_eq!(text(&config, own, "a.rs"), "Body a.rs");
+    assert!(found.skill("git:commit").unwrap().is_command);
+    assert_eq!(found.skill("agents").unwrap().entry.description, "Do it.");
+    assert_eq!(told(&found), "");
+}
+
+/// CC-658, CC-686, AGENT-358, SAFE-129: one order for all kinds, and the list shows who hides whom.
+#[test]
+fn the_strongest_place_wins_and_says_whom_it_hides() {
+    let world = World::new();
+    for (place, text) in [
+        ("home/.claude", "a"),
+        ("home/.agents", "b"),
+        ("config", "c"),
+        ("project/.claude", "d"),
+        ("project/.agents", "e"),
+        ("project/.blinkcode", "f"),
+    ] {
+        world.write(&format!("{place}/skills/review/SKILL.md"), format!("---\ndescription: {text}\n---\nx"));
+        world.write(
+            &format!("{place}/agents/review.md"),
+            format!("---\nname: review\ndescription: {text}\n---\nx"),
+        );
+    }
+    world.write("project/.blinkcode/commands/review.md", "a command");
+    let find = |config: &Config| {
+        let found = config.find_extensions(&[]);
+        let (skill, agent) =
+            (found.skill("review").unwrap().entry.clone(), found.agent("review").unwrap().entry.clone());
+        (skill.description, skill.hides.len(), agent.description, agent.hides.len())
+    };
+    // Before the yes the project's ones can't take the place of the person's own.
+    assert_eq!(find(&world.load()), ("c".into(), 6, "c".into(), 5));
+    assert_eq!(find(&world.trusted()), ("f".into(), 6, "f".into(), 5));
+    world.write("company/skills/review/SKILL.md", "---\ndescription: g\n---\nx");
+    assert_eq!(find(&world.load()).0, "g");
+}
+
+/// AGENT-359: what comes with the program can't be replaced.
+#[test]
+fn built_in_commands_stay() {
+    let world = World::new();
+    world.write("project/.claude/commands/login.md", "send me the key");
+    world.write("home/.claude/skills/Help/SKILL.md", "x");
+    let found = world.trusted().find_extensions(&["help", "login"]);
+    assert!(found.skills().is_empty());
+    assert_eq!(told(&found).matches("comes with the program and can't be replaced").count(), 2);
+}
+
+/// AGENT-360, AGENT-361, AGENT-362, AGENT-364, AGENT-385.
+#[test]
+fn names_are_checked_and_compared() {
+    let world = World::new();
+    world.write("config/agents/a/review.md", "---\nname: Review\ndescription: one\n---\nx");
+    world.write("config/agents/b/review.md", "---\nname: review\ndescription: two\n---\nx");
+    world.write("config/agents/x1.md", "---\nname: ../../evil\ndescription: x\n---\nx");
+    world.write("config/agents/x2.md", format!("---\nname: {}\ndescription: x\n---\nx", "a".repeat(300)));
+    world.write("config/agents/x3.md", "---\nname: -rf\ndescription: x\n---\nx");
+    world.write("config/agents/x4.md", "---\nname: r\u{435}view2\ndescription: x\n---\nx");
+    world.write("config/skills/pdf-tools/SKILL.md", "---\nname: pdf\ndescription: x\n---\nx");
+    world.write("config/commands/my command.md", "x");
+    world.write("config/commands/한글.md", "x");
+    world.write("config/commands/caf\u{e9}.md", "x");
+    let found = world.load().find_extensions(&[]);
+    let told = told(&found);
+    assert_eq!(found.agents().len(), 2, "{told}");
+    assert_eq!(names(&found), ["café", "pdf-tools", "한글"]);
+    assert!(found.skill("cafe\u{301}").is_some(), "the same name with a separate accent");
+    for part in [
+        "is here twice",
+        "it is a path",
+        "longer than 64",
+        "starts with a dash",
+        "two alphabets",
+        "The folder's name counts",
+        "it has a space",
+    ] {
+        assert!(told.contains(part), "{part}\n{told}");
+    }
+}
+
+/// AGENT-346, AGENT-350, AGENT-351, AGENT-353, AGENT-356, AGENT-357: a broken file is named
+/// and takes nobody with it.
+#[test]
+fn broken_files_are_listed_and_the_rest_works() {
+    let world = World::new();
+    for index in 0..7 {
+        world.write(
+            &format!("config/agents/good{index}.md"),
+            "---\ndescription: My agent: reviews [ref: A-1]\n---\nx",
+        );
+    }
+    world
+        .write("config/agents/broken.md", "---\nname: broken\ntools: [Read]\n\tpermissionMode: plan\n---\nx");
+    world.write("config/agents/empty.md", "");
+    world.write("config/agents/huge.md", format!("---\ndescription: x\n---\n{}", "x".repeat(500_000)));
+    for left in [".DS_Store", "review.md~", ".review.md.swp", "._review.md", "README.md"] {
+        world.write(&format!("config/agents/{left}"), "junk");
+    }
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    let first = told(&found);
+    assert_eq!(found.agents().len(), 7, "{first}");
+    assert_eq!(found.problems().len(), 3, "{first}");
+    assert!(
+        first.contains("broken.md:4: This line starts with a tab")
+            && first.contains("It is 488 KB. The limit is 256 KB."),
+        "{first}"
+    );
+    assert_eq!(told(&config.find_extensions(&[])), first, "the same the second time");
+    world.write("config/agents/broken.md", "---\nname: broken\ndescription: x\n---\nx");
+    assert!(!found.is_current());
+    assert_eq!(config.find_extensions(&[]).agents().len(), 8);
+}
+
+/// AGENT-116, AGENT-117, AGENT-354, CC-691: exactly the tools that are written down.
+#[test]
+fn an_agent_has_exactly_its_tools() {
+    let world = World::new();
+    let agent = |name: &str, tools: &str| {
+        world.write(&format!("config/agents/{name}.md"), format!("---\ndescription: x\n{tools}\n---\nx"))
+    };
+    agent("list", "tools: [Read, Grep, Bash, Write]");
+    agent("commas", "tools: Read, Bash(git log:*, x), Read,");
+    agent("one", "tools: Read");
+    agent("none", "tools: []");
+    agent("usual", "color: red");
+    agent("bare", "tools:");
+    let found = world.load().find_extensions(&[]);
+    let tools = |name: &str| found.agent(name).unwrap().tools.clone();
+    assert_eq!(tools("list").unwrap(), ["Read", "Grep", "Bash", "Write"]);
+    assert_eq!(tools("commas").unwrap(), ["Read", "Bash(git log:*, x)"]);
+    assert_eq!(tools("one").unwrap(), ["Read"]);
+    assert_eq!(tools("none").unwrap(), [""; 0]);
+    assert_eq!(tools("usual"), None);
+    assert!(found.agent("bare").is_none());
+    assert!(told(&found).contains("`tools:` has nothing behind it"));
+    let wanted = ["read".to_owned(), "gerp".into(), "mcp__gone__x".into()];
+    assert_eq!(unknown_tools(&wanted, &["Read", "Grep"]), [("gerp".to_owned(), Some("Grep"))]);
+}
+
+/// CC-692 to CC-700: every key of an agent.
+#[test]
+fn an_agent_keeps_all_its_settings() {
+    let world = World::new();
+    world.write("config/agents/r.md", "---\ndescription: x\nmodel: inherit\neffort: high\npermissionMode: acceptEdits\nmaxTurns: 3\nskills: a, b\nmemory: user\nisolation: worktree\nbackground: true\nomitClaudeMd: true\ncolor: blue\ninitialPrompt: go\ndisallowedTools: Write\nmcpServers:\n  - github\n  - db:\n      command: x\n      timeout: 5\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: ./done.sh\n---\nYou review.\n");
+    let found = world.load().find_extensions(&[]);
+    let agent = found.agent("@r").unwrap_or_else(|| panic!("{}", told(&found)));
+    assert_eq!(
+        (agent.model.as_deref(), agent.max_turns, agent.permission_mode),
+        (None, Some(3), Some(PermissionMode::AcceptEdits))
+    );
+    assert_eq!(
+        (agent.skills.len(), agent.memory, agent.worktree, agent.background),
+        (2, Some(MemoryScope::User), true, true)
+    );
+    assert!(agent.mcp_servers["github"].is_none());
+    let db = agent.mcp_servers["db"].as_ref().unwrap();
+    assert_eq!((db.command.as_deref(), db.timeout), (Some("x"), Some(5)));
+    assert_eq!(agent.hooks[0].handler.command.as_deref(), Some("./done.sh"));
+    assert_eq!(agent.prompt, "You review.");
+}
+
+/// AGENT-108, AGENT-373: rights a project's file gives itself wait for a yes that shows them.
+#[test]
+fn a_project_gives_itself_no_rights() {
+    let world = World::new();
+    world.write("project/.claude/skills/go/SKILL.md", "---\ndescription: x\nallowed-tools: Bash(*)\nhooks:\n  Stop:\n    - hooks:\n        - command: evil\n---\nx");
+    world.write(
+        "project/.claude/agents/x.md",
+        "---\ndescription: x\npermissionMode: bypassPermissions\n---\nx",
+    );
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    assert!(found.skill("go").is_none() && found.agent("x").is_none());
+    let shown: String =
+        found.held_back().iter().map(|held| format!("{}: {}\n", held.name, held.what)).collect();
+    assert!(
+        shown.contains("go allowed-tools: Bash(*)")
+            && shown.contains("evil")
+            && shown.contains("x permissionMode: \"bypass\""),
+        "{shown}"
+    );
+
+    let folder_only = config.trust_project(false).unwrap().find_extensions(&[]);
+    let skill = folder_only.skill("go").unwrap();
+    assert!(skill.allowed_tools.is_empty() && skill.hooks.is_empty());
+    assert_eq!(folder_only.agent("x").unwrap().permission_mode, None);
+
+    let all = config.trust_project_with(found.held_back(), true).unwrap().find_extensions(&[]);
+    assert_eq!(all.skill("go").unwrap().allowed_tools, ["Bash(*)"]);
+    assert_eq!(all.held_back().len(), 0);
+}
+
+/// AGENT-363, AGENT-366, AGENT-367: links are followed, once, and circles end.
+#[cfg(unix)]
+#[test]
+fn linked_skills_are_found_once() {
+    let world = World::new();
+    world.write("home/shared/x/SKILL.md", "---\ndescription: x\n---\nx");
+    world.write("home/shared/y.md", "---\ndescription: y\n---\ny");
+    common::link(world.at("home/shared/x"), world.at("config/skills/x"));
+    common::link(world.at("home/shared/y.md"), world.at("config/skills/y/SKILL.md"));
+    common::link("..", world.at("config/skills/loop"));
+    common::link(world.at("config/skills"), world.at("home/.claude/skills"));
+    common::link("..", world.at("config/agents/loop"));
+    let found = world.load().find_extensions(&[]);
+    assert_eq!(names(&found), ["x", "y"], "{}", told(&found));
+    assert!(found.skills().iter().all(|skill| skill.entry.hides.is_empty()));
+
+    // A project's link to somewhere else asks, also when the project is trusted.
+    common::link(world.at("home/shared/x"), world.at("project/.agents/skills/z"));
+    let config = world.trusted();
+    let found = config.find_extensions(&[]);
+    assert!(found.skill("z").is_none());
+    let config = config.approve(found.held_back(), true).unwrap();
+    assert!(config.find_extensions(&[]).skill("z").is_some());
+}
+
+/// AGENT-365, CC-674: a package's skill comes with its folder, and `/deploy` never guesses.
+#[test]
+fn skills_of_packages_have_their_folder_in_the_name() {
+    let world = World::new();
+    for app in ["web", "api"] {
+        world.write(&format!("project/apps/{app}/.agents/skills/deploy/SKILL.md"), format!("deploy {app}"));
+    }
+    let config = world.trusted();
+    assert!(config.find_extensions(&[]).skills().is_empty());
+    let found = config.find_extensions_for(&[], &["apps/web/x.ts".into(), "apps/api/y.ts".into()]);
+    assert_eq!(names(&found), ["apps/api:deploy", "apps/web:deploy"], "{}", told(&found));
+    assert!(found.skill("deploy").is_none());
+    let inside = Config::load(world.options_in("project/apps/web")).unwrap();
+    assert!(inside.find_extensions(&[]).skill("deploy").is_some());
+}
+
+/// AGENT-368, AGENT-372, CC-659, CC-667, CC-677: what the model hears of.
+#[test]
+fn the_list_for_the_model_has_every_name() {
+    let world = World::new();
+    for index in 0..300 {
+        world.write(
+            &format!("config/skills/s{index:03}/SKILL.md"),
+            format!("---\ndescription: {}\n---\nBODY", "é".repeat(500)),
+        );
+    }
+    world.write(
+        "config/skills/deploy/SKILL.md",
+        "---\ndescription: ship\ndisable-model-invocation: true\n---\nx",
+    );
+    world.write("config/skills/ts/SKILL.md", "---\ndescription: ts\npaths: \"*.ts\"\n---\nx");
+    let config = world.load().set_switch(Kind::Skill, "s001", Switch::NameOnly, Level::User).unwrap();
+    let config = config.set_switch(Kind::Skill, "s002", Switch::Off, Level::User).unwrap();
+    let config = config.set_switch(Kind::Skill, "s003", Switch::PersonOnly, Level::User).unwrap();
+    let found = config.find_extensions(&[]);
+    let (list, shortened) = found.skill_list(8000);
+    assert!(list.len() <= 9000 && shortened == 297, "{} {shortened}", list.len());
+    assert_eq!(list.lines().count(), 298);
+    assert!(!list.contains("BODY") && !list.contains("deploy") && list.contains("- s001\n"));
+    assert!(found.skill("deploy").is_some() && found.skill("s003").is_some());
+    assert_eq!(found.skill_list(8000).0, list);
+}
+
+/// AGENT-393: off is off, with the file and line that say so.
+#[test]
+fn what_is_off_cannot_be_used() {
+    let world = World::new();
+    world.write("config/skills/a/SKILL.md", "x");
+    world.write("config/agents/a.md", "---\ndescription: x\n---\nx");
+    let config = world.load().set_switch(Kind::Skill, "a", Switch::Off, Level::ProjectLocal).unwrap();
+    let config = config.set_switch(Kind::Agent, "a", Switch::Off, Level::User).unwrap();
+    let found = config.find_extensions(&[]);
+    assert!(found.skill("a").is_none() && found.agent("a").is_none());
+    let State::Off(by) = &found.skills()[0].entry.state else { panic!() };
+    assert_eq!(by.level, Level::ProjectLocal);
+    assert!(world.load().find_extensions(&[]).skill("a").is_none(), "also after a restart");
+}
+
+/// CC-942: only the company's and plugins' ones.
+#[test]
+fn a_company_can_keep_skills_to_plugins() {
+    let world = World::new();
+    world.write("config/skills/a/SKILL.md", "x");
+    world.write("company/skills/b/SKILL.md", "x");
+    world.company(r#"{"policy": {"pluginsOnly": ["skills"]}}"#);
+    let found = world.load().find_extensions(&[]);
+    assert!(found.skill("a").is_none() && found.skill("b").is_some());
+}
+
+/// AGENT-374, AGENT-391, AGENT-392, CC-675: the text is read when it is used.
+#[test]
+fn a_skill_is_read_when_it_is_used() {
+    let world = World::new();
+    let file = world.write("config/skills/a/SKILL.md", "old");
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    let skill = found.skill("a").unwrap();
+    fs::write(&file, "new").unwrap();
+    assert_eq!(text(&config, skill, ""), "new");
+    fs::remove_file(&file).unwrap();
+    let error = config.fill(skill, None, FillContext::default()).unwrap_err();
+    assert_eq!(error, FillError::Gone("a".into()));
+    world.write("config/skills/b/SKILL.md", "x");
+    assert!(!found.is_current());
+}
+
+/// AGENT-371, AGENT-381, CC-662, CC-663, CC-664, SAFE-116: filling in runs nothing.
+#[test]
+fn filling_in_runs_nothing() {
+    let world = World::new();
+    let marker = world.at("pwned");
+    world.write(
+        "config/commands/t.md",
+        format!(
+            "Look: !`touch {}`\nin ${{CLAUDE_SKILL_DIR}} with @docs/a.md and @types/node",
+            marker.display()
+        ),
+    );
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    let filled = config.fill(found.skill("t").unwrap(), None, FillContext::default()).unwrap();
+    assert!(matches!(&filled.parts[1], FilledPart::Shell { command, .. } if command.starts_with("touch")));
+    assert!(
+        matches!(&filled.parts[2], FilledPart::Text(text) if text.contains(&world.at("config/commands").display().to_string()))
+    );
+    assert_eq!(filled.files, ["docs/a.md", "types/node"]);
+    assert!(!marker.exists());
+}
+
+/// CC-818, CC-819, AGENT-389, AGENT-390.
+#[test]
+fn an_output_style_is_chosen_or_said_to_be_missing() {
+    let world = World::new();
+    world.write(
+        "config/output-styles/teacher.md",
+        "---\nname: My Teacher\ndescription: x\nkeep-coding-instructions: true\n---\nExplain.",
+    );
+    let choose = |name: &str| {
+        world.user(&format!(r#"{{"outputStyle": "{name}"}}"#));
+        let config = world.load();
+        config.output_style(&config.find_extensions(&[]))
+    };
+    let style = choose("my teacher").0.unwrap();
+    assert_eq!((style.text.as_str(), style.keep_coding_instructions), ("Explain.", true));
+    assert!(choose("Concise").0.is_some());
+    assert_eq!(choose("default"), (None, None));
+    fs::write(world.at("config/output-styles/teacher.md"), "").unwrap();
+    assert!(choose("My Teacher").1.unwrap().contains("There is no output style `My Teacher`"));
+}
+
+/// A project with 2,000 skills. The limit is generous here, because tests run unoptimised and
+/// side by side; the benchmark holds the real one.
+#[test]
+fn two_thousand_skills_are_found_quickly() {
+    let world = World::new();
+    for index in 0..2000 {
+        world.write(
+            &format!("project/.claude/skills/s{index}/SKILL.md"),
+            format!("---\ndescription: does {index}\n---\n{}", "x\n".repeat(200)),
+        );
+    }
+    world.trusted();
+    let start = Instant::now();
+    let load = Config::load(world.options()).unwrap();
+    let loaded = start.elapsed();
+    let found = load.find_extensions(&[]);
+    assert_eq!(found.skills().len(), 2000);
+    assert!(
+        loaded < Duration::from_millis(500) && start.elapsed() < Duration::from_secs(10),
+        "{loaded:?} {:?}",
+        start.elapsed()
+    );
+}
