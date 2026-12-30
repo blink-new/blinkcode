@@ -213,6 +213,45 @@ async fn a_plan_only_looks() {
     assert!(!stage.home.path().join("made").exists());
 }
 
+/// An agent that only looks keeps the walls of a plan, whatever the session around it may do.
+#[tokio::test]
+async fn the_reviewer_changes_nothing() {
+    // The project lies in the temporary folder of the computer, which a plan can't write to either.
+    let stage = Stage::new([]).await;
+    // The scripted model answers the reviewer by the last thing it said.
+    let looks = Reply::tool_calls(&[
+        ("r1", "Bash", run("cat a.txt; touch spoiled").1),
+        ("r2", "Bash", outside("touch spoiled").1),
+        ("r3", "Bash", run("touch $TMPDIR/x && echo it can").1),
+    ]);
+    let review = "Check the change against the task.";
+    stage.model.answer_to(review, looks);
+    stage.model.answer_to("it can", Reply::text("All is as it was asked.\n\nVERDICT: fine"));
+    let own_file = stage.project.path().join("by-the-session");
+    for (mode, own) in
+        [("bypass", outside("touch by-the-session")), ("acceptEdits", run("touch by-the-session"))]
+    {
+        let write = json!({"file_path": "a.txt", "content": format!("{mode}\n")});
+        stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": "a.txt"}))]));
+        stage.model.push(Reply::tool_calls(&[("w", "Write", write), ("b", own.0, own.1)]));
+        stage.model.push(Reply::text("Written."));
+        let settings = r#"{"review": {"auto": true}}"#;
+        let args = ["-p", "Write a file", "--permission-mode", mode, "--settings", settings];
+        let ended = stage.run(&args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+
+        let asked = stage.asked();
+        let last = asked.iter().rfind(|request| last_text(request).contains("it can")).unwrap();
+        let messages = last["messages"].as_array().unwrap();
+        let got: Vec<String> = messages.iter().filter(|one| one["role"] == "tool").map(text_of).collect();
+        assert!(got[0].starts_with(mode) && got[0].contains("[exit code 1]"), "{mode}: {got:?}");
+        assert!(got[1].contains("In plan mode no command runs outside the sandbox"), "{mode}: {got:?}");
+        assert_eq!(got[2], "it can\n", "{mode}");
+        assert!(!stage.project.path().join("spoiled").exists());
+        std::fs::remove_file(&own_file).unwrap();
+    }
+}
+
 /// F-0467
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_runs_outside_once_after_a_yes() {
