@@ -99,7 +99,7 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
     }
     let problem = problem.map(|error| error.to_string());
-    let is_local = client.endpoint().is_ones_own();
+    let is_local = client.is_ones_own();
     if known.is_empty() && problem.is_none() {
         return None;
     }

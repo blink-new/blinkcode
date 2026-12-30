@@ -5,21 +5,25 @@
 
 mod earlier;
 mod effort;
+mod first_start;
 mod folder;
 mod look;
+mod own_line;
+mod preview;
+mod status;
 mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_config::Paths;
+use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
-use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use trust::Waiting;
 
 use crate::{
@@ -51,11 +55,21 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
         return Exit::Usage;
     }
+    // Read before the first frame, which needs the colors. A mistake in the settings is reported
+    // with the session.
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let config = look::load(&here).ok();
+    if let Some(config) = &config
+        && let Some(exit) = first_start::sign_in(&args, config)
+    {
+        return exit;
+    }
+    let look = config.as_ref().map(look::of).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, waits.take()) {
+        match one_session(&args, screen, &look, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -73,11 +87,9 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Next {
+fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let (first_look, here_too) = (inbox.clone(), here.clone());
-    std::thread::spawn(move || look::read(&here_too).into_iter().for_each(|look| first_look.look(look)));
     let waiting = Waiting::default();
     let folder = Folder::new(here, waiting.clone());
     let mut app = App::new(Options {
@@ -85,8 +97,10 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Ne
         branch: folder.branch(),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
+        can_undo: true,
         ..Options::default()
     });
+    app.set_look(look.clone());
     if let Some(text) = waits {
         app.input(Input::Paste(text));
     }
@@ -117,6 +131,9 @@ struct Started {
     /// What the project would run, and may not yet.
     held: HeldBack,
     effort: RealEffort,
+    /// What the person's own status line is told, and the settings that name its command.
+    facts: own_line::Facts,
+    config: Config,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -139,9 +156,14 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
+    let mut facts = own_line::Facts::new(&start, &config);
+    for event in &before {
+        facts.event(event);
+    }
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
-    Ok(Started { session, id, before, held: waiting.hold(config, held), effort, _scratch: scratch })
+    let held = waiting.hold(config.clone(), held, start);
+    Ok(Started { session, id, before, held, effort, facts, config, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -213,7 +235,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut effort, _scratch } = match start.await {
+    let Started { session, id, before, held, mut effort, mut facts, config, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -226,11 +248,23 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    let (tell, told) = watch::channel(facts.clone());
+    tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;
     loop {
         tokio::select! {
             event = session.next_event() => match event {
-                Some(event) => effort.of(event).into_iter().flatten().for_each(|event| inbox.send(event)),
+                Some(event) => {
+                    for event in effort.of(event).into_iter().flatten() {
+                        if facts.event(&event) {
+                            tell.send_replace(facts.clone());
+                        }
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change);
+                        }
+                        inbox.send(event);
+                    }
+                }
                 None => break,
             },
             command = commands.recv(), if !is_leaving => {

@@ -336,16 +336,28 @@ async fn a_mistake_in_the_companys_file_stops_the_start() {
     }
 }
 
-/// A company that chose its models and providers refuses the others before anything is sent.
+/// F-0194: a company chooses models, providers, servers and where plugins come from. Everything
+/// else is refused, before anything is sent, started or fetched.
 #[tokio::test]
-async fn a_company_chooses_models_and_providers() {
+async fn a_company_chooses_what_is_used() {
     let office = Office::new([Reply::text("one"), Reply::text("two")]).await;
-    let own = json!({"providers": {
-        "good": {"baseUrl": format!("{}/v1", office.stage.model.url()), "apiKeyEnv": "OWN_KEY"},
-        "other": {"baseUrl": format!("{}/v1", office.stage.model.url()), "apiKeyEnv": "OWN_KEY"},
-    }});
+    let provider = json!({"baseUrl": format!("{}/v1", office.stage.model.url()), "apiKeyEnv": "OWN_KEY"});
+    let server = json!({"command": "no-such-program"});
+    let own = json!({
+        "providers": {"good": provider, "other": provider},
+        "mcpServers": {"fine": server, "wrong": server},
+    });
     office.put("blinkcode/settings.json", own.to_string());
-    let policy = json!({"policy": {"deniedModels": ["a/old"], "deniedProviders": ["other"]}});
+    for shop in ["ours", "theirs"] {
+        let list = json!({"name": shop, "plugins": []});
+        office.put(&format!("{shop}/.claude-plugin/marketplace.json"), list.to_string());
+    }
+    let policy = json!({"policy": {
+        "deniedModels": ["a/old"],
+        "deniedProviders": ["other"],
+        "deniedMcpServers": [{"name": "wrong"}],
+        "allowedPluginSources": [office.at("ours")],
+    }});
     office.put("company/managed.json", policy.to_string());
     let key = [("OWN_KEY", Path::new("sk-own"))];
     for (model, code) in [("a/new", 0), ("a/old", 2), ("good:m", 0), ("other:m", 2)] {
@@ -354,6 +366,20 @@ async fn a_company_chooses_models_and_providers() {
         assert!(code == 0 || ended.stderr.contains("company"), "{model}: {}", ended.stderr);
     }
     assert_eq!(office.stage.asked().len(), 2);
+
+    let servers = office.run(&["mcp", "list", "--json"]).await.lines().remove(0);
+    let state = |name: &str| {
+        let servers = servers.as_array().unwrap();
+        servers.iter().find(|server| server["name"] == name).unwrap()["state"].clone()
+    };
+    assert_eq!((state("fine"), state("wrong")), (json!("failed"), json!("blocked")), "{servers}");
+
+    for (shop, code) in [("ours", 0), ("theirs", 2)] {
+        let place = office.at(shop);
+        let ended = office.run(&["plugin", "marketplace", "add", place.to_str().unwrap()]).await;
+        assert_eq!(ended.code, Some(code), "{shop}: {}", ended.stderr);
+        assert!(code == 0 || ended.stderr.contains("company"), "{shop}: {}", ended.stderr);
+    }
 }
 
 /// F-0109: one run without the question, and nothing of it is kept.

@@ -719,6 +719,62 @@ async fn a_key_comes_from_where_the_endpoint_says() {
     assert_eq!(server.requests().len(), 1, "nothing is sent without a key");
 }
 
+/// F-0012 needs this: signing in again while a session runs, with agents that share the client.
+#[tokio::test]
+async fn a_new_sign_in_counts_for_every_clone_and_the_old_key_is_gone() {
+    let server = FakeModel::start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await.unwrap();
+    let main = client(preset("blink", server.url()));
+    let agent = main.clone();
+    ask(&main, hello("m")).await;
+    main.sign_in(Secret::new("blnk_ak_ANOTHERANOTHERANOTHERANOTHER"), Some("wsp_2".into()));
+    ask(&main, hello("m")).await;
+    ask(&agent, hello("m")).await;
+    let sent = |at: usize| server.requests()[at].header("authorization").unwrap().to_owned();
+    assert_eq!(sent(0), format!("Bearer {KEY}"));
+    assert_eq!([sent(1), sent(2)], ["Bearer blnk_ak_ANOTHERANOTHERANOTHERANOTHER"; 2]);
+    assert!(!format!("{:?}", main.endpoint()).contains(KEY) && main.endpoint().key == Key::None);
+}
+
+/// A request to its last byte: whoever closes before that cuts off their own answer.
+async fn whole(stream: &mut tokio::net::TcpStream) -> String {
+    let mut text = String::new();
+    let mut piece = [0; 65_536];
+    loop {
+        let count = stream.read(&mut piece).await.expect("the client is still there");
+        text.push_str(&String::from_utf8_lossy(&piece[..count]));
+        let length =
+            text.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse::<usize>().ok());
+        let body = text.split_once("\r\n\r\n").map(|(_, body)| body.len());
+        if count == 0 || body.zip(length).is_some_and(|(body, length)| body >= length) {
+            return text;
+        }
+    }
+}
+
+/// A call that was on its way with the old key is refused, and goes again with the new one.
+#[tokio::test]
+async fn a_call_refused_with_the_old_key_is_sent_again_with_the_new_one() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = client(preset("blink", &format!("http://{}", listener.local_addr().unwrap())));
+    let asking = tokio::spawn({
+        let client = client.clone();
+        async move { fail(&client, hello("m")).await }
+    });
+    // The first call has arrived, and then somebody signs in.
+    let (mut first, _) = listener.accept().await.unwrap();
+    let head = whole(&mut first).await;
+    assert!(head.contains(KEY), "{head}");
+    client.sign_in(Secret::new("blnk_ak_ANOTHERANOTHERANOTHERANOTHER"), None);
+    first.write_all(b"HTTP/1.1 401 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await.unwrap();
+    drop(first);
+    let (mut second, _) = listener.accept().await.unwrap();
+    let head = whole(&mut second).await;
+    assert!(head.contains("ANOTHER") && !head.contains(KEY), "{head}");
+    second.write_all(b"HTTP/1.1 400 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await.unwrap();
+    drop(second);
+    assert!(matches!(asking.await.unwrap(), ModelError::BadRequest { .. }));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_key_from_a_program_is_kept_and_renewed_when_it_is_refused() {
