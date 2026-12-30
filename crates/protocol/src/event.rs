@@ -84,9 +84,12 @@ pub enum EventBody {
         call: ToolCall,
         access: Access,
         reason: String,
-        /// The rule "always allow" would add.
+        /// The rule "always allow" would add. It must cover this very call.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggested_rule: Option<String>,
+        /// It can destroy something. A front end must not let one careless key say yes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        destructive: bool,
     },
     PermissionResolved {
         request_id: String,
@@ -126,10 +129,30 @@ pub enum EventBody {
         delay_ms: u64,
         reason: String,
     },
+    CompactionStarted,
+    /// The conversation was made smaller, for the model only: every event stays in the file.
     Compacted {
         before_tokens: u64,
         after_tokens: u64,
+        /// What the model wrote about the work so far. Empty when clearing old results was
+        /// enough.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         summary: String,
+        /// The message that now stands in place of everything before `kept_from`. It holds the
+        /// summary, the person's own words and what else must not be lost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<String>,
+        /// Messages from this event on stay as they were. Absent, none before this event does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_from: Option<u64>,
+        /// Tool results in messages before this event are replaced, see
+        /// [`Message::clear_results`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleared_before: Option<u64>,
+    },
+    /// It did not work, and the conversation is as it was.
+    CompactionFailed {
+        reason: String,
     },
     ModelChanged {
         model: String,

@@ -1,0 +1,44 @@
+//! The real program, started the way a person starts it.
+#![allow(clippy::unwrap_used)]
+
+use std::process::{Command, Output};
+
+/// Nothing is inherited, so a test never finds a real home or a real login.
+fn blinkcode(arguments: &[&str]) -> Output {
+    let home = tempfile::tempdir().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_blinkcode"));
+    command.args(arguments).current_dir(home.path()).env_clear();
+    command.env("HOME", home.path()).env("USERPROFILE", home.path());
+    let output = command.output().unwrap();
+    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0, "it wrote something");
+    output
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+#[test]
+fn it_says_its_version() {
+    for flag in ["--version", "-V"] {
+        let output = blinkcode(&[flag]);
+        assert!(output.status.success());
+        assert_eq!(text(&output.stdout), format!("blinkcode {}\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(text(&output.stderr), "");
+    }
+}
+
+#[test]
+fn a_wrong_word_is_a_usage_error_and_starts_nothing() {
+    let output = blinkcode(&["--versoin"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("--version"), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
+}
+
+#[test]
+fn help_names_the_program() {
+    let output = blinkcode(&["--help"]);
+    assert!(output.status.success());
+    assert!(text(&output.stdout).contains("Usage: blinkcode"), "{}", text(&output.stdout));
+}

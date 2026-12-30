@@ -1,0 +1,36 @@
+{
+  "family": "gpt",
+  "match": ["gpt", "chatgpt", "codex", "o1", "o3", "o4"],
+  "sources": [
+    "https://developers.openai.com/api/docs/guides/reasoning (2026-12-30): encrypted reasoning goes back whole when nothing is stored",
+    "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words, and no temperature for reasoning models"
+  ],
+  "formats": ["responses", "chat", "messages"],
+  "effort": { "values": ["low", "medium", "high", "xhigh", "max"] },
+  "thinking": "always",
+  "temperature": "fixed",
+  "replay": "keep",
+  "parallel_tool_calls": true,
+  "edit": "patch",
+  "output_tokens": 128000,
+  "system_midway": true,
+  "review": false,
+  "think_tags": false,
+  "variants": [
+    { "match": ["gpt-5"], "effort": { "values": ["none", "low", "medium", "high", "xhigh"] } },
+    {
+      "match": ["o1", "o3", "o4"],
+      "effort": { "values": ["low", "medium", "high"] },
+      "edit": "replace",
+      "output_tokens": 65536
+    },
+    {
+      "match": ["gpt-4", "gpt-4o", "gpt-3"],
+      "effort": { "values": [] },
+      "thinking": "never",
+      "temperature": "send",
+      "edit": "replace",
+      "output_tokens": 16384
+    }
+  ]
+}

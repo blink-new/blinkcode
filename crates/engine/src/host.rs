@@ -1,0 +1,313 @@
+//! What the agents of a session share, and what each tool call may ask of its session.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use blinkcode_api::{AgentRequest, SessionHost, Tool, ToolError, ToolOutput};
+use blinkcode_protocol::{
+    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
+    ToolSpec,
+};
+use serde_json::Value;
+use tokio::sync::{Notify, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::{Parts, PermissionCheck, RetryPolicy, Verdict, lock, meter::Meter, outbox::Outbox};
+
+/// One session, seen from any of its agents.
+pub(crate) struct Shared {
+    pub parts: Parts,
+    pub outbox: Outbox,
+    pub meter: Arc<Meter>,
+    pub masker: Masker,
+    pub retry: RetryPolicy,
+    pub cwd: PathBuf,
+    /// Whether a person is there to answer questions.
+    pub attended: bool,
+    pub mode: Mutex<PermissionMode>,
+    pub retry_now: Notify,
+    pub open: Mutex<BTreeMap<u64, OpenRequest>>,
+    pub last_request: AtomicU64,
+}
+
+/// A question on the screen that nobody has answered yet.
+pub(crate) enum OpenRequest {
+    Permission { tool: String, input: Value, access: Access, answer: oneshot::Sender<Answered> },
+    Question { answer: oneshot::Sender<Vec<String>> },
+}
+
+/// The answer to a permission question and who gave it.
+pub(crate) struct Answered {
+    pub decision: Decision,
+    pub by: String,
+}
+
+impl Shared {
+    fn open_request(&self, request: OpenRequest) -> u64 {
+        let id = self.last_request.fetch_add(1, Ordering::Relaxed) + 1;
+        lock(&self.open).insert(id, request);
+        id
+    }
+
+    /// Shows a permission question and waits. `None` when the turn was interrupted.
+    pub async fn ask_permission(
+        &self,
+        agent_id: Option<&str>,
+        question: PermissionQuestion<'_>,
+        cancel: &CancellationToken,
+    ) -> Option<Answered> {
+        let (answer, answered) = oneshot::channel();
+        let id = self.open_request(OpenRequest::Permission {
+            tool: question.call.name.clone(),
+            input: question.input.clone(),
+            access: question.access.clone(),
+            answer,
+        });
+        self.outbox.emit(
+            agent_id,
+            EventBody::PermissionRequested {
+                request_id: id.to_string(),
+                call: question.call.clone(),
+                access: question.access.clone(),
+                reason: question.reason,
+                suggested_rule: question.suggested_rule,
+                destructive: question.destructive,
+            },
+        );
+        let answered = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            answered = answered => answered.ok(),
+        };
+        lock(&self.open).remove(&id);
+        let (allowed, by) = match &answered {
+            Some(Answered { decision, by }) => (!matches!(decision, Decision::Deny { .. }), by.clone()),
+            None => (false, "interrupt".into()),
+        };
+        self.outbox.emit(agent_id, EventBody::PermissionResolved { request_id: id.to_string(), allowed, by });
+        answered
+    }
+
+    /// The person answered a permission question. An answer to one that is gone is ignored,
+    /// and one answer never opens two doors.
+    pub fn answer_permission(&self, request_id: &str, decision: Decision) {
+        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else {
+            return;
+        };
+        let rule = match &decision {
+            Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
+            _ => None,
+        };
+        answer.send(Answered { decision, by: "person".into() }).ok();
+        if let Some((rule, scope)) = rule {
+            self.remember(&rule, scope);
+        }
+    }
+
+    pub fn answer_question(&self, request_id: &str, answers: Vec<String>) {
+        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, false) {
+            answer.send(answers).ok();
+        }
+    }
+
+    fn take_request(&self, request_id: &str, permission: bool) -> Option<OpenRequest> {
+        let id: u64 = request_id.parse().ok()?;
+        let mut open = lock(&self.open);
+        let fits = matches!(open.get(&id)?, OpenRequest::Permission { .. }) == permission;
+        if fits { open.remove(&id) } else { None }
+    }
+
+    fn remember(&self, rule: &str, scope: RuleScope) {
+        if let Err(error) = self.parts.permissions.remember(rule, scope) {
+            let text = format!("Allowed once. The rule {rule} could not be kept: {error}");
+            self.outbox.emit(None, EventBody::Notice { text });
+        }
+        self.check_open_requests();
+    }
+
+    pub fn set_mode(&self, mode: PermissionMode) {
+        if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
+            return;
+        }
+        self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
+        self.check_open_requests();
+    }
+
+    /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
+    fn check_open_requests(&self) {
+        let mode = *lock(&self.mode);
+        let mut open = lock(&self.open);
+        let settled: Vec<(u64, Answered)> = open
+            .iter()
+            .filter_map(|(id, request)| {
+                let OpenRequest::Permission { tool, input, access, .. } = request else { return None };
+                let check = PermissionCheck { tool, input, access, mode, cwd: &self.cwd };
+                match self.parts.permissions.check(&check) {
+                    Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
+                    Verdict::Ask { .. } | Verdict::Deny { .. } => None,
+                }
+            })
+            .collect();
+        for (id, answered) in settled {
+            if let Some(OpenRequest::Permission { answer, .. }) = open.remove(&id) {
+                answer.send(answered).ok();
+            }
+        }
+    }
+}
+
+pub(crate) struct PermissionQuestion<'a> {
+    pub call: &'a ToolCall,
+    pub input: &'a Value,
+    pub access: &'a Access,
+    pub reason: String,
+    pub suggested_rule: Option<String>,
+    pub destructive: bool,
+}
+
+/// Something that waits for an agent's next look at its inbox.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Input {
+    /// Words of the person.
+    Prompt(Vec<Part>),
+    /// A notice from the program itself, such as a background command that ended.
+    Note(String),
+}
+
+/// One agent, as its tools and the session see it while it works.
+pub(crate) struct AgentHost {
+    /// `None` for the main agent.
+    pub id: Option<String>,
+    pub shared: Arc<Shared>,
+    pub tools: Vec<Arc<dyn Tool>>,
+    pub inbox: Mutex<VecDeque<Input>>,
+    pub woken: Notify,
+    pub todos: Mutex<Vec<Todo>>,
+    /// Taken over at the next model call, never in the middle of one.
+    pub wanted: Mutex<Wanted>,
+    /// Commands that go on after their call returned.
+    pub background: Mutex<BTreeSet<String>>,
+    /// The turn that runs now.
+    pub turn: Mutex<CancellationToken>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Wanted {
+    pub model: String,
+    pub effort: Option<Effort>,
+}
+
+impl AgentHost {
+    pub fn emit(&self, body: EventBody) {
+        self.shared.outbox.emit(self.id.as_deref(), body);
+    }
+
+    pub fn deliver(&self, input: Input) {
+        lock(&self.inbox).push_back(input);
+        self.woken.notify_one();
+    }
+
+    /// Everything that waits, or `None` when the turn was interrupted: words that came after
+    /// an interrupt belong to the next turn.
+    pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
+        let mut inbox = lock(&self.inbox);
+        (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+    }
+
+    /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
+    /// no prompt is read and given back. Notices stay for the next turn.
+    pub fn interrupt(&self) -> Vec<Vec<Part>> {
+        let mut inbox = lock(&self.inbox);
+        lock(&self.turn).cancel();
+        take_prompts(&mut inbox)
+    }
+
+    pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
+        take_prompts(&mut lock(&self.inbox))
+    }
+
+    pub fn has_prompt(&self) -> bool {
+        lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
+    }
+}
+
+fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
+    let mut prompts = Vec::new();
+    for input in std::mem::take(inbox) {
+        match input {
+            Input::Prompt(parts) => prompts.push(parts),
+            note @ Input::Note(_) => inbox.push_back(note),
+        }
+    }
+    prompts
+}
+
+const NOT_YET: &str = "This is not part of this version yet. Go on without it.";
+
+#[async_trait::async_trait]
+impl SessionHost for AgentHost {
+    async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
+        if !self.shared.attended {
+            return Err(ToolError::Failed(
+                "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed."
+                    .into(),
+            ));
+        }
+        let cancel = lock(&self.turn).clone();
+        let (answer, answered) = oneshot::channel();
+        let id = self.shared.open_request(OpenRequest::Question { answer });
+        self.emit(EventBody::QuestionAsked { request_id: id.to_string(), questions });
+        let answers = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            answers = answered => answers.ok(),
+        };
+        lock(&self.shared.open).remove(&id);
+        let answers =
+            answers.ok_or_else(|| ToolError::Interrupted("the question was not answered".into()))?;
+        self.emit(EventBody::QuestionAnswered { request_id: id.to_string(), answers: answers.clone() });
+        Ok(answers)
+    }
+
+    fn set_todos(&self, todos: Vec<Todo>) {
+        *lock(&self.todos) = todos.clone();
+        self.emit(EventBody::TodosChanged { todos });
+    }
+
+    async fn propose_plan(&self, _plan: String) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed(NOT_YET.into()))
+    }
+
+    async fn run_agent(&self, _request: AgentRequest) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed(NOT_YET.into()))
+    }
+
+    async fn load_skill(&self, _name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed(NOT_YET.into()))
+    }
+
+    fn find_tools(&self, _query: &str) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn background_started(&self, id: &str, title: &str) {
+        lock(&self.background).insert(id.to_owned());
+        self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
+    }
+
+    fn background_event(&self, id: &str, note: String, ended: bool) {
+        let note = self.shared.masker.mask(&note).into_owned();
+        if ended && lock(&self.background).remove(id) {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note: note.clone() });
+        }
+        if !note.is_empty() {
+            self.deliver(Input::Note(format!("Background command {id}: {note}")));
+        }
+    }
+}
