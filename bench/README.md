@@ -11,6 +11,8 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | [`prices.toml`](prices.toml) | Prices and providers; no price is anywhere else |
 | `blinkcode_bench.trials` | Runs every arm on every task through `harbor run`, says what each trial is worth by one rule, and never runs a finished one twice |
 | `blinkcode_bench.prove` | The same with the scripted model: real harnesses, containers and graders, no cost |
+| `blinkcode_bench.compare` | The command for a real run. Says what it would cost, and only runs with `--spend`, `--limit` and `--hours` |
+| `blinkcode_bench.estimate` | Dollars and hours from the tokens real runs used: ours first, then public ones ([`token-use.json`](token-use.json)) |
 | `blinkcode_bench.analysis` | Who solves more, by how much, and which sentences that allows |
 | [`arms.toml`](arms.toml) | The harnesses that are compared, all run by Harbor's own adapters |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
