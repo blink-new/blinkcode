@@ -365,32 +365,6 @@ fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Co
     })
 }
 
-/// The program behind other walls. `more` goes to `bwrap` on Linux.
-fn behind(
-    stage: &Stage,
-    args: &[&str],
-    more: impl FnOnce(&mut tokio::process::Command),
-) -> tokio::process::Command {
-    let program = stage.command(args);
-    let mut command = if cfg!(target_os = "macos") {
-        let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
-        command.args(["-p", "(version 1)(allow default)"]);
-        command
-    } else {
-        let mut command = tokio::process::Command::new("bwrap");
-        command.args(["--dev-bind", "/", "/"]);
-        more(&mut command);
-        command
-    };
-    command.arg(env!("CARGO_BIN_EXE_blinkcode")).args(args).current_dir(stage.project.path()).env_clear();
-    for (name, value) in program.as_std().get_envs() {
-        command.env(name, value.unwrap());
-    }
-    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    command
-}
-
 /// Edits go through from the start where nothing waits for a yes, commands are confined and
 /// changes can be taken back. Without one of the three each edit is asked about, and so it is in
 /// the home folder.
@@ -569,7 +543,9 @@ async fn an_output_never_fills_the_disk() {
     let small = |bwrap: &mut tokio::process::Command| {
         bwrap.args(["--size", "50000000", "--tmpfs", data.to_str().unwrap()]);
     };
-    let ended = stage.end(behind(&stage, GO, small), None).await;
+    let mut command = behind(&stage, GO, small);
+    command.env_remove("BLINKCODE_TEST_ANY_DISK");
+    let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage).remove(0);
     assert!(got.contains("Only the first ") && got.contains("(the disk is almost full, "), "{got:.12000}");

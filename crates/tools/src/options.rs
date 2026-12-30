@@ -73,6 +73,10 @@ pub type RoomFor = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 /// Keeps a tenth of the disk free, and never more than 5 GB. A full disk stops more than us.
 pub fn disk_has_room(file: &Path) -> Result<(), String> {
+    // A test may not depend on how full the machine is that runs it. No released program asks.
+    if cfg!(debug_assertions) && std::env::var_os("BLINKCODE_TEST_ANY_DISK").is_some() {
+        return Ok(());
+    }
     #[cfg(unix)]
     if let Some(about) = file.ancestors().find_map(|place| rustix::fs::statvfs(place).ok()) {
         let (all, free) = (about.f_blocks * about.f_frsize, about.f_bavail * about.f_frsize);

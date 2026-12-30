@@ -64,6 +64,7 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
+            .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

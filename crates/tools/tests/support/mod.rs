@@ -39,6 +39,8 @@ impl Bench {
     pub fn with(change: impl FnOnce(&mut ToolOptions)) -> Self {
         let outputs = tempfile::tempdir().unwrap();
         let mut options = ToolOptions::new(outputs.path());
+        // However full this machine is.
+        options.room = Arc::new(|_| Ok(()));
         change(&mut options);
         let mut bench = Self {
             folder: tempfile::tempdir().unwrap(),
