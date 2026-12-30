@@ -262,13 +262,16 @@ name = "blinkcode-net"
 version = "0.1.0"
 dependencies = [
  "blinkcode-testkit",
+ "openssl-probe",
  "rcgen",
  "reqwest",
  "rustls",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
  "tokio-rustls",
+ "webpki-root-certs",
 ]
 
 [[package]]
