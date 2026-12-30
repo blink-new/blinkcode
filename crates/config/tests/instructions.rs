@@ -279,7 +279,7 @@ fn a_huge_file_is_cut_at_a_line() {
     let world = World::new();
     let line = "NEVER push without asking 한\n";
     let file = world.write("project/AGENTS.md", line.repeat(70_000));
-    fs::File::options().append(true).open(file).unwrap().set_len(2 << 30).unwrap();
+    fs::File::options().write(true).open(file).unwrap().set_len(2 << 30).unwrap();
     let start = Instant::now();
     let all = load(&world.load());
     assert!(start.elapsed() < Duration::from_secs(1));
