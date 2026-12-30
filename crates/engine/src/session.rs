@@ -87,6 +87,35 @@ pub struct SessionOptions {
     pub reviewer: Option<String>,
 }
 
+impl SessionOptions {
+    /// Without limits, hooks and agents of the person, and with nobody there to answer.
+    pub fn new(session_id: String, cwd: PathBuf, model: String) -> Self {
+        Self {
+            conversation: Some(session_id.clone()),
+            session_id,
+            cwd,
+            model,
+            effort: None,
+            permission_mode: PermissionMode::Default,
+            second_look: None,
+            system_prompt: String::new(),
+            opening: None,
+            opening_rest: None,
+            limits: Limits::default(),
+            compaction: Compaction::default(),
+            attended: false,
+            retry: RetryPolicy::default(),
+            masker: Masker::new([]),
+            version: String::new(),
+            resume: None,
+            hooks: Hooks::default(),
+            agents: Agents::default(),
+            review: None,
+            reviewer: None,
+        }
+    }
+}
+
 /// Agents this session may start.
 #[derive(Debug, Clone, Default)]
 pub struct Agents {
