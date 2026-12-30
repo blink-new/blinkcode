@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Config, Extensions, Hook, HookGroup, Kind as Thing, Level, McpEntry, McpServer, Origin, Plugin,
-    PluginPart, PluginPin, Problem, Severity, State, Switch, WriteError,
+    PluginPart, PluginPin, Problem, Severity, Start, State, Switch, WriteError,
     check::{Check, clean},
     files::{self, Unread},
     instructions::normal,
@@ -189,7 +189,7 @@ impl Config {
                         matcher: group.matcher.clone(),
                         handler: handler.clone(),
                         origin,
-                        plugin: None,
+                        ..Hook::default()
                     });
                 }
             }
@@ -201,7 +201,8 @@ impl Config {
                     .plugins
                     .iter()
                     .filter(|plugin| plugin.state.is_on())
-                    .flat_map(|plugin| parts_of(plugin).hooks),
+                    .flat_map(|plugin| parts_of(plugin).hooks)
+                    .filter(|hook| self.clear_to_start(Start::Hook(hook), &self.project().cwd).is_ok()),
             );
         }
         let mut seen: Vec<Hook> = Vec::with_capacity(hooks.len());
@@ -227,17 +228,12 @@ impl Config {
             } else {
                 State::Refused("Your company allows only its own and those of plugins.".into())
             };
-            servers.push(McpServer { name: name.clone(), entry: entry.clone(), origin, plugin: None, state });
+            servers.push(McpServer { state, ..McpServer::new(name.clone(), entry.clone(), origin) });
         }
         for held in self.held_back().iter().filter(|held| held.kind == "mcpServers") {
             if !servers.iter().any(|server| server.name == held.name) {
-                servers.push(McpServer {
-                    name: held.name.clone(),
-                    entry: McpEntry::default(),
-                    origin: held.origin.clone(),
-                    plugin: None,
-                    state: State::Held,
-                });
+                let server = McpServer::new(held.name.clone(), McpEntry::default(), held.origin.clone());
+                servers.push(McpServer { state: State::Held, ..server });
             }
         }
         for plugin in extensions.plugins.iter().filter(|plugin| plugin.state.is_on()) {
@@ -248,9 +244,51 @@ impl Config {
                 server.state = State::Refused(why.to_string());
             } else if let Some((Switch::Off, by)) = self.switch(Thing::McpServer, &server.name) {
                 server.state = State::Off(by);
+            } else if server.plugin.is_some()
+                && self.clear_to_start(Start::Server(server), &self.project().cwd).is_err()
+            {
+                server.state = State::Held;
             }
         }
         servers
+    }
+
+    /// Commands of plugins, skills and agents that run files of the project nobody said yes to.
+    /// Those of skills and agents are taken out here.
+    pub(crate) fn hold_changed(&self, out: &mut Extensions) {
+        let folder = &self.project().cwd;
+        for plugin in out.plugins.iter().filter(|plugin| plugin.state.is_on()) {
+            let parts = parts_of(plugin);
+            let hooks = parts.hooks.iter().map(Start::Hook);
+            for start in hooks.chain(parts.servers.iter().map(Start::Server)) {
+                out.held.extend(self.clear_to_start(start, folder).err().map(|held| *held));
+            }
+        }
+        let mut held = Vec::new();
+        let mut keep = |start: Start<'_>| match self.clear_to_start(start, folder) {
+            Ok(_) => true,
+            Err(why) => {
+                held.push(*why);
+                false
+            }
+        };
+        out.skills.iter_mut().for_each(|skill| skill.hooks.retain(|hook| keep(Start::Hook(hook))));
+        for agent in &mut out.agents {
+            agent.hooks.retain(|hook| keep(Start::Hook(hook)));
+            let origin = &agent.entry.origin;
+            agent.mcp_servers.retain(|name, entry| {
+                let server = entry.clone().map(|entry| McpServer::new(name.clone(), entry, origin.clone()));
+                server.is_none_or(|server| keep(Start::Server(&server)))
+            });
+        }
+        out.held.append(&mut held);
+        let checker = self.checker();
+        let folders = [folder.clone(), self.project().root.clone()];
+        for held in out.held.iter_mut().filter(|held| !held.lines.is_empty()) {
+            for file in checker.complete(held, &folders) {
+                out.stamps.push((file.clone(), files::Stamp::of(&file)));
+            }
+        }
     }
 
     /// The plugins, for [`Config::find_extensions`].
@@ -915,8 +953,8 @@ impl Plugins<'_> {
             plugin.state = if switch == Switch::Off { State::Off(by) } else { State::On };
         }
         if plugin.state.is_on() {
-            match hash_tree(&plugin.folder) {
-                Ok(hash) if hash == record.sha256 => {}
+            match hashes_of(&plugin.folder) {
+                Ok((hash, single)) if hash == record.sha256 => plugin.hashes = single.into(),
                 Ok(_) => {
                     plugin.state =
                         State::Refused("Its files changed since it was installed. Install it again.".into())
@@ -1411,6 +1449,11 @@ fn copy_folder(
 
 /// One hash for the names and contents of all files.
 fn hash_tree(folder: &Path) -> io::Result<String> {
+    hashes_of(folder).map(|(whole, _)| whole)
+}
+
+/// The same, and a hash for each file by itself.
+fn hashes_of(folder: &Path) -> io::Result<(String, BTreeMap<String, String>)> {
     let mut paths = Vec::new();
     let mut open = vec![folder.to_owned()];
     while let Some(next) = open.pop() {
@@ -1435,14 +1478,16 @@ fn hash_tree(folder: &Path) -> io::Result<String> {
         .collect();
     named.sort();
     let mut hasher = Sha256::new();
+    let mut single = BTreeMap::new();
     for (name, path) in named {
         let content = fs::read(path)?;
+        single.insert(name.clone(), files::hash(&content));
         hasher.update((name.len() as u64).to_le_bytes());
         hasher.update(name.as_bytes());
         hasher.update((content.len() as u64).to_le_bytes());
         hasher.update(&content);
     }
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok((hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect(), single))
 }
 
 /// Moves a finished folder into place.
@@ -1537,6 +1582,7 @@ fn parts_of(plugin: &Plugin) -> Parts {
                         handler,
                         origin: origin.clone(),
                         plugin: Some((plugin.id.clone(), plugin.folder.clone())),
+                        hashes: plugin.hashes.clone(),
                     }));
                 }
             }
@@ -1550,6 +1596,8 @@ fn parts_of(plugin: &Plugin) -> Parts {
                 origin: origin.clone(),
                 plugin: Some(plugin.id.clone()),
                 state: State::On,
+                folder: Some(plugin.folder.clone()),
+                hashes: plugin.hashes.clone(),
             }));
         }
     }

@@ -29,7 +29,7 @@ impl Picture {
         if self.size != self.was {
             text.push_str(&format!(", shown at {}×{}", self.size.0, self.size.1));
         }
-        ToolOutput { content: vec![ToolContent::Text { text }, self.content()], display: None }
+        ToolOutput { content: vec![ToolContent::Text { text }, self.content()], ..ToolOutput::default() }
     }
 
     pub fn content(self) -> ToolContent {

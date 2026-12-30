@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_net::Net;
 use blinkcode_protocol::{Message, Part, Role, ToolContent};
 use serde_json::{Map, Value};
 use tokio::{
@@ -14,12 +15,13 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{
-    Error, Host, ServerStatus, Settings, SignIn, ToolSearch, Toolset,
+    Error, Host, ServerStatus, Settings, SignIn, ToolSearch, Toolset, Vault,
     connection::{CallError, Context, Limits},
     content::Shelf,
     names::{full_name, server_parts},
     offer::{PromptDef, ToolDef},
     server::{Server, Shared},
+    tokens::{NoVault, TokenPlace},
     variables::Variables,
 };
 
@@ -51,6 +53,11 @@ pub struct Options {
     pub tool_search: ToolSearch,
     /// Tell servers that they may ask for a model's answer. Each request still asks the person.
     pub sampling: bool,
+    /// How servers with an address are reached.
+    pub net: Net,
+    /// The system's keychain, for tokens. Where it doesn't work, and without one, tokens go to
+    /// files only this person can read.
+    pub vault: Option<Arc<dyn Vault>>,
     /// Where our client document is published. Sign-in servers that support it then need no
     /// registration.
     pub client_document: Option<String>,
@@ -71,6 +78,8 @@ impl Options {
             description_limit: 2_048,
             tool_search: ToolSearch::default(),
             sampling: true,
+            net: Net::new(blinkcode_net::Settings::from_env()),
+            vault: None,
             client_document: None,
         }
     }
@@ -89,6 +98,7 @@ pub(crate) struct Inner {
     shared: Arc<Shared>,
     pub(crate) shelf: Shelf,
     tool_search: ToolSearch,
+    client_document: Option<String>,
     /// By their part in tool names.
     servers: RwLock<BTreeMap<String, Arc<Server>>>,
     tasks: TaskTracker,
@@ -114,6 +124,8 @@ impl Mcp {
             roots: Arc::new(RwLock::new(options.roots)),
             sampling: options.sampling,
             silence_timeout: options.silence_timeout,
+            net: options.net,
+            tokens: TokenPlace::new(options.vault.unwrap_or_else(|| Arc::new(NoVault)), place.join("tokens")),
         };
         let shared = Shared {
             settings,
@@ -130,6 +142,7 @@ impl Mcp {
             shared: Arc::new(shared),
             shelf: Shelf::new(place.join("results"), options.result_limit),
             tool_search: options.tool_search,
+            client_document: options.client_document,
             servers: RwLock::default(),
             tasks: TaskTracker::new(),
         };
@@ -262,14 +275,12 @@ impl Mcp {
 
     /// Begin a sign-in with OAuth. Also works for a server that is connected already.
     pub async fn sign_in(&self, server: &str) -> Result<SignIn, Error> {
-        let server = self.inner.known(server)?.entry.name.clone();
-        Err(Error::SignIn { server, reason: "this version can't sign in yet".into() })
+        self.inner.known(server)?.sign_in(&self.inner.client_document).await
     }
 
-    /// Delete the saved tokens of this server and disconnect it.
+    /// Delete the saved tokens of this server, tell its sign-in server, and disconnect it.
     pub async fn sign_out(&self, server: &str) -> Result<(), Error> {
-        self.inner.known(server)?.end().await;
-        Ok(())
+        self.inner.known(server)?.sign_out().await
     }
 
     /// What can be mentioned with `@`, for completion.
@@ -482,11 +493,7 @@ impl Inner {
             } else if server.should_start() {
                 // Counted from now on, so that `settled` waits for it.
                 let starting = server.starting();
-                self.tasks.spawn(async move {
-                    let _starting = starting;
-                    // A failure is in its status.
-                    server.connected().await.ok();
-                });
+                self.tasks.spawn(server.bring_up(Some(starting)));
             }
         }
         for connection in ended.iter().filter_map(|server| server.let_go()) {
@@ -498,6 +505,7 @@ impl Inner {
 
 fn unavailable(server: &Server, error: CallError) -> Error {
     let reason = match error {
+        CallError::SignIn(_) => return Error::NeedsSignIn { server: server.entry.name.clone() },
         CallError::Cancelled => "it was interrupted".into(),
         CallError::Refused(reason) | CallError::Broken(reason) => reason,
     };

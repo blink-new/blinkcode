@@ -61,6 +61,249 @@ fn everything_fits_a_small_terminal() {
     insta::assert_snapshot!(screen("permission", 40, 20));
 }
 
+mod several_agents {
+    use blinkcode_protocol::{Command, Event};
+    use blinkcode_tui::{App, Code, Input, Key, Options, Screen};
+
+    fn app() -> App {
+        let mut app = App::new(Options::default());
+        let mut seq = 0;
+        let mut send = |app: &mut App, agent: Option<&str>, body: &str| {
+            seq += 1;
+            let agent = agent.map(|id| format!(r#""agent_id":"{id}","#)).unwrap_or_default();
+            let line = format!(r#"{{"seq":{seq},"at":{},{agent}{body}}}"#, seq * 1_000);
+            app.event(serde_json::from_str::<Event>(&line).unwrap());
+        };
+        let say = |role: &str, text: &str| {
+            format!(
+                r#""type":"message_added","message":{{"role":"{role}","parts":[{{"type":"text","text":"{text}"}}]}}"#
+            )
+        };
+        send(&mut app, None, r#""type":"turn_started","turn":1"#);
+        send(&mut app, None, &say("user", "move the handlers"));
+        for (id, name) in [("a1", "orders"), ("a2", "invoices"), ("a3", "users")] {
+            send(
+                &mut app,
+                None,
+                &format!(
+                    r#""type":"agent_started","id":"{id}","name":"{name}","model":"m","task":"move {name}""#
+                ),
+            );
+            send(&mut app, Some(id), &say("assistant", &format!("I read {name}.rs")));
+        }
+        send(&mut app, None, r#""type":"agent_finished","id":"a3","ok":true,"summary":"Moved it""#);
+        send(&mut app, None, &say("assistant", "three agents are at work"));
+        app
+    }
+
+    fn draw(app: &mut App) -> String {
+        let mut screen = Screen::new(90, 24);
+        app.draw(&mut screen);
+        app.shown();
+        screen.text()
+    }
+
+    fn press(app: &mut App, code: Code, ctrl: bool) -> String {
+        app.input(Input::Key(Key { ctrl, ..Key::new(code) }));
+        draw(app)
+    }
+
+    /// TUI-331, TUI-332, TUI-097
+    #[test]
+    fn an_agent_is_opened_told_something_and_left_again() {
+        let mut app = app();
+        assert!(!draw(&mut app).contains("orders.rs"), "agents don't talk into the main conversation");
+        press(&mut app, Code::Char('d'), false);
+        insta::assert_snapshot!(press(&mut app, Code::Char('t'), true));
+        press(&mut app, Code::Down, false);
+        let inside = press(&mut app, Code::Enter, false);
+        assert!(
+            inside.contains("I read invoices.rs") && inside.contains("Tell invoices something"),
+            "{inside}"
+        );
+        for letter in "stop there".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        press(&mut app, Code::Enter, false);
+        let told = Command::AgentMessage { agent_id: "a2".into(), text: "stop there".into() };
+        assert_eq!(app.take_commands(), [told]);
+        let back = press(&mut app, Code::Escape, false);
+        assert!(
+            back.contains("three agents are at work") && back.contains("› d"),
+            "the draft waited: {back}"
+        );
+        assert_eq!(app.take_commands(), []);
+    }
+
+    #[test]
+    fn the_list_says_who_asks_while_the_question_waits() {
+        let mut app = app();
+        let ask = r#"{"seq":50,"at":50000,"agent_id":"a2","type":"permission_requested","request_id":"p","call":{"id":"c","name":"Bash","arguments":"{}"},"access":{"kind":"execute","command":"npm install zod","cwd":"/w"},"reason":"no rule"}"#;
+        app.event(serde_json::from_str::<Event>(ask).unwrap());
+        let shown = press(&mut app, Code::Char('t'), true);
+        assert!(shown.contains("invoices: Run this command?"), "{shown}");
+        assert!(shown.contains("Needs you") && shown.contains("! invoices"), "{shown}");
+    }
+
+    #[test]
+    fn stopping_an_agent_takes_two_keys() {
+        let mut app = app();
+        press(&mut app, Code::Char('t'), true);
+        assert!(press(&mut app, Code::Char('x'), true).contains("ctrl+x again stops orders"));
+        assert_eq!(app.take_commands(), []);
+        press(&mut app, Code::Char('x'), true);
+        assert_eq!(app.take_commands(), [Command::AgentStop { agent_id: "a1".into() }]);
+    }
+
+    /// TUI-315
+    #[test]
+    fn leaving_says_what_would_stop() {
+        let mut app = app();
+        for letter in "/exit".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        let said = press(&mut app, Code::Enter, false);
+        assert!(said.contains("stops the work, also of 2 agents, and leaves"), "{said}");
+        assert!(app.take_commands().is_empty());
+        app.set_time(9_500);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Interrupt]);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Shutdown]);
+    }
+
+    /// TUI-274: stopped before the model read it, so the words are the person's again.
+    #[test]
+    fn a_message_nobody_read_comes_back() {
+        let mut app = app();
+        let back = r#"{"seq":60,"at":60000,"type":"prompts_returned","prompts":[[{"type":"text","text":"one long message"}]]}"#;
+        app.event(serde_json::from_str::<Event>(back).unwrap());
+        assert!(draw(&mut app).contains("› one long message"));
+    }
+
+    /// TUI-265, TUI-114: nobody answers for two hours, scrolled up, and it still waits.
+    #[test]
+    fn a_question_waits_for_ever_and_in_sight() {
+        let mut app = app();
+        let ask = r#"{"seq":50,"at":50000,"type":"permission_requested","request_id":"p","call":{"id":"c","name":"Bash","arguments":"{}"},"access":{"kind":"execute","command":"make","cwd":"/w"},"reason":"no rule"}"#;
+        app.event(serde_json::from_str::<Event>(ask).unwrap());
+        press(&mut app, Code::PageUp, false);
+        app.set_time(50_000 + 7_200_000);
+        assert!(draw(&mut app).contains("Run this command?"));
+        assert_eq!(app.take_commands(), []);
+    }
+
+    /// TUI-328, TUI-277: letters filter, and no plain key alone does anything lasting.
+    #[test]
+    fn letters_never_act_in_a_list_or_an_empty_prompt() {
+        let mut app = app();
+        press(&mut app, Code::Char('t'), true);
+        for letter in "dq1/jx".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        assert!(draw(&mut app).contains("› dq1/jx"));
+        press(&mut app, Code::Escape, false);
+        press(&mut app, Code::Escape, false);
+        for code in [Code::Left, Code::Left, Code::Right, Code::Up, Code::Down, Code::Delete, Code::Backspace]
+        {
+            press(&mut app, code, false);
+        }
+        assert_eq!(app.take_commands(), []);
+        assert!(app.take_effects().is_empty());
+    }
+
+    /// TUI-266, TUI-267, TUI-268
+    #[test]
+    fn a_prompt_for_later_waits_and_can_be_taken_back() {
+        let mut app = app();
+        let queue = |app: &mut App, text: &str| {
+            for letter in text.chars() {
+                press(app, Code::Char(letter), false);
+            }
+            press(app, Code::Tab, false)
+        };
+        queue(&mut app, "first");
+        let both = queue(&mut app, "second");
+        assert!(both.contains("Next     first") && both.contains("Then     second"), "{both}");
+        assert!(press(&mut app, Code::Up, false).contains("› second"));
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Interrupt]);
+        let end = |outcome: &str| {
+            let line = format!(
+                r#"{{"seq":90,"at":90000,"type":"turn_finished","turn":1,"outcome":"{outcome}","duration_ms":5}}"#
+            );
+            serde_json::from_str::<Event>(&line).unwrap()
+        };
+        app.event(end("interrupted"));
+        assert_eq!(app.take_commands(), [], "after a stop nothing goes out by itself");
+        app.event(end("done"));
+        assert!(
+            matches!(&app.take_commands()[..], [Command::Prompt { parts }] if format!("{parts:?}").contains("first"))
+        );
+    }
+}
+
+mod moments {
+    use blinkcode_protocol::Event;
+    use blinkcode_tui::{App, Options, Screen};
+
+    fn frames(events: &[&str], options: Options) -> (App, Vec<String>) {
+        let mut app = App::new(options);
+        for line in events {
+            app.event(serde_json::from_str::<Event>(line).unwrap());
+        }
+        let mut frames = Vec::new();
+        // Exactly the frames that the app asks for.
+        for _ in 0..100 {
+            let mut screen = Screen::new(60, 12);
+            app.draw(&mut screen);
+            app.shown();
+            frames.push(screen.text());
+            let Some(at) = app.wakes_at() else { break };
+            app.set_time(at);
+        }
+        (app, frames)
+    }
+
+    const REWOUND: &str =
+        r#"{"seq":9,"at":5000,"type":"rewound","to_event":2,"files":["a","b"],"conversation":true}"#;
+    const PROMPT: &str = r#"{"seq":2,"at":1000,"type":"message_added","message":{"role":"user","parts":[{"type":"text","text":"clean up"}]}}"#;
+    const EARLIER: &str = r#"{"seq":1,"at":500,"type":"message_added","message":{"role":"user","parts":[{"type":"text","text":"hello"}]}}"#;
+
+    #[test]
+    fn an_undo_counts_the_files_and_gives_the_prompt_back() {
+        let files: Vec<String> = (0..41_208).map(|n| format!("\"f{n}\"")).collect();
+        let many = REWOUND.replace("\"a\",\"b\"", &files.join(","));
+        let (_, frames) = frames(&[EARLIER, PROMPT, &many], Options::default());
+        assert!(frames.len() > 20, "it counts up: {} frames", frames.len());
+        let last = frames.last().unwrap();
+        assert!(last.contains("41,208 files are back") && last.contains("/redo"), "{last}");
+        assert!(last.contains("hello") && last.contains("› clean up"), "{last}");
+        assert!(!frames[2].contains("41,208"), "{}", frames[2]);
+    }
+
+    /// TUI-175, TUI-079: no motion when it isn't wanted, and none that goes on.
+    #[test]
+    fn motion_ends_and_can_be_switched_off() {
+        let still = Options { still: true, ..Options::default() };
+        assert_eq!(frames(&[EARLIER, PROMPT, REWOUND], still).1.len(), 1);
+        let (app, frames) = frames(&[EARLIER, PROMPT, REWOUND], Options::default());
+        assert!(frames.len() < 60 && app.wakes_at().is_none());
+    }
+
+    #[test]
+    fn a_light_runs_along_the_line_of_a_proved_turn() {
+        let proved = r#"{"seq":3,"at":2000,"type":"turn_receipt","turn":1,"receipt":{"checks":[{"command":"make test","exit_code":0}],"unproved":[],"files":{"changed":1,"created":0,"deleted":0,"lines_added":1,"lines_removed":0},"usage":{"input":10,"cache_read":0,"cache_write":0,"output":1,"reasoning":0}}}"#;
+        let finished =
+            r#"{"seq":4,"at":2000,"type":"turn_finished","turn":1,"outcome":"done","duration_ms":900}"#;
+        let (_, moving) = frames(&[PROMPT, proved, finished], Options::default());
+        assert!(moving.len() > 20 && moving.iter().any(|frame| frame.contains('━')));
+        assert!(!moving.last().unwrap().contains('━'));
+        let open = proved.replace("\"unproved\":[]", "\"unproved\":[\"Windows\"]");
+        assert_eq!(frames(&[PROMPT, &open, finished], Options::default()).1.len(), 1, "nothing to celebrate");
+    }
+}
+
 mod answering {
     use blinkcode_protocol::{Command, Decision, Event, EventBody};
     use blinkcode_tui::{App, Code, Input, Key, Options, Screen};

@@ -5,18 +5,26 @@ use blinkcode_account::Profiles;
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
-    out,
+    out, provider_key,
 };
 
 #[derive(clap::Args)]
 pub struct Arguments {
+    /// Forget the key of another provider, such as `openai`, instead
+    #[arg(value_name = "PROVIDER", conflicts_with = "profile")]
+    provider: Option<String>,
     /// The sign-in to forget, when it is not the one in use
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
 }
 
 pub fn run(arguments: Arguments) -> Exit {
-    account::run(|here| async move { logout(&here, arguments) })
+    account::run(|here| async move {
+        match &arguments.provider {
+            Some(provider) => provider_key::forget(&here, provider).await,
+            None => logout(&here, arguments),
+        }
+    })
 }
 
 fn logout(here: &Here, arguments: Arguments) -> Result<Exit, Failure> {
