@@ -166,6 +166,32 @@ fn undo_and_redo_of_edits_and_conversation() {
     assert_eq!(work.get("a.txt"), b"one");
 }
 
+/// AGENT-094: files that subagents changed go back as well, whichever agent it was.
+#[test]
+fn what_subagents_changed_is_taken_back_too() {
+    let work = Work::new();
+    for i in 0..5 {
+        work.put(&format!("{i}.txt"), "old");
+    }
+    let prompt = work.prompt();
+    for i in 0..5 {
+        let agent = work.journal.for_agent(Some(&format!("agent-{}", i % 2)));
+        let path = work.root.join(format!("{i}.txt"));
+        agent.read(&path).unwrap();
+        agent.apply("c", vec![FileChange { path, content: Some(b"new".to_vec()) }]).unwrap();
+    }
+    let changes = {
+        let agent = work.journal.for_agent(Some("agent-3"));
+        let watch = agent.watch_command("c", LONG).unwrap();
+        work.put("made.txt", "by a command of an agent");
+        watch.finish().unwrap()
+    };
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(work.journal.changed_since(prompt).unwrap().len(), 6);
+    work.back(prompt);
+    assert!((0..5).all(|i| work.get(&format!("{i}.txt")) == b"old") && !work.exists("made.txt"));
+}
+
 /// STATE-055, STATE-056, STATE-057, STATE-058.
 #[test]
 fn files_and_conversation_go_back_alone_or_together() {
@@ -798,6 +824,8 @@ mod shell {
     ];
 
     /// The promise: every byte, mode and link is back, and redo works as well.
+    ///
+    /// STATE-064: also where `Readme.md` and `README.md` are one name, as on most Macs.
     fn every(part: usize) {
         assert!(COMMANDS.len() >= 60);
         for command in COMMANDS.iter().skip(part).step_by(4) {

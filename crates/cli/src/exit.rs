@@ -20,6 +20,8 @@ pub enum Exit {
     Refused = 8,
     Schema = 9,
     OutOfTime = 10,
+    /// `blinkcode review` found something.
+    Findings = 11,
     /// Ctrl+C: 128 + 2.
     Interrupted = 130,
     /// Whoever read our output went away: 128 + 13.
@@ -35,6 +37,11 @@ impl Termination for Exit {
 }
 
 impl Exit {
+    /// The work was done, whatever it brought to light.
+    pub fn is_done(self) -> bool {
+        matches!(self, Self::Done | Self::Findings)
+    }
+
     /// The word for it in JSON output.
     pub fn reason(self) -> &'static str {
         match self {
@@ -49,6 +56,7 @@ impl Exit {
             Self::Refused => "refused",
             Self::Schema => "schema",
             Self::OutOfTime => "out_of_time",
+            Self::Findings => "findings",
             Self::Interrupted => "interrupted",
             Self::ReaderGone => "reader_gone",
             Self::Terminated => "terminated",
@@ -58,7 +66,7 @@ impl Exit {
     /// The name scripts for Claude Code look for.
     pub fn subtype(self) -> &'static str {
         match self {
-            Self::Done => "success",
+            Self::Done | Self::Findings => "success",
             Self::TurnLimit => "error_max_turns",
             Self::BudgetLimit => "error_max_budget_usd",
             Self::Schema => "error_max_structured_output_retries",

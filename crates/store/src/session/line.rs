@@ -1,10 +1,10 @@
 //! One line of a session file: an event, with its long texts taken out.
 
-use std::{borrow::Cow, collections::HashMap, fs::File, io};
+use std::{borrow::Cow, fs::File, io};
 
 use blinkcode_protocol::{Event, EventBody, Role};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::{EventKind, LongText, Record, RecordBody, SessionId, pack};
 
@@ -98,8 +98,9 @@ struct Head<'a> {
     kind: Cow<'a, str>,
     #[serde(default)]
     agent_id: Option<IgnoredAny>,
-    #[serde(default)]
-    message: Option<MessageHead>,
+    /// Only `message_added` has a message with a role here. In other events it is a text.
+    #[serde(borrow, default)]
+    message: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +113,9 @@ pub(crate) fn read_head(line: &[u8], offset: u64) -> Result<Entry, String> {
     let head: Head = serde_json::from_slice(line).map_err(|e| e.to_string())?;
     let len = u32::try_from(line.len()).map_err(|_| "the line is too long".to_owned())?;
     let of_agent = head.agent_id.is_some();
-    let role = head.message.map(|m| m.role);
+    let message = head.message.filter(|_| head.kind == "message_added");
+    let message = message.map(|raw| serde_json::from_str::<MessageHead>(raw.get())).transpose();
+    let role = message.map_err(|e| e.to_string())?.map(|message| message.role);
     Ok(Entry { offset, len, seq: head.seq, kind: kind_of(&head.kind, role, of_agent), of_agent })
 }
 
@@ -125,14 +128,20 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         "turn_finished" => EventKind::TurnFinished,
         "compacted" => EventKind::Compacted,
         "rewound" => EventKind::Rewound,
-        "usage_updated" => EventKind::Usage,
+        "usage_updated" | "carried" => EventKind::Usage,
         "session_started"
         | "turn_started"
+        | "agent_started"
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
-        | "agent_started"
         | "todos_changed"
+        | "plan_proposed"
+        | "plan_answered"
+        | "goal"
+        | "goal_ended"
+        | "scheduled"
+        | "unscheduled"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
         _ => EventKind::Other,
@@ -148,26 +157,42 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         EventBody::TurnFinished { .. } => EventKind::TurnFinished,
         EventBody::Compacted { .. } => EventKind::Compacted,
         EventBody::Rewound { .. } => EventKind::Rewound,
-        EventBody::UsageUpdated { .. } => EventKind::Usage,
+        EventBody::UsageUpdated { .. } | EventBody::Carried { .. } => EventKind::Usage,
         EventBody::SessionStarted { .. }
         | EventBody::TurnStarted { .. }
+        | EventBody::AgentStarted { .. }
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }
-        | EventBody::AgentStarted { .. }
         | EventBody::TodosChanged { .. }
+        | EventBody::PlanProposed { .. }
+        | EventBody::PlanAnswered { .. }
+        | EventBody::Goal { .. }
+        | EventBody::GoalEnded { .. }
+        | EventBody::Scheduled { .. }
+        | EventBody::Unscheduled { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
         _ => EventKind::Other,
     }
 }
 
-/// The long texts that are in the file beside the session already, by content.
-pub(crate) type Seen = HashMap<[u8; 16], u64>;
+/// Whether a line may have to give a text away. Only a guess, and never a wrong no.
+pub(crate) fn may_be_long(event: &Event) -> bool {
+    matches!(
+        event.body,
+        EventBody::MessageAdded { .. } | EventBody::ToolStarted { .. } | EventBody::ToolFinished { .. }
+    )
+}
 
 /// Turn an event into its line, with the line break. Long texts are added to `pack`, which
 /// goes into the file at `pack_at`.
-pub(crate) fn write(event: &Event, pack: &mut Vec<u8>, pack_at: u64, seen: &mut Seen) -> io::Result<Vec<u8>> {
+pub(crate) fn write(
+    event: &Event,
+    pack: &mut Vec<u8>,
+    pack_at: u64,
+    seen: &mut pack::Seen,
+) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(event)?;
     if line.len() > pack::LONG {
         return write_value(serde_json::to_value(event)?, pack, pack_at, seen);
@@ -180,7 +205,7 @@ pub(crate) fn write_value(
     mut value: Value,
     pack: &mut Vec<u8>,
     pack_at: u64,
-    seen: &mut Seen,
+    seen: &mut pack::Seen,
 ) -> io::Result<Vec<u8>> {
     let mut line = serde_json::to_vec(&value)?;
     if line.len() > pack::LONG {
@@ -200,21 +225,19 @@ fn take_long(
     at: &mut String,
     pack: &mut Vec<u8>,
     pack_at: u64,
-    seen: &mut Seen,
+    seen: &mut pack::Seen,
     long: &mut Vec<LongText>,
 ) -> io::Result<()> {
     let depth = at.len();
     match value {
         Value::String(text) if text.len() > pack::LONG => {
-            let hash = blake3::hash(text.as_bytes());
-            let mut key = [0; 16];
-            key.copy_from_slice(&hash.as_bytes()[..16]);
-            let offset = match seen.get(&key) {
-                Some(&offset) => offset,
+            let key = pack::key(text.as_bytes());
+            let offset = match seen.find(&key, text.as_bytes()) {
+                Some(offset) => offset,
                 None => {
                     let offset = pack_at + pack.len() as u64;
                     pack.extend_from_slice(&pack::encode(text.as_bytes())?);
-                    seen.insert(key, offset);
+                    seen.add(key, offset);
                     offset
                 }
             };

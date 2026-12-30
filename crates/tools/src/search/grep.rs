@@ -129,7 +129,7 @@ impl Tool for Grep {
             if !root.exists() {
                 return Err(crate::paths::missing(&root, &shared.folder(&context), &context));
             }
-            Search::new(&args, &root, &context)?.run(&shared, &context)
+            Search::new(&args, &root, &shared, &context)?.run(&shared, &context)
         })
         .await
     }
@@ -158,7 +158,7 @@ struct Hits {
 }
 
 impl Search {
-    fn new(args: &Args, root: &Path, context: &ToolContext) -> Result<Self, ToolError> {
+    fn new(args: &Args, root: &Path, shared: &Shared, context: &ToolContext) -> Result<Self, ToolError> {
         let mode = match args.output_mode.as_deref() {
             Some("content") => Mode::Content,
             Some("count") => Mode::Count,
@@ -167,7 +167,7 @@ impl Search {
         // A line end in the pattern can only mean that a match may span lines.
         let multiline = args.multiline || args.pattern.contains("\\n") || args.pattern.contains('\n');
         let (matcher, note) = matcher(&args.pattern, args.ignore_case, multiline, args.multiline)?;
-        let mut walk = crate::walk::files(root, &context.confinement);
+        let mut walk = crate::walk::files(root, shared.confinement(root, context));
         if let Some(globs) = &args.glob {
             let mut only = OverrideBuilder::new(root);
             for glob in split_globs(globs) {
