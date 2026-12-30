@@ -1,0 +1,195 @@
+"""One trial through `harbor run`: its containers, its adapters and the task's own grader do the work."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.metadata
+import json
+import os
+import shutil
+import signal
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .wire import Format
+
+BENCH = Path(__file__).resolve().parents[2]
+ARMS = BENCH / "arms.toml"
+#: The Harbor this was written against and is locked to in pyproject.toml.
+HARBOR_VERSION = "0.32.0"
+HARBOR_COMMIT = "c2ba50d22c7456f6d099af8527049d8da1d06c96"
+_FORMATS: dict[Format, str] = {
+    "chat": "openai_chat_completions",
+    "responses": "openai_responses",
+    "messages": "anthropic_messages",
+}
+#: The variable that carries a trial's token. It is worth nothing outside the proxy.
+TOKEN = "BENCH_TOKEN"
+
+
+@dataclass(frozen=True)
+class Arm:
+    key: str
+    label: str
+    #: The name of Harbor's adapter, or `module:Class` for our own.
+    agent: str
+    version: str
+    format: Format
+    #: Goes behind the proxy's address, because clients add different ends to it.
+    path: str = ""
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
+
+
+def arms(file: Path = ARMS) -> dict[str, Arm]:
+    return {key: Arm(key=key, **entry) for key, entry in tomllib.loads(file.read_text()).items()}
+
+
+def harbor() -> str:
+    """The path of the pinned `harbor` command. Anything else is an error: there is no other way to run."""
+    try:
+        found = importlib.metadata.distribution("harbor")
+    except importlib.metadata.PackageNotFoundError:
+        raise RuntimeError("Harbor is not installed. Run this with `uv run --group harbor`.") from None
+    origin = found.read_text("direct_url.json") or ""
+    if found.version != HARBOR_VERSION or HARBOR_COMMIT not in origin:
+        raise RuntimeError(
+            f"This needs Harbor {HARBOR_VERSION} at {HARBOR_COMMIT[:7]}, "
+            f"not {found.version} from {origin or 'PyPI'}"
+        )
+    command = Path(sys.executable).with_name("harbor")
+    if not command.exists():
+        raise RuntimeError(f"Harbor is installed, but {command} is missing")
+    return str(command)
+
+
+def _filled(settings: dict[str, Any], effort: str) -> dict[str, Any]:
+    return {name: effort if value == "{effort}" else value for name, value in settings.items()}
+
+
+def config(
+    arm: Arm,
+    *,
+    name: str,
+    folder: Path,
+    task: dict[str, str],
+    model: str,
+    effort: str,
+    address: str,
+    environment: str,
+) -> dict[str, Any]:
+    """The job file. Nothing of the task is changed: not its time, its machine or its network."""
+    agent: dict[str, Any] = {
+        ("import_path" if ":" in arm.agent else "name"): arm.agent,
+        "model_name": f"deepseek/{model}",
+        "base_url": address + arm.path,
+        "model_api_key_name": TOKEN,
+        "model_api_format": _FORMATS[arm.format],
+        "kwargs": {"version": arm.version, **_filled(arm.kwargs, effort)},
+        "env": _filled(arm.env, effort),
+    }
+    return {
+        "job_name": name,
+        "jobs_dir": str(folder),
+        "n_samples": 1,
+        "n_concurrent_trials": 1,
+        # Retries follow one rule for all arms, in trials.py.
+        "retry": {"max_retries": 0},
+        "environment": {"type": environment},
+        "agents": [agent],
+        "tasks": [task],
+    }
+
+
+def clean_environment(home: Path, token: str) -> dict[str, str]:
+    """All that Harbor sees of the machine it runs on: no key and no login of the person who started it."""
+    kept = {
+        name: os.environ[name]
+        for name in ("PATH", "LANG", "DOCKER_HOST", "XDG_RUNTIME_DIR")
+        if name in os.environ
+    }
+    return {**kept, "HOME": str(home), TOKEN: token, "HARBOR_TELEMETRY": "0"}
+
+
+class Refused(RuntimeError):
+    """Harbor didn't take the job. Trying again can't help, and no harness is to blame."""
+
+
+@dataclass(frozen=True)
+class Finished:
+    """What Harbor says about a trial."""
+
+    #: What the task's grader gave, or None if there is no grade.
+    reward: float | None
+    #: Harbor's name for what went wrong, or None.
+    exception: str | None
+    message: str
+    #: False if the harness itself was never started.
+    agent_ran: bool
+    agent_seconds: float | None
+    trial_seconds: float | None
+    #: The harness's own trajectory in ATIF, if it wrote one.
+    trajectory: Path | None
+
+
+def read(job: Path) -> Finished | None:
+    """The result Harbor wrote, or None if the trial never came to an end."""
+    for file in job.glob("*/result.json"):
+        result = json.loads(file.read_text())
+        if not result.get("finished_at"):
+            return None
+        trouble = result.get("exception_info") or {}
+        rewards = (result.get("verifier_result") or {}).get("rewards") or {}
+        trajectory = file.parent / "agent" / "trajectory.json"
+        return Finished(
+            reward=rewards.get("reward"),
+            exception=trouble.get("exception_type"),
+            message=(trouble.get("exception_message") or "")[:500],
+            agent_ran=bool((result.get("agent_execution") or {}).get("started_at")),
+            agent_seconds=_seconds(result.get("agent_execution")),
+            trial_seconds=_seconds(result),
+            trajectory=trajectory if trajectory.exists() else None,
+        )
+    return None
+
+
+def _seconds(span: dict[str, Any] | None) -> float | None:
+    if not span or not span.get("started_at") or not span.get("finished_at"):
+        return None
+    begin, end = (
+        datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at")
+    )
+    return (end - begin).total_seconds()
+
+
+async def run(job: dict[str, Any], home: Path, token: str) -> Finished | None:
+    """Runs one job to its end. Whoever stops the bench stops Harbor too, which removes its containers."""
+    folder = Path(job["jobs_dir"]) / job["job_name"]
+    if folder.exists():
+        # A trial that was cut off. Its calls stay in the proxy's log.
+        shutil.move(folder, folder.with_name(f"{folder.name}.cut-off-{datetime.now():%H%M%S%f}"))
+    Path(job["jobs_dir"]).mkdir(parents=True, exist_ok=True)
+    home.mkdir(parents=True, exist_ok=True)
+    file = Path(job["jobs_dir"]) / f"{job['job_name']}.job.json"
+    file.write_text(json.dumps(job, indent=1))
+    log_file = file.with_suffix(".log")
+    with log_file.open("wb") as log:
+        process = await asyncio.create_subprocess_exec(
+            harbor(), "run", "--config", str(file), "--yes",
+            env=clean_environment(home, token), stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True,
+        )  # fmt: skip
+        try:
+            await process.wait()
+        except asyncio.CancelledError:
+            process.send_signal(signal.SIGINT)
+            await process.wait()
+            raise
+    if not folder.exists():
+        said = log_file.read_text(errors="replace").strip()[-1500:]
+        raise Refused(f"Harbor refused {file.name}:\n{said}")
+    return read(folder)

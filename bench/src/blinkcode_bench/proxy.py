@@ -69,19 +69,21 @@ class Purse:
         self.spent += cost
 
 
-def spent_before(log: Path) -> float:
-    """What earlier runs with this log have cost, so that a restart doesn't start again from zero."""
+def read_log(log: Path) -> list[dict[str, Any]]:
+    """Every call of earlier runs with this log, so that a restart goes on counting where it stopped."""
     if not log.exists():
-        return 0.0
-    total = 0.0
+        return []
+    calls = []
     for number, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            total += json.loads(line)["cost_usd"]
+            call = json.loads(line)
+            float(call["cost_usd"])
         except (ValueError, KeyError) as error:
             raise RuntimeError(
                 f"{log}:{number} can't be read, so what was spent is unknown: {error}"
             ) from error
-    return total
+        calls.append(call)
+    return calls
 
 
 class Proxy:
@@ -93,7 +95,10 @@ class Proxy:
         self.model = model
         self.effort = effort
         self.log = log
-        self.purse = Purse(limit, spent_before(log))
+        self._calls: dict[str, list[dict[str, Any]]] = {}
+        for call in read_log(log):
+            self._calls.setdefault(call["trial"], []).append(call)
+        self.purse = Purse(limit, sum(call["cost_usd"] for calls in self._calls.values() for call in calls))
         self.trials: dict[str, Trial] = {}
         self.port = 0
         self._key = key
@@ -110,6 +115,10 @@ class Proxy:
     def dismiss(self, token: str) -> None:
         """After its trial a token opens nothing, so a process left behind can't spend."""
         self.trials.pop(token, None)
+
+    def calls(self, trial: str) -> list[dict[str, Any]]:
+        """Everything this trial asked of the model, in the order it ended."""
+        return self._calls.get(trial, [])
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> None:
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +259,7 @@ class Proxy:
             "cost_usd": self.model.dollars(used),
             **more,
         }
+        self._calls.setdefault(trial.key, []).append(line)
         with self.log.open("a", encoding="utf-8") as file:
             file.write(json.dumps(line) + "\n")
             file.flush()

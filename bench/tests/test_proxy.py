@@ -14,7 +14,7 @@ from aiohttp import web
 from blinkcode_bench import prices, wire
 from blinkcode_bench.model_server import ModelServer
 from blinkcode_bench.prices import Model, Provider, Tokens
-from blinkcode_bench.proxy import Proxy, Purse, spent_before
+from blinkcode_bench.proxy import Proxy, Purse, read_log
 from blinkcode_bench.script import Scene
 from blinkcode_bench.wire import Answer
 
@@ -284,7 +284,7 @@ def test_a_restart_goes_on_counting_where_it_stopped(through, tmp_path):
     assert through(body) == pytest.approx(2 * COST)
     (tmp_path / "calls.jsonl").write_text('{"cost_usd": 1}\n{"cost_')
     with pytest.raises(RuntimeError, match=r"calls.jsonl:2 can't be read"):
-        spent_before(tmp_path / "calls.jsonl")
+        read_log(tmp_path / "calls.jsonl")
 
 
 def test_a_cut_stream_reaches_the_harness_as_cut_and_is_the_providers_doing(through):
