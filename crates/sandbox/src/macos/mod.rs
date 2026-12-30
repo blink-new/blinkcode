@@ -77,8 +77,8 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         hidden: confined.hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
@@ -155,6 +155,17 @@ impl Policy {
         self.hide(&hidden);
         for (path, _) in &plan.missing {
             let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
+        }
+        for folder in &plan.around {
+            let name = self.path(folder);
+            let _ = writeln!(
+                self.rules,
+                "(allow file-write-create (require-all (literal {name}) (vnode-type DIRECTORY)))"
+            );
+        }
+        for (path, _) in &plan.opened {
+            let name = self.path(path);
+            let _ = writeln!(self.rules, "(allow file-write* (subpath {name}))");
         }
     }
 

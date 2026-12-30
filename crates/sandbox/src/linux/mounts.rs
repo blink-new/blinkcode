@@ -25,7 +25,7 @@ const KEPT_OF_RUN: &[&str] = &[
 pub fn add(
     options: &mut Options,
     plan: &Plan,
-    fillers: &[(PathBuf, Filler)],
+    made: &[(PathBuf, Filler)],
     confined: &Confined<'_>,
 ) -> Result<(), String> {
     let base = if plan.rules.iter().any(|(path, rule)| path == Path::new("/") && *rule <= Rule::Pinned) {
@@ -51,11 +51,16 @@ pub fn add(
             Rule::Hidden => hide(options, plan, path),
         }
     }
-    for (path, filler) in fillers {
+    let is_made = |path: &Path| made.iter().any(|(made, _)| made == path);
+    for (path, filler) in plan.missing.iter().filter(|(path, _)| is_made(path)) {
+        let leads_on = plan.opened.iter().any(|(opened, _)| opened.starts_with(path));
         match filler {
-            Filler::Folder => cover(options, path, "0555"),
-            Filler::File(_) => bind(options, "--ro-bind", path),
+            Filler::Folder if !leads_on => cover(options, path, "0555"),
+            _ => bind(options, "--ro-bind", path),
         }
+    }
+    for (path, _) in plan.opened.iter().filter(|(path, _)| is_made(path)) {
+        bind(options, "--bind", path);
     }
     let is_open = |place: &Path| {
         !runs.iter().any(|run| place.starts_with(run))
