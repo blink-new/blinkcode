@@ -182,7 +182,8 @@ async fn plugins_are_managed_from_the_shell() {
     assert!(shop.ok(&["marketplace", "list"]).await.stdout.contains("There is none yet"));
 }
 
-/// A plugin for the project is written down with its exact files, for everybody.
+/// F-0165: installed for the project it is written down with its exact files, for everybody, and its
+/// skill runs under the name of the plugin. What it runs was shown before.
 #[tokio::test]
 async fn a_project_gets_the_exact_version() {
     let shop = Shop::new().await;
@@ -192,7 +193,13 @@ async fn a_project_gets_the_exact_version() {
     let address =
         format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, shop.path().replace('\\', "/"));
     shop.ok(&["marketplace", "add", &address, "--scope", "project"]).await;
-    shop.ok(&["install", "greet@shop", "--yes", "--scope", "project"]).await;
+    let place = ["install", "greet@shop", "--scope", "project"];
+    let ended = shop.plugin(&place).await;
+    assert_eq!(ended.code, Some(2), "not without a yes");
+    for part in ["hook UserPromptSubmit: echo greeted", "MCP server greet:files: serve-files --all"] {
+        assert!(ended.stderr.contains(part), "{part} in: {}", ended.stderr);
+    }
+    shop.ok(&[&place[..], &["--yes"]].concat()).await;
     let shared: Value = serde_json::from_str(&shop.stage.read(".blinkcode/settings.json")).unwrap();
     let pin = &shared["pluginPins"]["greet@shop"];
     assert_eq!(
@@ -201,6 +208,10 @@ async fn a_project_gets_the_exact_version() {
         "{shared}"
     );
     assert_eq!(shared["marketplaces"]["shop"]["source"], json!(address));
+    shop.stage.model.push(Reply::text("Helo."));
+    let ended = shop.stage.run(&["-p", "/greet:hi Ann", "--trust"]).await;
+    assert_eq!(ended.stdout.trim(), "Helo.", "{}", ended.stderr);
+    assert!(shop.stage.asked()[0].to_string().contains("Say hello in Welsh."));
 }
 
 /// F-0183: a part outside the plugin's folder isn't used, and when a file was changed after the

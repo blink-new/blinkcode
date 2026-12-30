@@ -275,3 +275,42 @@ async fn a_first_agents_file_is_made_and_a_present_one_improved() {
     assert_eq!(stage.read("AGENTS.md"), first, "and not after a no");
     assert_eq!(leave(terminal), 0);
 }
+
+/// F-0161: `/output-style` lists the ways to write, and the next request has the chosen one. The
+/// tools stay as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_way_to_write_is_chosen_from_a_list() {
+    let stage = Stage::new([Reply::text("one"), Reply::text("two")]).await;
+    let terminal = ready(&stage);
+    say(&terminal, "first");
+    terminal.wait_for("one").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.type_text("/output-style ").unwrap();
+    terminal.wait_for("As Blink Code writes by itself   in use").unwrap();
+    assert!(terminal.screen().contains("explanatory") && terminal.screen().contains("learning"));
+    terminal.type_text("expl").unwrap();
+    terminal.wait_for("› /output-style expl").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("It writes as explanatory from your next message").unwrap();
+    say(&terminal, "second");
+    terminal.wait_for("two").unwrap();
+    let asked = stage.asked();
+    assert!(!asked[0].to_string().contains("Teach while you work"));
+    assert!(asked[1].to_string().contains("Teach while you work"));
+    assert_eq!(asked[0]["tools"], asked[1]["tools"]);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0164: a company's line is on the first screen, and can't do anything to the terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_says_something_at_the_start() {
+    let stage = Stage::new([]).await;
+    let company = json!({"announcements": ["Ask #tools for help\u{1b}[2J\u{7}"]});
+    let file = put(&stage, "company/managed.json", &company.to_string());
+    let folder = file.parent().unwrap().to_str().unwrap();
+    let terminal = open(&stage, &[], &[("BLINKCODE_TEST_SYSTEM_FOLDER", folder)]);
+    terminal.wait_for("Ask #tools for help").unwrap();
+    terminal.wait_for("Model    model").unwrap();
+    assert!(terminal.screen().contains("Ask for anything"), "the screen was not cleared");
+    assert_eq!(leave(terminal), 0);
+}

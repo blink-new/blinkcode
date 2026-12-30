@@ -6,6 +6,7 @@
 use blinkcode_protocol::{
     Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
+    message::PROGRAM_MARKS,
 };
 use serde_json::Value;
 
@@ -51,6 +52,17 @@ pub struct Transcript {
     anchor: Option<Anchor>,
     /// Width and height of the last view.
     size: (usize, usize),
+    undone: Option<Undone>,
+}
+
+/// What the last step back took away, for the step that returns to it.
+#[derive(Debug)]
+struct Undone {
+    /// The number of that step.
+    event: u64,
+    /// The items stood from here on.
+    from: usize,
+    items: Vec<Item>,
 }
 
 /// A row of the conversation: an item, and a row in it, blank rows before it included. It
@@ -255,15 +267,25 @@ impl Transcript {
     }
 
     /// Go back to just before an event. Gives the words of the prompt that was taken back.
-    pub fn rewind(&mut self, to_event: u64) -> Option<String> {
-        let from = self.items.iter().position(|item| item.seq >= to_event)?;
-        let gone = self.items.split_off(from);
-        (self.live_from, self.anchor) = (from, None);
-        self.output.1 = self.output.1.min(from);
-        gone.into_iter().find_map(|item| match item.body {
-            Body::Prompt { text, .. } => Some(text),
+    pub fn rewind(&mut self, event: u64, to_event: u64) -> Option<String> {
+        let place = |item: &Item| item.seq >= to_event;
+        let (from, back) = match self.undone.take().filter(|undone| undone.event == to_event) {
+            Some(undone) => (undone.from.min(self.items.len()), undone.items),
+            None => (self.items.iter().position(place).unwrap_or(self.items.len()), Vec::new()),
+        };
+        let mut items = self.items.split_off(from);
+        // What a step said about itself is no part of what it returns to.
+        items.retain(|item| !matches!(item.body, Body::Counted { .. }));
+        let is_redo = !back.is_empty();
+        let prompt = items.iter().find_map(|item| match &item.body {
+            Body::Prompt { text, .. } if !is_redo => Some(text.clone()),
             _ => None,
-        })
+        });
+        self.items.extend(back);
+        (self.live_from, self.anchor) = (self.items.len(), None);
+        self.output.1 = self.output.1.min(from);
+        self.undone = Some(Undone { event, from, items });
+        prompt
     }
 
     /// Files came back. Many of them are counted up in front of the person's eyes.
@@ -927,14 +949,10 @@ impl Body {
     }
 }
 
-/// The parts of a prompt that the person wrote. The program adds parts of its own, each
-/// beginning with one of these tags: the state of the machine in front of the first prompt, the
-/// text of a skill behind its name, and notes such as the output of a hook.
+/// The parts of a prompt that the person wrote, without those the program puts beside them.
 fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
-        Part::Text { text } => {
-            ["<environment>\n", "<skill name=\"", PROGRAM_NOTE].iter().any(|start| text.starts_with(start))
-        }
+        Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
     };
     // A message of one part is somebody's words, also when they begin like that.
@@ -1254,11 +1272,8 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.set_folder("/work/shop");
         let part = |text: &str| Part::Text { text: text.into() };
-        let parts = vec![
-            part("<environment>\nDate: x\n</environment>"),
-            part("fix it"),
-            part("<skill name=\"a\" folder=\"/s\">\nlong\n</skill>"),
-        ];
+        let skill = part("<skill name=\"fix\" folder=\"/s\">\nBe careful\n</skill>");
+        let parts = vec![part("<environment>\nDate: x\n</environment>"), part("fix it"), skill];
         transcript.message(&Message { role: Role::User, parts }, 0);
         transcript.message(&Message::user("<environment>\nmine"), 0);
         for (id, path) in [("a", "/work/shop/src/a.rs"), ("b", "/work/shopping/b.rs")] {
@@ -1272,6 +1287,7 @@ mod tests {
         let shown = text(&mut transcript);
         assert_eq!(shown.matches("Told the model: The hook said no …").count(), 2, "{shown}");
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
+        assert!(!shown.contains("Be careful"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
         assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }

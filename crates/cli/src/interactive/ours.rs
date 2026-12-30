@@ -12,6 +12,8 @@ use super::look;
 
 /// In place of a value: take it out of my file.
 const UNSET: &str = "unset";
+/// The style that is none.
+const USUAL: &str = "default";
 /// No list is longer. More words find the rest.
 const MOST: usize = 60;
 
@@ -19,6 +21,7 @@ pub fn arguments(folder: &Path, command: &str, query: &str) -> Vec<Choice> {
     let Ok(config) = look::load(folder) else { return Vec::new() };
     match command {
         "config" => settings(&config, query),
+        "output-style" => styles(&config, query),
         _ => files(&config, query),
     }
 }
@@ -26,6 +29,7 @@ pub fn arguments(folder: &Path, command: &str, query: &str) -> Vec<Choice> {
 pub fn carry_out(folder: &Path, command: &str, argument: &str) -> Answer {
     let done = look::load(folder).and_then(|config| match command {
         "config" => configure(&config, argument),
+        "output-style" => write_as(&config, argument),
         _ => remember(&config, argument),
     });
     done.unwrap_or_else(|why| said(why))
@@ -74,6 +78,33 @@ fn settings(config: &Config, query: &str) -> Vec<Choice> {
         label: Some(setting.key),
     };
     by_name.into_iter().chain(others).take(MOST).map(choice).collect()
+}
+
+/// The usual way, then every style there is.
+fn styles(config: &Config, query: &str) -> Vec<Choice> {
+    let in_use = config.settings().output_style.clone().unwrap_or_else(|| USUAL.into());
+    let found = config.find_extensions(&[]);
+    let all = found.output_styles().iter().filter(|style| style.entry.state.is_on());
+    let all = all.map(|style| (style.entry.name.as_str(), style.entry.description.as_str()));
+    let choice = |(name, about): (&str, &str)| Choice {
+        value: name.to_owned(),
+        label: None,
+        detail: if name == in_use { format!("{about}   in use") } else { about.to_owned() },
+    };
+    let all = std::iter::once((USUAL, "As Blink Code writes by itself")).chain(all);
+    all.filter(|(name, _)| name.contains(query)).map(choice).collect()
+}
+
+fn write_as(config: &Config, name: &str) -> Result<Answer, String> {
+    let known = styles(config, "");
+    if !known.iter().any(|style| style.value == name) {
+        let names: Vec<_> = known.into_iter().map(|style| style.value).collect();
+        return Err(format!("Which style? {}", names.join(", ")));
+    }
+    let answer = configure(config, &format!("outputStyle={}", if name == USUAL { UNSET } else { name }))?;
+    // When a stronger file has the last word, that is what the person has to know.
+    let is_mine = answer.said.as_ref().is_none_or(|said| !said.starts_with("Written, but"));
+    Ok(if is_mine { said(format!("It writes as {name} from your next message")) } else { answer })
 }
 
 /// Texts without quotes, and lists with commas, as a person types them.
@@ -127,7 +158,15 @@ fn configure(config: &Config, argument: &str) -> Result<Answer, String> {
 
 /// What a session asks the settings about while it runs. Everything else it was started with.
 fn from_when(key: &str) -> &'static str {
-    let live = ["screen.", "memory.", "permissions.allow", "permissions.ask", "permissions.deny"];
+    let live = [
+        "screen.",
+        "memory.",
+        "outputStyle",
+        "language",
+        "permissions.allow",
+        "permissions.ask",
+        "permissions.deny",
+    ];
     let is_live = ["model", "effort"].contains(&key) || live.iter().any(|start| key.starts_with(start));
     if is_live { "from now on" } else { "from the next start of blinkcode" }
 }

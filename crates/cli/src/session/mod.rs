@@ -210,6 +210,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         .filter(|_| cli.effort.is_none())
         .or(settings.effort)
         .or(client.profile(&model).effort.default);
+    if attended {
+        settings.announcements.iter().for_each(|line| notes.add(plain(line)));
+    }
     let voice = Voice::of(&config, &found);
     if let Some(problem) = &voice.problem {
         notes.add(problem.clone());
@@ -316,6 +319,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         live,
         held,
     })
+}
+
+/// One line that can't move the cursor or hide what stands around it.
+fn plain(line: &str) -> String {
+    line.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect()
 }
 
 fn failed(error: StoreError) -> Failure {

@@ -60,6 +60,7 @@ pub const BUILTINS: &[Builtin] = &[
         "what matters to you",
         "Write an AGENTS.md for this project, or improve the one there is",
     ),
+    builtin("output-style", &["style"], "name", "How answers are written: normal, short, explaining, or your own"),
     builtin("memory", &[], "file", "The instructions and notes it reads, to open or to switch off"),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
@@ -81,7 +82,7 @@ pub struct Choice {
 
 /// Commands the program around the screen carries out. It also knows what may follow them.
 pub fn is_ours(name: &str) -> Option<&'static str> {
-    find(name).map(|builtin| builtin.name).filter(|name| ["config", "memory"].contains(name))
+    find(name).map(|builtin| builtin.name).filter(|name| ["config", "memory", "output-style"].contains(name))
 }
 
 /// What the program says to a command it carried out.

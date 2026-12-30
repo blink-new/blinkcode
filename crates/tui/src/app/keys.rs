@@ -657,7 +657,7 @@ impl App {
         let builtin = BUILTINS.iter().map(|builtin| {
             Item::new(format!("/{}", builtin.name), builtin.description).that_wants_more(matches!(
                 builtin.name,
-                "model" | "effort" | "mode" | "resume" | "theme" | "config"
+                "model" | "effort" | "mode" | "resume" | "theme" | "config" | "output-style"
             ))
         });
         let custom =
