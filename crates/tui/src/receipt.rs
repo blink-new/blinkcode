@@ -1,0 +1,80 @@
+//! The end of a turn: what was proved, what wasn't, and the price at the bottom right, where
+//! a receipt has it.
+
+use blinkcode_protocol::{Receipt, report::FileCount};
+
+use crate::{
+    format,
+    style::{BAD, FAINT, GOOD, SOFT, TEXT, WARN},
+    text::{self, Line, wrap},
+    transcript::{VERBS, ledger, one_line},
+};
+
+pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
+    let has_work = receipt.files != FileCount::default();
+    let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
+    if has_work || has_proof {
+        out.push(Line::new(&"─".repeat(width), FAINT));
+    }
+    for check in &receipt.checks {
+        let passed = check.exit_code == 0;
+        let mut result = Line::default();
+        if let Some(summary) = &check.summary {
+            result.push(&format!("{}  ", one_line(summary)), SOFT);
+        }
+        result.push(&format!("exit {}", check.exit_code), if passed { SOFT } else { BAD });
+        let (verb, style) = if passed { ("Proved", GOOD) } else { ("Failed", BAD) };
+        out.push(ledger(verb, style, &one_line(&check.command), TEXT, &result, width));
+    }
+    let mut say = |verb: &str, style, words: &str| {
+        let label = Line::new(&format!("{verb:<VERBS$}"), style);
+        let indent = Line::new(&" ".repeat(VERBS), TEXT);
+        wrap(&Line::new(&text::prose(words).replace('\n', " "), TEXT), width, &label, &indent, out);
+    };
+    if let Some(review) = &receipt.review {
+        say("Review", if review.passed { GOOD } else { WARN }, &review.summary);
+    }
+    for claim in &receipt.unproved {
+        say("Unproved", WARN, claim);
+    }
+    if has_work && receipt.checks.is_empty() && receipt.unproved.is_empty() {
+        say("Unproved", WARN, "Nothing was run to check this");
+    }
+    if has_proof || has_work {
+        out.push(Line::default());
+    }
+    out.push(total(receipt, ms, width));
+}
+
+/// `3 changed, 1 deleted  +40 −2   u undo` on the left, the price on the right.
+fn total(receipt: &Receipt, ms: u64, width: usize) -> Line {
+    let files = &receipt.files;
+    let mut line = Line::default();
+    let counts = [(files.changed, "changed"), (files.created, "new"), (files.deleted, "deleted")];
+    for (count, name) in counts.iter().filter(|(count, _)| *count > 0) {
+        line.push(if line.is_empty() { "" } else { ", " }, TEXT);
+        line.push(&format!("{} {name}", format::count(*count)), TEXT);
+    }
+    if !line.is_empty() {
+        if files.lines_added > 0 {
+            line.push(&format!("  +{}", format::count(files.lines_added)), GOOD);
+        }
+        if files.lines_removed > 0 {
+            line.push(&format!("  −{}", format::count(files.lines_removed)), BAD);
+        }
+        line.push("   u undo", SOFT);
+    }
+    let mut right = Line::new(&format::took(ms), SOFT);
+    if let Some(rate) = receipt.usage.cache_hit_rate() {
+        right.push(&format!("   {:.0}% cached", rate * 100.0), SOFT);
+    }
+    let price = receipt.cost.map(|cost| format!("   {}", format::dollars(cost.usd))).unwrap_or_default();
+    if line.width() + right.width() + price.len() + 2 > width {
+        // The price is what a receipt is for; the rest makes room.
+        right = Line::default();
+    }
+    right.push(&price, TEXT.bold());
+    line.push(&" ".repeat(width.saturating_sub(line.width() + right.width()).max(1)), TEXT);
+    line.push_line(&right);
+    line
+}

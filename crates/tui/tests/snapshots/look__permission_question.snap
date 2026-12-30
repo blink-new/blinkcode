@@ -1,0 +1,47 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen(\"permission\", 110, 44)"
+---
+
+
+
+
+
+
+
+
+
+   › Add a browser test for the checkout page.
+
+     The project has no browser tests yet. I'd use Playwright, because package.json already has its
+     config from an earlier try:
+
+     File                   State
+     ─────────────────────────────────────────────────
+     playwright.config.ts   there, points at port 5173
+     tests/browser/         empty
+     Chromium               not installed
+
+     The browser has to be downloaded once. After that the test runs without the network.
+
+     Read     package.json                                                                       48 lines
+     Run      curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 && …
+
+   ▍ Waiting for you
+
+   ━━────────────────────────────────────────────────────────────────────────────────────────────────────
+
+     Run this outside the sandbox?                                                         1 more waiting
+
+       curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
+         playwright install chromium --with-deps
+
+     Why      It reaches the network and runs a script from there. No rule allows that.
+     It says  The installer and the browser come from the internet, which the sandbox blocks.
+     Folder   ~/code/orders
+
+   › 1  Yes, this once                                                                              enter
+     2  Yes, and don't ask again for commands that start with playwright install
+     3  No                                                                                            esc
+
+     Asks first   deepseek-v4.1-flash high                       19k of 1M   87% cached   $0.002 of $2.00
