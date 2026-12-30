@@ -19,6 +19,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Save one event | 200 µs (same) |
 | First page of 50,000 saved sessions | 20 ms (same) |
 | Search in them, by title and text | 100 ms (same) |
+| Find the sessions other agents have of a project, among 5,000 | 500 ms (same) |
 | Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
 | Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
 | Save a project of 50,000 files for the first time, in the background | 20 s (same) |

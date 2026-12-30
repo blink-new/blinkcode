@@ -30,6 +30,12 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Names and values for `/status` that the screen doesn't know itself. Must not wait for
+    /// the network.
+    fn status(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
@@ -170,7 +176,7 @@ mod tests {
         let mut answers = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            for message in inbox.take(Some(Duration::from_millis(50))).system {
+            for message in inbox.take(Some(Duration::from_millis(50)), false).system {
                 if let Message::Found { asked, files, .. } = message {
                     answers.push((asked, files));
                 }

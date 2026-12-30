@@ -1,0 +1,328 @@
+//! Writing a prompt in the real program: what arrives at the model is what was meant.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use support::{person::*, *};
+
+async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
+    let stage = Stage::new(replies).await;
+    let terminal = open(&stage, person::ASKS, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    (stage, terminal)
+}
+
+/// The model was asked exactly this last, once it answered with `answer`.
+#[track_caller]
+fn assert_asked(stage: &Stage, terminal: &Terminal, answer: &str, words: &str) {
+    terminal.wait_for(answer).unwrap();
+    assert_said(stage.asked().last().unwrap(), words);
+}
+
+/// Alt with a letter, as a terminal says it that can tell it from Esc.
+fn alt(terminal: &Terminal, letter: char) {
+    terminal.send(format!("\x1b[{};3u", letter as u32).as_bytes()).unwrap();
+}
+
+/// F-0575: typed before there is a screen, Enter and all.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_typed_during_the_start_is_lost() {
+    let stage = Stage::new([Reply::text("Done.")]).await;
+    let terminal = open(&stage, person::ASKS, &[]);
+    terminal.type_text("fix the bug").unwrap();
+    terminal.wait_for("› fix the bug").unwrap();
+    terminal.wait_for("Asks first").unwrap();
+    assert!(stage.asked().is_empty(), "nothing was sent");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", "fix the bug");
+}
+
+/// F-0579: Shift+Enter, Alt+Enter and Ctrl+J as new and as old terminals say them, and a
+/// backslash, which works in all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_line_in_every_terminal() {
+    let modern: &[&[u8]] = &[b"\x1b[13;2u", b"\x1b[13;3u", b"\x1b[106;5u", b"\n", b"\r"];
+    // The old console of Windows keeps such codes to itself.
+    let old: &[&[u8]] =
+        if cfg!(windows) { &[b"\n", b"\r"] } else { &[b"\x1b[27;2;13~", b"\x1b\r", b"\n", b"\r"] };
+    // A person takes a moment between two keys.
+    let moment = || std::thread::sleep(std::time::Duration::from_millis(60));
+    for (answers, ways) in
+        [(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), modern), (Answers::cursor(), old)]
+    {
+        let stage = Stage::new([Reply::text("Done.")]).await;
+        let terminal = open_in(answers, &stage, &[], &[]);
+        terminal.wait_for("Model    model").unwrap();
+        let mut text = "begin".to_owned();
+        terminal.type_text(&text).unwrap();
+        for (at, way) in ways.iter().enumerate() {
+            moment();
+            if *way == b"\r" {
+                terminal.type_text("\\").unwrap();
+                moment();
+            }
+            terminal.send(way).unwrap();
+            moment();
+            let line = format!("line {at}");
+            terminal.type_text(&line).unwrap();
+            terminal.wait_for(&line).unwrap();
+            text = format!("{text}\n{line}");
+        }
+        assert!(stage.asked().is_empty(), "nothing was sent");
+        moment();
+        terminal.press(Key::Enter).unwrap();
+        assert_asked(&stage, &terminal, "Done.", &text);
+    }
+}
+
+/// F-0581
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_paste_is_one_block_and_stays_whole() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    let lines: String = (0..200).map(|at| format!("\tline {at} — ünï 日本\n")).collect();
+    terminal.type_text("explain ").unwrap();
+    terminal.paste(&lines).unwrap();
+    terminal.wait_for("explain [pasted 200 lines]").unwrap();
+    assert!(stage.asked().is_empty(), "a line break in a paste sends nothing");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", &format!("explain {lines}"));
+}
+
+/// F-0593: also after a restart, and the draft waits below.
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_prompts_come_back_with_up() {
+    let (stage, terminal) = ready([Reply::text("Done."), Reply::text("Again.")]).await;
+    say(&terminal, "rename the module");
+    terminal.wait_for("Done.").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    terminal.type_text("a draft").unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› rename the module").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("› a draft").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› rename the module").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Again.", "rename the module");
+}
+
+/// F-0594
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_prompt_is_found_by_some_letters() {
+    let (stage, terminal) = ready([Reply::text("One."), Reply::text("Two.")]).await;
+    say(&terminal, "rename the module");
+    terminal.wait_for("One.").unwrap();
+    say(&terminal, "delete the cache");
+    terminal.wait_for("Two.").unwrap();
+    terminal.press(Key::Ctrl('r')).unwrap();
+    terminal.wait_for("› delete the cache").unwrap();
+    terminal.type_text("rnmod").unwrap();
+    terminal
+        .wait_until("only the one that fits", |screen| {
+            screen.contains("› rnmod") && screen.matches("rename the module").count() == 2
+        })
+        .unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("it in the editor", |screen| !screen.contains("rnmod")).unwrap();
+    terminal.type_text(" again").unwrap();
+    terminal.wait_for("› rename the module again").unwrap();
+    assert_eq!(stage.asked().len(), 2, "found, and not sent");
+}
+
+/// F-0596: with a block that was pasted before.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_draft_is_written_in_an_editor() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("Done.")]).await;
+    let editor = stage.home.path().join("editor");
+    std::fs::write(&editor, "#!/bin/sh\nprintf ' and be brief' >> \"$1\"\nsleep 0.3\n").unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let terminal = open(&stage, &[], &[("EDITOR", editor.to_str().unwrap())]);
+    terminal.wait_for("Model    model").unwrap();
+    let pasted = "a line\n".repeat(30);
+    terminal.type_text("explain ").unwrap();
+    terminal.paste(&pasted).unwrap();
+    terminal.wait_for("explain [pasted 30 lines]").unwrap();
+    terminal.press(Key::Ctrl('g')).unwrap();
+    terminal.wait_for("explain [pasted 30 lines] and be brief").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", &format!("explain {pasted} and be brief"));
+}
+
+/// F-0597, F-0598: cut and put back, by word in every script, and a paste that was deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_cut_or_deleted_comes_back() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    terminal.type_text("first second").unwrap();
+    terminal.press(Key::Ctrl('a')).unwrap();
+    alt(&terminal, 'f');
+    terminal.press(Key::Ctrl('k')).unwrap();
+    terminal.wait_until("the end to be cut", |screen| !screen.contains("second")).unwrap();
+    terminal.press(Key::Ctrl('y')).unwrap();
+    terminal.wait_for("› first second").unwrap();
+    // 世界 is one word, and so is été.
+    terminal.type_text(" été 世界").unwrap();
+    terminal.wait_for("世界").unwrap();
+    terminal.press(Key::Ctrl('w')).unwrap();
+    terminal.wait_until("one word to go", |screen| !screen.contains('世') && screen.contains("été")).unwrap();
+    terminal.press(Key::Ctrl('w')).unwrap();
+    terminal.wait_until("the next to go", |screen| !screen.contains("été")).unwrap();
+
+    let pasted = "a line\n".repeat(30);
+    terminal.paste(&pasted).unwrap();
+    terminal.wait_for("[pasted 30 lines]").unwrap();
+    terminal.press(Key::Backspace).unwrap();
+    terminal.wait_until("the block to go", |screen| !screen.contains("[pasted")).unwrap();
+    terminal.send(b"\x1f").unwrap();
+    terminal.wait_for("[pasted 30 lines]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", &format!("first second {pasted}"));
+}
+
+/// F-0648
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_mark_shows_the_keys() {
+    let (stage, terminal) = ready([]).await;
+    // Also when something was written before and taken back.
+    terminal.type_text("something").unwrap();
+    terminal.wait_for("› something").unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("?").unwrap();
+    terminal.wait_for("Search earlier prompts").unwrap();
+    terminal.type_text("a").unwrap();
+    terminal.wait_for("› a").unwrap();
+    terminal.type_text("?").unwrap();
+    terminal.wait_for("› a?").unwrap();
+    drop(stage);
+}
+
+/// F-0656: a click puts the cursor where it points.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_click_places_the_cursor() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    terminal.type_text("one three").unwrap();
+    terminal.wait_for("› one three").unwrap();
+    let screen = terminal.screen();
+    let (row, line) = screen.lines().enumerate().find(|(_, line)| line.contains("› one three")).unwrap();
+    let before = &line[..line.find("three").unwrap()];
+    let col = before.chars().count();
+    for end in ["M", "m"] {
+        terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
+    }
+    terminal.type_text("two ").unwrap();
+    terminal.wait_for("› one two three").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", "one two three");
+}
+
+/// F-0592, F-0649: one key for every command, and keys for model, effort and mode. What was
+/// being written is there again afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_changes_things_and_the_draft_waits() {
+    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    terminal.type_text("half a tho").unwrap();
+    terminal.wait_for("› half a tho").unwrap();
+    terminal.press(Key::Ctrl('p')).unwrap();
+    terminal.wait_for("› /help").unwrap();
+    terminal.type_text("effort").unwrap();
+    terminal.wait_for("› /effort").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("For hard problems").unwrap();
+    terminal.type_text("high").unwrap();
+    terminal.wait_for("› high").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("model high").unwrap();
+    terminal.wait_for("› half a tho").unwrap();
+
+    alt(&terminal, 't');
+    terminal.wait_for("› high").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› medium").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("model medium").unwrap();
+    terminal.wait_for("› half a tho").unwrap();
+
+    alt(&terminal, 'p');
+    terminal.wait_for("1M context").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("› half a tho").unwrap();
+    terminal.type_text("ught").unwrap();
+    terminal.wait_for("› half a thought").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Done.", "half a thought");
+}
+
+/// F-0416: around once, and the line under the prompt says each.
+#[tokio::test(flavor = "multi_thread")]
+async fn shift_tab_changes_the_mode() {
+    let (stage, terminal) = ready([]).await;
+    for mode in ["Edits freely", "Plans only", "Auto", "Asks first"] {
+        terminal.press(Key::ShiftTab).unwrap();
+        terminal.wait_for(mode).unwrap();
+    }
+    terminal.type_text("/permissions plan").unwrap();
+    terminal.wait_for("› /permissions plan").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Plans only").unwrap();
+    drop(stage);
+}
+
+/// F-0601: what was emptied is in the history, and with nothing written the prompts of the
+/// session are listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn escape_twice_empties_and_then_goes_back() {
+    let (stage, terminal) = ready([Reply::text("One."), Reply::text("Two.")]).await;
+    for (prompt, answer) in [("the first task", "One."), ("the second task", "Two.")] {
+        say(&terminal, prompt);
+        terminal.wait_for(answer).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    }
+    terminal.type_text("never mind").unwrap();
+    terminal.wait_for("› never mind").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc again empties the prompt").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Emptied").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› never mind").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_until("an empty prompt", |screen| !screen.contains("never mind")).unwrap();
+
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc again goes back").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal
+        .wait_until("both prompts in a list", |screen| {
+            screen.matches("the first task").count() == 2 && screen.matches("the second task").count() == 2
+        })
+        .unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(stage.asked().len(), 2);
+}
+
+/// A draft that was put aside comes back with its paste.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_put_aside_and_comes_back() {
+    let (stage, terminal) = ready([Reply::text("One."), Reply::text("Two.")]).await;
+    let pasted = "a line\n".repeat(30);
+    terminal.type_text("explain ").unwrap();
+    terminal.paste(&pasted).unwrap();
+    terminal.wait_for("explain [pasted 30 lines]").unwrap();
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("Put aside").unwrap();
+    say(&terminal, "something else first");
+    assert_asked(&stage, &terminal, "One.", "something else first");
+    terminal.press(Key::Ctrl('s')).unwrap();
+    terminal.wait_for("explain [pasted 30 lines]").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Two.", &format!("explain {pasted}"));
+}

@@ -1,6 +1,9 @@
 //! The folder the person works in, as the screen shows it and finds files in it.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
@@ -34,21 +37,22 @@ impl Folder {
         }
     }
 
-    /// The Git branch, read from its file: no program is started before the first frame.
     pub fn branch(&self) -> Option<String> {
-        let git = self.path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
-        // In a worktree `.git` is a file that names the real folder.
-        let git = match fs::read_to_string(&git) {
-            Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
-            Err(_) => git,
-        };
-        let head = fs::read_to_string(git.join("HEAD")).ok()?;
-        let head = head.trim();
-        Some(
-            head.strip_prefix("ref: refs/heads/")
-                .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
-        )
+        branch(&self.path)
     }
+}
+
+/// The Git branch, read from its file: no program is started before the first frame.
+pub fn branch(path: &Path) -> Option<String> {
+    let git = path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
+    // In a worktree `.git` is a file that names the real folder.
+    let git = match fs::read_to_string(&git) {
+        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+        Err(_) => git,
+    };
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 impl Host for Folder {
@@ -96,6 +100,10 @@ impl Host for Folder {
         };
         // A list that can't be read is an empty one, and the session goes on.
         find().unwrap_or_default()
+    }
+
+    fn status(&self) -> Vec<(String, String)> {
+        self.waiting.status()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {

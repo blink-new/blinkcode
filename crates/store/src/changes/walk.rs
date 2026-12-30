@@ -27,7 +27,7 @@ use ignore::{
 
 use super::{
     ChangeLimits, UncoveredReason,
-    place::{Kind, Stat, is_temporary, kind_of, stat_of},
+    place::{Kind, Stat, is_only_online, is_temporary, kind_of, stat_of},
 };
 
 #[derive(Debug, Clone)]
@@ -232,6 +232,11 @@ impl Walk<'_> {
             if self.count.fetch_add(1, Ordering::Relaxed) >= self.limits.command_files {
                 out.left_out.push((job.path.clone(), UncoveredReason::TooManyFiles));
                 return;
+            }
+            // Saving it would fetch it, and with it perhaps the whole cloud folder.
+            if is_only_online(&meta) {
+                out.left_out.push((path, UncoveredReason::OnlyOnline));
+                continue;
             }
             if kind != Kind::Folder {
                 out.found.push(self.found(path, kind, &meta));

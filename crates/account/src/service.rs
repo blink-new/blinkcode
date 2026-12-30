@@ -9,7 +9,13 @@ use url::Url;
 use crate::{AccountError, Credits, Hosts, KeyInfo, KeyKind, Refusal, Standing, WaitFor, Workspace};
 
 const ANSWER_TIME: Duration = Duration::from_secs(20);
+/// The longest pause between two looks at the balance.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 const LARGEST_ANSWER: usize = 1024 * 1024;
+
+fn longer(pause: Duration) -> Duration {
+    (pause * 5 / 4).min(LONGEST_PAUSE.max(pause))
+}
 
 /// The account service. Clone it freely; clones share their connections.
 #[derive(Clone)]
@@ -58,11 +64,13 @@ impl Account {
 
     /// Asks again and again until the person has paid or chosen a plan in the browser. Drop the
     /// future to stop. A failed question is asked again; a refused key ends the wait.
+    ///
+    /// `every` is the first pause. They grow, because who hasn't paid after a minute may take ten.
     pub async fn wait_for(
         &self,
         key: &Secret,
         what: WaitFor,
-        every: Duration,
+        mut every: Duration,
         at_most: Duration,
     ) -> Result<Standing, AccountError> {
         let end = Instant::now() + at_most;
@@ -73,6 +81,7 @@ impl Account {
                 _ if Instant::now() + every > end => return Err(AccountError::StillWaiting),
                 _ => sleep(every).await,
             }
+            every = longer(every);
         }
     }
 
@@ -142,4 +151,21 @@ fn host(address: &Url) -> String {
 
 fn not_the_service(address: &Url, status: u16, request_id: Option<String>) -> AccountError {
     AccountError::NotTheService { host: host(address), status, request_id }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_minutes_of_waiting_ask_seldom_and_the_first_minute_often() {
+        let (mut pause, mut passed, mut early, mut all) = (Duration::from_secs(3), Duration::ZERO, 0, 0);
+        while passed < Duration::from_secs(600) {
+            all += 1;
+            early += usize::from(passed < Duration::from_secs(60));
+            passed += pause;
+            pause = longer(pause);
+        }
+        assert!(early >= 7 && all <= 30, "{early} in the first minute, {all} in all");
+    }
 }

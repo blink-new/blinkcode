@@ -12,7 +12,7 @@ mod writer;
 
 use std::{ops::Range, path::PathBuf};
 
-use blinkcode_protocol::EventBody;
+use blinkcode_protocol::{EventBody, Message, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -139,6 +139,19 @@ pub struct BrokenLine {
     /// The program was stopped while it wrote this line, so nothing that was ever reported
     /// as done is missing.
     pub half_written: bool,
+}
+
+/// What the person said in a message, or `[picture]`. `None` when the program wrote all of it.
+pub(crate) fn said_by_person(message: &Message) -> Option<String> {
+    let words = message.words_of_person().collect::<Vec<_>>().join("\n");
+    if !words.trim().is_empty() {
+        return Some(words);
+    }
+    match message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count() {
+        0 => None,
+        1 => Some("[picture]".into()),
+        pictures => Some(format!("[{pictures} pictures]")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,7 +7,10 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, RunFile};
 use blinkcode_tui::{self as tui, Trusted};
+use serde_json::Value;
 use similar::TextDiff;
+
+use super::status;
 
 /// What waits for a yes, and the settings to write it to. Empty until the session has started.
 #[derive(Clone, Default)]
@@ -16,20 +19,28 @@ pub struct Waiting(Arc<Mutex<Option<Held>>>);
 struct Held {
     config: Config,
     things: Vec<HeldBack>,
+    /// The first line of the session.
+    start: Value,
 }
 
 impl Waiting {
     /// Remember what waits, and say it as the screen shows it.
-    pub fn hold(&self, config: Config, things: Vec<HeldBack>) -> tui::HeldBack {
+    pub fn hold(&self, config: Config, things: Vec<HeldBack>, start: Value) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things });
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Held { config, things, start });
         shown
+    }
+
+    /// What `/status` says. Nothing before the session has started.
+    pub fn status(&self) -> Vec<(String, String)> {
+        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.as_ref().map_or_else(Vec::new, |held| status::rows(&held.start, &held.config))
     }
 
     /// The person said yes to these, by their place in what the screen was given.
     pub fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(Held { config, things }) = waiting.as_mut() else {
+        let Some(Held { config, things, .. }) = waiting.as_mut() else {
             return Err("the session hasn't started yet".into());
         };
         let chosen: Vec<HeldBack> = which.iter().filter_map(|at| things.get(*at)).cloned().collect();

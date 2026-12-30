@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime
 import json
 import os
@@ -11,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from blinkcode_bench import harbor_job, prices, trials
+from blinkcode_bench import harbor_job, prices, sets, trials
 from blinkcode_bench.harbor_job import Arm, Finished
-from blinkcode_bench.proxy import Proxy
+from blinkcode_bench.proxy import Proxy, Served
 from blinkcode_bench.sets import Task
 
 OK = {"cost_usd": 0.01, "input_tokens": 10, "cached_tokens": 5, "output_tokens": 1}
@@ -324,3 +325,65 @@ def test_the_job_changes_nothing_of_the_task(tmp_path):
     assert job["environment"] == {"type": "docker"}
     assert job["agents"][0]["kwargs"] == {"version": arm.version, "reasoning_effort": "max"}
     assert job["retry"] == {"max_retries": 0}
+
+
+def test_a_folder_of_our_own_is_a_task_and_a_change_in_it_is_noticed(tmp_path, monkeypatch):
+    monkeypatch.setattr(sets, "BENCH", tmp_path)
+    folder = tmp_path / "swarm" / "tasks" / "one"
+    (folder / "tests").mkdir(parents=True)
+    (folder / "instruction.md").write_text("Do it.")
+    (folder / "tests" / "test.sh").write_text("exit 0")
+    task = Task.local("ours", folder)
+    assert task.path == "swarm/tasks/one" and task.for_harbor() == {"path": str(folder)}
+    jobs = []
+
+    async def start(job, home, token):
+        jobs.append(job)
+        return finished(1.0)
+
+    bench = a_bench(tmp_path / "run", start)
+    asyncio.run(bench.run(trials.plan(ARMS[:1], [task], 1), at_once=1, hours=1))
+    assert jobs[0]["tasks"] == [{"path": str(folder)}]
+    (folder / "tests" / "test.sh").write_text("exit 1")
+    again = a_bench(tmp_path / "again", start)
+    with pytest.raises(sets.Refused, match="was changed"):
+        asyncio.run(again.run(trials.plan(ARMS[:1], [task], 1), at_once=1, hours=1))
+    assert len(jobs) == 1
+    (folder / "link").symlink_to("/etc/hosts")
+    with pytest.raises(sets.Refused, match="is a link"):
+        sets.hash_of(folder)
+
+
+def test_an_arm_brings_its_own_models(tmp_path):
+    """Arms that differ only in their models: each may call its own, and the book says which."""
+    model = prices.model("deepseek-v4.1-flash-1214")
+    other = dataclasses.replace(model, name="strong", upstream_model="strong-upstream")
+    more = [Served(other, "max", "key")]
+    seen = {}
+
+    async def start(job, home, token):
+        trial = bench.proxy.trials[token]
+        seen[trial.arm] = (job["agents"][0]["model_name"], [one.model.name for one in trial.models])
+        return finished(1.0)
+
+    bench = a_bench(tmp_path, start)
+    bench.proxy = Proxy(model, "high", "key", 1.0, tmp_path / "calls.jsonl", more=more)
+    both = dataclasses.replace(ARMS[0], models=("strong", model.name))
+    asyncio.run(bench.run(trials.plan([both, ARMS[1]], TASKS[:1], 1), at_once=1, hours=1))
+    assert seen == {
+        "a": ("deepseek/strong", ["strong", model.name]),
+        "b": (f"deepseek/{model.name}", [model.name]),
+    }
+    ended = [line for lines in bench.ledger.ended.values() for line in lines]
+    written = {line["arm"]: (line["model"], line["effort"]) for line in ended}
+    assert written == {"a": (f"strong + {model.name}", "max + high"), "b": (model.name, "high")}
+
+
+def test_a_rival_is_not_sent_into_a_folder_task_without_its_kit(tmp_path):
+    task = Task("ours", "one", "sha256:0", "swarm/tasks/one")
+    rival = dataclasses.replace(harbor_job.arms()["claude-code"])
+    [planned] = trials.plan([rival], [task], 1)
+    with pytest.raises(harbor_job.Refused, match="can't be installed"):
+        asyncio.run(trials._fit(planned, tmp_path))
+    [own] = trials.plan([harbor_job.arms()["blinkcode"]], [task], 1)
+    assert asyncio.run(trials._fit(own, tmp_path)).key == "blinkcode"
