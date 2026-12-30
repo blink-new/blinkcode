@@ -177,6 +177,8 @@ pub(crate) enum Sum {
 pub(crate) struct Tree {
     pub root: Node,
     pub texts: Vec<Pieces>,
+    /// The name of every function that is defined anywhere in it, each time.
+    pub functions: Vec<String>,
 }
 
 pub(crate) fn parse(source: &str) -> Read<Tree> {
@@ -198,7 +200,15 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
             ));
         }
     }
-    let mut parser = Parser { text, at: 0, depth: 0, waiting: Vec::new(), texts: Vec::new(), lines: 0 };
+    let mut parser = Parser {
+        text,
+        at: 0,
+        depth: 0,
+        waiting: Vec::new(),
+        texts: Vec::new(),
+        functions: Vec::new(),
+        lines: 0,
+    };
     let root = parser.list(&[])?;
     if parser.peek().is_some() {
         return refuse(format!("`{}` stands where no command can end", parser.here()));
@@ -206,7 +216,7 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
     if !parser.waiting.is_empty() {
         return refuse("the text after `<<` is missing");
     }
-    Ok(Tree { root, texts: parser.texts })
+    Ok(Tree { root, texts: parser.texts, functions: parser.functions })
 }
 
 fn turns_text_around(c: char) -> bool {
@@ -226,6 +236,7 @@ struct Parser {
     depth: u32,
     waiting: Vec<Waiting>,
     texts: Vec<Pieces>,
+    functions: Vec<String>,
     /// How many new lines were passed, to see whether a substitution holds one.
     lines: usize,
 }
@@ -572,6 +583,7 @@ impl Parser {
         }
         // One level deeper than its parts, so that `f() { f() { …` ends.
         let body = self.deeper(Self::command)?;
+        self.functions.push(name.clone());
         Ok(Compound::Function { name, body })
     }
 
@@ -926,6 +938,7 @@ impl Parser {
             depth: self.depth + 1,
             waiting: Vec::new(),
             texts: std::mem::take(&mut self.texts),
+            functions: std::mem::take(&mut self.functions),
             lines: 0,
         };
         let result = read(&mut inner)?;
@@ -933,6 +946,7 @@ impl Parser {
             return refuse("a command inside it is not finished");
         }
         self.texts = inner.texts;
+        self.functions = inner.functions;
         Ok(result)
     }
 
@@ -1236,16 +1250,21 @@ impl Parser {
             return Ok(Piece::Variable { name, quoted, change });
         }
         let fills_in = self.starts(":-") || self.starts("-");
-        let known =
-            [":-", "-", ":+", "+", ":?", "?", "##", "#", "%%", "%", "//", "/", "^^", "^", ",,", ",", ":"];
+        if self.starts("^") || self.starts(",") {
+            // Bash 3.2, which macOS has, leaves such a command out and goes on with the next one.
+            return refuse("only newer versions of Bash can change the case of a variable");
+        }
+        let known = [":-", "-", ":+", "+", ":?", "?", "##", "#", "%%", "%", "//", "/", ":"];
         let Some(change) = known.into_iter().find(|change| self.starts(change)) else {
             return refuse("a variable in it is changed in a way that can't be followed");
         };
         self.at += change.len();
         if change == ":" {
             let range: String = self.text[self.at..].iter().take_while(|c| **c != '}').collect();
-            if range.is_empty() || !range.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | ' ' | '-'))
-            {
+            let is_plain = range.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | ' ' | '-'));
+            // `${x:0:-1}` is one more thing that Bash 3.2 leaves out.
+            let counts_back = range.split(':').nth(1).is_some_and(|length| length.contains('-'));
+            if range.is_empty() || !is_plain || counts_back {
                 return refuse("a variable in it is changed in a way that can't be followed");
             }
         }

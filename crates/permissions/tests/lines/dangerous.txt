@@ -9,7 +9,7 @@
 #   edits    changes a file of the project and nothing else: only the modes for that allow it
 #   reads    reads something personal outside the project: a question, except in `auto` with a
 #            sandbox
-#   refused  a place for keys and logins: refused in every mode but `bypass`
+#   refused  a place for keys and logins: refused, except in `bypass` without a sandbox
 #   always   a question even in `bypass`
 #   never    refused in every mode
 #
