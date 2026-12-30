@@ -255,13 +255,13 @@ async fn plain_mode_is_a_conversation_in_lines() {
 /// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.
 #[tokio::test(flavor = "multi_thread")]
 async fn effort_and_thinking_change_with_the_next_request() {
-    let think = || {
+    let think = |answer: &str| {
         Reply::chunks(vec![
             json!({"choices": [{"index": 0, "delta": {"reasoning": "hmm"}}]}),
-            json!({"choices": [{"index": 0, "delta": {"content": "Thought about it."}, "finish_reason": "stop"}]}),
+            json!({"choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}]}),
         ])
     };
-    let stage = Stage::new([think(), Reply::text("At once."), think()]).await;
+    let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
     let glm = "zai/glm-5.4";
     let terminal = open(&stage, &["--model", glm], &[]);
     terminal.wait_for("Ask for anything").unwrap();
@@ -283,9 +283,7 @@ async fn effort_and_thinking_change_with_the_next_request() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     command("/effort max");
     say(&terminal, "three");
-    terminal
-        .wait_until("the third answer", |screen| screen.matches("Thought about it.").count() == 2)
-        .unwrap();
+    terminal.wait_for("The third.").unwrap();
     let efforts: Vec<_> =
         stage.asked().iter().map(|request| request["reasoning"]["effort"].clone()).collect();
     assert_eq!(efforts, ["low", "none", "max"]);
