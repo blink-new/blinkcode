@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,14 +16,14 @@ use super::{
 use crate::{
     EditForm,
     args::{parse, refusal},
-    tool::{Shared, from_spec, shown, spec},
+    tool::{Form, Shared, from_spec, quiet, shown, spec},
 };
 
 const LARGEST: u64 = 100 * 1024 * 1024;
 const SHORT_DIFF: usize = 4_000;
 
 pub struct Edit {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -70,30 +70,29 @@ impl Edit {
     }
 }
 
-fn replace_spec() -> ToolSpec {
+fn replace_spec() -> Form {
     let text = json!({"type": "string"});
     let edit = json!({
         "type": "object",
-        "properties": {"old_string": text, "new_string": text, "replace_all": {"type": "boolean"}},
+        "properties": {"old_string": text, "new_string": text, "replace_all": quiet(json!({"type": "boolean"}))},
         "required": ["old_string", "new_string"],
     });
     spec(
         "Edit",
-        "Replace text in a file. old_string is the exact text that is there now, with enough lines \
-         around it to be the only such place. Put several changes to one file in `edits`: they are \
-         made in order, all or none. The result shows the diff, so don't read the file again.",
+        "Replace text in a file. old_string is the exact text there now, with enough lines around it to \
+         be unique. `edits` makes several changes in one step. The result shows the diff.",
         json!({
             "file_path": text,
             "old_string": text,
             "new_string": text,
-            "replace_all": {"type": "boolean", "description": "Change every place"},
+            "replace_all": {"type": "boolean"},
             "edits": {"type": "array", "items": edit},
         }),
         &["file_path"],
     )
 }
 
-fn anchor_spec() -> ToolSpec {
+fn anchor_spec() -> Form {
     let anchor = json!({"type": "string"});
     let edit = json!({
         "type": "object",

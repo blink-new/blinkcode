@@ -12,7 +12,7 @@ use blinkcode_net::{
     is_public,
     reqwest::{Response, Url, header},
 };
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ use crate::{
         open::{self, Kind},
         pdf,
     },
-    tool::{Shared, floor, from_spec, guarded, lock, shown, spec},
+    tool::{Form, Shared, floor, from_spec, guarded, lock, shown, spec},
 };
 
 const LARGEST: usize = 10 * 1024 * 1024;
@@ -34,7 +34,7 @@ const FRESH: Duration = Duration::from_secs(15 * 60);
 const KEPT_PAGES: usize = 40;
 
 pub struct WebFetch {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
     kept: Mutex<HashMap<String, (Instant, Fetched)>>,
 }

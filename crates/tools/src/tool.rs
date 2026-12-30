@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    ops::Deref,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError, mpsc},
     time::Duration,
@@ -49,8 +50,37 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
-    ToolSpec {
+/// A tool's definition, twice: whole, to repair and to explain arguments with, and short, as
+/// it is sent. Every request carries the short one, so it leaves out what an error can say
+/// when it matters.
+pub struct Form {
+    whole: ToolSpec,
+    sent: ToolSpec,
+}
+
+impl Form {
+    pub fn sent(&self) -> &ToolSpec {
+        &self.sent
+    }
+}
+
+impl Deref for Form {
+    type Target = ToolSpec;
+
+    fn deref(&self) -> &ToolSpec {
+        &self.whole
+    }
+}
+
+/// An argument that is understood and not advertised: models that were trained on it send it,
+/// and the others don't need it.
+pub fn quiet(mut schema: Value) -> Value {
+    schema["quiet"] = Value::Bool(true);
+    schema
+}
+
+pub fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Form {
+    let whole = ToolSpec {
         name: name.to_owned(),
         description: description.to_owned(),
         input_schema: json!({
@@ -59,6 +89,29 @@ pub fn spec(name: &str, description: &str, properties: Value, required: &[&str])
             "required": required,
             "additionalProperties": false,
         }),
+    };
+    let mut sent = whole.clone();
+    if let Some(schema) = sent.input_schema.as_object_mut() {
+        schema.shift_remove("additionalProperties");
+        shorten(&mut schema["properties"]);
+    }
+    Form { whole, sent }
+}
+
+/// Below the top a schema keeps its names and types. Limits and what is required are checked
+/// here anyway, and the answer to a mistake says them.
+fn shorten(properties: &mut Value) {
+    let Some(fields) = properties.as_object_mut() else { return };
+    fields.retain(|_, schema| schema["quiet"] != true);
+    for schema in fields.values_mut() {
+        let Some(schema) = schema.as_object_mut() else { continue };
+        schema.retain(|key, _| !matches!(key.as_str(), "minItems" | "maxItems" | "minimum" | "maximum"));
+        if let Some(Value::Object(items)) = schema.get_mut("items") {
+            items.shift_remove("required");
+            if let Some(inner) = items.get_mut("properties") {
+                shorten(inner);
+            }
+        }
     }
 }
 
@@ -66,7 +119,7 @@ pub fn spec(name: &str, description: &str, properties: Value, required: &[&str])
 macro_rules! from_spec {
     () => {
         fn spec(&self) -> &blinkcode_protocol::ToolSpec {
-            &self.spec
+            self.spec.sent()
         }
 
         fn prepare(&self, input: serde_json::Value) -> Result<serde_json::Value, blinkcode_api::ToolError> {

@@ -6,7 +6,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -19,13 +19,13 @@ use super::{
 };
 use crate::{
     args::parse,
-    tool::{Shared, from_spec, spec},
+    tool::{Form, Shared, from_spec, spec},
 };
 
 const SHORT_DIFF: usize = 4_000;
 
 pub struct ApplyPatch {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 

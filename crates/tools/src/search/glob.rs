@@ -11,7 +11,7 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::{WalkBuilder, WalkState};
 use serde::Deserialize;
@@ -20,13 +20,13 @@ use serde_json::{Value, json};
 use super::LONGEST;
 use crate::{
     args::parse,
-    tool::{Shared, from_spec, lock, shown, spec},
+    tool::{Form, Shared, from_spec, lock, shown, spec},
 };
 
 const MOST: usize = 100;
 
 pub struct Glob {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -41,11 +41,10 @@ impl Glob {
         Self {
             spec: spec(
                 "Glob",
-                "Find files by name, such as `*.rs` or `src/**/*.{ts,tsx}`. Newest first, 100 at most, \
-                 without ignored files.",
+                "Find files by name, newest first.",
                 json!({
                     "pattern": {"type": "string"},
-                    "path": {"type": "string", "description": "Folder to look in"},
+                    "path": {"type": "string"},
                 }),
                 &["pattern"],
             ),
