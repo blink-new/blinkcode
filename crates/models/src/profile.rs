@@ -271,6 +271,7 @@ impl Profile {
             review: false,
             tool_call_marks: Vec::new(),
             think_tags: true,
+            chat_cache_marks: false,
             large_pictures: None,
         }
     }
