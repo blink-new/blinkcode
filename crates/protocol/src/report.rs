@@ -1,9 +1,11 @@
 //! What the program tells the person before and after work: an offer to go on with a job that
 //! another agent left, what an undo would do, and what a finished turn can prove.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Cost, Usage};
+use crate::{Cost, EventBody, Usage};
 
 /// An unfinished session of another agent, found in this folder. Made on this machine from
 /// that agent's own file: nothing was sent anywhere to make it.
@@ -96,6 +98,149 @@ pub struct Uncovered {
     pub path: String,
     /// Such as `ignored folder`.
     pub reason: String,
+}
+
+/// What fills the context window. The parts add up to `used`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextReport {
+    pub model: String,
+    /// How much this model can read, in tokens.
+    pub window: u64,
+    /// The older part is summarised at this size. Absent when that is switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_at: Option<u64>,
+    pub used: u64,
+    /// The largest first.
+    pub parts: Vec<ContextPart>,
+    /// What would make room, the most useful first. Empty when nothing stands out.
+    pub advice: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextPart {
+    pub kind: ContextKind,
+    /// A file, a tool with what it was asked for, a server. Empty for what there is only one of.
+    pub name: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextKind {
+    /// Our own instructions.
+    Program,
+    /// The description of one of our tools.
+    Tool,
+    /// The descriptions of all tools of an MCP server.
+    Server,
+    /// An instruction file such as `AGENTS.md`.
+    Instructions,
+    Skill,
+    /// The names of all skills, with what each is for.
+    Skills,
+    /// Notes from earlier sessions.
+    Notes,
+    /// Facts about the place, lists of agents and tools, and notices.
+    Facts,
+    Attachment,
+    /// What the person wrote.
+    Prompts,
+    Answers,
+    Thinking,
+    /// A tool call and its result.
+    Result,
+    Pictures,
+    /// The record of an earlier part of the conversation.
+    Summary,
+}
+
+/// Where the tokens and the money of a session went. Made from its events, so the numbers are the
+/// same on the screen, in a script and after a restart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub usage: Usage,
+    pub usd: f64,
+    /// Some calls had no price, so the real sum is higher.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    /// By who made the calls and with which model. They add up to the total.
+    pub parts: Vec<UsagePart>,
+    /// By skill and server: what each added to the requests. The rest was the work itself.
+    pub carried: Vec<CarriedPart>,
+    /// The tasks of the agents that were started.
+    #[serde(skip)]
+    tasks: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsagePart {
+    /// `None` is the main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// What the agent was started for. Empty for the main one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
+    pub model: String,
+    pub calls: u64,
+    pub usage: Usage,
+    pub usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CarriedPart {
+    /// `Server` or `Skill`.
+    pub kind: ContextKind,
+    pub name: String,
+    /// Of all requests together.
+    pub tokens: u64,
+    /// Its share of the price of reading. Zero when the price is not known.
+    pub usd: f64,
+}
+
+impl UsageReport {
+    pub fn take(&mut self, agent: Option<&str>, body: &EventBody) {
+        match body {
+            EventBody::AgentStarted { id, task, .. } => {
+                self.tasks.entry(id.clone()).or_insert_with(|| task.clone());
+            }
+            EventBody::UsageUpdated { model, usage, cost, .. } => {
+                let usd = cost.map_or(0.0, |cost| cost.usd);
+                self.usage += *usage;
+                self.usd += usd;
+                self.incomplete |= cost.is_none();
+                let known =
+                    self.parts.iter().position(|part| part.agent.as_deref() == agent && part.model == *model);
+                let at = known.unwrap_or_else(|| {
+                    self.parts.push(UsagePart {
+                        agent: agent.map(str::to_owned),
+                        task: agent.and_then(|id| self.tasks.get(id)).cloned().unwrap_or_default(),
+                        model: model.clone(),
+                        calls: 0,
+                        usage: Usage::default(),
+                        usd: 0.0,
+                    });
+                    self.parts.len() - 1
+                });
+                let part = &mut self.parts[at];
+                part.calls += 1;
+                part.usage += *usage;
+                part.usd += usd;
+            }
+            EventBody::Carried { parts } => {
+                for new in parts {
+                    let same = |part: &&mut CarriedPart| part.kind == new.kind && part.name == new.name;
+                    match self.carried.iter_mut().find(same) {
+                        Some(part) => {
+                            part.tokens += new.tokens;
+                            part.usd += new.usd;
+                        }
+                        None => self.carried.push(new.clone()),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// How a finished turn ends: what was proved, what wasn't, and what it cost.

@@ -27,7 +27,15 @@ async fn a_hook_sees_the_call_and_can_refuse_it() {
         {"matcher": "Write", "hooks": [{"type": "command", "command": "touch wrong"}]},
     ]}});
     let ended = stage
-        .run(&["-p", "read it", "--output-format", "stream-json", "--settings", &hooks.to_string()])
+        .run(&[
+            "-p",
+            "read it",
+            "--output-format",
+            "stream-json",
+            "--include-hook-events",
+            "--settings",
+            &hooks.to_string(),
+        ])
         .await;
     assert_eq!(ended.code, Some(0), "{}\n{}", ended.stdout, ended.stderr);
     let answer = last_text(&stage.asked()[1]);

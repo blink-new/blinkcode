@@ -103,6 +103,12 @@ impl Files for ProjectFiles {
         diff
     }
 
+    fn changed_files(&self) -> Vec<String> {
+        let files = self.journal.changed_since(0).unwrap_or_default();
+        let ours = files.iter().filter(|file| !is_by_the_way(&file.path) && file.before != file.after);
+        ours.map(|file| file.path.display().to_string()).collect()
+    }
+
     fn plan_rewind(&self, to_event: Option<u64>) -> Result<report::RewindPlan, String> {
         let prompts = self.session.reader().and_then(|reader| reader.prompts()).map_err(words)?;
         let to_event = to_event.or(prompts.last().map(|prompt| prompt.seq));

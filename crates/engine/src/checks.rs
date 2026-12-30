@@ -415,6 +415,9 @@ struct Language {
     good: &'static [&'static str],
     /// Words that take it back: no, should, if, failed.
     doubts: &'static [&'static str],
+    /// Words that take back only their own part of the sentence. "I ran it to be safe, and all
+    /// tests pass" is a claim, "run it to see that all tests pass" is none.
+    weak: &'static [&'static str],
     /// Written without spaces, so a word is found anywhere.
     dense: bool,
 }
@@ -479,23 +482,14 @@ const LANGUAGES: &[Language] = &[
             "unless",
             "whether",
             "when",
-            "ensure",
-            "sure",
-            "please",
-            "run",
-            "need",
-            "needs",
-            "must",
-            "to",
-            "before",
             "expected",
             "expect",
             "previously",
             "unchecked",
             "unverified",
             "assuming",
-            "let",
         ],
+        weak: &["ensure", "please", "run", "need", "needs", "must", "to", "before", "let"],
         dense: false,
     },
     Language {
@@ -528,9 +522,9 @@ const LANGUAGES: &[Language] = &[
             "sem",
             "cuando",
             "quando",
-            "para",
             "nunca",
         ],
+        weak: &["para"],
         dense: false,
     },
     Language {
@@ -548,9 +542,9 @@ const LANGUAGES: &[Language] = &[
             "échoue",
             "échouent",
             "échoué",
-            "pour",
             "jamais",
         ],
+        weak: &["pour"],
         dense: false,
     },
     Language {
@@ -570,17 +564,18 @@ const LANGUAGES: &[Language] = &[
             "fehlgeschlagen",
             "schlägt",
             "schlagen",
-            "um",
             "nie",
             "würde",
             "würden",
         ],
+        weak: &["um"],
         dense: false,
     },
     Language {
         subjects: &[(Kind::Tests, &["тест", "тесты", "тестов"]), (Kind::Build, &["сборка"])],
         good: &["проходят", "прошли", "проходит", "прошёл", "прошел", "пройдены", "успешно", "прошла"],
-        doubts: &["не", "если", "должны", "должен", "должна", "чтобы", "без", "когда"],
+        doubts: &["не", "если", "должны", "должен", "должна", "без", "когда"],
+        weak: &["чтобы"],
         dense: false,
     },
     Language {
@@ -618,6 +613,7 @@ const LANGUAGES: &[Language] = &[
             "세요",
             "위해",
         ],
+        weak: &[],
         dense: true,
     },
 ];
@@ -655,25 +651,42 @@ fn sentences(line: &str) -> impl Iterator<Item = &str> {
         .filter(|sentence| !sentence.trim_end().ends_with(['?', '？']))
 }
 
+/// Words that sound like a doubt and are none.
+static NONE_FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:no|0|zero|without(?: any)?) (?:fail(?:ures?|ed|ing)|errors?|warnings?|issues?|problems?|regressions?)\b|sin (?:errores|fallos)|sem (?:erros|falhas)|sans (?:erreur|échec)s?|ohne fehler|без ошибок|没有(?:失败|错误)|沒有(?:失敗|錯誤)|无(?:失败|错误)|(?:失敗|エラー)は?なし|(?:실패|오류) 없이",
+    )
+    .expect("the pattern is valid")
+});
+
 fn claim(sentence: &str) -> Option<Kind> {
     let lower = sentence.to_lowercase().replace('’', "'");
-    let words: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '-' | '_' | '.')))
-        .map(|word| word.trim_matches(['.', '\'', '-']))
-        .filter(|word| !word.is_empty())
-        .collect();
-    for language in LANGUAGES {
-        let has = |list: &[&str]| {
-            list.iter().any(|word| if language.dense { lower.contains(word) } else { words.contains(word) })
+    let lower = lower.replace("make sure", "ensure").replace("be sure", "ensure");
+    let lower = NONE_FAILED.replace_all(&lower, " ");
+    LANGUAGES.iter().find_map(|language| {
+        if language.has(language.doubts, &lower) {
+            return None;
+        }
+        let speaks = |part: &str| {
+            let is_wish = language.has(language.weak, part) && !language.has(&["ran"], part);
+            if is_wish || !language.has(language.good, part) {
+                return None;
+            }
+            language.subjects.iter().find(|(_, names)| language.has(names, part)).map(|(kind, _)| *kind)
         };
-        if has(language.doubts) || !has(language.good) {
-            continue;
+        speaks(&lower).or_else(|| lower.split([',', ':', '—', '–', '(']).find_map(speaks))
+    })
+}
+
+impl Language {
+    fn has(&self, list: &[&str], text: &str) -> bool {
+        if self.dense {
+            return list.iter().any(|word| text.contains(word));
         }
-        if let Some((kind, _)) = language.subjects.iter().find(|(_, names)| has(names)) {
-            return Some(*kind);
-        }
+        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '-' | '_' | '.')))
+            .map(|word| word.trim_matches(['.', '\'', '-']))
+            .any(|word| list.contains(&word))
     }
-    None
 }
 
 #[cfg(test)]
@@ -806,6 +819,15 @@ mod tests {
             ("Tous les tests passent.", Tests),
             ("Alle Tests sind grün.", Tests),
             ("Все тесты проходят.", Tests),
+            ("All tests pass with no failures.", Tests),
+            ("Tests: 12 passed, 0 failed.", Tests),
+            ("The project compiles without any errors.", Build),
+            ("I am sure: all 12 tests pass.", Tests),
+            ("I made sure all tests pass.", Tests),
+            ("I ran cargo test to verify, and all tests pass.", Tests),
+            ("I ran the tests to be safe and they all pass.", Tests),
+            ("Las pruebas pasan sin errores.", Tests),
+            ("所有测试通过，没有失败。", Tests),
         ] {
             assert_eq!(claims(text).first().map(|(kind, _)| *kind), Some(kind), "{text}");
         }
@@ -823,6 +845,9 @@ mod tests {
             "Les tests ne passent pas.",
             "Die Tests sollten bestehen.",
             "Added a test for the parser.",
+            "Run it again to make sure all tests pass.",
+            "The test suite ended with 2 passed, 10 failed.",
+            "If the server is up, all tests pass.",
         ] {
             assert_eq!(claims(text), [], "{text}");
         }

@@ -5,10 +5,12 @@
 //! result, and nothing that was cut off is in it. What a provider's own form needs beyond
 //! that is up to the model client.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use blinkcode_models::estimate_message;
-use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage};
+use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, report::ContextKind};
+
+use crate::record::extras_in;
 
 #[derive(Debug, Default)]
 pub(crate) struct History {
@@ -17,6 +19,8 @@ pub(crate) struct History {
     counted: Option<(usize, u64)>,
     /// How far our guess was off at the last count.
     scale: Option<f64>,
+    /// Tokens that are there because of a skill or a server.
+    extras: BTreeMap<(ContextKind, String), u64>,
 }
 
 #[derive(Debug)]
@@ -31,6 +35,20 @@ impl History {
     pub fn push(&mut self, message: Message, number: Option<u64>) {
         let tokens = estimate_message(&message);
         self.entries.push(Entry { message: Arc::new(message), tokens, number });
+        self.count_extras(self.entries.len() - 1);
+    }
+
+    fn count_extras(&mut self, from: usize) {
+        for at in from..self.entries.len() {
+            let calls = at.checked_sub(1).map(|before| &*self.entries[before].message);
+            for (kind, name, tokens) in extras_in(&self.entries[at].message, calls) {
+                *self.extras.entry((kind, name)).or_default() += tokens;
+            }
+        }
+    }
+
+    pub fn extras(&self) -> &BTreeMap<(ContextKind, String), u64> {
+        &self.extras
     }
 
     /// Whether a provider has read this history before, and so may have it cached.
@@ -116,6 +134,37 @@ impl History {
             entry.tokens = estimate_message(&entry.message);
         }
         self.counted = None;
+        self.extras.clear();
+        self.count_extras(0);
+    }
+
+    /// Takes out the pictures no provider has accepted yet. One that is refused would be refused
+    /// with every request from now on. False when there are none.
+    pub fn drop_new_pictures(&mut self) -> bool {
+        const GONE: &str = "[A picture was here. The provider could not read it.]";
+        let from = self.counted.map_or(0, |(from, _)| from);
+        let mut found = false;
+        for entry in &mut self.entries[from..] {
+            if !has_picture(&entry.message) {
+                continue;
+            }
+            found = true;
+            for part in &mut Arc::make_mut(&mut entry.message).parts {
+                match part {
+                    Part::Image { .. } => *part = Part::Text { text: GONE.into() },
+                    Part::ToolResult(result) => {
+                        for content in &mut result.content {
+                            if matches!(content, ToolContent::Image { .. }) {
+                                *content = ToolContent::Text { text: GONE.into() };
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            entry.tokens = estimate_message(&entry.message);
+        }
+        found
     }
 
     /// The number of the event of the first message from `place` on.
@@ -129,6 +178,8 @@ impl History {
         let entry = Entry { message: Arc::new(start), tokens, number: None };
         self.entries.splice(..upto, [entry]);
         self.counted = None;
+        self.extras.clear();
+        self.count_extras(0);
     }
 
     /// What takes the most room, for the person.
@@ -176,6 +227,16 @@ impl History {
     pub fn messages(&self) -> Vec<Arc<Message>> {
         self.entries.iter().map(|entry| Arc::clone(&entry.message)).collect()
     }
+}
+
+fn has_picture(message: &Message) -> bool {
+    message.parts.iter().any(|part| match part {
+        Part::Image { .. } => true,
+        Part::ToolResult(result) => {
+            result.content.iter().any(|content| matches!(content, ToolContent::Image { .. }))
+        }
+        _ => false,
+    })
 }
 
 fn cleared(message: &Message) -> Message {
