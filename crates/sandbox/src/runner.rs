@@ -45,17 +45,21 @@ impl SandboxRunner {
         Self { session: Arc::new(session) }
     }
 
-    /// Counts from now on, for commands that run already too.
-    #[cfg(unix)]
+    /// Counts from now on, for commands that run already too. Nothing holds to it on Windows,
+    /// where no command is confined.
+    #[cfg_attr(not(unix), allow(unused_variables, reason = "no command is confined there"))]
     pub fn set_network_policy(&self, policy: NetworkPolicy) {
+        #[cfg(unix)]
         self.session.network.set(policy);
     }
 
     /// Hosts that commands asked for and the policy refused, since the last call. This is what
     /// to ask the person about.
-    #[cfg(unix)]
     pub fn take_refused_hosts(&self) -> Vec<String> {
-        self.session.network.take_refused()
+        #[cfg(unix)]
+        return self.session.network.take_refused();
+        #[cfg(not(unix))]
+        Vec::new()
     }
 
     #[cfg(all(test, unix))]
