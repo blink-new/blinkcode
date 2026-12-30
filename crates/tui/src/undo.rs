@@ -111,6 +111,9 @@ impl Row<'_> {
 }
 
 fn title(plan: &RewindPlan) -> String {
+    if plan.file_count == 0 && plan.conflicts.is_empty() && plan.uncovered.is_empty() {
+        return "No file changed since then".to_owned();
+    }
     let files = format::plural(plan.file_count as usize, "file goes back", "files go back");
     match (plan.conflicts.len(), plan.uncovered.len()) {
         (0, 0) => format!("{files}, nothing is lost"),
@@ -140,15 +143,43 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     out
 }
 
-pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
-    let mut out =
-        vec![Choice::new("Undo files and conversation", "enter"), Choice::new("Undo only the files", "")];
+/// What an answer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    Go {
+        files: bool,
+        conversation: bool,
+        /// Also what the person changed since. A copy of that is kept.
+        overwrite: bool,
+    },
+    /// Show the earlier prompts, to go back to one of them.
+    Further,
+    Leave,
+}
+
+/// The answers, the likeliest first and the way out last.
+pub fn answers(plan: &RewindPlan) -> Vec<(Choice, Act)> {
+    let go = |files, conversation, overwrite| Act::Go { files, conversation, overwrite };
+    let mut out = Vec::new();
+    if plan.file_count == 0 && plan.conflicts.is_empty() {
+        out.push((Choice::new("Go back to there", ""), go(true, true, false)));
+    } else {
+        out.push((Choice::new("Undo files and conversation", ""), go(true, true, false)));
+        out.push((Choice::new("Undo only the files", ""), go(true, false, false)));
+        out.push((Choice::new("Undo only the conversation", ""), go(false, true, false)));
+    }
     if !plan.conflicts.is_empty() {
         let what = if plan.conflicts.len() == 1 { "the one" } else { "those" };
-        out.push(Choice::new(format!("Undo all, also {what} you changed (a copy is kept)"), ""));
+        let label = format!("Undo all, also {what} you changed (a copy is kept)");
+        out.push((Choice::new(label, ""), go(true, true, true)));
     }
-    out.push(Choice::new("Leave everything as it is", "esc"));
+    out.push((Choice::new("Go back further", ""), Act::Further));
+    out.push((Choice::new("Leave everything as it is", "esc"), Act::Leave));
     out
+}
+
+pub fn choices(plan: &RewindPlan) -> Vec<Choice> {
+    answers(plan).into_iter().map(|(choice, _)| choice).collect()
 }
 
 #[cfg(test)]

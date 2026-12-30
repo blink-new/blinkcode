@@ -10,8 +10,9 @@ use crate::{
     input::{Code, Key},
     markdown::Document,
     question::Panel,
-    style::{SOFT, TEXT, WARN},
+    style::{SOFT, TEXT},
     text::Line,
+    whole::{Whole, with_hint},
 };
 
 /// How a yes goes on, the one with fewer rights first: that is where a careless Enter lands.
@@ -25,7 +26,6 @@ pub fn yeses(forbidden: &[PermissionMode]) -> Vec<(PermissionMode, &'static str)
 }
 
 const EDITOR: &str = "ctrl+g opens it in your editor";
-const READ_ON: &str = "enter reads on";
 
 #[derive(Debug)]
 pub struct Plan {
@@ -36,12 +36,7 @@ pub struct Plan {
     modes: Vec<(PermissionMode, &'static str)>,
     /// The marked row: a yes, or behind the last one the person's own words.
     selected: usize,
-    scroll: usize,
-    /// How far it can be scrolled, and by how much at once, in the last frame.
-    most: usize,
-    page: usize,
-    /// Its last row has been on the screen.
-    is_read: bool,
+    window: Whole,
     words: Composer,
 }
 
@@ -63,16 +58,13 @@ impl Plan {
             is_changed: false,
             modes: yeses(forbidden),
             selected: 0,
-            scroll: 0,
-            most: 0,
-            page: 1,
-            is_read: false,
+            window: Whole::default(),
             words: Composer::default(),
         }
     }
 
     pub fn is_read(&self) -> bool {
-        self.is_read
+        self.window.is_read()
     }
 
     fn is_writing(&self) -> bool {
@@ -80,18 +72,13 @@ impl Plan {
     }
 
     pub fn scroll_page(&mut self, forward: bool) {
-        let page = self.page as isize;
-        self.scroll(if forward { page } else { -page });
-    }
-
-    fn scroll(&mut self, by: isize) {
-        self.scroll = self.scroll.saturating_add_signed(by).min(self.most);
+        self.window.scroll_page(forward);
     }
 
     /// Mark a row that was clicked. True when it is a yes that could be given now.
     pub fn mark(&mut self, row: usize) -> bool {
         self.selected = row.min(self.modes.len());
-        self.is_read && !self.is_writing()
+        self.is_read() && !self.is_writing()
     }
 
     /// The person saw all of it in the editor.
@@ -102,14 +89,13 @@ impl Plan {
         if text.trim() != self.text.source().trim() {
             (self.text, self.is_changed) = (Document::new(text), true);
         }
-        (self.scroll, self.is_read) = (0, true);
+        self.window.was_read();
         Ok(())
     }
 
     /// A key that counts. Before the end was seen, those that would answer read on.
     pub fn key(&mut self, key: Key) -> Option<Said> {
         let is_plain = !(key.shift || key.alt || key.ctrl);
-        let page = self.page as isize;
         match key.code {
             Code::Char('g') if key.ctrl => return Some(Said::Edit(self.text.source().to_owned())),
             Code::Escape if self.is_writing() => return Some(Said::Stop(self.words.full_text())),
@@ -120,18 +106,18 @@ impl Plan {
                 let feedback = Some(self.words.full_text()).filter(|text| !text.trim().is_empty())?;
                 return Some(Said::Answer(PlanAnswer::Revise { feedback: Some(feedback) }));
             }
-            Code::Enter if is_plain && self.is_read => return self.approve(self.selected),
-            Code::Enter if is_plain => self.scroll(page),
+            Code::Enter if is_plain && self.is_read() => return self.approve(self.selected),
+            Code::Enter if is_plain => self.window.scroll_page(true),
             Code::Up if self.is_writing() && self.words.go_row(false) => {}
-            Code::Up if self.selected == 0 => self.scroll(-3),
+            Code::Up if self.selected == 0 => self.window.scroll(-3),
             Code::Up => self.selected -= 1,
             Code::Down if self.is_writing() => drop(self.words.go_row(true)),
-            Code::Down if self.scroll < self.most => self.scroll(3),
+            Code::Down if !self.window.is_at_end() => self.window.scroll(3),
             Code::Down => self.selected += 1,
-            Code::Char(' ') if !self.is_writing() => self.scroll(page),
+            Code::Char(' ') if !self.is_writing() => self.window.scroll_page(true),
             Code::Char(digit @ '1'..='9') if is_plain && !self.is_writing() => {
                 let row = digit as usize - '1' as usize;
-                if row < self.modes.len() && self.is_read {
+                if row < self.modes.len() && self.is_read() {
                     return self.approve(row);
                 } else if row == self.modes.len() {
                     self.selected = row;
@@ -160,38 +146,19 @@ impl Plan {
 
     pub fn rows(&mut self, width: usize, height: usize, armed: bool) -> Panel {
         let mut rows = vec![title(self.is_changed, width), Line::default()];
-        let hint = |row: usize, words: &str, key: Key| {
-            Area::new(row, width.saturating_sub(words.len())..width, Hit::Key(key))
-        };
-        let mut areas = vec![hint(0, EDITOR, Key { ctrl: true, ..Key::new(Code::Char('g')) })];
+        let editor = Hit::Key(Key { ctrl: true, ..Key::new(Code::Char('g')) });
+        let mut areas = vec![Area::new(0, width.saturating_sub(EDITOR.len())..width, editor)];
         let own_words = self.word_rows(width, armed);
         let fixed = rows.len() + 1 + self.modes.len() + own_words.len();
         let room = height.saturating_sub(fixed).max(1);
         self.text.height(width);
         let text: Vec<Line> = self.text.drawn().cloned().collect();
-        // A row above and one below say how much is hidden there, where there is room for them.
-        let count = text.len();
-        let signs = usize::from(count > room && room > 2);
-        self.most = count.saturating_sub(room - signs);
-        self.page = room.saturating_sub(2 * signs + 1).max(1);
-        self.scroll = self.scroll.min(self.most);
-        self.is_read |= self.scroll == self.most;
-        let (above, below) = (self.scroll * signs, (self.most - self.scroll) * signs);
-        let window = room - usize::from(above > 0) - usize::from(below > 0);
-        if above > 0 {
-            areas.push(hint(rows.len(), "pgup", Key::new(Code::PageUp)));
-            rows.push(hidden(above, "above", "pgup", width));
-        }
-        rows.extend(text.into_iter().skip(self.scroll).take(window));
-        if below > 0 {
-            areas.push(hint(rows.len(), READ_ON, Key::new(Code::PageDown)));
-            rows.push(hidden(count - self.scroll - window, "below", READ_ON, width));
-        }
+        self.window.rows(text, room, width, &mut rows, &mut areas);
         rows.push(Line::default());
 
         let first = rows.len();
         let labels: Vec<_> = self.modes.iter().map(|(_, label)| Choice::new(*label, "")).collect();
-        rows.extend(choices::rows(&labels, self.selected, armed && self.is_read, width));
+        rows.extend(choices::rows(&labels, self.selected, armed && self.is_read(), width));
         let start = rows.len();
         rows.extend(own_words);
         areas.extend((first..start).enumerate().map(|(at, row)| Area::new(row, 0..width, Hit::Choice(at))));
@@ -202,7 +169,7 @@ impl Plan {
             let (col, row) = self.words.place(&drawn);
             (col + 3, start + row)
         });
-        let is_shown = armed && (self.is_read || self.is_writing());
+        let is_shown = armed && (self.is_read() || self.is_writing());
         Panel { rows, mark: is_shown.then_some(first + self.selected), cursor, areas }
     }
 
@@ -234,21 +201,6 @@ fn title(is_changed: bool, width: usize) -> Line {
         line.push("   changed by you", SOFT);
     }
     with_hint(line, EDITOR, width)
-}
-
-fn hidden(count: usize, place: &str, key: &str, width: usize) -> Line {
-    let rows = if count == 1 { "row" } else { "rows" };
-    with_hint(Line::new(&format!("⋯ {count} more {rows} {place}"), WARN), key, width)
-}
-
-/// `hint` at the right edge, when there is room.
-fn with_hint(mut line: Line, hint: &str, width: usize) -> Line {
-    let spare = width.saturating_sub(line.width() + hint.len());
-    if spare > 2 {
-        line.push(&" ".repeat(spare), TEXT);
-        line.push(hint, SOFT);
-    }
-    line
 }
 
 #[cfg(test)]

@@ -1,12 +1,15 @@
 //! What each key does. The topmost thing on the screen gets it first.
 
 use super::*;
+use blinkcode_protocol::report::FileCount;
+
 use crate::{
     ask::Done,
     commands::{Asked, BUILTINS},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
     plan::Said,
+    receipt,
 };
 
 /// How many rows one turn of the wheel moves.
@@ -370,12 +373,17 @@ impl App {
             }
             (true, false) => {}
             (true, true) => {
-                self.unsent = Some(std::mem::take(&mut self.draft));
-                self.said = None;
-                self.menu = Some(Menu::new(Kind::Turn, 0));
-                self.search(String::new());
+                self.open_prompts();
             }
         }
+    }
+
+    /// The prompts of this session, to go back to before one of them.
+    fn open_prompts(&mut self) {
+        self.unsent = Some(std::mem::take(&mut self.draft));
+        self.said = None;
+        self.menu = Some(Menu::new(Kind::Turn, 0));
+        self.search(String::new());
     }
 
     /// The modes in the order of what may happen without a question. The one without any
@@ -768,11 +776,11 @@ impl App {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
             Kind::Turn => {
-                let prompt = |(seq, text): (u64, &str)| Item {
+                let prompt = |(seq, text, files): (u64, &str, FileCount)| Item {
                     value: Some(seq.to_string()),
-                    ..Item::new(text::prose(text).replace('\n', " "), "")
+                    ..Item::new(text::prose(text).replace('\n', " "), receipt::in_short(&files))
                 };
-                self.transcript.prompts().map(prompt).collect()
+                self.transcript.turns().map(prompt).collect()
             }
             _ => {
                 self.history.iter().rev().map(|prompt| Item::new(prompt, "").that_wants_more(true)).collect()
@@ -1102,18 +1110,15 @@ impl App {
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),
                 trust::Outcome::LeaveOff => {}
             },
-            (What::Undo(plan), choice) => {
-                let has_conflicts = !plan.conflicts.is_empty();
-                let overwrite = if has_conflicts && choice == 2 { plan.conflicts } else { Vec::new() };
-                if choice < 2 || !overwrite.is_empty() {
-                    self.commands.push(Command::Rewind {
-                        to_event: plan.to_event,
-                        files: true,
-                        conversation: choice != 1,
-                        overwrite,
-                    });
+            (What::Undo(plan), choice) => match undo::answers(&plan).get(choice).map(|(_, act)| *act) {
+                Some(undo::Act::Go { files, conversation, overwrite }) => {
+                    let overwrite = if overwrite { plan.conflicts } else { Vec::new() };
+                    let to_event = plan.to_event;
+                    self.commands.push(Command::Rewind { to_event, files, conversation, overwrite });
                 }
-            }
+                Some(undo::Act::Further) => self.open_prompts(),
+                Some(undo::Act::Leave) | None => {}
+            },
         }
     }
 }

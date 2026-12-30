@@ -707,6 +707,19 @@ impl Transcript {
     }
 
     /// The prompts of the session, each with its number, the newest first.
+    /// The same, with what changed after each of them until the next.
+    pub fn turns(&self) -> impl Iterator<Item = (u64, &str, FileCount)> {
+        let mut files = FileCount::default();
+        self.items.iter().rev().filter_map(move |item| match &item.body {
+            Body::Receipt { receipt, .. } => {
+                files = receipt.files.clone();
+                None
+            }
+            Body::Prompt { text, .. } => Some((item.seq, text.as_str(), std::mem::take(&mut files))),
+            _ => None,
+        })
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.items.iter().rev().filter_map(|item| match &item.body {
             Body::Prompt { text, .. } => Some((item.seq, text.as_str())),
