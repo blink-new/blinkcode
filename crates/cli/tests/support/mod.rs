@@ -1,0 +1,150 @@
+//! Runs the real program with a home of its own against a scripted model.
+
+#![allow(dead_code, reason = "each test file uses its own part")]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+use std::{path::PathBuf, process::Stdio, time::Duration};
+
+use blinkcode_testkit::{FakeModel, Reply};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{io::AsyncWriteExt, process::Command};
+
+pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
+pub const MODEL: &str = "test/model";
+
+pub struct Stage {
+    pub model: FakeModel,
+    pub home: TempDir,
+    pub project: TempDir,
+}
+
+pub struct Ended {
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Stage {
+    pub async fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
+        let model = FakeModel::start(replies).await.unwrap();
+        let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
+            "modalities": {"input": ["text", "image"]}, "supported_parameters": ["tools"],
+            "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+            "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                       {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
+        model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+        Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() }
+    }
+
+    pub fn write(&self, name: &str, content: &str) -> PathBuf {
+        let path = self.project.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.project.path().join(name)).unwrap()
+    }
+
+    /// The program with this home and project, and nothing of whoever runs the tests.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_blinkcode"));
+        command
+            .args(args)
+            .current_dir(self.project.path())
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
+            .env("BLINKCODE_HOME", self.home.path().join("blinkcode"))
+            .env("BLINK_APIS_URL", self.model.url())
+            .env("BLINK_APP_URL", self.model.url())
+            .env("BLINK_API_KEY", KEY)
+            .env("BLINKCODE_MODEL", MODEL)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for name in ["PATH", "SYSTEMROOT", "SystemRoot", "TEMP", "TMP", "TMPDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        command
+    }
+
+    pub async fn run(&self, args: &[&str]) -> Ended {
+        self.end(self.command(args), None).await
+    }
+
+    pub async fn run_with_stdin(&self, args: &[&str], stdin: &str) -> Ended {
+        self.end(self.command(args), Some(stdin)).await
+    }
+
+    pub async fn end(&self, mut command: Command, stdin: Option<&str>) -> Ended {
+        if stdin.is_some() {
+            command.stdin(Stdio::piped());
+        }
+        let mut child = command.spawn().unwrap();
+        if let Some(text) = stdin {
+            let mut pipe = child.stdin.take().unwrap();
+            pipe.write_all(text.as_bytes()).await.unwrap();
+        }
+        ended(child).await
+    }
+
+    /// The requests for an answer, without the model list.
+    pub fn asked(&self) -> Vec<Value> {
+        self.model
+            .requests()
+            .into_iter()
+            .filter(|request| request.path.ends_with("/chat/completions"))
+            .map(|request| request.body)
+            .collect()
+    }
+}
+
+pub async fn ended(child: tokio::process::Child) -> Ended {
+    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .expect("the program ends within 20 s")
+        .unwrap();
+    Ended {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+impl Ended {
+    /// Every line of stdout as JSON. One that isn't fails the test.
+    pub fn lines(&self) -> Vec<Value> {
+        self.stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{error} in {line:?}")))
+            .collect()
+    }
+
+    pub fn result(&self) -> Value {
+        let results: Vec<Value> = self.lines().into_iter().filter(|line| line["type"] == "result").collect();
+        assert_eq!(results.len(), 1, "exactly one result: {}\n{}", self.stdout, self.stderr);
+        assert_eq!(self.lines().last().unwrap()["type"], "result", "the result is the last line");
+        results.into_iter().next().unwrap()
+    }
+}
+
+/// The text of the last message of a request.
+pub fn last_text(request: &Value) -> String {
+    text_of(request["messages"].as_array().unwrap().last().unwrap())
+}
+
+pub fn text_of(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => {
+            parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
+}

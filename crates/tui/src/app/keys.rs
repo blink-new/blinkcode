@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    commands::{self, Asked, BUILTINS},
+    commands::{Asked, BUILTINS},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
 };
@@ -385,7 +385,10 @@ impl App {
         let before = &self.draft.text()[..self.draft.cursor()];
         let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
         let word_text = &before[word..];
-        let found = if self.is_command && word == 0 && word_text.starts_with('/') {
+        let argument = self.argument_start(before);
+        let found = if let Some(from) = argument {
+            Some((Kind::Argument, from))
+        } else if self.is_command && word == 0 && word_text.starts_with('/') {
             Some((Kind::Command, word + 1))
         } else {
             word_text.starts_with('@').then_some((Kind::File, word + 1))
@@ -397,12 +400,61 @@ impl App {
         let is_open = self.menu.as_ref().is_some_and(|menu| (menu.kind, menu.from) == (kind, from));
         if !is_open {
             // Only the sign itself, typed now, opens it: Esc keeps it closed for this word.
-            if !matches!(key.code, Code::Char('/' | '@')) || before.len() != from {
+            let is_sign = match kind {
+                Kind::Argument => key.code == Code::Char(' '),
+                _ => matches!(key.code, Code::Char('/' | '@')),
+            };
+            if !is_sign || before.len() != from {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
         }
         self.search(before[from..].to_owned());
+    }
+
+    /// Where the argument of a command begins, when we know what may stand there.
+    fn argument_start(&self, before: &str) -> Option<usize> {
+        let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
+        let is_one_word = !rest.contains(char::is_whitespace);
+        let is_known =
+            !commands::choices(name).is_empty() || (self.names_model(name) && !self.models.is_empty());
+        (is_one_word && is_known).then(|| before.len() - rest.len())
+    }
+
+    fn names_model(&self, name: &str) -> bool {
+        commands::find(name).is_some_and(|builtin| builtin.name == "model")
+    }
+
+    fn arguments(&self) -> Vec<Item> {
+        let name = self.command_name();
+        let item = |label: &str, detail: &str| Item {
+            label: label.to_owned(),
+            detail: format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
+            wants_more: false,
+        };
+        if self.names_model(name) {
+            return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
+        }
+        commands::choices(name).iter().map(|(value, detail)| item(value, detail)).collect()
+    }
+
+    fn command_name(&self) -> &str {
+        self.draft.text().trim_start_matches('/').split(' ').next().unwrap_or("")
+    }
+
+    /// Choosing it would change nothing.
+    fn is_in_use(&self, name: &str, value: &str) -> bool {
+        match commands::read(&format!("/{name} {value}")) {
+            Asked::Engine(Command::SetModel { model }) => model == self.model,
+            Asked::Engine(Command::SetEffort { effort }) => Some(effort) == self.effort,
+            Asked::Engine(Command::SetPermissionMode { mode }) => mode == self.mode,
+            _ => false,
+        }
+    }
+
+    /// The models to choose from, best known first.
+    pub fn set_models(&mut self, models: Vec<commands::Choice>) {
+        self.models = models;
     }
 
     fn search(&mut self, query: String) {
@@ -418,6 +470,7 @@ impl App {
         }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
+            Kind::Argument => self.arguments(),
             _ => self
                 .history
                 .iter()
@@ -427,10 +480,18 @@ impl App {
         };
         let found =
             fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
-        let order =
-            if query.is_empty() { (0..all.len().min(RESULTS)).collect() } else { found.unwrap_or_default() };
+        let is_choice = kind == Kind::Argument && query.is_empty();
+        let order = match found {
+            Some(found) if !query.is_empty() => found,
+            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+        };
+        // Enter right away changes nothing.
+        let name = self.command_name();
+        let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
         if let Some(menu) = &mut self.menu {
+            menu.holds(all.len());
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), true);
+            menu.selected = in_use.flatten().unwrap_or(0);
         }
     }
 
@@ -475,7 +536,7 @@ impl App {
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 if menu.marked().is_none() {
                     // Nothing fits, so there is nothing to take.
-                    let is_command = menu.kind == Kind::Command;
+                    let is_command = matches!(menu.kind, Kind::Command | Kind::Argument);
                     self.menu = None;
                     if is_command {
                         self.send();
@@ -513,7 +574,14 @@ impl App {
                 if may_run && !item.wants_more {
                     self.send();
                 } else {
-                    self.draft.type_text(" ");
+                    // The list of what may follow opens at once.
+                    self.edit_draft(Code::Char(' ').into());
+                }
+            }
+            Kind::Argument => {
+                self.draft.complete(menu.from, &item.label);
+                if may_run {
+                    self.send();
                 }
             }
         }
