@@ -129,6 +129,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
             hooks,
             agents: Agents::default(),
             review: None,
+            second_look: None,
         },
     );
     let session = Arc::new(session);

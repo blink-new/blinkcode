@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::path::PathBuf;
+
 use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
 use serde_json::{Value, json};
 use support::*;
@@ -22,9 +24,13 @@ fn at_work(stage: &Stage, company: &TempDir, args: &[&str]) -> Command {
     command
 }
 
+/// A place that is protected in the project, where only `bypass` writes without a question.
+fn target(stage: &Stage) -> PathBuf {
+    stage.project.path().join(".vscode/new.txt")
+}
+
 fn writes(stage: &Stage) -> Reply {
-    let path = stage.project.path().join("new.txt");
-    Reply::tool_calls(&[("c1", "Write", json!({"file_path": path, "content": "new"}))])
+    Reply::tool_calls(&[("c1", "Write", json!({"file_path": target(stage), "content": "new"}))])
 }
 
 const LINES: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
@@ -93,7 +99,7 @@ async fn nobody_gets_the_mode_the_company_forbids() {
     let lines = told(&stage, &company, &[], json!({"type": "set_permission_mode", "mode": "bypass"})).await;
     let why = notices(&lines);
     assert!(why.contains("stays as it was. this permission mode is refused by your company"), "{why}");
-    assert!(!stage.project.path().join("new.txt").exists(), "in none of six ways");
+    assert!(!target(&stage).exists(), "in none of six ways");
 }
 
 /// Without a company, only a session that was started without limits goes back to that.
@@ -108,11 +114,11 @@ async fn a_running_session_does_not_lose_its_limits() {
             stage.model.push(reply);
         }
         let lines = told(&stage, &nobody, more, wish.clone()).await;
-        assert_eq!(stage.project.path().join("new.txt").exists(), may, "{}", notices(&lines));
+        assert_eq!(target(&stage).exists(), may, "{}", notices(&lines));
         last = lines[0]["session_id"].as_str().unwrap().to_owned();
     }
     // A session that worked without limits doesn't come back like that by itself.
-    std::fs::remove_file(stage.project.path().join("new.txt")).unwrap();
+    std::fs::remove_file(target(&stage)).unwrap();
     for reply in [writes(&stage), Reply::text("No.")] {
         stage.model.push(reply);
     }

@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{HostEvent, OpenFrom, OpenSession};
+use blinkcode_protocol::{HostEvent, OpenFrom, OpenSession, PermissionMode};
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -66,7 +66,10 @@ impl Client {
 
     async fn open(&mut self, stage: &Stage, session: &str, from: OpenFrom) -> Value {
         let cwd = stage.project.path().display().to_string();
-        let open = OpenSession { session: session.into(), cwd, from, ..OpenSession::default() };
+        // Said, because a session in a folder without surprises may edit without asking.
+        let permission_mode = Some(PermissionMode::Default);
+        let open =
+            OpenSession { session: session.into(), cwd, from, permission_mode, ..OpenSession::default() };
         let mut open = serde_json::to_value(open).unwrap();
         open["type"] = "open".into();
         self.say(open).await;
