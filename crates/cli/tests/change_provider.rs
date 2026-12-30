@@ -215,7 +215,7 @@ async fn the_list_has_the_models_of_every_provider() {
     terminal.type_text("llama").unwrap();
     terminal.wait_for("64k context   local").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Asks first   ollama:qwen4:30b").unwrap();
+    wait_for_bottom(&terminal, "ollama:qwen4:30b");
     say(&terminal, "go");
     terminal.wait_for("From this computer.").unwrap();
     assert_eq!(asked(&ollama)[0].body["model"], "qwen4:30b");
@@ -242,7 +242,7 @@ async fn a_change_says_what_reading_everything_again_costs() {
     terminal.wait_for("Short.").unwrap();
     ended(&terminal);
     choose(&terminal, "/model test/other");
-    terminal.wait_for("Asks first   other").unwrap();
+    wait_for_bottom(&terminal, "other");
     say(&terminal, "two");
     terminal.wait_for("Long.").unwrap();
     ended(&terminal);

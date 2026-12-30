@@ -44,6 +44,9 @@ settings! {
         env "env": BTreeMap<String, String> = Join, Trusted;
         /// How shell commands run.
         commands "commands": Commands = Join, Anyone;
+        /// What lays out a file after an edit, by its ending, such as `"py": "black -q -"`. It gets
+        /// the text on its input and prints it laid out. `$FILE` is the path. Empty is off.
+        formatters "formatters": BTreeMap<String, String> = Join, Person;
 
         /// MCP servers, by name.
         mcp_servers "mcpServers": BTreeMap<String, McpEntry> = Join, Trusted;

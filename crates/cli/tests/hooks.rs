@@ -4,8 +4,6 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -65,7 +63,9 @@ async fn every_moment_has_its_hook() {
     stage.model.push(Reply::tool_calls(&[("c3", "Task", task)]));
     stage.model.push(Reply::text("Seven."));
     stage.model.push(Reply::text("Done."));
-    let ended = stage.run(&["-p", "go", "--output-format", "json", "--settings", &settings]).await;
+    let args =
+        ["-p", "go", "--output-format", "json", "--permission-mode", "default", "--settings", &settings];
+    let ended = stage.run(&args).await;
     let id = ended.result()["session_id"].as_str().unwrap().to_owned();
     stage.model.push(Reply::text("A summary."));
     let ended = stage.run(&["-p", "/compact", "--resume", &id, "--settings", &settings]).await;
@@ -174,18 +174,16 @@ async fn a_hook_holds_the_turn_open_and_not_for_ever() {
 async fn a_hook_that_fails_or_hangs_stops_nothing() {
     let stage = Stage::new([]).await;
     stage.write("a.txt", "one");
-    let slow = json!({"type": "command", "command": "sleep 20", "timeout": 1});
+    let slow = json!({"type": "command", "command": "sleep 600", "timeout": 1});
     let settings = json!({"hooks": {"PreToolUse": [
         {"hooks": [command("echo 'out of paper' >&2; exit 7"), slow]},
     ]}});
     stage.model.push(read_call(&stage, "c1", "a.txt"));
     stage.model.push(Reply::text("Done."));
-    let began = Instant::now();
     let ended = stage.run(&["-p", "read", "--settings", &settings.to_string()]).await;
-    assert!(began.elapsed() < Duration::from_secs(8));
     assert_eq!(ended.code, Some(0));
     assert!(last_text(&stage.asked()[1]).contains("one"));
-    for words in ["exit code 7. out of paper", "`sleep 20`", "longer than 1 s"] {
+    for words in ["exit code 7. out of paper", "`sleep 600`", "longer than 1 s"] {
         assert!(ended.stderr.contains(words), "{words}: {}", ended.stderr);
     }
 }
@@ -208,7 +206,8 @@ async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
 async fn a_hook_in_the_background_reports_later() {
     let stage = Stage::new([]).await;
     stage.write("a.txt", "one");
-    let slow = json!({"type": "command", "command": "sleep 0.6; echo 'Two tests fail.' >&2; exit 2", "asyncRewake": true});
+    let slow = json!({"type": "command", "asyncRewake": true,
+        "command": "while [ ! -f go ]; do sleep 0.02; done; echo 'Two tests fail.' >&2; exit 2"});
     stage.model.push(read_call(&stage, "c1", "a.txt"));
     stage.model.push(Reply::text("Read."));
     stage.model.push(Reply::text("I look at the tests."));
@@ -220,6 +219,7 @@ async fn a_hook_in_the_background_reports_later() {
     talk.say(&said("read")).await;
     talk.until("turn_finished").await;
     assert_eq!(stage.asked().len(), 2, "nobody waited for it");
+    stage.write("go", "");
     talk.until("turn_finished").await;
     assert!(last_text(&stage.asked()[2]).contains("Two tests fail."));
     talk.finish().await;
@@ -264,4 +264,52 @@ async fn a_hook_hears_of_a_failure() {
     let ended = stage.run(&["-p", "go", "--settings", &settings]).await;
     assert_eq!(ended.code, Some(4), "{}", ended.stderr);
     assert_eq!(seen(&stage, "StopFailure")[0]["error"], "payment");
+}
+
+/// F-0286: a script written for Claude Code stops a command, and the same hook in two files runs
+/// once.
+#[tokio::test]
+async fn a_script_for_claude_code_stops_a_command() {
+    let stage = Stage::new([]).await;
+    let script = "#!/usr/bin/env bash\ncommand=$(cat | sed -n 's/.*\"command\": *\"\\([^\"]*\\)\".*/\\1/p')\necho x >> \"$CLAUDE_PROJECT_DIR/runs\"\nif [[ \"$command\" == rm* ]]; then echo \"Deleting is not allowed: $command\" >&2; exit 2; fi\n";
+    let path = stage.home.path().join("guard.sh");
+    std::fs::write(&path, script).unwrap();
+    let hook = json!({"type": "command", "command": format!("bash '{}'", path.display())});
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}).to_string();
+    let home = stage.home.path().join(".claude/settings.json");
+    std::fs::create_dir_all(home.parent().unwrap()).unwrap();
+    std::fs::write(home, &hooks).unwrap();
+    let call = json!({"command": "rm -rf build", "description": "clean"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", call)]));
+    stage.model.push(Reply::text("I leave it."));
+    let args = ["--output-format", "stream-json", "--include-hook-events"];
+    let ended = stage.run(&[&["-p", "clean up", "--settings", &hooks], &args[..]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let result = last_text(&stage.asked()[1]);
+    assert!(result.contains("Deleting is not allowed: rm -rf build"), "{result}: {}", ended.stdout);
+    assert_eq!(stage.read("runs"), "x\n", "once, although it stands in two files");
+}
+
+/// F-0301: a hook that is written while a session runs counts with the next call.
+#[tokio::test]
+async fn a_new_hook_counts_at_once() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    for n in 0..2 {
+        stage.model.push(read_call(&stage, "c1", "a.txt"));
+        stage.model.push(Reply::text("Read."));
+        talk.say(&said("read it")).await;
+        talk.until("result").await;
+        let result = last_text(&stage.asked()[n * 2 + 1]);
+        assert_eq!(result.contains("not any more"), n == 1, "{result}");
+        let hook = command("echo 'not any more' >&2; exit 2");
+        let file = stage.home.path().join("blinkcode/settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, only("PreToolUse", hook)).unwrap();
+    }
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
 }

@@ -9,7 +9,7 @@ use support::{person::*, *};
 
 async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
     let stage = Stage::new(replies).await;
-    let terminal = open(&stage, &[], &[]);
+    let terminal = open(&stage, person::ASKS, &[]);
     terminal.wait_for("Model    model").unwrap();
     (stage, terminal)
 }
@@ -30,7 +30,7 @@ fn alt(terminal: &Terminal, letter: char) {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_typed_during_the_start_is_lost() {
     let stage = Stage::new([Reply::text("Done.")]).await;
-    let terminal = open(&stage, &[], &[]);
+    let terminal = open(&stage, person::ASKS, &[]);
     terminal.type_text("fix the bug").unwrap();
     terminal.wait_for("› fix the bug").unwrap();
     terminal.wait_for("Asks first").unwrap();

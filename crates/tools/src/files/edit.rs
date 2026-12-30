@@ -189,7 +189,7 @@ fn change(
     };
     let text = format!("Edited {name}, {}{notes}\n{shown}", diff.counts());
     let output = ToolOutput { display: Some(diff.display()), ..ToolOutput::text(text) };
-    Ok((output, Some(Changed { path: path.to_owned(), before: Some(before), after })))
+    Ok((output, Some(Changed { path: path.to_owned(), before: Some(before), after, is_moved: false })))
 }
 
 /// The text that is in a file now, if it can be written back byte for byte.
@@ -391,7 +391,7 @@ fn named(number: usize, line: &str) -> String {
 }
 
 /// The changed part with its new names, so that the next edit needs no read.
-fn with_anchors(before: &str, after: &str) -> String {
+pub fn with_anchors(before: &str, after: &str) -> String {
     let (old, new): (Vec<&str>, Vec<&str>) =
         (before.split_inclusive('\n').collect(), after.split_inclusive('\n').collect());
     let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();

@@ -19,7 +19,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::{
     ProjectId, Result, SessionId, StoreError, fsio, meta, project,
-    session::{EventKind, Imported, Lock, Paths, SessionReader},
+    session::{EventKind, Imported, Lock, Paths, SessionReader, said_by_person},
 };
 
 /// What a list shows about a session.
@@ -593,6 +593,7 @@ impl Index {
         let at = reader.position(seq)?;
         let record = reader.records(at..at + 1).ok()?.pop()?;
         match reader.whole(&record).unwrap_or(record).known()? {
+            EventBody::MessageAdded { message } if message.role == Role::User => said_by_person(message),
             EventBody::MessageAdded { message } => Some(message.plain_text()),
             _ => None,
         }
@@ -601,6 +602,15 @@ impl Index {
     /// The project of a session, if it is known here.
     pub fn project_of(&self, id: &SessionId) -> Option<ProjectId> {
         self.known(id).ok()?.map(|known| known.summary.project)
+    }
+
+    /// The session that was made from this one of another agent.
+    pub fn imported(&self, from: &Imported) -> Option<SessionId> {
+        let query =
+            "SELECT id FROM sessions WHERE imported_from = ?1 AND deleted IS NULL ORDER BY key DESC LIMIT 1";
+        let found = self
+            .with(|db| db.query_row(query, [origin_text(from)], |row| row.get::<_, String>(0)).optional());
+        found.ok()??.parse().ok()
     }
 
     /// Whether another session was forked from this one.
@@ -727,9 +737,16 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 if matches!(message.role, Role::User | Role::Assistant) =>
             {
                 let whole = if record.long.is_empty() { None } else { reader.whole(&record).ok() };
-                let text = match whole.as_ref().and_then(|w| w.known()) {
-                    Some(EventBody::MessageAdded { message }) => message.plain_text(),
-                    _ => message.plain_text(),
+                let message = match whole.as_ref().and_then(|w| w.known()) {
+                    Some(EventBody::MessageAdded { message }) => message,
+                    _ => message,
+                };
+                // What the program puts beside a prompt is nothing anybody looks for.
+                let text = if message.role == Role::User {
+                    let Some(text) = said_by_person(message) else { continue };
+                    text
+                } else {
+                    message.plain_text()
                 };
                 if kind == EventKind::Prompt {
                     prompts += 1;

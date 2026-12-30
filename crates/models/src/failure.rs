@@ -150,7 +150,11 @@ impl Place {
                  smaller.",
                 refusal.sent / 1_000_000
             );
-            return ModelError::Unavailable { message: hint, retry_after: refusal.retry_after };
+            return ModelError::Unavailable {
+                message: hint,
+                retry_after: refusal.retry_after,
+                status: refusal.status,
+            };
         }
         error
     }
@@ -186,7 +190,9 @@ impl Place {
         ));
         match status {
             // The saved key may be fine, so nobody is asked to sign in again.
-            401 | 500.. => ModelError::Unavailable { message, retry_after: refusal.retry_after },
+            401 | 500.. => {
+                ModelError::Unavailable { message, retry_after: refusal.retry_after, status: Some(status) }
+            }
             _ => ModelError::Refused { message },
         }
     }
@@ -195,7 +201,7 @@ impl Place {
         let message = self.clean(&error.message);
         match error.kind {
             FailureKind::Network | FailureKind::Unreachable | FailureKind::UnknownName => {
-                ModelError::Unavailable { message, retry_after: None }
+                ModelError::Unavailable { message, retry_after: None, status: None }
             }
             FailureKind::Offline => {
                 ModelError::Offline { message: format!("{message} It goes on by itself once there is one.") }
@@ -206,7 +212,7 @@ impl Place {
 
     pub fn interrupted(&self, why: &str) -> ModelError {
         let message = self.clean(&format!("The answer of {} broke off: {why}.", self.provider));
-        ModelError::Unavailable { message, retry_after: None }
+        ModelError::Unavailable { message, retry_after: None, status: None }
     }
 
     fn sort(
@@ -229,11 +235,11 @@ impl Place {
             Kind::Payment => ModelError::Payment { url: first_link(&message), message },
             // Only an owner can raise it, so a link to buy would mislead.
             Kind::Limit | Kind::DayLimit => ModelError::Payment { message, url: None },
-            Kind::RateLimited => ModelError::RateLimited { message, retry_after },
+            Kind::RateLimited => ModelError::RateLimited { message, retry_after, status },
             Kind::TooLong => ModelError::ContextTooLong { message },
             Kind::Refused => ModelError::Refused { message },
             Kind::BadRequest => ModelError::BadRequest { message },
-            Kind::Unavailable => ModelError::Unavailable { message, retry_after },
+            Kind::Unavailable => ModelError::Unavailable { message, retry_after, status },
         }
     }
 

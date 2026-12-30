@@ -9,9 +9,7 @@ use std::{
 
 use blinkcode_protocol::{Event, EventBody, Role};
 
-#[cfg(test)]
-use super::pack;
-use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, log};
+use super::{Header, Paths, Record, SessionId, SessionReader, line, lock::Lock, log, pack};
 use crate::{Result, StoreError, fsio, index::Index};
 
 /// What is not urgent reaches the disk itself at least this often.
@@ -81,7 +79,7 @@ struct State {
     last_seq: u64,
     last_at: u64,
     held: Vec<Event>,
-    seen: line::Seen,
+    seen: pack::Seen,
     offsets: Vec<u8>,
     problem: Option<(io::ErrorKind, String)>,
     tried: Option<Instant>,
@@ -379,7 +377,7 @@ impl State {
             last_seq: 0,
             last_at: 0,
             held: Vec::new(),
-            seen: line::Seen::new(),
+            seen: pack::Seen::default(),
             offsets: Vec::new(),
             problem: None,
             tried: None,
@@ -478,6 +476,10 @@ impl State {
         } else if self.open_end {
             lines.push(b'\n');
         }
+        // After a resume, and only when there is a long text to look for.
+        if self.seen.is_empty() && files.pack_end > 0 && self.held.iter().any(line::may_be_long) {
+            self.seen.look_into(&files.pack.file);
+        }
         for event in &self.held {
             let line = line::write(event, &mut pack, files.pack_end, &mut self.seen)
                 .map_err(StoreError::io(&path))?;
@@ -495,11 +497,11 @@ impl State {
         if !pack.is_empty()
             && let Err(e) = files.pack.append(&pack, files.pack_end)
         {
-            self.seen.clear();
+            self.seen.forget();
             return Err(StoreError::io(paths.pack())(e));
         }
         if let Err(e) = files.log.append(&lines, self.end) {
-            self.seen.clear();
+            self.seen.forget();
             self.torn = files.log.cut(self.end).is_err();
             return Err(StoreError::io(path)(e));
         }
@@ -762,7 +764,7 @@ mod tests {
         reader.records(0..reader.len()).unwrap().iter().map(|r| r.seq).collect()
     }
 
-    /// STATE-139, STATE-140, STATE-141, STATE-163, STATE-192: full at any byte, then free again.
+    /// STATE-017, STATE-139, STATE-140, STATE-141, STATE-142, STATE-163, STATE-192, AGENT-278: full at any byte, then free again.
     #[test]
     fn a_full_disk_loses_nothing() {
         let long = "x".repeat(pack::LONG + 1);
@@ -771,9 +773,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let faults = faults::current();
-            *faults.kind.lock().unwrap() =
-                [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded, io::ErrorKind::ReadOnlyFilesystem]
-                    [room % 3];
+            *faults.kind.lock().unwrap() = [
+                io::ErrorKind::StorageFull,
+                io::ErrorKind::QuotaExceeded,
+                io::ErrorKind::StaleNetworkFileHandle,
+            ][room % 3];
             faults.cut_fails.store(room % 2 == 0, SeqCst);
             faults.room.store(room as i64, SeqCst);
             let session = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();

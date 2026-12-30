@@ -475,6 +475,13 @@
       "additionalProperties": false,
       "description": "How shell commands run."
     },
+    "formatters": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "What lays out a file after an edit, by its ending, such as `\"py\": \"black -q -\"`. It gets the text on its input and prints it laid out. `$FILE` is the path. Empty is off. Ignored in a project's file."
+    },
     "mcpServers": {
       "type": "object",
       "additionalProperties": {
