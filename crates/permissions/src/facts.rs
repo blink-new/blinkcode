@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
 };
 
 use crate::{
@@ -95,6 +96,11 @@ impl Word {
         }
     }
 
+    /// `x=$1` without quotes: what stands after a space in it is a word of its own, in some shells.
+    fn can_be_several(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part, Part::Unknown(unknown) if unknown.splits))
+    }
+
     pub(crate) fn unknown(&self) -> Option<&Unknown> {
         self.parts.iter().find_map(|part| match part {
             Part::Unknown(unknown) => Some(unknown),
@@ -126,6 +132,14 @@ impl Word {
             (Some(Part::Text(text)), Part::Text(more)) => text.push_str(&more),
             (_, part) => self.parts.push(part),
         }
+    }
+
+    /// Whether this name stands in it, alone or in code such as `'mytool rm; ls'`.
+    pub(crate) fn names(&self, name: &str) -> bool {
+        let of_a_word = |c: char| c.is_alphanumeric() || "_./:@%+,=~-".contains(c);
+        self.parts.iter().any(
+            |part| matches!(part, Part::Text(text) if text.split(|c| !of_a_word(c)).any(|word| word == name)),
+        )
     }
 
     /// The word without its first `bytes` bytes of known text.
@@ -188,6 +202,8 @@ pub struct CommandFacts {
     pub(crate) pipe: usize,
     pub(crate) stage: usize,
     pub(crate) input: Option<Source>,
+    /// The functions that are defined beside it.
+    pub(crate) functions: Arc<[String]>,
 }
 
 /// The folders a command may run in. `None`: nobody knows.
@@ -232,15 +248,23 @@ enum Value {
 
 pub(crate) struct Walk<'a> {
     places: &'a Places,
+    /// Another line can have set its variables.
+    inside: bool,
     texts: Vec<Pieces>,
     variables: HashMap<String, Value>,
     /// After something that may have set any variable.
     lost: bool,
+    /// What a trap can set at any moment from now on. `all`: every variable.
+    wild: Names,
+    /// Those that can't be set any more: a command that tries fails, and the old value stays.
+    fixed: BTreeSet<String>,
     /// Each is defined once, for the whole line, so none can mean something else in one place.
     functions: HashMap<String, Rc<Node>>,
     called: BTreeSet<String>,
-    /// The line defines a function, so nothing in it may change what functions there are.
-    has_functions: bool,
+    /// The names of all of them. When there is one, nothing may change what functions there are.
+    names: Arc<[String]>,
+    /// What they can set, all together.
+    effects: Rc<Effects>,
     /// What `$1` and so on stand for, inside a function.
     given: Option<Vec<Word>>,
     calls: u32,
@@ -252,18 +276,26 @@ pub(crate) struct Walk<'a> {
     found: Vec<CommandFacts>,
 }
 
-/// The simple commands of a line, in the order they stand.
-pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places) -> Read<Vec<CommandFacts>> {
+/// The simple commands of a line, in the order they stand. `inside`: it is the text of a trap, or
+/// for a shell that another line starts, so a variable it doesn't set can hold what that line gave it.
+pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places, inside: bool) -> Read<Vec<CommandFacts>> {
     let Tree { root, texts, functions: names } = tree;
     let functions = functions(&root, &names)?;
+    let mut all = Names::default();
+    functions.iter().for_each(|(_, body)| all.collect(body));
+    let effects = Rc::new(Effects { names: names.iter().cloned().collect(), all });
     let mut walk = Walk {
         places,
+        inside,
         texts,
         variables: HashMap::new(),
         lost: false,
+        wild: Names::default(),
+        fixed: BTreeSet::new(),
+        effects,
         functions: HashMap::new(),
         called: BTreeSet::new(),
-        has_functions: !functions.is_empty(),
+        names: names.clone().into(),
         given: None,
         calls: 0,
         place: Place::START,
@@ -274,13 +306,15 @@ pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places) -> Read<Vec<Command
         found: Vec::new(),
     };
     walk.visit(&root, &cwds)?;
-    // One that nobody calls by name may be called by the shell, with anything.
-    for (name, body) in functions {
-        if !walk.called.contains(name) {
-            walk.lose();
-            walk.place = Place { function: true, conditional: true, repeated: true, ..Place::START };
-            walk.visit(body, &Cwds(None))?;
-        }
+    // One that nobody calls plainly may be called with anything: by the shell itself, or where its
+    // name is only a word of something else, as in `time f x` and `trap 'f x' EXIT`.
+    let mut open = functions;
+    while let Some(at) = open.iter().position(|(name, _)| !walk.called.contains(*name) || walk.mentions(name))
+    {
+        let (_, body) = open.swap_remove(at);
+        walk.lose();
+        walk.place = Place { function: true, conditional: true, repeated: true, ..Place::START };
+        walk.visit(body, &Cwds(None))?;
     }
     Ok(walk.found)
 }
@@ -400,6 +434,15 @@ fn is_calculated(name: &str) -> bool {
 }
 
 impl Walk<'_> {
+    /// A plain call is followed into the function, so its name isn't among the words of anything.
+    fn mentions(&self, name: &str) -> bool {
+        self.found.iter().any(|command| command.words.iter().any(|word| word.names(name)))
+    }
+
+    fn nothing_set(&self) -> Names {
+        Names { functions: Some(Rc::clone(&self.effects)), ..Names::default() }
+    }
+
     fn visit(&mut self, node: &Node, cwds: &Cwds) -> Read<After> {
         match node {
             Node::Simple(simple) => self.simple(simple, cwds),
@@ -416,7 +459,15 @@ impl Walk<'_> {
                 }
                 let after = self.compound(compound, cwds);
                 self.input = input;
-                after
+                if redirects.is_empty() || matches!(compound.as_ref(), Compound::Function { .. }) {
+                    return after;
+                }
+                // Without the file nothing in it runs.
+                let mut names = self.nothing_set();
+                names.collect_compound(compound);
+                self.forget_all(names);
+                let end = after.map(|after| cwds.or(&after.done).or(&after.failed))?;
+                Ok(After { done: end.clone(), failed: end })
             }
         }
     }
@@ -444,7 +495,7 @@ impl Walk<'_> {
                 background: outer.background || link.background,
                 ..outer
             };
-            let mut names = Names::default();
+            let mut names = self.nothing_set();
             if depends || link.background {
                 names.collect(&link.node);
             }
@@ -487,7 +538,7 @@ impl Walk<'_> {
         }
         (self.place, self.pipe, self.stage, self.input) = outer;
         // Zsh runs the last part in the shell itself, so what it sets stays.
-        let mut names = Names::default();
+        let mut names = self.nothing_set();
         if let Some(part) = parts.last() {
             names.collect(part);
         }
@@ -502,10 +553,10 @@ impl Walk<'_> {
     /// Something in a shell of its own: what it sets is gone after it.
     fn aside<T>(&mut self, visit: impl FnOnce(&mut Self) -> Read<T>) -> Read<T> {
         let variables = self.variables.clone();
-        let lost = self.lost;
+        let (lost, given) = (self.lost, self.given.clone());
         let result = visit(self);
         self.variables = variables;
-        self.lost = lost;
+        (self.lost, self.given) = (lost, given);
         result
     }
 
@@ -547,7 +598,7 @@ impl Walk<'_> {
             }
             Compound::If { arms, otherwise } => {
                 self.place.conditional = true;
-                let mut names = Names::default();
+                let mut names = self.nothing_set();
                 let mut end = cwds.clone();
                 for (test, body) in arms {
                     names.collect(test);
@@ -569,7 +620,7 @@ impl Walk<'_> {
             Compound::Case { word, arms } => {
                 self.place.conditional = true;
                 self.fill(word, cwds)?;
-                let mut names = Names::default();
+                let mut names = self.nothing_set();
                 let mut end = cwds.clone();
                 for (patterns, body) in arms {
                     for pattern in patterns {
@@ -583,7 +634,7 @@ impl Walk<'_> {
                 Ok(same(end))
             }
             Compound::Loop { test, body } => {
-                let mut names = Names::default();
+                let mut names = self.nothing_set();
                 names.collect(test);
                 names.collect(body);
                 self.repeated(names, cwds, |walk, cwds| {
@@ -595,7 +646,7 @@ impl Walk<'_> {
             }
             Compound::Count { header, body } => {
                 self.sum(header, cwds)?;
-                let mut names = Names::default();
+                let mut names = self.nothing_set();
                 names.collect(body);
                 self.repeated(names, cwds, |walk, cwds| {
                     let after = walk.visit(body, cwds)?;
@@ -621,10 +672,10 @@ impl Walk<'_> {
                     },
                     (None, _) => Value::Unknown(None),
                 };
-                let mut names = Names::default();
+                let mut names = self.nothing_set();
                 names.collect(body);
                 self.note(Vec::new(), vec![(name.clone(), Word::default())], Vec::new(), cwds)?;
-                self.may_hold(name, &value)?;
+                self.assign(name, value.clone())?;
                 self.repeated(names, cwds, |walk, cwds| {
                     walk.set(name, value);
                     let after = walk.visit(body, cwds)?;
@@ -698,7 +749,27 @@ impl Walk<'_> {
 
     fn lose(&mut self) {
         self.lost = true;
+        self.given = None;
         self.variables.clear();
+    }
+
+    /// One of the few ways to set a variable that all shells agree about.
+    fn assign(&mut self, name: &str, value: Value) -> Read<()> {
+        if self.fixed.contains(name) {
+            return refuse(format!("it sets `{name}` again, after it was made read-only"));
+        }
+        self.may_hold(name, &value)?;
+        self.set(name, value);
+        Ok(())
+    }
+
+    /// `readonly x`
+    fn fix(&mut self, name: &str) -> Read<()> {
+        if self.place.repeated || self.calls > 0 {
+            return refuse(format!("it makes `{name}` read-only where that can happen twice"));
+        }
+        self.fixed.insert(name.to_owned());
+        Ok(())
     }
 
     /// Some variables are calculated by the shell when they are set. Those have to be numbers.
@@ -869,10 +940,19 @@ impl Walk<'_> {
 
     /// `None`: this line doesn't set it, so it comes from the environment.
     fn value(&self, name: &str, cwds: &Cwds) -> Option<Value> {
+        self.set_here(name, cwds).or_else(|| self.inside.then_some(Value::Unknown(None)))
+    }
+
+    fn set_here(&self, name: &str, cwds: &Cwds) -> Option<Value> {
+        if self.wild.all || self.wild.names.contains(name) {
+            return Some(Value::Unknown(None));
+        }
         if let Some(value) = self.variables.get(name) {
             return Some(value.clone());
         }
-        if self.lost {
+        // Those of a call are new, whatever was lost before it.
+        let is_given = self.given.is_some() && name.chars().all(|c| c.is_ascii_digit() || "@*".contains(c));
+        if self.lost && !is_given {
             return Some(Value::Unknown(None));
         }
         let text = |text: String| Some(Value::Is(vec![Word::text(text)]));
@@ -903,6 +983,9 @@ impl Walk<'_> {
     }
 
     fn home(&self) -> Option<String> {
+        if self.wild.all || self.wild.names.contains("HOME") {
+            return None;
+        }
         match self.variables.get("HOME") {
             None if !self.lost => self.places.home.as_ref().map(|home| home.to_string_lossy().into_owned()),
             Some(Value::Is(words)) => match words.as_slice() {
@@ -1073,6 +1156,7 @@ impl Walk<'_> {
             pipe: self.pipe,
             stage: self.stage,
             input: self.input,
+            functions: Arc::clone(&self.names),
         });
         Ok(())
     }
@@ -1116,7 +1200,10 @@ impl Walk<'_> {
             self.may_hold(&assignment.name, &value)?;
             // `chpwd_functions=(f)`, `commands=(ls ./evil)`
             let name = assignment.name.as_str();
-            if name.ends_with("_functions") || assignment.untold && is_a_list_of_the_shell(name) {
+            if name.ends_with("_functions")
+                || name == "argv"
+                || assignment.untold && is_a_list_of_the_shell(name)
+            {
                 return refuse(format!("it sets `{name}`, with which the shell decides what runs"));
             }
             let shown = values.into_iter().next().unwrap_or_default();
@@ -1131,7 +1218,9 @@ impl Walk<'_> {
             if line.is_empty() {
                 // Only variables, for the rest of the line.
                 for (name, _, value) in &assignments {
-                    self.set(name, value.clone());
+                    // Without the file of a redirection it isn't set.
+                    let value = if redirects.is_empty() { value.clone() } else { Value::Unknown(None) };
+                    self.assign(name, value)?;
                 }
             }
             let next = self.run(line, set.clone(), redirects.clone(), cwds)?;
@@ -1157,12 +1246,33 @@ impl Walk<'_> {
         let literal: Vec<Option<String>> =
             words.iter().map(|word| word.literal().map(str::to_owned)).collect();
         let program = literal.first().cloned().flatten().unwrap_or_default();
+        if let Some(word) = hides_a_change(&literal) {
+            return refuse(format!(
+                "what it does to the shell stands behind `{word}`, and shells differ in what stays of that"
+            ));
+        }
+        // `x=rm :` stays set in some shells, and `x=rm f` counts inside `f`.
+        if !words.is_empty() && !is_a_program_of_its_own(literal[0].as_deref(), &self.names) {
+            for (name, _) in &assignments {
+                self.assign(name, Value::Unknown(None))?;
+            }
+        }
+        let has_files = !redirects.is_empty();
         if let Some(body) = self.functions.get(&program).cloned() {
             self.called.insert(program);
             self.note(Vec::new(), assignments, redirects, cwds)?;
             return self.call(&body, words[1..].to_vec(), cwds);
         }
         self.note(words.clone(), assignments, redirects, cwds)?;
+        // `time f x` calls the function in some shells, and nothing says what it does with `x`.
+        if BEFORE_A_COMMAND.contains(&program.as_str())
+            && self.names.iter().any(|name| words.iter().any(|word| word.names(name)))
+        {
+            let names = self.effects.all.clone();
+            let end = if names.moves { Cwds(None) } else { cwds.clone() };
+            self.forget_all(names);
+            return Ok(After { done: end.clone(), failed: end });
+        }
         // `command cd x` and `builtin cd x` are `cd x`.
         let skip = literal
             .iter()
@@ -1170,7 +1280,7 @@ impl Walk<'_> {
             .count();
         let (words, literal) = (&words[skip..], &literal[skip..]);
         let arguments = words.get(1..).unwrap_or_default();
-        if self.has_functions && changes_functions(literal, &self.functions) {
+        if !self.names.is_empty() && changes_functions(words, &self.functions) {
             return refuse("it can change what the functions in it are");
         }
         match literal.first().and_then(Option::as_deref) {
@@ -1193,8 +1303,11 @@ impl Walk<'_> {
                 // Into a folder that is there it goes, unless something before could remove it.
                 let there = |folders: &Vec<PathBuf>| folders.iter().all(|folder| folder.join(".").is_dir());
                 let sure = done.0.as_ref().is_some_and(|folders| !folders.is_empty() && there(folders));
-                let failed =
-                    if sure && self.only_reads_so_far() { Cwds(Some(Vec::new())) } else { cwds.clone() };
+                let failed = if sure && !has_files && self.only_reads_so_far() {
+                    Cwds(Some(Vec::new()))
+                } else {
+                    cwds.clone()
+                };
                 Ok(After { done, failed })
             }
             Some("popd") => Ok(After { done: Cwds(None), failed: cwds.clone() }),
@@ -1203,47 +1316,52 @@ impl Walk<'_> {
             {
                 Ok(After { done: Cwds(Some(Vec::new())), failed: Cwds(Some(Vec::new())) })
             }
+            // `exec 2>&1`: only the redirects stay.
+            Some("exec") => Ok(stays()),
             Some("eval") => self.evaluate(arguments, cwds),
-            // It runs later, in this shell, with its functions and with whatever is set by then.
-            Some("trap") if self.has_functions => {
-                if let Some(text) = arguments.iter().find(|word| word.literal() != Some("--")) {
-                    let given = self.given.take();
-                    let result = self.aside(|walk| {
-                        walk.lose();
-                        walk.evaluate(std::slice::from_ref(text), &Cwds(None))
-                    });
-                    self.given = given;
-                    result?;
-                }
+            Some("trap") => {
+                self.trap(arguments)?;
                 Ok(stays())
             }
             Some("source" | ".") => {
                 self.lose();
                 Ok(After { done: Cwds(None), failed: Cwds(None) })
             }
-            Some("export" | "declare" | "typeset" | "local" | "readonly") => {
+            Some(program @ ("export" | "declare" | "typeset" | "local" | "readonly")) => {
+                let options: Vec<&str> =
+                    arguments.iter().map(Word::start).filter(|word| word.starts_with(['-', '+'])).collect();
+                if options.iter().any(|option| option.contains(['i', 'E', 'F'])) {
+                    // `declare -i a='b[$(…)]'`, and every `a=…` after it.
+                    return refuse(
+                        "it makes a variable a number, and the shell would run code hidden in its values",
+                    );
+                }
+                let fixes = program == "readonly" || options.iter().any(|option| option.contains('r'));
+                // Dash has no `declare`, and `local` is an error outside of a function.
+                let is_plain =
+                    matches!(program, "export" | "readonly") || program == "local" && self.calls > 0;
                 for word in arguments {
                     let start = word.start();
+                    if start.starts_with(['-', '+']) {
+                        continue;
+                    }
                     let Some((name, _)) = start.split_once('=') else {
                         match word.literal() {
-                            // `declare -i a='b[$(…)]'`, and every `a=…` after it.
-                            Some(option)
-                                if option.starts_with(['-', '+']) && option.contains(['i', 'E', 'F']) =>
-                            {
-                                return refuse(
-                                    "it makes a variable a number, and the shell would run code hidden in its values",
-                                );
-                            }
+                            Some(name) if fixes => self.fix(name)?,
+                            Some(name) if program != "export" => self.assign(name, Value::Unknown(None))?,
                             Some(_) => {}
                             None => return refuse("which variable it sets can't be followed"),
                         }
                         continue;
                     };
-                    let name = name.trim_end_matches('+');
                     let value = word.after(start.find('=').map_or(0, |at| at + 1));
-                    let value = if start.contains("+=") { Value::Unknown(None) } else { value_of(&[value]) };
-                    self.may_hold(name, &value)?;
-                    self.set(name, value);
+                    let is_told = is_plain && options.is_empty() && !has_files && !start.contains("+=");
+                    let value = if is_told { value_of(&[value]) } else { Value::Unknown(None) };
+                    let name = name.trim_end_matches('+');
+                    self.assign(name, value)?;
+                    if fixes {
+                        self.fix(name)?;
+                    }
                 }
                 Ok(stays())
             }
@@ -1257,13 +1375,16 @@ impl Walk<'_> {
                 // A line cut into several values isn't a file name any more.
                 let from = from.filter(|_| names.len() == 1);
                 for name in names {
-                    self.may_hold(name, &Value::Unknown(from))?;
-                    self.set(name, Value::Unknown(from));
+                    self.assign(name, Value::Unknown(from))?;
                 }
                 self.set("REPLY", Value::Unknown(from));
                 Ok(stays())
             }
-            Some("printf") if literal.get(1).and_then(Option::as_deref) == Some("-v") => {
+            Some("printf" | "wait")
+                if literal[1..].iter().any(|word| {
+                    word.as_deref().is_none_or(|word| word.starts_with("-v") || word.starts_with("-p"))
+                }) =>
+            {
                 self.lose();
                 Ok(stays())
             }
@@ -1274,10 +1395,14 @@ impl Walk<'_> {
                     })
                 });
                 if literal[0].as_deref() != Some("set") || !options_only {
-                    self.given = None;
                     self.lose();
                 }
                 Ok(stays())
+            }
+            // What the others do to the shell isn't followed.
+            Some(name) if SHELL.contains(&name) && !CHANGES_NOTHING.contains(&name) => {
+                self.lose();
+                Ok(After { done: Cwds(None), failed: Cwds(None) })
             }
             _ => Ok(stays()),
         }
@@ -1313,9 +1438,46 @@ impl Walk<'_> {
         self.calls -= 1;
         (self.given, self.place) = outer;
         let after = result?;
+        // What it sets can be local, or stand behind a `return`.
+        let mut names = self.nothing_set();
+        names.collect(body);
+        self.forget_all(names);
         // `return` ends the function, not the line.
         let end = cwds.or(&after.done).or(&after.failed);
         Ok(After { done: end.clone(), failed: end })
+    }
+
+    /// It runs later, in this shell: at its end, or before any command from now on.
+    fn trap(&mut self, arguments: &[Word]) -> Read<()> {
+        let mut arguments = arguments.iter().filter(|word| word.literal() != Some("--"));
+        let Some(text) = arguments.next().and_then(Word::literal) else { return Ok(()) };
+        if text.is_empty() || text.starts_with('-') {
+            return Ok(());
+        }
+        // Text that can't be read is a question of its own, by whoever judges the trap.
+        let Ok(tree) = parse(text) else { return Ok(()) };
+        let at_the_end =
+            self.calls == 0 && arguments.all(|word| matches!(word.literal(), Some("EXIT" | "0")));
+        if !at_the_end {
+            let mut names = self.nothing_set();
+            names.collect(&tree.root);
+            if names.moves {
+                return refuse("it sets a trap that can change the folder at any moment");
+            }
+            self.wild.all |= names.all;
+            self.wild.names.extend(names.names);
+        }
+        if !self.names.is_empty() {
+            // With its functions, and with whatever is set by then.
+            let given = self.given.take();
+            let result = self.aside(|walk| {
+                walk.lose();
+                walk.evaluate(&[Word::text(text)], &Cwds(None))
+            });
+            self.given = given;
+            result?;
+        }
+        Ok(())
     }
 
     /// `eval` with known text is the same as writing that text.
@@ -1370,31 +1532,76 @@ pub(crate) fn is_name(text: &str) -> bool {
 
 /// Whether a command of the shell itself can add, change, export or take away a function, or call
 /// one with a name we don't see. Only what is known not to is fine.
-fn changes_functions(words: &[Option<String>], functions: &HashMap<String, Rc<Node>>) -> bool {
+fn changes_functions(words: &[Word], functions: &HashMap<String, Rc<Node>>) -> bool {
     const FINE: [&str; 34] = [
         ":", "true", "false", "echo", "printf", "print", "pwd", "cd", "pushd", "popd", "dirs", "test", "[",
         "exit", "return", "break", "continue", "shift", "read", "wait", "jobs", "kill", "times", "umask",
         "ulimit", "getopts", "let", "eval", "type", "which", "whence", "where", "exec", "trap",
     ];
-    let Some(Some(program)) = words.first() else { return false };
+    let Some(program) = words.first().and_then(Word::literal) else { return false };
     let is_option = |word: &str| word.starts_with(['-', '+']);
-    match program.as_str() {
+    match program {
         "export" | "readonly" | "declare" | "typeset" | "local" => words[1..].iter().any(|word| {
-            word.as_deref()
-                .is_none_or(|word| is_option(word) && !word[1..].chars().all(|c| "aAr".contains(c)))
+            // `name="$1"` is no option, whatever it holds.
+            (!word.start().contains('=') || word.can_be_several())
+                && word
+                    .literal()
+                    .is_none_or(|word| is_option(word) && !word[1..].chars().all(|c| "aAr".contains(c)))
         }),
         "set" => words[1..].iter().any(|word| {
-            word.as_deref().is_none_or(|word| {
+            word.literal().is_none_or(|word| {
                 is_option(word) && word != "--" && !word[1..].chars().all(|c| "euxEo".contains(c))
                     || ["allexport", "keyword"].contains(&word)
             })
         }),
         "unset" => words[1..]
             .iter()
-            .any(|word| word.as_deref().is_none_or(|word| is_option(word) || functions.contains_key(word))),
+            .any(|word| word.literal().is_none_or(|word| is_option(word) || functions.contains_key(word))),
         name => SHELL.contains(&name) && !FINE.contains(&name),
     }
 }
+
+/// Whether this is a program that gets variables of its own, and not the shell itself.
+fn is_a_program_of_its_own(name: Option<&str>, functions: &[String]) -> bool {
+    name.is_some_and(|name| {
+        !SHELL.contains(&name)
+            && !BEFORE_A_COMMAND.contains(&name)
+            && !functions.iter().any(|function| function == name)
+    })
+}
+
+/// `time x=rm`, `exec eval "$x"`: words that run what follows in the shell itself, in some shells.
+/// `command` and `builtin` do so in all of them, and are followed.
+const BEFORE_A_COMMAND: [&str; 7] = ["time", "exec", "nocorrect", "noglob", "-", "coproc", "repeat"];
+
+/// Such a word before something that changes the shell. Nobody can say then what holds after it.
+fn hides_a_change(words: &[Option<String>]) -> Option<&str> {
+    let mut before = None;
+    let mut rest = words;
+    while let Some((Some(word), more)) = rest.split_first() {
+        if BEFORE_A_COMMAND.contains(&word.as_str()) {
+            before = before.or(Some(word.as_str()));
+        } else if !["command", "builtin"].contains(&word.as_str()) {
+            break;
+        }
+        let options = more
+            .iter()
+            .take_while(|word| word.as_deref().is_some_and(|word| word.starts_with('-') && word != "-"));
+        rest = &more[options.count()..];
+    }
+    let word = rest.first()?.as_deref()?;
+    let sets = word.split_once('=').is_some_and(|(name, _)| is_name(name.trim_end_matches('+')));
+    let changes = SHELL.contains(&word) && !CHANGES_NOTHING.contains(&word);
+    before.filter(|_| sets || changes)
+}
+
+/// Commands of the shell that leave variables, folder and functions as they are.
+const CHANGES_NOTHING: [&str; 38] = [
+    ":", "true", "false", "echo", "echotc", "echoti", "pwd", "test", "[", "exit", "return", "break",
+    "continue", "bye", "logout", "suspend", "type", "which", "whence", "where", "jobs", "times", "kill",
+    "umask", "ulimit", "limit", "unlimit", "bg", "fg", "disown", "caller", "help", "history", "fc", "log",
+    "dirs", "printf", "wait",
+];
 
 /// Commands that are part of Bash, Zsh or `sh`. A test asks the shells for theirs.
 const SHELL: [&str; 112] = [
@@ -1524,9 +1731,16 @@ fn only(node: &Node) -> Option<&Node> {
     }
 }
 
+/// What the functions of a line are called, and what they can set, all together.
+struct Effects {
+    names: BTreeSet<String>,
+    all: Names,
+}
+
 /// The variables something may set, found without running it.
 #[derive(Clone, Default)]
 struct Names {
+    functions: Option<Rc<Effects>>,
     names: BTreeSet<String>,
     /// Those of them that get something else than a number.
     texts: BTreeSet<String>,
@@ -1542,36 +1756,47 @@ impl Names {
             Node::Simple(simple) => self.simple(simple),
             Node::Pipe(parts) => parts.iter().for_each(|part| self.collect(part)),
             Node::List(links) => links.iter().for_each(|link| self.collect(&link.node)),
-            Node::Compound(compound, _) => match compound.as_ref() {
-                Compound::Group(body) | Compound::Subshell(body) => self.collect(body),
-                Compound::Function { .. } => self.all = true,
-                Compound::For { name, body, .. } => {
-                    self.names.insert(name.clone());
-                    self.texts.insert(name.clone());
-                    self.collect(body);
-                }
-                Compound::Count { header, body } => {
-                    self.sum(header);
-                    self.collect(body);
-                }
-                Compound::Loop { test, body } => {
+            Node::Compound(compound, _) => self.collect_compound(compound),
+        }
+    }
+
+    fn collect_compound(&mut self, compound: &Compound) {
+        match compound {
+            Compound::Group(body) => self.collect(body),
+            // It is a shell of its own.
+            Compound::Subshell(_) => {}
+            Compound::Function { .. } => self.all = true,
+            Compound::For { name, body, .. } => {
+                self.add(name);
+                self.collect(body);
+            }
+            Compound::Count { header, body } => {
+                self.sum(header);
+                self.collect(body);
+            }
+            Compound::Loop { test, body } => {
+                self.collect(test);
+                self.collect(body);
+            }
+            Compound::If { arms, otherwise } => {
+                for (test, body) in arms {
                     self.collect(test);
                     self.collect(body);
                 }
-                Compound::If { arms, otherwise } => {
-                    for (test, body) in arms {
-                        self.collect(test);
-                        self.collect(body);
-                    }
-                    if let Some(body) = otherwise {
-                        self.collect(body);
-                    }
+                if let Some(body) = otherwise {
+                    self.collect(body);
                 }
-                Compound::Case { arms, .. } => arms.iter().for_each(|(_, body)| self.collect(body)),
-                Compound::Sum(parts) => self.sum(parts),
-                Compound::Test(_) => {}
-            },
+            }
+            Compound::Case { arms, .. } => arms.iter().for_each(|(_, body)| self.collect(body)),
+            Compound::Sum(parts) => self.sum(parts),
+            Compound::Test(_) => {}
         }
+    }
+
+    /// One that gets something else than a number.
+    fn add(&mut self, name: &str) {
+        self.names.insert(name.to_owned());
+        self.texts.insert(name.to_owned());
     }
 
     /// A calculation leaves numbers behind.
@@ -1580,6 +1805,11 @@ impl Names {
             Sum::Name(name) => Some(name.clone()),
             Sum::Command(_) => None,
         }));
+    }
+
+    fn anything(&mut self) {
+        self.all = true;
+        self.moves = true;
     }
 
     fn simple(&mut self, simple: &Simple) {
@@ -1598,34 +1828,41 @@ impl Names {
             return;
         }
         let texts: Vec<Option<String>> = simple.words.iter().map(plain).collect();
-        let Some(program) = &texts[0] else {
-            self.all = true;
-            self.moves = true;
-            return;
-        };
+        let Some(program) = &texts[0] else { return self.anything() };
+        let functions = self.functions.clone();
+        let is_function = functions.as_ref().is_some_and(|functions| functions.names.contains(program));
+        if is_function || !is_a_program_of_its_own(Some(program), &[]) {
+            simple.assignments.iter().for_each(|assignment| self.add(&assignment.name));
+        }
         match program.as_str() {
+            _ if is_function => {
+                let Some(functions) = functions else { return };
+                self.names.extend(functions.all.names.iter().cloned());
+                self.texts.extend(functions.all.texts.iter().cloned());
+                self.all |= functions.all.all;
+                self.moves |= functions.all.moves;
+            }
             "read" | "export" | "declare" | "typeset" | "local" | "readonly" => {
                 for text in &texts[1..] {
                     match text {
-                        Some(text) => {
-                            let name = text.split(['=', '+']).next().unwrap_or_default();
-                            self.names.insert(name.to_owned());
-                            self.texts.insert(name.to_owned());
-                        }
+                        Some(text) => self.add(text.split(['=', '+']).next().unwrap_or_default()),
                         None => self.all = true,
                     }
                 }
-                self.names.insert("REPLY".into());
-                self.texts.insert("REPLY".into());
+                self.add("REPLY");
             }
             "cd" | "pushd" | "popd" => self.moves = true,
-            "eval" | "source" | "." | "command" | "builtin" => {
-                self.all = true;
-                self.moves = true;
+            "printf" | "wait" => {
+                self.all |= texts[1..].iter().any(|text| {
+                    text.as_deref().is_none_or(|text| text.starts_with("-v") || text.starts_with("-p"))
+                });
             }
-            "mapfile" | "readarray" | "getopts" | "unset" | "let" | "printf" | "set" | "shift" => {
-                self.all = true
-            }
+            "trap" => match texts.get(1).cloned().flatten().map(|text| parse(&text)) {
+                Some(Ok(tree)) => self.collect(&tree.root),
+                Some(Err(_)) | None => self.anything(),
+            },
+            "mapfile" | "readarray" | "getopts" | "unset" | "let" | "set" | "shift" => self.all = true,
+            name if SHELL.contains(&name) && !CHANGES_NOTHING.contains(&name) => self.anything(),
             _ => {}
         }
     }

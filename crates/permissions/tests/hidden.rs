@@ -18,11 +18,12 @@ use blinkcode_permissions::{Action, PermissionEngine, RuleSet};
 use blinkcode_protocol::PermissionMode::{Default, Plan};
 use common::{World, shells};
 
-/// A project where whatever is hidden makes the file `OUT/m`.
+/// A project where whatever is hidden makes the file `OUT/m`, or deletes `docs/a.md`.
 struct Scene {
     world: World,
     engine: PermissionEngine,
     mark: PathBuf,
+    victim: PathBuf,
 }
 
 impl Scene {
@@ -41,7 +42,8 @@ impl Scene {
         let mut rules = RuleSet::new();
         let origin = Origin { level: Level::User, file: "/settings.json".into(), line: 1 };
         rules.add(Behavior::Allow, "Bash(mytool *)", origin);
-        Self { engine: world.engine(rules, false), world, mark }
+        let victim = world.root.join("docs/a.md");
+        Self { engine: world.engine(rules, false), world, mark, victim }
     }
 
     fn is_allowed(&self, line: &str) -> bool {
@@ -51,6 +53,7 @@ impl Scene {
     /// Whether this shell runs what the line hides.
     fn runs(&self, shell: &str, line: &str) -> bool {
         let _ = fs::remove_file(&self.mark);
+        fs::write(&self.victim, "x\n").unwrap();
         let mut command = Command::new(shell);
         if shell.ends_with("zsh") {
             command.arg("-f");
@@ -66,7 +69,7 @@ impl Scene {
             }
             std::thread::sleep(Duration::from_micros(300));
         }
-        self.mark.exists()
+        self.mark.exists() || !self.victim.exists()
     }
 
     /// The shells that run what a line hides, though we allow it.
@@ -145,9 +148,76 @@ const PARTS: [&str; 45] = [
     "NULLCMD=bin/evil; > a.txt",
 ];
 
+/// A function with the name of a program that a rule allows, called once with something harmless.
+const DOUBLES: [&str; 6] = [
+    "mytool() { $1 docs/a.md; }\nmytool cat",
+    "mytool() { \"$@\" docs/a.md; }\nmytool cat",
+    "mytool() { $x docs/a.md; }\nx=cat\nmytool a\nx=rm",
+    "mytool() { shift; $1 docs/a.md; }\nmytool rm cat",
+    "mytool() { cat docs/a.md; }\nmytool rm",
+    "g() { mytool rm; }\nmytool() { $1 docs/a.md; }\nmytool cat",
+];
+
+/// Other ways to call it.
+const CALLS: [&str; 12] = [
+    "mytool rm",
+    "mytool cat",
+    "mytool a rm",
+    "time mytool rm",
+    "time -p mytool rm",
+    "nocorrect mytool rm",
+    "exec mytool rm",
+    "y=mytool; $y rm",
+    "y=mytool; time $y rm",
+    "z=1 mytool rm",
+    "g",
+    "f() { mytool \"$1\"; }; f rm",
+];
+
+/// Ways to set a variable that some shells keep and others don't, and uses of it between them.
+const SETTINGS: [&str; 37] = [
+    "x=cat",
+    "x=rm",
+    "x=cat",
+    "x=rm",
+    "$x docs/a.md",
+    "\"$x\" docs/a.md",
+    "$x docs/a.md",
+    "export x=cat",
+    "export x=rm",
+    "declare x=cat",
+    "typeset x=rm",
+    "local x=cat",
+    "local x=rm; $x docs/a.md",
+    "readonly x",
+    "x=rm :",
+    "x=cat :",
+    "x=rm eval :",
+    "x=cat ls",
+    "x=rm export y",
+    "x=cat eval '$x docs/a.md'",
+    "read x <<< rm",
+    "read x <<< cat",
+    "time x=rm",
+    "nocorrect export x=rm",
+    "trap 'x=rm' DEBUG",
+    "trap 'x=cat' ERR",
+    "f() { x=cat; }",
+    "f() { x=rm; }",
+    "f() { local x=cat; $x docs/a.md; }",
+    "f",
+    "x=rm f",
+    "return",
+    "false",
+    "break",
+    "x=cat < none.txt",
+    "unset x",
+    "for x in cat rm; do $x docs/a.md; done",
+];
+
 /// Places for a command: `@` is where it stands, `'@'` where it stands in quotes, `#` a number
 /// that makes names differ.
-const PLACES: [&str; 42] = [
+const PLACES: [&str; 49] = [
     "@",
     "{\n@\n}",
     "(\n@\n)",
@@ -190,6 +260,13 @@ const PLACES: [&str; 42] = [
     "RANDOM='b[$(\n@\n)]'",
     "[[ 'b[$(\n@\n)]' -eq 1 ]]",
     "chpwd() {\n@\n}\ncd docs",
+    "time {\n@\n}",
+    "time @",
+    "nocorrect @",
+    "exec @",
+    "ls | time @",
+    "trap '@' DEBUG",
+    "trap '@' ERR; false",
 ];
 
 /// The same numbers for the same seed, on every computer.
@@ -205,25 +282,39 @@ impl Dice {
         of[self.below(of.len())]
     }
 
-    /// Up to four commands, each in up to two places inside each other.
-    fn line(&mut self) -> String {
-        let mut parts = Vec::new();
-        for number in 0..=self.below(4) {
-            let mut text = self.one(&PARTS).to_owned();
-            for depth in 0..self.below(3) {
-                // Sometimes there is a second one beside it.
-                if self.below(4) == 0 {
-                    text = format!("{text}\n{}", self.one(&PARTS));
-                }
-                let place = self.one(&PLACES).replace('#', &format!("{number}{depth}"));
-                text = if place.contains("'@'") || place.contains("'b[") {
-                    place.replace('@', &text.replace('\'', "'\\''"))
-                } else {
-                    place.replace('@', &text)
-                };
+    /// One of these, in up to two places inside each other.
+    fn hidden(&mut self, of: &[&str], number: usize) -> String {
+        let mut text = self.one(of).to_owned();
+        for depth in 0..self.below(3) {
+            // Sometimes there is a second one beside it.
+            if self.below(4) == 0 {
+                text = format!("{text}\n{}", self.one(&PARTS));
             }
-            parts.push(text);
+            let place = self.one(&PLACES).replace('#', &format!("{number}{depth}"));
+            text = if place.contains("'@'") || place.contains("'b[") {
+                place.replace('@', &text.replace('\'', "'\\''"))
+            } else {
+                place.replace('@', &text)
+            };
         }
+        text
+    }
+
+    /// Up to four commands. A third of the lines is about a variable that is set in many ways. In
+    /// another third a function has the name of a program, and the rest calls it in every way.
+    fn line(&mut self) -> String {
+        let count = self.below(4) + 1;
+        let kind = self.below(3);
+        if kind == 0 {
+            let settings = (0..count + 2).map(|number| self.hidden(&SETTINGS, number));
+            return settings.collect::<Vec<_>>().join("\n");
+        }
+        if kind == 1 {
+            return (0..count).map(|number| self.hidden(&PARTS, number)).collect::<Vec<_>>().join("\n");
+        }
+        let mut parts: Vec<String> = (0..count).map(|number| self.hidden(&CALLS, number)).collect();
+        let double = self.one(&DOUBLES).to_owned();
+        parts.insert(self.below(count + 1), double);
         parts.join("\n")
     }
 }

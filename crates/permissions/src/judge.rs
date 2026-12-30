@@ -5,9 +5,10 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crate::{
@@ -96,6 +97,8 @@ pub(crate) struct Judged {
     pub uncovered: Option<String>,
     /// That is a program which a file of the project names.
     pub by_project: bool,
+    /// The functions that are defined beside it.
+    functions: Arc<[String]>,
     /// A word nobody knows yet that may turn out to be an option. No rule covers it either,
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
@@ -133,8 +136,22 @@ pub(crate) fn judge(facts: &[CommandFacts], places: &Places) -> Vec<Judged> {
     for command in facts {
         judge.whole(command, &mut all);
     }
+    no_program_has_the_name_of_a_function(&mut all);
     project::look(&mut all, places);
     all
+}
+
+/// Whoever allowed `mytool` meant the program. In a line that defines a function with that name,
+/// the word can mean the function, wherever it stands: `time mytool x`, `trap 'mytool x' EXIT`.
+/// A plain call was followed into the function and needs no permission.
+fn no_program_has_the_name_of_a_function(all: &mut [Judged]) {
+    let names: BTreeSet<String> = all.iter().flat_map(|part| part.functions.iter().cloned()).collect();
+    for part in all {
+        if let Some(name) = names.iter().find(|name| part.words.iter().any(|word| word.names(name))) {
+            let why = format!("it uses the name `{name}`, and the same line gives that another meaning");
+            part.uncovered.get_or_insert(why);
+        }
+    }
 }
 
 /// The words of a command with their options taken apart.
@@ -393,6 +410,7 @@ impl Judge<'_> {
             outside: false,
             uncovered: None,
             by_project: false,
+            functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
             always: None,
@@ -903,7 +921,7 @@ impl Judge<'_> {
         if rest.depth >= DEEPEST {
             return unsure(&mut all[rest.place], "it is nested too deeply", true);
         }
-        let commands = match parse(&text).and_then(|tree| facts(tree, cwds, self.places)) {
+        let commands = match parse(&text).and_then(|tree| facts(tree, cwds, self.places, true)) {
             Ok(commands) => commands,
             Err(why) => {
                 return unsure(

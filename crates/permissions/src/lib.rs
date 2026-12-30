@@ -43,6 +43,6 @@ impl ShellParser {
     /// The commands in the order they stand, those in substitutions, loops and functions
     /// included. An error says what can't be read; nothing is known about such a line.
     pub fn parse(&self, line: &str, cwd: &Path, places: &Places) -> Result<Vec<CommandFacts>, Unreadable> {
-        facts::facts(syntax::parse(line)?, facts::Cwds::one(cwd.to_path_buf()), places)
+        facts::facts(syntax::parse(line)?, facts::Cwds::one(cwd.to_path_buf()), places, false)
     }
 }

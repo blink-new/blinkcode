@@ -320,6 +320,78 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     );
 }
 
+/// Scripts as people write them. What can't be followed in them is held by the sandbox, so none
+/// needs a question there. `true`: it only reads, so it needs none without a sandbox either.
+#[test]
+fn ordinary_scripts_need_no_question() {
+    let world = World::new();
+    let (held, open) = (world.engine(RuleSet::new(), true), world.engine(RuleSet::new(), false));
+    let mut wrong = Vec::new();
+    for (reads, line) in [
+        (
+            true,
+            "log() { echo \"[$1] $2\"; }; log info a; for f in src/*.rs; do wc -l \"$f\"; done; log info b",
+        ),
+        (true, "show() { local f=\"$1\"; echo \"== $f\"; cat \"$f\"; }; show README.md; show docs/a.md"),
+        (true, "time ls src"),
+        (true, "exec 2>&1; ls src"),
+        (true, "bash -c 'for i in 1 2; do echo $((i + 1)); done'"),
+        (true, "x=1; while [ $x -lt 3 ]; do echo $x; x=$((x+1)); done; echo $x"),
+        (true, "n=0; for f in README.md docs/a.md; do [ -f \"$f\" ] && n=$((n+1)); done; echo \"$n\""),
+        (true, "name=$(basename \"$PWD\"); echo \"${name%.git}\""),
+        (true, "f=README.md; head -5 \"$f\"; f=docs/a.md; head -5 \"$f\""),
+        (true, "export LC_ALL=C; f=README.md; sort \"$f\" | uniq -c"),
+        (true, "if [ -f README.md ]; then f=README.md; cat \"$f\"; else echo none; fi"),
+        (true, "for d in src docs; do (cd \"$d\" && ls); done"),
+        (false, "set -euo pipefail; out=target/x; mkdir -p \"$out\"; cp README.md \"$out/\""),
+        (
+            false,
+            "run() { local name=$1; shift; echo \"== $name\"; \"$@\"; }; run a cargo test; run b cargo clippy",
+        ),
+        (false, "trap 'rm -f out.txt' EXIT; cargo test > out.txt"),
+        (false, "n=3 bash -c 'echo $((n))'"),
+        (false, "bench() { cargo run --release -- \"$1\"; }; time bench a"),
+        (false, "while IFS= read -r line; do echo \"$line\"; done < README.md"),
+        (false, "a=$(git rev-parse HEAD); b=$(git rev-parse HEAD~1); git diff \"$b\" \"$a\" --stat"),
+    ] {
+        let mut check = |engine, mode| {
+            let got = world.run(engine, mode, line);
+            if got.action != Allow {
+                wrong.push(format!("{mode:?}: {line}: {}", got.reason));
+            }
+        };
+        check(&held, AcceptEdits);
+        if reads {
+            check(&open, Default);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A permission was for the program. The same name can mean a function of the line, and then a
+/// refusal counts for what the function does.
+#[test]
+fn a_function_with_the_name_of_a_program() {
+    let world = World::new();
+    let line = "mytool() { $1 docs/a.md; }; mytool cat; time mytool rm";
+    let allowed = || allow(&["Bash(mytool:*)", "Bash(cargo test:*)"]);
+    let engine = world.engine(allowed(), false);
+    assert_eq!(world.run(&engine, Default, "time mytool rm").action, Allow);
+    let got = world.run(&engine, Default, line);
+    assert_eq!(got.action, Ask);
+    // A plain call needs no permission: what it does is judged.
+    assert_eq!(world.run(&engine, Default, "mytool() { $1 docs/a.md; }; mytool cat").action, Allow);
+    let tested = "check() { cargo test \"$1\"; }; check a; check b";
+    assert_eq!(world.run(&engine, Default, tested).action, Allow);
+    assert_eq!(world.run(&world.engine(allow(&["Bash(*)"]), false), Default, line).action, Allow);
+    // In the sandbox nothing is asked, but what a rule refuses is still seen.
+    assert_eq!(world.run(&world.engine(allowed(), true), Default, line).action, Allow);
+    let refusing = world.engine(allowed().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [line, "trap 'mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat"] {
+        assert_ne!(world.run(&refusing, Default, line).action, Allow, "{line}");
+    }
+}
+
 /// A refused file is hidden wherever it is in the project, and a search doesn't show it.
 #[test]
 fn a_refused_file_deep_in_the_project() {

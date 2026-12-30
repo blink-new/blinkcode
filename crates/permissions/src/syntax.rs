@@ -1250,16 +1250,21 @@ impl Parser {
             return Ok(Piece::Variable { name, quoted, change });
         }
         let fills_in = self.starts(":-") || self.starts("-");
-        let known =
-            [":-", "-", ":+", "+", ":?", "?", "##", "#", "%%", "%", "//", "/", "^^", "^", ",,", ",", ":"];
+        if self.starts("^") || self.starts(",") {
+            // Bash 3.2, which macOS has, leaves such a command out and goes on with the next one.
+            return refuse("only newer versions of Bash can change the case of a variable");
+        }
+        let known = [":-", "-", ":+", "+", ":?", "?", "##", "#", "%%", "%", "//", "/", ":"];
         let Some(change) = known.into_iter().find(|change| self.starts(change)) else {
             return refuse("a variable in it is changed in a way that can't be followed");
         };
         self.at += change.len();
         if change == ":" {
             let range: String = self.text[self.at..].iter().take_while(|c| **c != '}').collect();
-            if range.is_empty() || !range.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | ' ' | '-'))
-            {
+            let is_plain = range.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | ' ' | '-'));
+            // `${x:0:-1}` is one more thing that Bash 3.2 leaves out.
+            let counts_back = range.split(':').nth(1).is_some_and(|length| length.contains('-'));
+            if range.is_empty() || !is_plain || counts_back {
                 return refuse("a variable in it is changed in a way that can't be followed");
             }
         }

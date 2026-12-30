@@ -58,7 +58,7 @@ const PIECES: [&str; 47] = [
     " <<E\nq \"\n$(c i)\nE\n",
     " <<'E'\nit's $(c j)\nE\n",
     "\"$(c <<'E'\nit's (k)\nE\n)\"",
-    "f() { c \"$1\" z; }; f y",
+    "fun() { c \"$1\" z; }; fun y",
     "\"${x:-l}\"",
 ];
 
