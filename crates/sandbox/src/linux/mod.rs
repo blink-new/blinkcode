@@ -228,7 +228,11 @@ pub fn explain(said: &str) -> String {
         old if old.contains("Unknown option") => {
             "its version of bubblewrap is too old. 0.5 or a newer one is needed".into()
         }
-        other => format!("bubblewrap says: {other}"),
+        // Its first sentence. What follows are addresses to read more.
+        other => {
+            let first = other.split(". ").next().unwrap_or(other);
+            format!("bubblewrap says: {}", first.trim_end_matches('.'))
+        }
     }
 }
 
@@ -248,6 +252,10 @@ mod tests {
             "bubblewrap says: Can't read seccomp data: Bad file descriptor"
         );
         assert!(explain("bwrap: Unknown option --perms\n").contains("too old"));
+        assert_eq!(
+            explain("bwrap: No permissions. See <https://deb.li/x> or more.\n"),
+            "bubblewrap says: No permissions"
+        );
         assert_eq!(explain(""), "bubblewrap ended without a word");
     }
 }
