@@ -193,6 +193,11 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
     let ended = if arguments.plain { run_plain(&inbox, send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
+        Ended::Switched(session) => {
+            // Nothing is left to do when even this can't be written.
+            let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
+            Ok(ExitCode::SUCCESS)
+        }
         Ended::Signal(signal) => end_by(signal),
         Ended::Gone => Ok(ExitCode::from(1)),
     }
@@ -202,12 +207,27 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn sessions(&self, query: &str) -> Vec<Choice> {
+        let session = |value: &str, title: &str, detail: &str| Choice {
+            value: value.into(),
+            label: Some(title.into()),
+            detail: detail.into(),
+        };
+        let all = [
+            session("0198f0a0", "Retry payments that time out", "2 hours ago   $0.41"),
+            session("0198e7b1", "Why is the order list slow?", "yesterday   $0.12"),
+        ];
+        let fits = |choice: &Choice| choice.label.iter().any(|title| title.to_lowercase().contains(query));
+        all.into_iter().filter(fits).collect()
+    }
+
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
         Ok(Trusted { said: format!("{} trusted", which.len()), left: HeldBack::default() })
     }
 
     fn models(&self) -> Vec<Choice> {
-        let model = |value: &str, detail: &str| Choice { value: value.into(), detail: detail.into() };
+        let model =
+            |value: &str, detail: &str| Choice { value: value.into(), label: None, detail: detail.into() };
         vec![
             model("deepseek/deepseek-v4.1-flash", "1M context   $0.25 in, $1.00 out"),
             model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),

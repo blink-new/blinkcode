@@ -37,6 +37,10 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Sessions {
+        asked: u64,
+        sessions: Vec<Choice>,
+    },
     /// Earlier prompts have been read.
     History(Vec<String>),
     Models(Vec<Choice>),

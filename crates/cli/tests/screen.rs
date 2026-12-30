@@ -83,7 +83,10 @@ async fn a_session_goes_on_after_a_restart() {
     let first = open(&stage, &["--session-id", id, "what is the answer?"], &[]);
     first.wait_for("The answer is 42.").unwrap();
     first.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    assert_eq!(leave(first), 0);
+    first.press(Key::Ctrl('c')).unwrap();
+    first.wait_for("ctrl+c again leaves").unwrap();
+    first.press(Key::Ctrl('c')).unwrap();
+    first.wait_for(&format!("To go on: blinkcode --resume {id}")).unwrap();
 
     let second = open(&stage, &["--resume", id], &[]);
     second.wait_for("The answer is 42.").unwrap();

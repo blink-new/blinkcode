@@ -286,6 +286,13 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
+            Asked::Switch(_) if self.turn.is_some() => {
+                self.say("It is still working. Esc stops it, and then you can go");
+            }
+            Asked::Switch(session) => {
+                self.commands.push(Command::Shutdown);
+                self.effects.push(Effect::Switch(session));
+            }
             Asked::Copy => self.copy_answer(),
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -420,23 +427,20 @@ impl App {
     fn argument_start(&self, before: &str) -> Option<usize> {
         let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
         let is_one_word = !rest.contains(char::is_whitespace);
-        let is_known =
-            !commands::choices(name).is_empty() || (self.names_model(name) && !self.models.is_empty());
-        (is_one_word && is_known).then(|| before.len() - rest.len())
-    }
-
-    fn names_model(&self, name: &str) -> bool {
-        commands::find(name).is_some_and(|builtin| builtin.name == "model")
+        let is_known = !commands::choices(name).is_empty() || (is("model", name) && !self.models.is_empty());
+        // Sessions are found by what was said in them, so by any number of words.
+        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
         let name = self.command_name();
-        let item = |label: &str, detail: &str| Item {
-            label: label.to_owned(),
-            detail: format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
-            wants_more: false,
+        let item = |label: &str, detail: &str| {
+            Item::new(
+                label,
+                format!("{detail}{}", if self.is_in_use(name, label) { "   in use" } else { "" }),
+            )
         };
-        if self.names_model(name) {
+        if is("model", name) {
             return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
         }
         commands::choices(name).iter().map(|(value, detail)| item(value, detail)).collect()
@@ -472,15 +476,19 @@ impl App {
             self.effects.push(Effect::FindFiles { asked: self.asked, query });
             return;
         }
+        if kind == Kind::Argument && is("resume", self.command_name()) {
+            if let Some(menu) = &mut self.menu {
+                menu.is_searching = true;
+            }
+            self.effects.push(Effect::FindSessions { asked: self.asked, query });
+            return;
+        }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
-            _ => self
-                .history
-                .iter()
-                .rev()
-                .map(|prompt| Item { label: prompt.clone(), detail: String::new(), wants_more: true })
-                .collect(),
+            _ => {
+                self.history.iter().rev().map(|prompt| Item::new(prompt, "").that_wants_more(true)).collect()
+            }
         };
         let found =
             fuzzy::best(&query, all.iter().map(|item| item.label.trim_start_matches('/')), RESULTS, || false);
@@ -500,24 +508,33 @@ impl App {
     }
 
     fn all_commands(&self) -> Vec<Item> {
-        let builtin = BUILTINS.iter().map(|builtin| Item {
-            label: format!("/{}", builtin.name),
-            detail: builtin.description.to_owned(),
-            wants_more: matches!(builtin.name, "model" | "effort" | "mode"),
+        let builtin = BUILTINS.iter().map(|builtin| {
+            Item::new(format!("/{}", builtin.name), builtin.description)
+                .that_wants_more(matches!(builtin.name, "model" | "effort" | "mode" | "resume"))
         });
-        let custom = self.custom.iter().map(|custom| Item {
-            label: format!("/{}", custom.name),
-            detail: custom.description.clone(),
-            wants_more: false,
-        });
+        let custom =
+            self.custom.iter().map(|custom| Item::new(format!("/{}", custom.name), &custom.description));
         builtin.chain(custom).collect()
     }
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
         if let Some(menu) = self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::File) {
-            let item = |file: String| Item { label: file, detail: String::new(), wants_more: true };
+            let item = |file: String| Item::new(file, "").that_wants_more(true);
             menu.show(files.into_iter().map(item).collect(), is_first);
+        }
+    }
+
+    /// Sessions that fit, for the list that asked.
+    pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
+        if let Some(menu) =
+            self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::Argument)
+        {
+            let item = |session: commands::Choice| {
+                let label = session.label.unwrap_or_else(|| session.value.clone());
+                Item { value: Some(session.value), ..Item::new(label, session.detail) }
+            };
+            menu.show(sessions.into_iter().map(item).collect(), true);
         }
     }
 
@@ -583,7 +600,7 @@ impl App {
                 }
             }
             Kind::Argument => {
-                self.draft.complete(menu.from, &item.label);
+                self.draft.complete(menu.from, item.value.as_ref().unwrap_or(&item.label));
                 if may_run {
                     self.send();
                 }
@@ -719,6 +736,11 @@ impl App {
             }
         }
     }
+}
+
+/// Is `name` this command, or another word for it?
+fn is(command: &str, name: &str) -> bool {
+    commands::find(name).is_some_and(|builtin| builtin.name == command)
 }
 
 /// The keys that the help shows.

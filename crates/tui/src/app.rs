@@ -64,6 +64,8 @@ pub struct Options {
     pub price: Option<String>,
     /// One sentence about what commands can do here.
     pub safety: Option<String>,
+    /// Changes to files can be taken back.
+    pub can_undo: bool,
     /// Things to try first, made for this folder.
     pub ideas: Vec<String>,
     pub budget_usd: Option<f64>,
@@ -156,6 +158,13 @@ pub enum Effect {
         asked: u64,
         query: String,
     },
+    /// Find sessions for the list; answer with [`App::found_sessions`].
+    FindSessions {
+        asked: u64,
+        query: String,
+    },
+    /// Close this session and open that one, or a new one.
+    Switch(Option<String>),
     /// These may be files that were dropped on the window; answer with [`App::dropped`].
     Drop {
         text: String,

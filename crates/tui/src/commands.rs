@@ -51,6 +51,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
+    builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
+    builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
 
@@ -58,6 +60,8 @@ pub const BUILTINS: &[Builtin] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
     pub value: String,
+    /// What the person reads, when that isn't the value itself.
+    pub label: Option<String>,
     pub detail: String,
 }
 
@@ -90,6 +94,8 @@ pub enum Asked {
     Help,
     Usage,
     Trust,
+    /// Leave this session for that one, or for a new one.
+    Switch(Option<String>),
     Copy,
     Exit,
     Redo,
@@ -119,6 +125,9 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "new" => Asked::Switch(None),
+        "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
+        "resume" => Asked::Switch(Some(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })

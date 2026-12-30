@@ -42,11 +42,34 @@ pub struct ScreenArgs {
     pub no_motion: bool,
 }
 
-pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
+pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     if !std::io::stdout().is_terminal() {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
         return Exit::Usage;
     }
+    // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
+    let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
+    let mut waits = piped.filter(|text| !text.trim().is_empty());
+    loop {
+        match one_session(&args, screen, waits.take()) {
+            Next::Leave(exit) => return exit,
+            Next::Session(session) => {
+                args.resume = session;
+                (args.prompt, args.session_id, args.name) = (None, None, None);
+                (args.continue_last, args.fork_session) = (false, false);
+            }
+        }
+    }
+}
+
+/// What comes after a session.
+enum Next {
+    Leave(Exit),
+    /// That one, or a new one.
+    Session(Option<String>),
+}
+
+fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let waiting = Waiting::default();
     let folder = Folder::new(here, waiting.clone());
@@ -57,9 +80,7 @@ pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
         still: screen.no_motion,
         ..Options::default()
     });
-    // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
-    let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
-    if let Some(text) = piped.filter(|text| !text.trim().is_empty()) {
+    if let Some(text) = waits {
         app.input(Input::Paste(text));
     }
     let mut setup = Setup::from_environment();
@@ -70,7 +91,7 @@ pub fn run(args: RunArgs, screen: &ScreenArgs) -> Exit {
     setup.host = Arc::new(folder);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    show(app, &setup, plain, first, start(args, waiting))
+    show(app, &setup, plain, first, start(args.clone(), waiting))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -81,6 +102,8 @@ fn make_folder_of(file: &std::path::Path) -> bool {
 /// A session, and what the screen shows before its first event.
 struct Started {
     session: Session,
+    /// How to come back to it. `None` when it leaves no file.
+    id: Option<String>,
     before: Vec<Event>,
     /// What the project would run, and may not yet.
     held: HeldBack,
@@ -93,6 +116,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
+    let id = (!args.no_session_persistence).then_some(session_id);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -102,7 +126,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    Ok(Started { session, before, held: waiting.hold(config, held) })
+    Ok(Started { session, id, before, held: waiting.hold(config, held) })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -112,12 +136,12 @@ fn show(
     plain: bool,
     first: Option<String>,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
-) -> Exit {
+) -> Next {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
             out::error(&format!("The program could not start its threads: {error}"));
-            return Exit::Failed;
+            return Next::Leave(Exit::Failed);
         }
     };
     let inbox = Inbox::new();
@@ -134,19 +158,37 @@ fn show(
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
     let ended = if plain { run_plain(&inbox, send) } else { blinkcode_tui::run(app, setup, &inbox, send) };
-    let exit = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
-    if exit.is_err() {
+    let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
+    if over.is_err() {
         out::note("Something was still running and has been stopped.");
     }
     runtime.shutdown_background();
-    match ended {
-        Ok(Ended::Left) => exit.ok().and_then(Result::ok).unwrap_or(Exit::Done),
+    let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
+    if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
+        out::note(&format!("To go on: blinkcode --resume {id}"));
+    }
+    Next::Leave(match ended {
+        Ok(Ended::Switched(session)) => return Next::Session(session),
+        Ok(Ended::Left) => exit,
         Ok(Ended::Gone) => Exit::Failed,
         Ok(Ended::Signal(signal)) => end_by(signal),
         Err(error) => {
             out::error(&format!("The screen can't open: {error}."));
             Exit::Failed
         }
+    })
+}
+
+/// How a session ended.
+struct Over {
+    exit: Exit,
+    /// The session to come back to, when anything was said in it.
+    again: Option<String>,
+}
+
+impl Default for Over {
+    fn default() -> Self {
+        Self { exit: Exit::Done, again: None }
     }
 }
 
@@ -155,17 +197,18 @@ async fn relay(
     start: impl Future<Output = Result<Started, Failure>>,
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
-) -> Exit {
-    let Started { session, before, held } = match start.await {
+) -> Over {
+    let Started { session, id, before, held } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return exit;
+            return Over { exit, again: None };
         }
     };
+    let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
     let mut is_leaving = false;
@@ -179,10 +222,11 @@ async fn relay(
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
                 is_leaving = command == Command::Shutdown;
+                was_used |= matches!(command, Command::Prompt { .. });
                 session.send(command).await;
             }
         }
     }
     inbox.close();
-    Exit::Done
+    Over { exit: Exit::Done, again: id.filter(|_| was_used) }
 }

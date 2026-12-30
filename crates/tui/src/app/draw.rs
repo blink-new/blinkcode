@@ -334,7 +334,9 @@ impl App {
         if !self.held.things.is_empty() {
             fact("Trust", &trust::notice(&self.held), None);
         }
-        fact("Undo", "/undo takes back every change, also what commands did", None);
+        if self.options.can_undo {
+            fact("Undo", "/undo takes back every change, also what commands did", None);
+        }
         for (index, idea) in self.options.ideas.iter().enumerate() {
             fact(if index == 0 { "Try" } else { "" }, idea, None);
         }

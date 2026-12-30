@@ -172,6 +172,25 @@ fn what_a_project_would_run_waits_for_a_yes() {
     terminal.wait_for("1 trusted").unwrap();
 }
 
+/// CC-005: found by its words, opened with Enter; the screen of the old one closes first.
+#[test]
+fn an_earlier_session_is_found_and_opened() {
+    let mut played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/resume").unwrap();
+    terminal.wait_for("› /resume").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("› Retry payments that time out").unwrap();
+    terminal.wait_for("Why is the order list slow?").unwrap();
+    terminal.type_text("order list").unwrap();
+    terminal.wait_for("› Why is the order list slow?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("switched to 0198e7b1").unwrap();
+    assert_eq!(played.commands(1)[0], serde_json::json!({"type": "shutdown"}));
+    assert_eq!(played.terminal.wait_for_exit().unwrap(), 0);
+}
+
 /// CC-178, CC-179, CC-1406: chosen from a list, filtered by a few letters, or typed whole.
 #[test]
 fn a_model_and_an_effort_are_chosen_from_lists() {

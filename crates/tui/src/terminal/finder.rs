@@ -25,6 +25,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Earlier sessions with these words in them, the last used first. Its value names a session.
+    fn sessions(&self, _query: &str) -> Vec<Choice> {
+        Vec::new()
+    }
+
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())

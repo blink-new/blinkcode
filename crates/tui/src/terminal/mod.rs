@@ -96,10 +96,12 @@ impl Setup {
 }
 
 /// Why the screen closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
+    /// The person wants to go on with that session, or to begin a new one.
+    Switched(Option<String>),
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -214,6 +216,14 @@ impl Window<'_> {
             for effect in app.take_effects() {
                 match effect {
                     Effect::Quit => return Ok(Ended::Left),
+                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
+                    Effect::FindSessions { asked, query } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let sessions = host.sessions(&query);
+                            inbox.system(Message::Sessions { asked, sessions });
+                        });
+                    }
                     Effect::Suspend => self.suspend(app)?,
                     Effect::Redraw => self.screen.forget(),
                     Effect::FindFiles { asked, query } => self.finder.ask(asked, query),
@@ -286,6 +296,10 @@ impl Window<'_> {
                 Message::Gone => return Ok(Some(Ended::Gone)),
                 Message::Found { asked, files, is_first } => {
                     app.found(asked, files, is_first);
+                    self.is_dirty = true;
+                }
+                Message::Sessions { asked, sessions } => {
+                    app.found_sessions(asked, sessions);
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
