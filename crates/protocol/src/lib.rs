@@ -8,6 +8,7 @@
 pub mod access;
 pub mod command;
 pub mod event;
+mod forms;
 pub mod message;
 pub mod model;
 pub mod report;
