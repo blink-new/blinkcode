@@ -129,3 +129,28 @@ async fn killed_between_two_renames_the_name_still_starts_it() {
         killed_at(moment, true).await;
     }
 }
+
+/// TEMPORARY: reports what this Windows does, then goes away.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn report_one_step() {
+    let place = Place::new().await;
+    let mut running = start_waiting(&place);
+    let new = place.program().with_file_name("new.exe");
+    std::fs::write(&new, common::program("1.1.0")).unwrap();
+    let replaced = std::fs::rename(&new, place.program());
+    let says = place.says();
+    let other = place.program().with_file_name("other.exe");
+    std::fs::write(&other, common::program("5.0.0")).unwrap();
+    let mut second =
+        Command::new(&other).arg("wait").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let deleted = std::fs::remove_file(&other);
+    let there = other.exists();
+    let os = Command::new("cmd").args(["/C", "ver"]).output().unwrap();
+    drop((running.stdin.take(), second.stdin.take()));
+    let _ = (running.wait(), second.wait());
+    panic!(
+        "replaced: {replaced:?}, now {says}; deleted: {deleted:?}, still there: {there}; {}",
+        String::from_utf8_lossy(&os.stdout)
+    );
+}
