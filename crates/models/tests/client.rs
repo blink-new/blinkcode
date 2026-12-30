@@ -735,6 +735,22 @@ async fn a_new_sign_in_counts_for_every_clone_and_the_old_key_is_gone() {
     assert!(!format!("{:?}", main.endpoint()).contains(KEY) && main.endpoint().key == Key::None);
 }
 
+/// MODEL-293: nobody pays after signing out, also not for an agent that still runs.
+#[tokio::test]
+async fn after_signing_out_nothing_is_sent_by_any_clone() {
+    let server = FakeModel::start([Reply::text("a")]).await.unwrap();
+    let main = client(preset("blink", server.url()));
+    let agent = main.clone();
+    main.sign_out();
+    for client in [&main, &agent] {
+        let error = fail(client, hello("m")).await;
+        assert!(matches!(error, ModelError::SignIn { .. }), "{error}");
+    }
+    assert!(server.requests().is_empty() && main.signed_in_key().is_none());
+    agent.sign_in(Secret::new("blnk_ak_ANOTHERANOTHERANOTHERANOTHER"), None);
+    ask(&main, hello("m")).await;
+}
+
 /// A request to its last byte: whoever closes before that cuts off their own answer.
 async fn whole(stream: &mut tokio::net::TcpStream) -> String {
     let mut text = String::new();

@@ -15,7 +15,9 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::Choice,
+    changes::Since,
+    commands::{Choice, CustomCommand},
+    payer::Help,
     trust::{HeldBack, Trusted},
 };
 
@@ -47,6 +49,15 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    Commands(Vec<CustomCommand>),
+    /// Text from the clipboard, as if the terminal had pasted it.
+    Pasted(String),
+    /// The person's own keys, and what to say about it.
+    Shortcuts(String, Option<String>),
+    Changes {
+        since: Since,
+        found: Result<String, String>,
+    },
     /// The change that a question asks about.
     Preview {
         request_id: String,
@@ -56,6 +67,10 @@ pub enum Message {
     Status(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -138,6 +153,11 @@ impl Inbox {
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String) {
         self.system(Message::Preview { request_id, path, change });
+    }
+
+    /// The person's own commands and skills, for the list after `/`.
+    pub fn commands(&self, commands: Vec<CustomCommand>) {
+        self.system(Message::Commands(commands));
     }
 
     /// What the person's own status command printed, colors and links included.

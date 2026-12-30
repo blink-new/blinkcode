@@ -9,8 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_protocol::ErrorKind;
+
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
+use crate::{
+    app::RESULTS,
+    changes::Since,
+    commands::Choice,
+    fuzzy,
+    payer::{Help, SignedIn},
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -20,7 +29,8 @@ pub trait Host: Send + Sync {
         found(Vec::new());
     }
 
-    /// The models to choose from, and what to say about each. Asked once, after the first frame.
+    /// The models to choose from, and what to say about each. Asked once, after the first
+    /// frame, on a thread that may wait for them.
     fn models(&self) -> Vec<Choice> {
         Vec::new()
     }
@@ -36,10 +46,54 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// What changed in the folder, as Git writes it. Never asked about a turn.
+    fn changes(&self, _since: &Since) -> Result<String, String> {
+        Err("There is no repository here".into())
+    }
+
+    /// The file with the person's own keys. Empty when there is none.
+    fn shortcuts(&self) -> String {
+        String::new()
+    }
+
+    /// Keep that file.
+    fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
+        Err("there is no place for them here".into())
+    }
+
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Err("there are no settings here".into())
     }
+
+    /// Sign in to Blink with the terminal that is given back meanwhile. `None` when the person
+    /// cancelled. When another workspace would pay, nothing changes before
+    /// [`Host::accept_payer`].
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        Err("There is no sign-in here".into())
+    }
+
+    /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
+    fn accept_payer(&self) {}
+
+    /// Forget the sign-in on this computer. No request goes out after it. Gives words for the
+    /// person.
+    fn sign_out(&self) -> Result<String, String> {
+        Err("There is no sign-in here".into())
+    }
+
+    /// What helps after this error of a turn. `None` when nothing here can.
+    fn help(&self, _kind: ErrorKind, _page: Option<String>) -> Option<Help> {
+        None
+    }
+
+    /// Wait until there is more money than when the turn stopped. The error says why nobody waits
+    /// any more; `None` means that [`Host::stop_waiting`] was called.
+    fn await_money(&self) -> Option<Result<(), String>> {
+        None
+    }
+
+    fn stop_waiting(&self) {}
 
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {

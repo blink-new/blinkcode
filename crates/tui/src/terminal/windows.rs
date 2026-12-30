@@ -103,6 +103,7 @@ impl System {
             check(SetConsoleOutputCP(UTF8))?;
         }
         ACTIVE.store(true, Ordering::SeqCst);
+        self.kind.set_current();
         write_all(&self.kind.enter())
     }
 
@@ -169,7 +170,7 @@ unsafe extern "system" fn on_close(event: u32) -> i32 {
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
         // Nothing can be done about a terminal that is gone.
-        let _ = write_all(Kind::Modern.leave());
+        let _ = write_all(Kind::current().leave());
         set_before();
     }
 }

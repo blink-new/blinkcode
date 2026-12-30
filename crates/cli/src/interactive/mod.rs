@@ -3,12 +3,15 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod changes;
+mod commands;
 mod earlier;
 mod effort;
 mod first_start;
 mod folder;
 mod look;
 mod own_line;
+mod paying;
 mod preview;
 mod status;
 mod trust;
@@ -17,11 +20,14 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
-use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
+use blinkcode_tui::{
+    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
+};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
+use paying::Paying;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use trust::Waiting;
@@ -45,6 +51,10 @@ pub struct ScreenArgs {
     #[arg(long, conflicts_with = "print")]
     pub plain: bool,
 
+    /// Keep to the terminal's own scrollback instead of using the whole window
+    #[arg(long, conflicts_with_all = ["print", "plain"])]
+    pub inline: bool,
+
     /// Nothing on the screen moves by itself
     #[arg(long, conflicts_with = "print")]
     pub no_motion: bool,
@@ -65,11 +75,13 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return exit;
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
+    let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
+    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, &look, waits.take()) {
+        match one_session(&args, screen, inline, &look, &forbidden, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -87,17 +99,25 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
+fn one_session(
+    args: &RunArgs,
+    screen: &ScreenArgs,
+    inline: bool,
+    look: &Look,
+    forbidden: &[PermissionMode],
+    waits: Option<String>,
+) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let waiting = Waiting::default();
-    let folder = Folder::new(here, waiting.clone());
+    let (waiting, paying) = (Waiting::default(), Paying::default());
+    let folder = Folder::new(here, waiting.clone(), paying.clone());
     let mut app = App::new(Options {
         folder: folder.name(),
         branch: folder.branch(),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
+        forbidden_modes: forbidden.to_vec(),
         ..Options::default()
     });
     app.set_look(look.clone());
@@ -112,9 +132,11 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
     setup.host = Arc::new(folder);
+    setup.inline = inline;
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
+    let plain = plain.then(|| forbidden.to_vec());
+    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -131,16 +153,18 @@ struct Started {
     /// What the project would run, and may not yet.
     held: HeldBack,
     effort: RealEffort,
+    commands: Vec<CustomCommand>,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
+    paying: Paying,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
 
-async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, client, effort, config, held } =
-        assemble(Request { args: &args, attended: true }).await?;
+async fn start(args: RunArgs, waiting: Waiting, paying: Paying) -> Result<Started, Failure> {
+    let Assembled { session, session_id, start, notes, scratch, client, effort, config, held, skills, payer } =
+        assemble(Request { args: &args, attended: true }).await.inspect_err(|_| paying.hold(None))?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -163,15 +187,18 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, effort, facts, config, _scratch: scratch })
+    paying.hold(payer);
+    let commands = commands::of(skills);
+    Ok(Started { session, id, before, held, effort, commands, facts, config, paying, _scratch: scratch })
 }
 
-/// Shows the session that `start` puts together, until the person leaves.
+/// Shows the session that `start` puts together, until the person leaves. In plain lines when
+/// `plain` is there, with the modes that are not allowed.
 fn show(
     app: App,
     setup: &Setup,
     inbox: &Inbox,
-    plain: bool,
+    plain: Option<Vec<PermissionMode>>,
     first: Option<String>,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
 ) -> Next {
@@ -194,7 +221,10 @@ fn show(
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if plain { run_plain(inbox, send) } else { blinkcode_tui::run(app, setup, inbox, send) };
+    let ended = match plain {
+        Some(forbidden) => run_plain(inbox, forbidden, send),
+        None => blinkcode_tui::run(app, setup, inbox, send),
+    };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");
@@ -235,21 +265,30 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut effort, mut facts, config, _scratch } = match start.await {
-        Ok(started) => started,
-        Err(Failure { exit, message }) => {
-            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-            // The person reads it, and leaves when they want to.
-            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
-        }
-    };
+    let Started { session, id, before, held, mut effort, commands: own, mut facts, config, paying, _scratch } =
+        match start.await {
+            Ok(started) => started,
+            Err(Failure { exit, message }) => {
+                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                // The person reads it, and leaves when they want to.
+                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+                return Over { exit, again: None };
+            }
+        };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    inbox.commands(own);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
+    let (called, calls) = watch::channel(0);
+    let warned = inbox.clone();
+    tokio::spawn(async move {
+        let say =
+            |text| warned.send(Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } });
+        paying.warn_once(calls, say).await;
+    });
     let mut is_leaving = false;
     loop {
         tokio::select! {
@@ -261,6 +300,9 @@ async fn relay(
                         }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
                             inbox.preview(request_id, path, change);
+                        }
+                        if matches!(event.body, EventBody::UsageUpdated { .. }) {
+                            called.send_modify(|count| *count += 1);
                         }
                         inbox.send(event);
                     }

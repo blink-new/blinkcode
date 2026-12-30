@@ -4,12 +4,13 @@
 mod around;
 mod careful;
 mod extensions;
-mod facts;
+pub mod facts;
 mod files;
 pub mod offered;
 mod own_models;
 mod own_providers;
 mod parts;
+pub mod payer;
 mod stand_ins;
 
 use std::{
@@ -23,7 +24,9 @@ use blinkcode_account::{
     choose_key,
 };
 use blinkcode_api::Tool;
-use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
+use blinkcode_config::{
+    Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity, Skill,
+};
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
     SystemPrompt,
@@ -48,6 +51,7 @@ use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 pub use own_providers::other_provider;
 use parts::{Log, Models};
+use payer::Payer;
 use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -121,6 +125,10 @@ pub struct Assembled {
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// `None` when nothing here runs on a Blink account.
+    pub payer: Option<Payer>,
+    /// Skills and the person's own commands.
+    pub skills: Vec<Skill>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -141,6 +149,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     config.policy().model(&provider.name, provider.client.name_there(&model)).map_err(usage)?;
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
+    let payer = Payer::of(&client, &stand_ins.clients, &provider.net, &config, cli.profile.as_deref())?;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -185,6 +194,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
     let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
     opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
+    let own_skills = found.skills().to_vec();
     let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
@@ -288,6 +298,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         effort,
         config,
         held,
+        payer,
+        skills: own_skills,
     })
 }
 
@@ -448,9 +460,9 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
-    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
-    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
     let client = Client::new(endpoint, net.clone(), own_models::options(cli, config, "blink"));
+    let (origin, payer) = (hosts.ai("").origin().ascii_serialization(), client.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || payer.signed_in_key());
     Ok(Provider {
         name: "blink".into(),
         model: client.full_name(named),

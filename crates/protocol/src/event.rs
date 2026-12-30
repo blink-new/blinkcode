@@ -119,6 +119,9 @@ pub enum EventBody {
     PlanAnswered {
         request_id: String,
         approved: bool,
+        /// The plan that counts, when the person changed it before their yes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<String>,
     },
     TodosChanged {
         todos: Vec<Todo>,

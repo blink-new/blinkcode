@@ -2,14 +2,15 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, ErrorKind, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan,
+    Takeover, event::TurnOutcome,
 };
 use serde::Deserialize;
 
 mod agent_keys;
 mod draw;
 mod keys;
+mod paying;
 mod reading;
 
 pub use keys::RESULTS;
@@ -20,6 +21,7 @@ use crate::{
     ansi,
     ask::Ask,
     attach::{self, Dropped},
+    changes::{self, Since},
     commands::{self, CustomCommand},
     composer::Composer,
     diff::Diff,
@@ -27,8 +29,11 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    payer,
+    plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
@@ -75,6 +80,8 @@ pub struct Options {
     /// Things to try first, made for this folder.
     pub ideas: Vec<String>,
     pub budget_usd: Option<f64>,
+    /// Modes that the company or the settings don't allow. They are not offered.
+    pub forbidden_modes: Vec<PermissionMode>,
     /// No motion at all.
     pub still: bool,
 }
@@ -139,6 +146,10 @@ pub struct App {
     /// The first letter of the prompt is a slash that was typed, not pasted.
     is_command: bool,
     /// Looked like a command, wasn't one, and is sent if Enter comes again.
+    /// The last plan the person approved, and one that has no answer yet.
+    plan: Option<String>,
+    proposed: Option<String>,
+    is_editing_plan: bool,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
@@ -159,6 +170,11 @@ pub struct App {
     covered: Option<Composer>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
+    shortcuts: Shortcuts,
+    /// The next key is a new one for this action.
+    rekeying: Option<&'static str>,
+    /// `u` was pressed for undo. When letters follow it was the beginning of a word.
+    asked_with_u: bool,
     /// Drafts put aside for later, the newest last.
     aside: Vec<Composer>,
     /// A second Esc until then does more.
@@ -176,6 +192,7 @@ pub struct App {
     /// The rewind that `/redo` takes back.
     redo: Option<u64>,
     panel: Option<Panel>,
+    paying: paying::Paying,
 }
 
 /// What only the terminal can do.
@@ -200,6 +217,8 @@ pub enum Effect {
         text: String,
         paths: Vec<String>,
     },
+    /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
+    TakeClipboard,
     /// Keep a prompt for the next time.
     Remember(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
@@ -218,10 +237,31 @@ pub enum Effect {
         key: &'static str,
         value: String,
     },
+    /// Find out what changed in the folder; answer with [`App::show_changes`].
+    Changes(Since),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Give an action this key from now on; answer with [`App::set_shortcuts`].
+    SaveKey {
+        key: String,
+        action: &'static str,
+    },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
+    /// Sign in to Blink, with the terminal given back meanwhile; answer with [`App::signed_in`].
+    SignIn,
+    SignOut,
+    /// The person said yes to the workspace that [`App::signed_in`] named. The next command counts
+    /// on it.
+    AcceptPayer,
+    /// Ask what helps after this error; answer with [`App::help`].
+    FindHelp {
+        kind: ErrorKind,
+        url: Option<String>,
+    },
+    /// Look for new money; answer with [`App::money`].
+    AwaitMoney,
+    StopWaiting,
     /// Draw every cell again.
     Redraw,
 }
@@ -251,6 +291,7 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+    Payer(payer::Question),
 }
 
 impl App {
@@ -278,6 +319,9 @@ impl App {
             said: None,
             leaving_until: 0,
             is_command: false,
+            plan: None,
+            proposed: None,
+            is_editing_plan: false,
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
@@ -291,6 +335,9 @@ impl App {
             unsent: None,
             covered: None,
             typed_at: 0,
+            shortcuts: Shortcuts::default(),
+            rekeying: None,
+            asked_with_u: false,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -302,11 +349,13 @@ impl App {
             receipt: None,
             redo: None,
             panel: None,
+            paying: paying::Paying::default(),
         }
     }
 
     /// Commands from files, skills and plugins, for the list after `/`.
-    pub fn set_commands(&mut self, commands: Vec<CustomCommand>) {
+    pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
+        commands.retain(|custom| !commands::is_builtin(&custom.name));
         self.custom = commands;
     }
 
@@ -360,11 +409,27 @@ impl App {
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
+            // Whoever went on writing after `u` never meant undo.
+            EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
+            }
+            EventBody::PlanProposed { request_id, plan } => {
+                self.notify("A plan waits for your yes".to_owned());
+                let shown = Plan::new(request_id, &plan, &self.options.forbidden_modes);
+                self.questions.add(Pending::Plan(shown));
+                self.proposed = Some(plan);
+            }
+            EventBody::PlanAnswered { request_id, approved, plan } => {
+                self.questions.withdraw(&request_id);
+                let proposed = self.proposed.take();
+                if approved {
+                    self.plan = plan.or(proposed);
+                    self.transcript.note("You approved the plan. /plan shows it again", SOFT);
+                }
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
@@ -447,6 +512,7 @@ impl App {
                 self.mode = permission_mode;
             }
             EventBody::TurnStarted { .. } => {
+                self.paying_is_over();
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -502,7 +568,8 @@ impl App {
                 self.transcript_of(None).refused(&call, &reason)
             }
             EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
-            EventBody::Error { message, url, .. } => {
+            EventBody::Error { kind, message, url } => {
+                self.note_error(kind, url.as_deref());
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
@@ -537,6 +604,9 @@ impl App {
                 self.transcript_of(None).receipt(receipt, ms, now)
             };
         }
+        if outcome == TurnOutcome::Failed {
+            self.ask_what_helps();
+        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
@@ -562,7 +632,7 @@ impl App {
         // After a stop nothing goes out by itself: the person had a reason.
         if outcome == TurnOutcome::Done && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
-            self.commands.push(Command::Prompt { parts: next.take() });
+            self.send_parts(next.take());
         }
     }
 
@@ -582,9 +652,16 @@ impl App {
     /// The text for the editor outside, and what came back from it.
     pub fn edited(&mut self, result: Result<String, String>) {
         match result {
+            Ok(text) if self.is_editing_plan => {
+                let plan = self.questions.planned().map(|plan| plan.change(&text));
+                if let Some(Err(why)) = plan {
+                    self.say(why);
+                }
+            }
             Ok(text) => self.draft.take_from_editor(&text),
             Err(why) => self.say(&why),
         }
+        self.is_editing_plan = false;
     }
 
     /// The last frame is on the terminal: from now on a question can be answered.
@@ -628,6 +705,7 @@ impl App {
                 Dropped::Image(chip) => {
                     self.draft.attach(chip);
                     self.draft.type_text(" ");
+                    self.warn_of_blind_model();
                 }
                 Dropped::File(path) if path.contains(char::is_whitespace) => {
                     self.draft.paste(&format!("@\"{path}\" "));
@@ -638,7 +716,6 @@ impl App {
         }
     }
 
-    /// Say something that goes away by itself.
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
         self.questions.preview(request_id, Diff::parse(path, change));
@@ -665,11 +742,38 @@ impl App {
         self.own_lines = ansi::lines(text, OWN_LINES);
     }
 
+    /// The person's own keys, as their file has them.
+    pub fn set_shortcuts(&mut self, text: &str) {
+        let (shortcuts, problems) = Shortcuts::read(text);
+        self.shortcuts = shortcuts;
+        for problem in problems {
+            self.transcript.note(&problem, WARN);
+        }
+    }
+
     /// The colors to draw with now: while the list of themes is open, those of the marked one.
     pub fn colors(&self) -> theme::Wish {
         let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
         let name = marked.map_or(&self.look.theme, |item| &item.label);
         if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+    }
+
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
+    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
+        match found {
+            Ok(unified) => self.show_files(since, changes::read(&unified)),
+            Err(why) => self.say(&why),
+        }
+    }
+
+    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
+        if files.is_empty() {
+            let title = since.title();
+            return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
+        }
+        let first = self.transcript.changes(&since.title(), files);
+        // Open, close, copy and search work here as they do everywhere.
+        self.read_from(first);
     }
 
     /// What the session runs on, together with what only the outside knows.
@@ -701,6 +805,7 @@ impl App {
         }
     }
 
+    /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
@@ -721,6 +826,10 @@ impl App {
             times.push(after(turn.heard + BEAT_MS));
             // Clocks tick with the turn, all at once.
             times.push(after(self.now + 1_000 - self.now.saturating_sub(turn.since) % 1_000));
+        }
+        if let Some((left, _)) = self.waits_for_money() {
+            // The minutes that are left.
+            times.push(after(self.now + (left % 60_000).max(1_000)));
         }
         if self.is_searching() {
             times.push(Some(self.now));

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     search,
     style::{GOOD, Paper},
-    transcript::{MOMENT_MS, Moment, counted},
+    transcript::{MOMENT_MS, Moment, Row, counted},
 };
 
 impl App {
@@ -16,6 +16,26 @@ impl App {
             panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
         }
         self.draw(screen);
+    }
+
+    /// What will not change any more, drawn for the terminal's own scrollback. Everything, when
+    /// the session `is_over`.
+    pub fn settled(&mut self, cols: usize, is_over: bool) -> Option<Screen> {
+        let place = Place::new(cols, self.look.text_width.unwrap_or(MAX_TEXT).max(20));
+        if place.width == 0 {
+            return None;
+        }
+        let works = self.turn.is_some();
+        let mut transcript = std::mem::take(&mut self.transcript);
+        let rows = transcript.take_settled(place.width, works, is_over);
+        let screen = (!rows.is_empty()).then(|| {
+            let mut screen = Screen::new(cols, rows.len());
+            let view = View { now: self.now, still: true, marked: None, wanted: "" };
+            draw_conversation(&mut screen, &place, 0, &rows, &view);
+            screen
+        });
+        self.transcript = transcript;
+        screen
     }
 
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
@@ -40,6 +60,10 @@ impl App {
             Some(Panel { what: What::Trust(question), selected, .. }) => {
                 let height = bottom.saturating_sub(5);
                 let rows = question.rows(*selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
+            Some(Panel { what: What::Payer(question), selected, .. }) => {
+                let rows = question.rows(*selected, self.panel_is_armed(), place.width);
                 draw_rows(screen, &place, bottom, rows)
             }
             _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
@@ -73,16 +97,19 @@ impl App {
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
         let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
-        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        // An amount that is cut off is a wrong amount, so all others make room for it.
+        let most = place.width.saturating_sub(self.meter.line(0).width() + 3);
+        let model = text::exact(self.model.rsplit('/').next().unwrap_or(&self.model));
         left.push("   ", TEXT);
-        left.push(&text::exact(model), TEXT);
-        if let Some(effort) = self.effort {
-            left.push(&format!(" {}", effort_name(effort)), SOFT);
-        }
+        left.push(&text::shorten(&model, most.saturating_sub(left.width())), TEXT);
         let agents = self.agents.running();
-        if agents > 0 {
-            left.push("   ", TEXT);
-            left.push(&format::plural(agents, "agent", "agents"), TEXT);
+        let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
+        let effort = self.effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
+        for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
+            if !words.is_empty() && left.width() + gap.len() + words.len() <= most {
+                left.push(gap, TEXT);
+                left.push(&words, style);
+            }
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = self.meter.line(room);
@@ -208,6 +235,7 @@ impl App {
 
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        let row = self.draw_waiting(screen, place, row);
         let width = place.right - place.mark;
         screen.put_line(place.mark, row, place.right, &self.meter.rule(width));
         row
@@ -253,6 +281,22 @@ impl App {
         row
     }
 
+    /// The address stays while money is waited for: over SSH a person has to copy it. Returns the
+    /// row above.
+    fn draw_waiting(&self, screen: &mut Screen, place: &Place, row: usize) -> usize {
+        let Some((left, page)) = self.waits_for_money().filter(|_| row > 2) else { return row };
+        screen.put(place.mark, row, place.left, "▍", ACCENT);
+        let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+        let hint = "esc stops waiting";
+        let hint_at = place.right.saturating_sub(hint.len());
+        if hint_at > end + 2 {
+            screen.put(hint_at, row, place.right, hint, SOFT);
+        }
+        let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
+        screen.put_line(place.left, row - 1, place.right, &page);
+        row - 2
+    }
+
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
         if let Some(retry) = &turn.retry {
             let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
@@ -288,8 +332,13 @@ impl App {
         if self.transcript.is_empty() {
             return self.draw_welcome(screen, place, height);
         }
-        let now = self.now;
         self.places.transcript.1 = height;
+        let view = View {
+            now: self.now,
+            still: self.options.still,
+            marked: self.reading.as_ref().map(|reading| reading.item),
+            wanted: self.reading.as_ref().map_or("", |reading| reading.wanted.as_str()),
+        };
         let rows = self.transcript.view(place.width, height);
         // The newest text is always next to the prompt, where the eyes are.
         let top = height - rows.len();
@@ -297,29 +346,7 @@ impl App {
         self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
         // With no room left above the notes, they matter more.
         is_welcome &= top > 8;
-        let marked = self.reading.as_ref().map(|reading| reading.item);
-        let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
-        for (at, row) in rows.iter().enumerate() {
-            if row.is_prompt {
-                screen.put(place.mark, top + at, place.left, "›", ACCENT);
-            }
-            screen.put_line(place.left, top + at, place.right, row.line);
-            if marked == Some(row.item) && row.line.width() > 0 {
-                screen.put(place.mark, top + at, place.left, if row.is_first { "▸" } else { " " }, ACCENT);
-            }
-            for (from, to) in find_words(&row.line.text, wanted) {
-                let paper = if marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
-                screen.highlight(place.left + from, top + at, place.left + to, paper);
-            }
-            if let Some(moment) = row.moment.filter(|_| !self.options.still) {
-                draw_moment(screen, place, top + at, moment, now);
-            }
-            if let Some(since) = row.since {
-                let clock = format::elapsed(now.saturating_sub(since));
-                let col = place.right.saturating_sub(clock.len());
-                screen.put(col, top + at, place.right, &clock, SOFT);
-            }
-        }
+        draw_conversation(screen, place, top, &rows, &view);
         if is_welcome {
             self.draw_welcome(screen, place, top - 1);
         }
@@ -367,6 +394,42 @@ impl App {
             screen.put_line(place.left, top + at, place.right, line);
         }
         screen.put(place.mark, top, place.left, "▍", ACCENT);
+    }
+}
+
+/// How the conversation is looked at.
+struct View<'a> {
+    now: u64,
+    still: bool,
+    /// The block that is marked, and the word that is searched for.
+    marked: Option<usize>,
+    wanted: &'a str,
+}
+
+fn draw_conversation(screen: &mut Screen, place: &Place, top: usize, rows: &[Row<'_>], view: &View<'_>) {
+    let mut has_mark = false;
+    for (at, row) in rows.iter().enumerate() {
+        if row.is_prompt {
+            screen.put(place.mark, top + at, place.left, "›", ACCENT);
+        }
+        screen.put_line(place.left, top + at, place.right, row.line);
+        if view.marked == Some(row.item) && row.line.width() > 0 {
+            // Of a block that begins above the window, the first row that can be seen.
+            let is_mark = !std::mem::replace(&mut has_mark, true);
+            screen.put(place.mark, top + at, place.left, if is_mark { "▸" } else { " " }, ACCENT);
+        }
+        for (from, to) in find_words(&row.line.text, view.wanted) {
+            let paper = if view.marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
+            screen.highlight(place.left + from, top + at, place.left + to, paper);
+        }
+        if let Some(moment) = row.moment.filter(|_| !view.still) {
+            draw_moment(screen, place, top + at, moment, view.now);
+        }
+        if let Some(since) = row.since {
+            let clock = format::elapsed(view.now.saturating_sub(since));
+            let col = place.right.saturating_sub(clock.len());
+            screen.put(col, top + at, place.right, &clock, SOFT);
+        }
     }
 }
 

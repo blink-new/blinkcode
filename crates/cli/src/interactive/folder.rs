@@ -3,15 +3,17 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Trusted};
+use blinkcode_tui::{Choice, Help, Host, SignedIn, Since, Trusted};
 use ignore::WalkBuilder;
 
-use super::{look, trust::Waiting};
+use super::{changes, look, paying::Paying, trust::Waiting};
 use crate::models;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -20,11 +22,12 @@ const PIECE: usize = 2_000;
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    paying: Paying,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
+        Self { path, waiting, paying }
     }
 
     /// `~/code/orders`
@@ -102,12 +105,49 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn changes(&self, since: &Since) -> Result<String, String> {
+        changes::of(&self.path, since)
+    }
+
+    fn shortcuts(&self) -> String {
+        look::shortcuts().and_then(|file| fs::read_to_string(file).ok()).unwrap_or_default()
+    }
+
+    fn save_shortcuts(&self, text: &str) -> Result<(), String> {
+        let file = look::shortcuts().ok_or("your home folder isn't known")?;
+        look::replace(&file, text).map_err(|error| error.to_string())
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
+    }
+
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        self.paying.sign_in()
+    }
+
+    fn accept_payer(&self) {
+        self.paying.accept();
+    }
+
+    fn sign_out(&self) -> Result<String, String> {
+        self.paying.sign_out()
+    }
+
+    fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
+        self.paying.help(kind, page)
+    }
+
+    fn await_money(&self) -> Option<Result<(), String>> {
+        self.paying.money()
+    }
+
+    fn stop_waiting(&self) {
+        self.paying.stop_waiting();
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {
@@ -117,7 +157,15 @@ impl Host for Folder {
     /// The models of the Blink gateway as this program knows them, without asking anybody.
     fn models(&self) -> Vec<Choice> {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let catalog = Catalog::new(&Endpoint::blink().id, cache);
+        let mut catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
+        // In the first session of all, the session fetches them while the person looks around.
+        for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
+            if catalog.age().is_some() {
+                break;
+            }
+            std::thread::sleep(LOOK_AGAIN);
+            catalog = Catalog::new(&Endpoint::blink().id, cache.clone());
+        }
         let mut models = catalog.list();
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
@@ -130,6 +178,11 @@ impl Host for Folder {
     }
 }
 
+/// How long the first list of models may take, and how often to look for it. Without it there are
+/// those that the program knows by itself.
+const FIRST_MODELS: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
@@ -139,7 +192,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
         None if session.usd > 0.0 => detail.push_str(&format!("   ${:.2}", session.usd)),
         None => {}
     }
-    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
+    Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
 fn ago(ms: u64) -> String {
@@ -161,7 +214,12 @@ fn choice(model: &ModelInfo) -> Choice {
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+    Choice {
+        value: model.id.clone(),
+        label: None,
+        detail: detail.join("   "),
+        is_blind: model.images == Some(false),
+    }
 }
 
 #[cfg(test)]

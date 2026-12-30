@@ -36,6 +36,13 @@ impl Stage {
             "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
                        {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
         model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+        // The account behind the key. The program looks at it by itself, and that must not take an
+        // answer of the model.
+        model.route("/api/v1/ai/key", Reply::json(json!({"data": {"plan": "pro", "is_free_tier": false}})));
+        let credits = json!({"data": {"remaining": 20.0, "plan_credits": 0}});
+        model.route("/api/v1/ai/credits", Reply::json(credits));
+        let workspace = json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}});
+        model.route("/api/usage/summary", Reply::json(workspace));
         Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() }
     }
 
