@@ -72,7 +72,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `assistantAfterResults` | the person can't speak right behind a result | `false` | `requireAssistantAfterTool` |
 | `conversationField` | the field that names the conversation | none | `supportsPromptCacheKey` for `prompt_cache_key` |
 | `askForUsage` | tokens are only counted when asked for | `true` | `streamUsage` |
-| `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere` or `messages` | `none` | `cacheFormat` |
+| `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere`, `messages`, or `by_model` for the models that need them | `none` | `cacheFormat` |
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |

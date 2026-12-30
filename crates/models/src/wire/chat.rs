@@ -53,8 +53,13 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
         }
     }
     let mut messages = messages(call);
-    if dialect.chat_cache_marks != Marks::None {
-        if dialect.chat_cache_marks == Marks::Everywhere
+    let marks = match dialect.chat_cache_marks {
+        Marks::ByModel if call.profile.chat_cache_marks => Marks::Messages,
+        Marks::ByModel => Marks::None,
+        others => others,
+    };
+    if marks != Marks::None && call.may_send("cache_control") {
+        if marks == Marks::Everywhere
             && let Some(last) =
                 body.get_mut("tools").and_then(Value::as_array_mut).and_then(|all| all.last_mut())
         {

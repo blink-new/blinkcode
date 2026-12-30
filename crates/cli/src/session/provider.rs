@@ -20,7 +20,6 @@ pub struct Provider {
     /// The name of the model at this provider.
     pub model: String,
     pub client: Client,
-    pub key: Option<Secret>,
     pub key_source: String,
     pub net: Net,
     /// The search that belongs to the account.
@@ -46,12 +45,12 @@ pub async fn connect(
     {
         config.policy().provider(name).map_err(usage)?;
         let (key, key_source) = provider_key(config, &environment, &endpoint, notes).await?;
-        if let Some(key) = &key {
-            endpoint = endpoint.with_key(key.clone());
+        if let Some(key) = key {
+            endpoint = endpoint.with_key(key);
         }
         let client = Client::new(endpoint, net.clone(), options);
         let (name, model) = (name.into(), model.into());
-        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
+        return Ok(Provider { name, model, client, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
@@ -75,7 +74,6 @@ pub async fn connect(
         name: BLINK.into(),
         model: client.full_name(of_blink.unwrap_or(named)),
         client,
-        key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,
         search: vec![Arc::new(search)],

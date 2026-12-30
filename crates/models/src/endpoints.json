@@ -51,6 +51,7 @@
       "reasoning": "object",
       "reasoning_field": "reasoning",
       "conversation_field": "session_id",
+      "chat_cache_marks": "by_model",
       "body": { "usage": { "include": true } }
     }
   },

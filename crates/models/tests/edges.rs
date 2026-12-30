@@ -308,6 +308,31 @@ async fn quirks_change_the_request_and_nothing_else() {
     );
 }
 
+/// Alibaba finds more in its cache at marks, and has none at tools. OpenRouter hands them on, so its
+/// Qwen gets them and nobody else does.
+#[tokio::test]
+async fn qwen_gets_marks_for_the_cache_in_chat() {
+    let server = FakeModel::start([Reply::text("a"), Reply::text("b")]).await.unwrap();
+    let endpoint = Endpoint::preset("openrouter").unwrap().moved_to(format!("{}/v1", server.url()));
+    let client = client(endpoint);
+    let mut talk = vec![Message::user("One."), Message::text(Role::Assistant, "Yes."), Message::user("Two.")];
+    talk.extend([Message::text(Role::Assistant, "Yes."), Message::user("Three.")]);
+    for model in ["qwen/qwen4-max", "deepseek/deepseek-v4.1-flash-1214"] {
+        ask(&client, request(model, talk.clone())).await.unwrap();
+    }
+    let requests = server.requests();
+    let qwen = &requests[0].body;
+    let marked = |message: &Value| message["content"][0]["cache_control"] == json!({"type": "ephemeral"});
+    let places: Vec<bool> = qwen["messages"].as_array().unwrap().iter().map(marked).collect();
+    assert_eq!(
+        places,
+        [true, false, false, true, false, true],
+        "the system prompt, the last end and this one"
+    );
+    assert!(!qwen["tools"].is_null() && !qwen["tools"].to_string().contains("cache_control"));
+    assert!(!requests[1].body.to_string().contains("cache_control"));
+}
+
 /// Tokens that change come from a program of the person. It is asked once, and again when the
 /// server refuses. What it printed is in no error.
 #[tokio::test]

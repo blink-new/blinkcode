@@ -61,6 +61,9 @@ pub enum Marks {
     Everywhere,
     /// At messages only.
     Messages,
+    /// At messages, for the models whose profile says that marks cache more than their maker does
+    /// unasked.
+    ByModel,
 }
 
 /// What a server understands beyond the common core. The default is the core alone.

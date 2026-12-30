@@ -60,6 +60,10 @@ pub struct Profile {
     /// The model writes `<think>…</think>` into its text on servers that don't take it out.
     #[serde(default)]
     pub think_tags: bool,
+    /// In Chat Completions this family caches at marks. Only a server that knows them gets some, see
+    /// [`crate::Marks`].
+    #[serde(default)]
+    pub chat_cache_marks: bool,
     /// With more pictures than this in a request, none may be larger than 3,000 pixels.
     #[serde(default)]
     pub large_pictures: Option<usize>,
