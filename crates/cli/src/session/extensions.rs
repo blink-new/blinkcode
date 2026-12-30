@@ -257,6 +257,7 @@ pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> 
             background: found.background,
             worktree: found.worktree,
             without_instructions: found.omit_instructions,
+            continues: false,
         });
     }
     let wanted = &config.settings().agents;
@@ -341,6 +342,7 @@ fn read_agents(given: &str) -> Result<Vec<AgentDefinition>, String> {
         background: given.background,
         worktree: given.isolation.as_deref() == Some("worktree"),
         without_instructions: false,
+        continues: false,
     });
     Ok(definitions.collect())
 }

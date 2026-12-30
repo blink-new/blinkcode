@@ -12,8 +12,8 @@ use std::{
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
-    ToolCall, ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
+    RuleScope, Todo, ToolCall, ToolSpec,
 };
 use serde_json::Value;
 use tokio::{
@@ -297,6 +297,8 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// What was sent last, to go on from in another place.
+    pub last_request: Mutex<Option<ModelRequest>>,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
     me: Weak<AgentHost>,
@@ -336,6 +338,7 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                last_request: Mutex::default(),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
             };

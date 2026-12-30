@@ -9,12 +9,14 @@ use std::{
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Schedule, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Role, Schedule, Todo,
+    TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
-    task::{JoinHandle, spawn_blocking},
+    task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +24,7 @@ use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
     agent::{Agent, from_program},
+    compaction::ask_beside,
     crew::{Crew, TASK},
     hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
@@ -196,6 +199,7 @@ impl Session {
             idle: Vec::new(),
             held: false,
             schedules,
+            beside: JoinSet::new(),
         };
         Self { orders, shared, task: tokio::spawn(desk.run()) }
     }
@@ -279,6 +283,8 @@ struct Desk {
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
     schedules: Schedules,
+    /// Questions beside the work that are being answered.
+    beside: JoinSet<()>,
 }
 
 struct Running {
@@ -294,7 +300,7 @@ impl Drop for Running {
 impl Desk {
     async fn run(mut self) {
         loop {
-            if self.running.is_none() && (self.held || !self.host.has_work()) {
+            if self.running.is_none() && self.beside.is_empty() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
                     // Whoever asked may have stopped waiting.
                     waiting.send(()).ok();
@@ -310,6 +316,7 @@ impl Desk {
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
                 done = finished(&mut self.running) => self.rest(done),
+                Some(_) = self.beside.join_next() => {}
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
                 () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
                     self.start_if_needed();
@@ -345,6 +352,7 @@ impl Desk {
             }
             Command::Interrupt => self.end_loops("you stopped it"),
             Command::RetryNow => shared.try_now(),
+            Command::Beside { question } => self.answer_beside(question),
             Command::Context => match &self.resting {
                 Some(agent) => agent.show_filling(),
                 // It looks before its next request.
@@ -492,6 +500,34 @@ impl Desk {
                 self.give_back(prompts);
             }
         }
+    }
+
+    /// Asks the model beside a running turn, with what the conversation holds by now.
+    fn answer_beside(&mut self, question: String) {
+        let host = Arc::clone(&self.host);
+        let request = match &self.resting {
+            Some(agent) => Some(agent.request(&agent.info(), agent.context_tokens())),
+            None => lock(&host.last_request).clone(),
+        };
+        self.beside.spawn(async move {
+            let answer = match request {
+                Some(mut request) => {
+                    let note = "The person asks something beside the work. Answer in a few sentences from what you \
+                                know here, and call no tool. The work goes on without this.";
+                    let parts = [from_program(note), question.clone()].map(|text| Part::Text { text });
+                    request.messages.push(Arc::new(Message { role: Role::User, parts: parts.into() }));
+                    let info = host.shared.parts.catalog.info(&request.model);
+                    let size = estimate_request(&request);
+                    ask_beside(&host, &info, request, size).await
+                }
+                None => Err("there is no conversation yet".into()),
+            };
+            let (answer, is_error) = match answer {
+                Ok(answer) => (answer, false),
+                Err(why) => (format!("There is no answer: {why}."), true),
+            };
+            host.emit(EventBody::Beside { question, answer, is_error });
+        });
     }
 
     /// A prompt whose time has come starts a turn, like one the person types.

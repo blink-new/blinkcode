@@ -4,21 +4,23 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_config::{
     Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Skill, State,
     render_instructions,
 };
-use blinkcode_engine::{SkillText, Surroundings};
+use blinkcode_engine::{HooksNow, SkillText, Surroundings};
+use blinkcode_net::Net;
 
-use super::changes;
+use super::{Notes, changes, extensions};
 
 const REVIEW: &str = "review";
 
 pub struct Around {
-    config: Config,
+    /// As the files are now.
+    config: Mutex<Arc<Config>>,
     found: Extensions,
     session_id: String,
     cwd: PathBuf,
@@ -35,7 +37,12 @@ impl Around {
         session_id: String,
         cwd: PathBuf,
     ) -> Self {
+        let config = Mutex::new(Arc::new(config));
         Self { config, found, session_id, cwd, told: Mutex::new([(None, instructions)].into()) }
+    }
+
+    fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn told(&self) -> MutexGuard<'_, HashMap<Option<String>, Instructions>> {
@@ -44,7 +51,7 @@ impl Around {
 
     /// `/review` is a skill of our own, unless the person has one with this name.
     fn review(&self, asked: &str) -> Result<SkillText, String> {
-        let find = changes::to_review(&self.cwd, asked, self.config.trust().trusted);
+        let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
         // The engine asks on a thread that may wait.
         let text = tokio::runtime::Handle::current().block_on(find)?;
         Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
@@ -54,7 +61,7 @@ impl Around {
         let plugin = skill.entry.plugin.as_ref();
         let plugin = plugin.and_then(|id| self.found.plugins().iter().find(|plugin| plugin.id == *id));
         let context = FillContext { args: arguments, session_id: &self.session_id, effort: "" };
-        let filled = self.config.fill(skill, plugin, context).map_err(|error| error.to_string())?;
+        let filled = self.config().fill(skill, plugin, context).map_err(|error| error.to_string())?;
         let name = skill.entry.name.replace('"', "'");
         let mut text = format!("<skill name=\"{name}\" folder=\"{}\">\n", skill.folder.display());
         for part in &filled.parts {
@@ -94,7 +101,7 @@ impl Surroundings for Around {
         let mut told = self.told();
         let own = told
             .entry(agent_id.map(str::to_owned))
-            .or_insert_with(|| Instructions::load(&self.config, &|_| false));
+            .or_insert_with(|| Instructions::load(&self.config(), &|_| false));
         let new = own.touch(paths, &|_| false);
         Some(render_instructions(&new)).filter(|text| !text.is_empty())
     }
@@ -103,7 +110,7 @@ impl Surroundings for Around {
         let mut told = self.told();
         let own = told.get_mut(&agent_id.map(str::to_owned))?;
         let (mut files, mut gone) = (Vec::new(), String::new());
-        for change in own.refresh(&self.config, &|_| false) {
+        for change in own.refresh(&self.config(), &|_| false) {
             match change {
                 InstructionChange::Changed(file) => files.push(file),
                 InstructionChange::Gone(path) => {
@@ -116,9 +123,28 @@ impl Surroundings for Around {
         Some(new + &gone).filter(|text| !text.is_empty())
     }
 
+    fn hooks(&self) -> Option<HooksNow> {
+        let before = self.config();
+        let now = before.reload().ok()??;
+        let notes = Notes { has_screen: true, kept: Mutex::default() };
+        for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
+            notes.add(format!(
+                "{} {} is new or changed. It is off until you say yes to it.",
+                held.kind, held.name
+            ));
+        }
+        for problem in now.problems().iter().filter(|problem| !before.problems().contains(problem)) {
+            notes.add(problem.to_string());
+        }
+        let net = Net::new(blinkcode_net::Settings::from_env());
+        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &notes);
+        *self.config.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+        Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+    }
+
     fn forgotten(&self, agent_id: Option<&str>) {
         if let Some(own) = self.told().get_mut(&agent_id.map(str::to_owned)) {
-            own.forget_touched(&self.config, &|_| false);
+            own.forget_touched(&self.config(), &|_| false);
         }
     }
 }

@@ -246,3 +246,25 @@ async fn agents_spend_from_the_same_budget() {
     assert!(spent <= 0.05 && spent > 0.03, "{spent}");
     assert!(stage.asked().len() < 7, "the last ones were not started");
 }
+
+/// F-0236, AGENT-097: a provider reads the copy from its cache, because it is the same byte for byte.
+#[tokio::test]
+async fn an_agent_goes_on_from_a_copy_of_the_conversation() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "a long finding");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let task = json!({"description": "sum up", "prompt": "Sum up the finding.", "subagent_type": "fork"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Task", task)]));
+    stage.model.push(Reply::text("It is long."));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "Study a.txt"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    let asked = stage.asked();
+    let messages = |n: usize| asked[n]["messages"].as_array().unwrap().clone();
+    let (parent, copy) = (messages(1), messages(2));
+    assert_eq!(copy[..parent.len()], parent[..], "it begins with what was sent before");
+    assert_eq!((copy.len(), &asked[2]["tools"]), (parent.len() + 1, &asked[1]["tools"]));
+    let last = last_text(&asked[2]);
+    assert!(last.contains("Sum up the finding.") && last.contains("started for one piece of side work"));
+    assert!(last_text(&asked[3]).contains("It is long."));
+}

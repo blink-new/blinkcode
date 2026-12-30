@@ -132,6 +132,13 @@ pub enum EventBody {
     Schedules {
         list: Vec<Schedule>,
     },
+    /// The answer to `Command::Beside`. `is_error` when `answer` says why there is none.
+    Beside {
+        question: String,
+        answer: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
+    },
     /// The answer to `Command::Context`.
     Context {
         report: ContextReport,

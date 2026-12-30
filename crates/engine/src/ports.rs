@@ -16,7 +16,7 @@ use blinkcode_protocol::{
 };
 use serde_json::Value;
 
-use crate::Resume;
+use crate::{Hook, Resume};
 
 /// Everything a session is assembled from.
 #[derive(Clone)]
@@ -130,9 +130,23 @@ pub trait Surroundings: Send + Sync {
     /// What changed in the instruction files since this agent was told.
     fn changed(&self, agent_id: Option<&str>) -> Option<String>;
 
+    /// The hooks that count from now on, when the settings changed since the last look. Asked
+    /// before calls run, so it only looks at file dates when nothing changed.
+    fn hooks(&self) -> Option<HooksNow> {
+        None
+    }
+
     /// The conversation of this agent was summarised: it no longer knows what it was told on
     /// the way.
     fn forgotten(&self, agent_id: Option<&str>);
+}
+
+/// What a change of the settings means for hooks.
+#[derive(Debug, Clone, Default)]
+pub struct HooksNow {
+    pub list: Vec<Hook>,
+    /// What the person should know, such as one that waits for their yes.
+    pub notes: Vec<String>,
 }
 
 /// The tools of other people's servers. All agents of a session share the connections.

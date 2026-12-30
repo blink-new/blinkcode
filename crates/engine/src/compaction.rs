@@ -289,7 +289,7 @@ impl Agent {
         request.messages.push(Arc::new(Message::user(text)));
         let host = Arc::clone(&self.host);
         let (info, input) = (info.clone(), self.context_tokens().min(info.context_window));
-        let task = tokio::spawn(async move { write_summary(&host, &info, request, input).await });
+        let task = tokio::spawn(async move { ask_beside(&host, &info, request, input).await });
         Job { upto: self.history.len(), task }
     }
 
@@ -324,7 +324,8 @@ fn too_long(message: String) -> Stop {
     Stop::Failed { kind: ErrorKind::ContextTooLong, message, url: None }
 }
 
-async fn write_summary(
+/// One answer in words, for something that is not part of the conversation.
+pub(crate) async fn ask_beside(
     host: &AgentHost,
     info: &ModelInfo,
     request: ModelRequest,
@@ -341,13 +342,13 @@ async fn write_summary(
         let error = match call.make(request.clone(), reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
                 let answer = draft.finish(reason);
-                // A call in a summary is never run, and half a summary would lose the other half.
+                // A call in it is never run, and half a summary would lose the other half.
                 if answer.has_text() && !answer.has_calls() && reason == FinishReason::Stop {
                     return Ok(answer.message.plain_text().trim().to_owned());
                 }
                 without_text += 1;
                 if without_text == 2 {
-                    return Err("the model did not write a summary".into());
+                    return Err("the model gave no answer in words".into());
                 }
                 continue;
             }

@@ -289,3 +289,35 @@ async fn the_person_sees_what_fills_the_context() {
     let text = stage.run(&["-p", "/context", "--resume", &id]).await.stdout;
     assert!(text.contains("of 60,000 tokens are used") && text.contains("AGENTS.md"), "{text}");
 }
+
+/// F-0239: the work goes on meanwhile, and its next request knows nothing of the question.
+#[tokio::test]
+async fn a_question_beside_the_work_leaves_no_trace_in_it() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "one");
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    stage.model.push(Reply::text("It is a shop."));
+    talk.say(&said("What is this project?")).await;
+    talk.until("result").await;
+    // The work doesn't end before the question was answered.
+    let long = Reply::text("working ").with_pause(std::time::Duration::from_secs(600));
+    stage.model.answer_to("Work on it", long);
+    talk.say(&said("Work on it")).await;
+    stage.until_asked(2).await;
+    stage.model.answer_to("What did I ask first?", Reply::text("What this project is."));
+    talk.say(r#"{"type":"beside","question":"What did I ask first?"}"#).await;
+    let beside = talk.until("beside").await;
+    assert_eq!(beside["answer"], "What this project is.");
+    talk.say(r#"{"type":"interrupt"}"#).await;
+    talk.until("result").await;
+    stage.model.push(Reply::text("Done."));
+    talk.say(&said("Go on")).await;
+    talk.until("result").await;
+    talk.finish().await;
+    ended(child).await;
+    let asked = stage.asked();
+    assert!(asked[2]["messages"].to_string().contains("It is a shop."), "it knows the conversation");
+    assert!(!asked[3]["messages"].to_string().contains("ask first"), "{}", asked[3]["messages"]);
+}

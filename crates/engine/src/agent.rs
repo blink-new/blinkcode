@@ -152,6 +152,15 @@ impl Agent {
         }
     }
 
+    /// Takes a conversation over as it was sent, so that the next request begins with the same
+    /// bytes.
+    pub fn go_on_from(&mut self, request: ModelRequest) {
+        self.conversation = request.conversation;
+        for message in request.messages {
+            self.history.push(Message::clone(&message), None);
+        }
+    }
+
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
         let specs = self.host.tools.specs();
@@ -270,6 +279,7 @@ impl Agent {
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
+        self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
         loop {
             if self.host.has_look() {
@@ -683,6 +693,7 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {

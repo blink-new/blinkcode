@@ -352,6 +352,7 @@ fn own_command(task: &str) -> Option<Command> {
         ("/compact", "") => Some(Command::Compact { instructions: None }),
         ("/compact", wishes) => Some(Command::Compact { instructions: Some(wishes.to_owned()) }),
         ("/context", "") => Some(Command::Context),
+        ("/btw", question) if !question.is_empty() => Some(Command::Beside { question: question.to_owned() }),
         ("/loop", words) => Some(Command::Loop { words: words.to_owned() }),
         ("/schedule", words) => Some(Command::Schedule { words: words.to_owned() }),
         _ => None,
@@ -451,6 +452,11 @@ impl Report {
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
+            EventBody::Beside { answer, .. } => {
+                self.error = Some((ErrorKind::Unavailable, answer.clone(), None));
+                self.outcome = Some(TurnOutcome::Failed);
+            }
             EventBody::Scheduled { schedule } => {
                 self.schedules.insert(schedule.id.clone());
             }

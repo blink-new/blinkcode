@@ -23,6 +23,11 @@ pub enum Command {
     Schedule {
         words: String,
     },
+    /// A question beside the work. It is answered from what the conversation holds, with
+    /// `EventBody::Beside`, and is not part of it afterwards.
+    Beside {
+        question: String,
+    },
     /// Say what fills the context window, with `EventBody::Context`. Asks no model.
     Context,
     /// Don't wait any longer to send a failed call again.
