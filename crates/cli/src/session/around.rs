@@ -4,34 +4,88 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use blinkcode_config::{
     Config, Extensions, FillContext, FilledPart, InstructionChange, Instructions, Skill, State,
     render_instructions,
 };
-use blinkcode_engine::{SkillText, Surroundings};
+use blinkcode_engine::{HooksNow, SkillText, Surroundings};
+use blinkcode_net::Net;
+
+use super::{
+    Notes, changes, extensions,
+    facts::{self, Beginning},
+    setup,
+};
+
+const REVIEW: &str = "review";
 
 /// A wrong name is no reason to fill the context.
 const MOST_NAMES: usize = 100;
 
 pub struct Around {
-    config: Config,
+    /// As the files are now.
+    config: Mutex<Arc<Config>>,
     found: Extensions,
     session_id: String,
+    cwd: PathBuf,
+    beginning: Beginning,
+    /// The day the model knows of.
+    day: Mutex<String>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
 }
 
 impl Around {
     /// `instructions` are those the session begins with.
-    pub fn new(config: Config, found: Extensions, instructions: Instructions, session_id: String) -> Self {
-        Self { config, found, session_id, told: Mutex::new([(None, instructions)].into()) }
+    pub fn new(
+        config: Config,
+        found: Extensions,
+        instructions: Instructions,
+        session_id: String,
+        cwd: PathBuf,
+        beginning: Beginning,
+    ) -> Self {
+        let config = Mutex::new(Arc::new(config));
+        let day = Mutex::new(beginning.opening.date.clone());
+        Self {
+            config,
+            found,
+            session_id,
+            cwd,
+            beginning,
+            day,
+            told: Mutex::new([(None, instructions)].into()),
+        }
+    }
+
+    fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     fn told(&self) -> MutexGuard<'_, HashMap<Option<String>, Instructions>> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A line when the day is another one than the model knows of.
+    fn new_day(&self, today: String) -> String {
+        let mut day = self.day.lock().unwrap_or_else(PoisonError::into_inner);
+        if *day == today {
+            return String::new();
+        }
+        let line = format!("The date is {today} now.\n");
+        *day = today;
+        line
+    }
+
+    /// `/review` is a skill of our own, unless the person has one with this name.
+    fn review(&self, asked: &str) -> Result<SkillText, String> {
+        let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
+        // The engine asks on a thread that may wait.
+        let text = tokio::runtime::Handle::current().block_on(find)?;
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
     }
 
     fn no_skill(&self, name: &str) -> String {
@@ -45,7 +99,7 @@ impl Around {
         let plugin = skill.entry.plugin.as_ref();
         let plugin = plugin.and_then(|id| self.found.plugins().iter().find(|plugin| plugin.id == *id));
         let context = FillContext { args: arguments, session_id: &self.session_id, effort: "" };
-        let filled = self.config.fill(skill, plugin, context).map_err(|error| error.to_string())?;
+        let filled = self.config().fill(skill, plugin, context).map_err(|error| error.to_string())?;
         let name = skill.entry.name.replace('"', "'");
         let mut text = format!("<skill name=\"{name}\" folder=\"{}\">\n", skill.folder.display());
         for part in &filled.parts {
@@ -69,6 +123,9 @@ impl Around {
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
         let Some(skill) = self.found.skill(name) else {
+            if by_person && name == REVIEW {
+                return Some(self.review(arguments));
+            }
             // What a person types after a slash may be a path, or anything else.
             return (!by_person).then(|| Err(self.no_skill(name)));
         };
@@ -86,7 +143,7 @@ impl Surroundings for Around {
         let mut told = self.told();
         let own = told
             .entry(agent_id.map(str::to_owned))
-            .or_insert_with(|| Instructions::load(&self.config, &|_| false));
+            .or_insert_with(|| Instructions::load(&self.config(), &|_| false));
         let new = own.touch(paths, &|_| false);
         Some(render_instructions(&new)).filter(|text| !text.is_empty())
     }
@@ -95,7 +152,11 @@ impl Surroundings for Around {
         let mut told = self.told();
         let own = told.get_mut(&agent_id.map(str::to_owned))?;
         let (mut files, mut gone) = (Vec::new(), String::new());
-        for change in own.refresh(&self.config, &|_| false) {
+        // The date at the beginning stays as it was sent, or nothing after it would be cached.
+        if agent_id.is_none() {
+            gone.push_str(&self.new_day(facts::today()));
+        }
+        for change in own.refresh(&self.config(), &|_| false) {
             match change {
                 InstructionChange::Changed(file) => files.push(file),
                 InstructionChange::Gone(path) => {
@@ -108,9 +169,48 @@ impl Surroundings for Around {
         Some(new + &gone).filter(|text| !text.is_empty())
     }
 
+    fn hooks(&self) -> Option<HooksNow> {
+        let before = self.config();
+        let now = before.reload().ok()??;
+        let notes = Notes { has_screen: true, kept: Mutex::default() };
+        for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
+            notes.add(format!(
+                "{} {} is new or changed. It is off until you say yes to it.",
+                held.kind, held.name
+            ));
+        }
+        for problem in now.problems().iter().filter(|problem| !before.problems().contains(problem)) {
+            notes.add(problem.to_string());
+        }
+        let net = Net::new(blinkcode_net::Settings::from_env());
+        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &notes);
+        *self.config.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(now);
+        Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+    }
+
+    fn opening(&self) -> Option<String> {
+        let mut text = {
+            let told = self.told();
+            self.beginning.text(told.get(&None)?, &self.config())
+        };
+        // The engine asks on a thread that may wait.
+        let config = self.config();
+        let state = facts::repository(&self.cwd, &config.settings().attribution);
+        if let Some(state) = tokio::runtime::Handle::current().block_on(state) {
+            text.push_str("\n\n");
+            text.push_str(&state);
+        }
+        Some(text)
+    }
+
+    fn tells_setup(&self, tokens: u64) -> bool {
+        let config = self.config();
+        setup::is_news(&config.paths().data, &config.project().main, tokens)
+    }
+
     fn forgotten(&self, agent_id: Option<&str>) {
         if let Some(own) = self.told().get_mut(&agent_id.map(str::to_owned)) {
-            own.forget_touched(&self.config, &|_| false);
+            own.forget_touched(&self.config(), &|_| false);
         }
     }
 }

@@ -469,8 +469,25 @@ async fn the_result_has_a_receipt() {
     let receipt = &result["receipt"];
     let files = json!({"changed": 1, "created": 1, "deleted": 0, "lines_added": 3, "lines_removed": 1});
     assert_eq!(receipt["files"], files, "{result}");
-    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &json!([])));
+    let unproved = json!(["Nothing was run to check the changes"]);
+    assert_eq!((&receipt["checks"], &receipt["unproved"]), (&json!([]), &unproved));
     assert_eq!(result["result"], "Changed. I did not run the tests.");
+}
+
+/// A model that says it again after it was asked is not believed either.
+#[tokio::test]
+async fn a_claim_without_a_run_is_shown_as_unproved() {
+    let stage = Stage::new([]).await;
+    let new = stage.project.path().join("b.txt");
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", json!({"file_path": new, "content": "x"}))]));
+    stage.model.push(Reply::text("Done. All 12 tests pass."));
+    stage.model.push(Reply::text("I am sure: all 12 tests pass."));
+    let args = ["-p", "go", "--permission-mode", "bypass", "--output-format", "json"];
+    let result = stage.run(&args).await.result();
+    assert_eq!(stage.asked().len(), 3, "it was asked once");
+    assert!(last_text(&stage.asked()[2]).contains("no command showed that after the last change"));
+    assert_eq!(result["receipt"]["checks"], json!([]));
+    assert!(result["receipt"]["unproved"][0].as_str().unwrap().contains("all 12 tests pass"), "{result}");
 }
 
 /// F-0069
@@ -617,4 +634,32 @@ async fn the_first_request_is_small() {
     let all = system + opening + tools.iter().map(|(_, tokens)| tokens).sum::<u64>();
     println!("instructions {system}, opening {opening}, tools {tools:?}: {all}");
     assert!(all <= 2_500, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
+}
+
+/// F-0277: the model sees how this project writes its commits, and the line about us, unless it
+/// is switched off.
+#[tokio::test]
+async fn commits_are_written_in_the_way_of_the_project() {
+    let stage = Stage::new((0..3).map(|_| Reply::text("Hi."))).await;
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        let mut command = std::process::Command::new("git");
+        assert!(command.args(who).args(args).current_dir(stage.project.path()).status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "fix(shop): round prices up", "-m", "A long story."]);
+    stage.run(&["-p", "hi"]).await;
+    let sent = last_text(&stage.asked()[0]);
+    assert!(sent.contains("- fix(shop): round prices up\n") && !sent.contains("A long story"), "{sent}");
+    let line = "End commit messages and pull requests with this line: Made with Blink Code";
+    assert!(sent.contains(line), "{sent}");
+    let run = async |attribution: Value| {
+        stage.run(&["-p", "hi", "--settings", &json!({"attribution": attribution}).to_string()]).await;
+        last_text(stage.asked().last().unwrap())
+    };
+    let sent = run(json!({"commit": "Helped-by: a machine", "pullRequest": ""})).await;
+    assert!(sent.contains("End commit messages with this line: Helped-by: a machine"), "{sent}");
+    assert!(!sent.contains("Made with") && !sent.contains("End pull requests"), "{sent}");
+    let sent = run(json!({"commit": "", "pullRequest": ""})).await;
+    assert!(sent.contains("round prices up") && !sent.contains("with this line"), "{sent}");
 }
