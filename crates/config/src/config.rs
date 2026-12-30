@@ -23,7 +23,7 @@ use crate::{
     project::Project,
     pull_request::View,
     secrets::has_secret,
-    shape::{Field, Shape, Shaped, Who},
+    shape::{Field, SCHEMA_ADDRESS, Shape, Shaped, Who},
     start::{Checker, Item, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
@@ -505,7 +505,9 @@ impl Config {
                     return Ok(());
                 }
             };
-            let mut new = old.clone();
+            // With this line in a new file, editors complete and check what a person adds.
+            let start = if old.trim().is_empty() { with_schema(&old) } else { old.clone() };
+            let mut new = start.clone();
             for edit in edits {
                 match jsonc::edit(&new, edit) {
                     Ok(text) => new = text,
@@ -528,7 +530,7 @@ impl Config {
                 |held: &&HeldBack| before.held.iter().any(|there| there.fingerprint == held.fingerprint);
             approved
                 .extend(after.held.iter().filter(|held| !known(held)).map(|held| held.fingerprint.clone()));
-            if new == old {
+            if new == start {
                 return Ok(());
             }
             if level == Level::ProjectLocal {
@@ -603,6 +605,11 @@ fn read_text(path: &Path) -> Result<String, Unread> {
         return Err(Unread::Unusable(format!("it is larger than {} MB", LARGEST >> 20)));
     }
     String::from_utf8(content.bytes).map_err(|_| Unread::Unusable("it is not UTF-8 text".into()))
+}
+
+fn with_schema(empty: &str) -> String {
+    let line = Edit::Set(vec!["$schema".into()], SCHEMA_ADDRESS.into());
+    jsonc::edit(empty, &line).unwrap_or_default()
 }
 
 /// Puts a `.gitignore` beside the person's own project settings that hides both.

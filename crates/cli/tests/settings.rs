@@ -357,6 +357,35 @@ async fn the_rules_of_the_company_are_named() {
     terminal.wait_until("the rules of both files", has_all).unwrap();
 }
 
+/// F-0097: a file the program begins names the schema, so that an editor completes and checks it.
+/// The schema refuses what the program refuses.
+#[tokio::test]
+async fn an_editor_checks_the_settings() {
+    let office = Office::new([]).await;
+    let ended = office.run(&["mcp", "add", "files", "--scope", "user", "--", "serve-files", "--all"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let file = office.at("blinkcode/settings.json");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let published = written["$schema"].as_str().unwrap();
+    assert!(published.ends_with("/main/docs/settings.schema.json"), "{published}");
+    let schema = serde_json::from_str(include_str!("../../../docs/settings.schema.json")).unwrap();
+    let schema = jsonschema::validator_for(&schema).unwrap();
+    assert!(schema.is_valid(&written), "{written}");
+
+    for (key, wrong) in
+        [("effort", json!("huge")), ("budget", json!({"sessionUsd": "much"})), ("modle", json!("a"))]
+    {
+        let mut settings = written.clone();
+        settings["model"] = "test/of-mine".into();
+        assert!(schema.is_valid(&settings));
+        settings[key] = wrong;
+        assert!(!schema.is_valid(&settings), "{settings}");
+        std::fs::write(&file, settings.to_string()).unwrap();
+        let ended = office.run(&["doctor"]).await;
+        assert!(ended.stdout.contains(&format!("`{key}")), "{key}: {}", ended.stdout);
+    }
+}
+
 /// F-0686: a version the company doesn't allow starts no session, and says how to get another.
 #[tokio::test]
 async fn only_versions_of_the_company_start() {

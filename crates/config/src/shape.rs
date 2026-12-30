@@ -170,6 +170,10 @@ macro_rules! words {
 pub(crate) use settings;
 pub(crate) use words;
 
+/// Where the schema is for everybody. Editors load it from there.
+pub(crate) const SCHEMA_ADDRESS: &str =
+    "https://raw.githubusercontent.com/blink-new/blinkcode/main/docs/settings.schema.json";
+
 /// The JSON Schema of `settings.json` and `managed.json`. The copy in `docs/` is made from this.
 pub fn settings_schema() -> Value {
     let mut schema = schema_of(&crate::Settings::SHAPE);
