@@ -189,4 +189,4 @@ They are named before the command runs and on the undo screen. Nothing can take 
 
 ## Tests
 
-Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
+Every feature has a row in [parity.md](parity.md), and every known edge case one in [edge-cases.md](edge-cases.md). A test names the rows it proves, and what is proved is worked out from the tests, never typed.

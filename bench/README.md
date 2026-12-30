@@ -7,6 +7,8 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | `blinkcode_bench.model_server` | A model server that costs nothing: plays a script in Chat Completions, Responses and Messages, and writes down every request |
 | `blinkcode_bench.speed` | Start, memory, CPU, download and prompt size of real releases, each run in a new container |
 | `blinkcode_bench.sets` | Which public tasks are for tuning, and which nobody opens before the final run: [`sets/tasks.json`](sets/tasks.json) |
+| `blinkcode_bench.proxy` | The only way from a harness to a model: counts every call the same way in all three formats, sets model and effort, holds the only copy of the key, stops at a limit in dollars |
+| [`prices.toml`](prices.toml) | Prices and providers; no price is anywhere else |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
 
