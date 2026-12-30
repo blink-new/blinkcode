@@ -1,0 +1,157 @@
+use std::{error::Error, io, path::Path};
+
+use reqwest::Url;
+
+/// Why a request got no answer, sorted by what helps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// Trying again can help: the network, the server, or something between.
+    Network,
+    /// Nobody answers at this address or name.
+    Unreachable,
+    /// The certificate is not trusted. Trying again gives the same.
+    Certificate,
+    /// The proxy refused us, or can't be used.
+    Proxy,
+    /// The server wants to send us to another address.
+    Redirect,
+    /// Something in the settings is wrong. No request was sent.
+    Settings,
+}
+
+/// `message` is written for a person and holds no key or password.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct NetError {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+impl NetError {
+    pub fn may_retry(&self) -> bool {
+        matches!(self.kind, FailureKind::Network | FailureKind::Unreachable)
+    }
+
+    pub(crate) fn settings(message: impl Into<String>) -> Self {
+        Self { kind: FailureKind::Settings, message: message.into() }
+    }
+
+    pub(crate) fn file(what: &str, path: &Path, error: &io::Error) -> Self {
+        Self::settings(format!("The {what} {} can't be read: {error}", path.display()))
+    }
+}
+
+/// An address without what may be secret in it: password, query and fragment.
+pub(crate) fn shown(address: &str) -> String {
+    let clean = address.split(['?', '#']).next().unwrap_or_default();
+    let (scheme, rest) = clean.split_once("://").map_or(("", clean), |(scheme, rest)| (scheme, rest));
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    let rest = rest[..host_end].rfind('@').map_or(rest, |at| &rest[at + 1..]);
+    let kept: String = rest.chars().filter(|c| !c.is_control()).take(200).collect();
+    if scheme.is_empty() { kept } else { format!("{scheme}://{kept}") }
+}
+
+/// The error with every cause under it. `io::Error` hides what it wraps from `source`.
+fn causes(error: &reqwest::Error) -> Vec<&(dyn Error + 'static)> {
+    let mut causes: Vec<&(dyn Error + 'static)> = Vec::new();
+    let mut next: Option<&(dyn Error + 'static)> = Some(error);
+    while let Some(cause) = next {
+        causes.push(cause);
+        next = match cause.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
+    }
+    causes
+}
+
+pub(crate) fn innermost(error: &reqwest::Error) -> String {
+    causes(error).last().map(ToString::to_string).unwrap_or_default()
+}
+
+pub(crate) fn explain(url: &str, error: &reqwest::Error) -> NetError {
+    let parsed = Url::parse(url).ok();
+    let host = parsed.as_ref().and_then(Url::host_str).unwrap_or("the server").to_owned();
+    let place = shown(url);
+    let causes = causes(error);
+    let said = |needle: &str| causes.iter().any(|cause| cause.to_string().to_lowercase().contains(needle));
+    let io_kind =
+        causes.iter().rev().find_map(|cause| cause.downcast_ref::<io::Error>()).map(io::Error::kind);
+    let tls = causes.iter().find_map(|cause| cause.downcast_ref::<rustls::Error>());
+
+    let (kind, message) = if let Some(rustls::Error::InvalidCertificate(reason)) = tls {
+        (FailureKind::Certificate, certificate(&host, reason))
+    } else if said("proxy auth") {
+        let text = "The proxy wants a name and password. Put them in the proxy address: \
+                    http://name:password@host:port. Only the Basic method is supported.";
+        (FailureKind::Proxy, text.to_owned())
+    } else if said("tunnel error") || said("socks") {
+        (FailureKind::Proxy, format!("The proxy would not connect us to {host}: {}.", innermost(error)))
+    } else if error.is_timeout() {
+        (FailureKind::Network, format!("{host} took too long to answer."))
+    } else if said("dns error") {
+        let text = format!("The name {host} can't be found. Check your connection, or the address {place}.");
+        (FailureKind::Unreachable, text)
+    } else if io_kind == Some(io::ErrorKind::ConnectionRefused) {
+        (FailureKind::Unreachable, format!("Nothing answers at {place}. Is the server running?"))
+    } else if error.is_connect() {
+        (FailureKind::Unreachable, format!("No connection to {host}: {}.", innermost(error)))
+    } else {
+        (FailureKind::Network, format!("The connection to {host} broke: {}.", innermost(error)))
+    };
+    NetError { kind, message }
+}
+
+fn certificate(host: &str, reason: &rustls::CertificateError) -> String {
+    use rustls::CertificateError as C;
+    match reason {
+        C::Expired | C::ExpiredContext { .. } => {
+            format!("The certificate of {host} has expired. If it hasn't, check the clock of this computer.")
+        }
+        C::NotValidYet | C::NotValidYetContext { .. } => {
+            format!("The certificate of {host} is not valid yet. Check the clock of this computer.")
+        }
+        C::NotValidForName | C::NotValidForNameContext { .. } => format!(
+            "The certificate is for another name than {host}. A network that wants a sign-in first can cause this."
+        ),
+        C::UnknownIssuer => format!(
+            "The certificate of {host} comes from an issuer this computer doesn't trust. If your company \
+             checks traffic, put its root certificate in a file and set BLINKCODE_CA_CERTS to its path."
+        ),
+        other => format!("The certificate of {host} was refused: {other}."),
+    }
+}
+
+pub(crate) fn redirected(response: &reqwest::Response) -> Option<NetError> {
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let from = response.url();
+    let to = response
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| from.join(value).ok())
+        .map_or_else(|| "an address it didn't name".to_owned(), |to| shown(to.as_str()));
+    Some(NetError {
+        kind: FailureKind::Redirect,
+        message: format!(
+            "{} wants to send us to {to}. Nothing was sent there. If that is right, use it as the address; \
+             if not, this network may want a sign-in first.",
+            shown(from.as_str())
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shown_address_has_no_password_and_no_query() {
+        assert_eq!(shown("https://me:pa@ss@host:1/a?key=1#x"), "https://host:1/a");
+        assert_eq!(shown("me:pass@proxy:3128"), "proxy:3128");
+        assert_eq!(shown("http://host/a@b"), "http://host/a@b");
+        assert_eq!(shown("bad\u{1b}[2J"), "bad[2J");
+    }
+}
