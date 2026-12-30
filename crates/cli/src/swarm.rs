@@ -452,6 +452,7 @@ fn told(step: &SwarmStep, state: &Swarm) -> Option<String> {
         | SwarmStep::Dismissed
         | SwarmStep::Started { .. }
         | SwarmStep::TaskRested { .. }
+        | SwarmStep::Applying
         | SwarmStep::Finished { .. } => return None,
     })
 }
