@@ -357,7 +357,7 @@ impl Config {
     /// only says it.
     fn say_missing_here(&self, out: &mut Extensions) {
         let project = self.read_project();
-        if project.main == project.root {
+        if project.main == project.root || !self.levels().project {
             return;
         }
         for hidden in [".blinkcode", ".agents", ".claude"] {
@@ -395,11 +395,14 @@ impl Config {
     fn places(&self, plugins: &[Plugin], touched: &[PathBuf]) -> Vec<Place> {
         let mut places = Vec::new();
         let claude = self.settings().claude_files != Some(false);
-        let paths = self.paths();
+        let (paths, levels) = (self.paths(), self.levels());
         for plugin in plugins.iter().filter(|plugin| plugin.state.is_on()) {
             places.push(Place::of(plugin));
         }
         let mut add = |folder: PathBuf, level: Level, package: Option<&str>| {
+            if !levels.has(level) {
+                return;
+            }
             let rank = places.len() + 1;
             places.push(Place {
                 folder,

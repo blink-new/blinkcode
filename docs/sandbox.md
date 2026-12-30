@@ -68,6 +68,7 @@ What follows can run something outside, without a question, when a command that 
 What can be reached or seen:
 
 - **Sockets and ports that open later.** A program outside that starts to listen while a command runs can be reached: on Linux by a Unix socket in a folder the command sees, except `/run`; on macOS by a port on `localhost`. On Linux that also goes for a socket that a program in a container has put in such a folder, because the system's list has only those of its own network.
+- **On macOS, a server that a command opens on all addresses** can be reached from the network, as it can without the sandbox. Whoever is in the same network could fetch what it offers.
 - **On macOS, the arguments and variables of the person's other programs.** The system gives them to every program of the same user, and no policy covers that call. Programs of the system itself are left out.
 - **On Linux, what a command writes into an empty folder that stands for a missing place** goes nowhere, if it changes the folder's rights first. It may believe that it worked.
 - **On Linux, a protected file that is replaced from outside** while a command runs, as `git config` does, loses its protection for that command.
