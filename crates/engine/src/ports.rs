@@ -133,8 +133,8 @@ pub trait Surroundings: Send + Sync {
 #[async_trait::async_trait]
 pub trait Servers: Send + Sync {
     /// Waits for servers that are still starting, a moment at most. Called before the first
-    /// request.
-    async fn ready(&self);
+    /// request. Gives what the person should know, such as one that doesn't answer.
+    async fn ready(&self) -> Vec<String>;
 
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;

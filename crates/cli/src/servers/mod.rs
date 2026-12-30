@@ -235,7 +235,7 @@ pub fn options(config: &Config) -> Options {
 }
 
 /// Starts the servers, with nobody there to answer their questions.
-fn start(files: &Arc<ServerFiles>) -> Mcp {
+pub fn start(files: &Arc<ServerFiles>) -> Mcp {
     let options = options(&files.read().config);
     let mcp = Mcp::new(files.clone(), Arc::new(NoHost), options);
     mcp.start();

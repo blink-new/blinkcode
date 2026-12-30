@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+mod servers;
 
 use std::{
     path::{Path, PathBuf},
@@ -42,6 +43,7 @@ use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
+use servers::SessionServers;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -139,9 +141,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
+    let servers = SessionServers::start(&config);
     let has_skills = !found.skill_list(0).0.is_empty();
     let tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
-    let (tools, later_tools) = choose_tools(cli, &config, tools, attended, has_skills, &notes);
+    let (tools, later_tools) =
+        choose_tools(cli, &config, tools, attended, has_skills, servers.is_some(), &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
         roots.push(config.paths().resolve(&cwd, folder));
@@ -153,6 +157,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
+    roots.push(config.paths().data.join("mcp").join("results"));
     let facts = opening.text();
     // Two of a hundred tokens for the list, however many skills there are.
     let room = client.model(&model).window().0 / 50 * 4;
@@ -204,7 +209,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
-        servers: None,
+        servers: servers.map(|servers| servers as Arc<dyn blinkcode_engine::Servers>),
         surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
         log: Arc::new(Log(saved.writer)),
     };
@@ -264,23 +269,34 @@ fn failed(error: StoreError) -> Failure {
     }
 }
 
+/// The text of an option that takes JSON or the name of a file with it.
+fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> {
+    if given.trim_start().starts_with('{') {
+        return Ok((format!("<{option}>"), given.to_owned()));
+    }
+    let text = std::fs::read_to_string(given)
+        .map_err(|error| usage(format!("{option}: the file {given} can't be read: {error}")))?;
+    Ok((given.to_owned(), text))
+}
+
 /// The command line counts as the strongest settings, so that one place decides what holds.
 fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     for given in &cli.settings {
-        let (name, text) = if given.trim_start().starts_with('{') {
-            ("<--settings>".into(), given.clone())
-        } else {
-            let text = std::fs::read_to_string(given)
-                .map_err(|error| usage(format!("The settings file {given} can't be read: {error}")))?;
-            (given.clone(), text)
-        };
+        let (name, text) = file_or_json("--settings", given)?;
         options.command_line.push((name, text));
     }
     for folder in &cli.add_dir {
         if !folder.is_dir() {
             return Err(usage(format!("--add-dir: there is no folder {}.", folder.display())));
         }
+    }
+    for given in &cli.mcp_config {
+        let (name, text) = file_or_json("--mcp-config", given)?;
+        let given: Value = serde_json::from_str(&text).map_err(|error| usage(format!("{name}: {error}")))?;
+        // Both `{"mcpServers": {...}}` and the servers alone.
+        let servers = given.get("mcpServers").cloned().unwrap_or(given);
+        options.command_line.push((name, json!({ "mcpServers": servers }).to_string()));
     }
     let mut own = json!({"permissions": {
         "allow": split_rules(&cli.allowed_tools),
@@ -523,6 +539,7 @@ fn choose_tools(
     mut tools: Tools,
     attended: bool,
     has_skills: bool,
+    has_servers: bool,
     notes: &Notes,
 ) -> (Tools, Tools) {
     let denied = &config.settings().permissions.deny;
@@ -536,7 +553,8 @@ fn choose_tools(
         let (later, now): (Vec<_>, Vec<_>) =
             tools.into_iter().partition(|tool| LATER.contains(&tool.spec().name.as_str()));
         // Without anything to find, the tool that finds is only a cost.
-        let now = now.into_iter().filter(|tool| !later.is_empty() || tool.spec().name != SEARCH);
+        let now =
+            now.into_iter().filter(|tool| has_servers || !later.is_empty() || tool.spec().name != SEARCH);
         return (now.collect(), later);
     };
     let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();

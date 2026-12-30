@@ -762,8 +762,9 @@ impl FakeServers {
 
 #[async_trait::async_trait]
 impl Servers for FakeServers {
-    async fn ready(&self) {
+    async fn ready(&self) -> Vec<String> {
         self.calls.lock().unwrap().push("ready");
+        Vec::new()
     }
 
     fn for_agent(&self, _: u64) -> Arc<dyn ToolSource> {

@@ -303,10 +303,13 @@ impl Agent {
     async fn get_ready(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
         let shared = Arc::clone(&self.host.shared);
         if let Some(servers) = shared.parts.servers.as_ref().filter(|_| !self.has_begun) {
-            tokio::select! {
+            let told = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                () = servers.ready() => {}
+                told = servers.ready() => told,
+            };
+            for text in told.into_iter().filter(|_| self.host.id.is_none()) {
+                self.host.emit(EventBody::Notice { text });
             }
         }
         self.has_begun = true;
