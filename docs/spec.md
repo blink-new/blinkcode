@@ -1,0 +1,132 @@
+# How Blink Code is built
+
+What the program promises, how its parts fit, and the names everybody uses. Change this file in the same pull request as the code it describes.
+
+## The promise
+
+**Open models that finish the job, with the cost and every change in plain sight.**
+
+It is for a developer who runs coding agents for hours a day and wants open models to do most of the work. Three things must be better than anywhere else:
+
+1. **You see the meter.** Tokens, dollars and cache hits of every call, subagents included, always on screen. A budget stops the work before it is crossed.
+2. **Nothing happens that you didn't allow, and everything can be undone.** Commands run in a sandbox by default. Undo covers edits and what commands changed in the project. No update installs itself. No port is open. No telemetry.
+3. **Open models do their best work here.** Each model gets its own protocol, tool set and settings, proved by a published benchmark.
+
+## Names
+
+| Thing | Name |
+|---|---|
+| Program | `blinkcode` |
+| Your settings | `~/.config/blinkcode/settings.json` (`%APPDATA%\blinkcode` on Windows; `XDG_CONFIG_HOME` is honoured) |
+| Project settings | `.blinkcode/settings.json`, shared; `.blinkcode/settings.local.json`, yours |
+| Company policy | `/etc/blinkcode/managed.json`, `/Library/Application Support/Blinkcode/managed.json`, `C:\Program Files\Blinkcode\managed.json` |
+| Data | `~/.local/share/blinkcode/`: `sessions/`, `changes/`, `logs/`, `memory/`, `plugins/` (`XDG_DATA_HOME` is honoured) |
+| Environment | `BLINKCODE_*`; `BLINKCODE_HOME` moves settings and data together, for tests |
+| Sign-in shared with the `blink` CLI | `~/.config/blink/config.toml` |
+
+Settings are JSON with comments. A wrong key or value is reported with its line and ignored; the rest still applies. **Precedence, strongest first:** company policy, command line, project local, project, user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins.
+
+**No migration.** Where another tool's public format exists, we read it as it is: `AGENTS.md`, `CLAUDE.md`, `.claude/{settings.json,agents,skills,commands,rules}`, `.agents/skills`, `.mcp.json`. Our own file wins over a foreign one with the same name. The `/context` screen shows which file each instruction came from.
+
+## Parts
+
+```
+        tui ─┐                       ┌─ models   (ModelClient)
+   headless ─┼─ Command ▶ engine ◀───┼─ tools    (Tool)
+ app server ─┘  ◀ Event     │        ├─ sandbox  (CommandRunner)
+                            │        ├─ store    (FileJournal, sessions)
+                            │        └─ mcp      (Tool, for each server's tools)
+                 config, permissions, account
+```
+
+| Crate | Owns | Knows about |
+|---|---|---|
+| `protocol` | Shared types | nothing |
+| `api` | Traits | `protocol` |
+| `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api` |
+| `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
+| `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
+| `permissions` | Rules, shell parsing, the decision | `protocol` |
+| `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
+| `store` | Session files and their index, the change journal, undo | `api` |
+| `tools` | Built-in tools | `api` |
+| `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
+| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `tui` | The screen | `protocol` |
+| `cli` | The program: arguments, headless output, update, doctor | everything |
+
+A leaf crate never depends on the engine, and `tui` never on anything but `protocol`. CI checks both.
+
+**One process.** No background server starts by itself. One engine runs many sessions and agents as tasks.
+
+**Queues are bounded.** Text that arrives faster than it can be drawn is merged, never dropped. A slow reader gets a fresh snapshot instead of a growing queue.
+
+## One turn
+
+1. Collect the prompt, attachments, and notes about what changed since the last turn.
+2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
+3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
+4. For each tool call: repair and validate the arguments, ask `access`, ask the permission engine, run `PreToolUse` hooks, run it, run `PostToolUse` hooks. Calls that only read run side by side.
+5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
+6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
+
+**Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
+
+**Compaction** first clears old tool output, then summarises. It begins at 90% of the context window or a size the person sets, is prepared before it is needed, keeps the person's own messages word for word, and shows its summary. The full history stays in the session file.
+
+**A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
+
+## Tools
+
+Names and arguments follow what models were trained on, so rules, hooks and agent files written for other tools work here.
+
+| Tool | Arguments |
+|---|---|
+| `Read` | `file_path`, `offset`, `limit`, `pages` |
+| `Write` | `file_path`, `content` |
+| `Edit` | `file_path`, `old_string`, `new_string`, `replace_all`, or `edits: [{old_string, new_string, replace_all}]` |
+| `Glob` | `pattern`, `path` |
+| `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
+| `Bash` | `command`, `timeout`, `description`, `run_in_background`, `unconfined_reason` |
+| `BashOutput`, `KillShell` | `shell_id`, `filter` |
+| `WebFetch`, `WebSearch` | `url`, `prompt`; `query`, `allowed_domains`, `blocked_domains` |
+| `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
+| `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation` |
+| `Skill`, `ToolSearch` | `skill`, `args`; `query` |
+
+- **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
+- **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
+- **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
+- After an edit the model gets a short diff, and the errors a language server reports, when one is there.
+
+## Permissions
+
+`Access` in, one of allow, ask or deny out. Order: company deny, any deny, company ask, any ask, allow rules, the mode's default. Rules look like `Bash(git status:*)`, `Read(./secrets/**)`, `Edit(src/**)`, `WebFetch(domain:example.com)`, `mcp__server__tool`.
+
+- A shell command is parsed, not matched as text. Each part of a chain, pipe or substitution must be allowed by itself. What we can't parse, we ask about.
+- Paths are resolved first: symlinks, `..`, case and Unicode form.
+- The question shows exactly what will run. If the command changes after the answer, it is asked again.
+- `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json` and shell start-up files are always asked about, also in the sandbox.
+
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
+
+**Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings.
+
+## Files on disk
+
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is dropped and reported. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
+
+**Changes:** before a file is changed its old content is saved, once per content, compressed. A command that may write is covered by comparing the project before and after it. Undo and redo move files and conversation together, or either alone. They work without Git, never touch Git's own state, and stay under a disk limit.
+
+## The screen
+
+- Full screen by default; `--inline` keeps to the terminal's own scrollback.
+- The source text is the truth and rows are a cache. Finished blocks are drawn once per width. Only the last open block is parsed again while text streams.
+- At most 60 frames a second, and none when nothing changed.
+- Everything can be done with the keyboard, and `?` shows how. The mouse is a bonus.
+- Color never carries meaning alone. `NO_COLOR`, reduced motion and a plain mode for screen readers are respected.
+- Text from models, tools and files is cleaned of control codes before it is drawn.
+
+## Tests
+
+Every feature has a row in [parity.md](parity.md) with the test that proves it. Every known edge case has a row in [edge-cases.md](edge-cases.md), the same way.
