@@ -225,7 +225,7 @@ pub fn explain(said: &str) -> String {
     let is_refused =
         ["uid map", "new namespace", "user namespace", "RTM_NEWADDR"].iter().any(|w| said.contains(w));
     if is_refused && on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
-        return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
+        return "AppArmor keeps bubblewrap from making a sandbox until you run `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
                 /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`"
             .into();
