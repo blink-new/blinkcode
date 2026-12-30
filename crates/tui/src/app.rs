@@ -424,6 +424,10 @@ impl App {
                 self.transcript
                     .note(&format!("Summarised the conversation: {before} → {after} tokens"), SOFT);
             }
+            EventBody::CompactionFailed { reason } => {
+                let why = format!("The conversation could not be made smaller: {reason}");
+                self.transcript_of(None).note(&why, WARN);
+            }
             EventBody::ModelChanged { model } => self.model = model,
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => self.mode = mode,
