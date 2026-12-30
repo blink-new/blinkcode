@@ -57,6 +57,35 @@ impl Diff {
         diff
     }
 
+    /// Lines in all parts.
+    pub fn len(&self) -> usize {
+        self.hunks.iter().map(|hunk| hunk.lines.len()).sum()
+    }
+
+    pub fn holds(&self, wanted: &str) -> bool {
+        self.hunks.iter().flat_map(|hunk| &hunk.lines).any(|(_, line)| crate::search::contains(line, wanted))
+    }
+
+    /// As a unified diff again.
+    pub fn to_text(&self) -> String {
+        let mut out = format!("--- {0}\n+++ {0}\n", self.path);
+        for hunk in &self.hunks {
+            let count = |not: Change| hunk.lines.iter().filter(|(change, _)| *change != not).count();
+            let (old, new) = (count(Change::Added), count(Change::Removed));
+            out.push_str(&format!("@@ -{},{old} +{},{new} @@\n", hunk.old_start, hunk.new_start));
+            for (change, line) in &hunk.lines {
+                out.push(match change {
+                    Change::Same => ' ',
+                    Change::Added => '+',
+                    Change::Removed => '-',
+                });
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     /// `+18 −4`, with the sign that says nothing left out.
     pub fn summary(&self) -> Line {
         let mut line = Line::default();
@@ -271,6 +300,7 @@ mod tests {
     fn a_diff_has_numbers_signs_and_counts() {
         let diff = Diff::parse("src/a.rs", EDIT);
         assert_eq!((diff.added, diff.removed), (2, 1));
+        assert_eq!(Diff::parse("src/a.rs", &diff.to_text()), diff);
         let mut rows = Vec::new();
         diff.rows(60, 100, &mut rows);
         let text: Vec<_> = rows.iter().map(|row| row.text.as_str()).collect();
