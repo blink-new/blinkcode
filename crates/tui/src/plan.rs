@@ -150,19 +150,21 @@ impl Plan {
         let room = height.saturating_sub(fixed).max(1);
         self.text.height(width);
         let text: Vec<Line> = self.text.drawn().cloned().collect();
-        let is_cut = text.len() > room;
-        // A row above and one below say how much is hidden there.
-        let window = if is_cut { room.saturating_sub(2).max(1) } else { room };
-        (self.most, self.page) = (text.len().saturating_sub(window), window.saturating_sub(1).max(1));
+        // A row above and one below say how much is hidden there, where there is room for them.
+        let count = text.len();
+        let signs = usize::from(count > room && room > 2);
+        self.most = count.saturating_sub(room - signs);
+        self.page = room.saturating_sub(2 * signs + 1).max(1);
         self.scroll = self.scroll.min(self.most);
         self.is_read |= self.scroll == self.most;
-        let below = self.most - self.scroll;
-        if is_cut && room > 2 {
-            rows.push(hidden(self.scroll, "above", "pgup", width));
+        let (above, below) = (self.scroll * signs, (self.most - self.scroll) * signs);
+        let window = room - usize::from(above > 0) - usize::from(below > 0);
+        if above > 0 {
+            rows.push(hidden(above, "above", "pgup", width));
         }
         rows.extend(text.into_iter().skip(self.scroll).take(window));
-        if is_cut && room > 1 {
-            rows.push(hidden(below, "below", "enter reads on", width));
+        if below > 0 {
+            rows.push(hidden(count - self.scroll - window, "below", "enter reads on", width));
         }
         rows.push(Line::default());
 
@@ -211,9 +213,6 @@ fn title(is_changed: bool, width: usize) -> Line {
 }
 
 fn hidden(count: usize, place: &str, key: &str, width: usize) -> Line {
-    if count == 0 {
-        return Line::default();
-    }
     let rows = if count == 1 { "row" } else { "rows" };
     with_hint(Line::new(&format!("⋯ {count} more {rows} {place}"), WARN), key, width)
 }
