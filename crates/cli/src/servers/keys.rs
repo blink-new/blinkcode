@@ -1,17 +1,14 @@
 //! Keys in the entries of servers, which belong in the keychain and not in the settings.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use blinkcode_account::SecretPlace;
 use blinkcode_config::{Config, Edit, Level};
 use blinkcode_mcp::{Kept, Keys, has_keys};
 use serde_json::Value;
 
 pub fn keys(config: &Config) -> Keys {
-    in_folder(&config.paths().data)
-}
-
-pub fn in_folder(data: &Path) -> Keys {
-    Keys::new(Some(super::vault()), data)
+    Keys::new(SecretPlace::of_this_computer(&config.paths().data))
 }
 
 /// One line about where a key went.

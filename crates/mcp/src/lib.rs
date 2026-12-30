@@ -30,7 +30,6 @@ mod memory;
 mod names;
 mod oauth_http;
 mod offer;
-mod place;
 mod process;
 mod remote;
 mod schema;
@@ -48,6 +47,7 @@ mod variables;
 mod wire;
 
 pub use admin::{Added, NewServer, add, add_json, remove, reset};
+pub use blinkcode_account::{Kept, SecretPlace, Vault, VaultError};
 pub use blinkcode_config::Refusal;
 pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
 pub use error::Error;
@@ -58,7 +58,6 @@ pub use host::{
 pub use import::{Found, Imported, Places, find_foreign, import};
 pub use keys::Keys;
 pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
-pub use place::{Kept, Vault, VaultError};
 pub use serve::{Offered, Toolbox, serve, serve_stdio};
 pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;

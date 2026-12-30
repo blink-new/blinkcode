@@ -249,7 +249,7 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     let text = std::fs::read_to_string(&settings).unwrap();
     assert!(text.contains("/* mine */") && text.contains("${secret:"), "{text}");
 
-    let private = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let private = stage.home.path().join("blinkcode/data/secrets/private");
     let (home, project) = (stage.home.path(), stage.project.path());
     let holds = files_with(&[home, project], &KEYS);
     if let Keychain::None = keychain {
@@ -296,9 +296,9 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
         run(&["mcp", "remove", name]).await;
     }
     let left = |folder: &str| {
-        std::fs::read_dir(home.join("blinkcode/data/mcp").join(folder)).map_or(0, Iterator::count)
+        std::fs::read_dir(home.join("blinkcode/data/secrets").join(folder)).map_or(0, Iterator::count)
     };
-    let of_old = if let Keychain::None = keychain { ("tokens", "kept") } else { ("kept", "tokens") };
+    let of_old = if let Keychain::None = keychain { ("private", "kept") } else { ("kept", "private") };
     assert_eq!((left(of_old.0), left(of_old.1)), (1, 0), "only the key of `old` is left");
 
     // A copy, because the program removes itself. What it leaves behind has no key any more.
@@ -384,7 +384,7 @@ async fn the_key_of_another_tool_is_not_copied() {
     }
     let first = import().await;
     assert!(first.contains("Added files") && first.contains("which only you can read"), "{first}");
-    let private = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let private = stage.home.path().join("blinkcode/data/secrets/private");
     let holds = files_with(&[stage.home.path(), stage.project.path()], &KEYS);
     let ours: Vec<_> = holds.iter().filter(|path| **path != file).collect();
     assert!(ours.len() == 1 && ours[0].starts_with(private), "{holds:?}");
@@ -572,7 +572,7 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     TcpStream::connect(("127.0.0.1", port)).await.unwrap().write_all(get.as_bytes()).await.unwrap();
     let (_, said) = finished(child, said).await;
 
-    let folder = stage.home.path().join("blinkcode/data/mcp/tokens");
+    let folder = stage.home.path().join("blinkcode/data/secrets/private");
     let files = std::fs::read_dir(&folder).into_iter().flatten().map(|file| file.unwrap().path());
     let files: Vec<PathBuf> = files.filter(|file| file.extension().unwrap() != "lock").collect();
     if let Keychain::None = keychain {

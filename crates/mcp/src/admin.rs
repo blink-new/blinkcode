@@ -349,7 +349,7 @@ mod tests {
 
     /// Nothing here has one to keep.
     fn keys() -> Keys {
-        Keys::new(None, std::path::Path::new("/nowhere"))
+        Keys::new(crate::SecretPlace::new(None, std::path::Path::new("/nowhere")))
     }
 
     fn words(text: &str) -> Vec<String> {

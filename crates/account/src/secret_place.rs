@@ -1,5 +1,6 @@
-//! Where secrets of MCP servers are kept: the system's keychain, or private files on a computer
-//! that has none.
+//! Where secrets are kept that belong to neither a Blink account nor a provider: sign-ins and keys
+//! of MCP servers, and what a person gave the agent for a command. In the system's keychain, or in
+//! private files on a computer that has none.
 
 use std::{
     fs, io,
@@ -13,7 +14,10 @@ use std::{
 
 use blinkcode_protocol::Secret;
 
-use crate::content::create_private;
+use crate::{
+    Keychain, SystemKeychain,
+    profiles::{make_private_folder, save_private},
+};
 
 /// A keychain can wait for a person who isn't there.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -62,17 +66,7 @@ impl PrivateFiles {
     }
 
     fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        let save = || {
-            make_private_folder(&self.0)?;
-            let part = self.0.join(format!("{account}.{}.part", std::process::id()));
-            // Left behind by a crash.
-            fs::remove_file(&part).ok();
-            let mut file = create_private(&part)?;
-            io::Write::write_all(&mut file, secret.expose().as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&part, self.path(account))
-        };
-        save().map_err(|error: io::Error| error.to_string())
+        save_private(&self.path(account), secret.expose().as_bytes()).map_err(|error| error.to_string())
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
@@ -83,25 +77,44 @@ impl PrivateFiles {
     }
 }
 
-pub(crate) fn make_private_folder(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    #[cfg(unix)]
-    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    Ok(())
+/// The system's keychain.
+struct SystemVault(SystemKeychain);
+
+impl SystemVault {
+    /// Only after a failure, because it asks the system once more.
+    fn why(&self, reason: String) -> VaultError {
+        if self.0.is_there() { VaultError::Refused(reason) } else { VaultError::Missing }
+    }
+}
+
+impl Vault for SystemVault {
+    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+        self.0.read(account).map_err(|reason| self.why(reason))
+    }
+
+    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+        self.0.write(account, secret).map_err(|reason| self.why(reason))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), VaultError> {
+        self.0.delete(account).map_err(|reason| self.why(reason))
+    }
 }
 
 /// Why nothing was kept.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum NotKept {
+pub enum NotKept {
     #[error("the private file for it could not be written: {0}")]
     File(String),
     #[error("{0}")]
     Vault(VaultError),
 }
 
-/// Shared by all servers of a program.
+/// Keeps secrets by a name that is safe as the name of a file. All of them go with
+/// `blinkcode uninstall --data`. Cheap to clone; share one, so that a keychain that hangs is waited
+/// for only once.
 #[derive(Clone)]
-pub(crate) struct Place {
+pub struct SecretPlace {
     /// Without one everything goes to private files.
     vault: Option<Arc<dyn Vault>>,
     files: PrivateFiles,
@@ -110,28 +123,35 @@ pub(crate) struct Place {
     hangs: Arc<AtomicBool>,
 }
 
-impl Place {
-    pub(crate) fn new(vault: Option<Arc<dyn Vault>>, data_dir: &Path) -> Self {
-        let folder = data_dir.join("mcp");
+impl SecretPlace {
+    /// With the system's keychain.
+    pub fn of_this_computer(data_dir: &Path) -> Self {
+        Self::new(Some(Arc::new(SystemVault(SystemKeychain))), data_dir)
+    }
+
+    pub fn new(vault: Option<Arc<dyn Vault>>, data_dir: &Path) -> Self {
+        let folder = data_dir.join("secrets");
         Self {
             vault,
-            files: PrivateFiles(folder.join("tokens")),
+            files: PrivateFiles(folder.join("private")),
             names: folder.join("kept"),
             hangs: Arc::default(),
         }
     }
 
-    pub(crate) async fn in_vault(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+    /// What the keychain alone has.
+    pub async fn in_vault(&self, account: &str) -> Result<Option<Secret>, VaultError> {
         let account = account.to_owned();
         self.ask(move |vault| vault.read(&account)).await
     }
 
-    pub(crate) fn in_file(&self, account: &str) -> Result<Option<Secret>, String> {
+    /// What the private files alone have.
+    pub fn in_file(&self, account: &str) -> Result<Option<Secret>, String> {
         self.files.read(account)
     }
 
     /// Whichever place has it. An error only when it may be in a keychain that refuses.
-    pub(crate) async fn read(&self, account: &str) -> Result<Option<Secret>, String> {
+    pub async fn read(&self, account: &str) -> Result<Option<Secret>, String> {
         match self.in_vault(account).await {
             Ok(Some(secret)) => Ok(Some(secret)),
             Ok(None) | Err(VaultError::Missing) => self.in_file(account),
@@ -140,7 +160,7 @@ impl Place {
     }
 
     /// Goes to a file only where there is no keychain, never because one refused.
-    pub(crate) async fn save(&self, account: &str, secret: &Secret) -> Result<Kept, NotKept> {
+    pub async fn save(&self, account: &str, secret: &Secret) -> Result<Kept, NotKept> {
         // First, so that nothing is ever in the keychain that nobody knows of.
         let name = self.names.join(account);
         let noted = make_private_folder(&self.names).and_then(|()| fs::write(&name, ""));
@@ -170,7 +190,8 @@ impl Place {
         }
     }
 
-    pub(crate) async fn forget(&self, account: &str) -> Result<(), String> {
+    /// Out of both places. An error when it may still be in the keychain.
+    pub async fn forget(&self, account: &str) -> Result<(), String> {
         self.files.delete(account)?;
         let entry = account.to_owned();
         match self.ask(move |vault| vault.delete(&entry)).await {
@@ -183,14 +204,15 @@ impl Place {
     }
 
     /// The names of all entries we have in the keychain.
-    pub(crate) fn names(&self) -> Vec<String> {
+    pub fn names(&self) -> Vec<String> {
         let names = fs::read_dir(&self.names).into_iter().flatten().flatten();
         names.filter_map(|name| name.file_name().into_string().ok()).collect()
     }
 
-    /// For the one window that renews it.
-    pub(crate) fn lock_of(&self, account: &str) -> PathBuf {
-        self.files.0.join(format!("{account}.lock"))
+    /// A file to lock, for the one window that renews it. Its folder is there.
+    pub fn lock_of(&self, account: &str) -> io::Result<PathBuf> {
+        make_private_folder(&self.files.0)?;
+        Ok(self.files.0.join(format!("{account}.lock")))
     }
 
     /// On a thread of its own, because it may never come back.

@@ -6,17 +6,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use blinkcode_account::NotKept;
 use blinkcode_protocol::Secret;
 use rmcp::transport::auth::{
     AuthError, AuthorizationMetadata, CredentialRefreshGuard, CredentialStore, StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Host, Kept, LogLevel,
-    config::fingerprint,
-    place::{NotKept, Place, VaultError, make_private_folder},
-};
+use crate::{Host, Kept, LogLevel, SecretPlace, VaultError, config::fingerprint};
 
 const LOCK_PATIENCE: Duration = Duration::from_secs(40);
 /// A token that ends this soon may have been renewed by another window: look before using it.
@@ -41,7 +38,7 @@ pub(crate) struct Tokens(Arc<Inner>);
 struct Inner {
     server: String,
     account: String,
-    place: Place,
+    place: SecretPlace,
     host: Arc<dyn Host>,
     known: Mutex<Known>,
 }
@@ -61,12 +58,12 @@ struct Known {
 /// Where all tokens are.
 #[derive(Clone)]
 pub(crate) struct TokenPlace {
-    pub(crate) place: Place,
+    pub(crate) place: SecretPlace,
     host: Arc<dyn Host>,
 }
 
 impl TokenPlace {
-    pub(crate) fn new(place: Place, host: Arc<dyn Host>) -> Self {
+    pub(crate) fn new(place: SecretPlace, host: Arc<dyn Host>) -> Self {
         Self { place, host }
     }
 
@@ -213,11 +210,9 @@ impl CredentialStore for Tokens {
     /// A refresh token often works once. All windows wait here, so that one renews and the
     /// others read what it got.
     async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
-        let path = self.0.place.lock_of(&self.0.account);
+        let (place, account) = (self.0.place.clone(), self.0.account.clone());
         let lock = tokio::task::spawn_blocking(move || {
-            if let Some(folder) = path.parent() {
-                make_private_folder(folder)?;
-            }
+            let path = place.lock_of(&account)?;
             let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
             let start = std::time::Instant::now();
             loop {

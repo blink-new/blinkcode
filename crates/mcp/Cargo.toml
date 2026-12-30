@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 base64 = "0.23"
+blinkcode-account.workspace = true
 blinkcode-api.workspace = true
 blinkcode-config.workspace = true
 blinkcode-net.workspace = true

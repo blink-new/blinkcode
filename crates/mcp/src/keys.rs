@@ -1,7 +1,7 @@
 //! Keys in the entry of a server. They are kept where sign-ins are, and the settings hold only
 //! `${secret:…}` in their place.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::collections::BTreeMap;
 
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
@@ -9,15 +9,14 @@ use serde_json::Value;
 use url::Url;
 
 use crate::{
-    Error, Kept, Transport, Vault,
+    Error, Kept, SecretPlace, Transport,
     find_keys::replace_keys,
-    place::Place,
     variables::{Piece, pieces},
 };
 
 /// Keeps the keys of servers. Cheap to clone.
 #[derive(Clone)]
-pub struct Keys(Place);
+pub struct Keys(SecretPlace);
 
 /// All keys of one entry, and whom they are for.
 #[derive(Serialize, Deserialize)]
@@ -27,16 +26,10 @@ struct Record {
     values: Vec<String>,
 }
 
-impl From<Place> for Keys {
-    fn from(place: Place) -> Self {
-        Self(place)
-    }
-}
-
 impl Keys {
-    /// With the same keychain and folder as [`Options`](crate::Options).
-    pub fn new(vault: Option<Arc<dyn Vault>>, data_dir: &Path) -> Self {
-        Self(Place::new(vault, data_dir))
+    /// With the place of [`Options`](crate::Options).
+    pub fn new(place: SecretPlace) -> Self {
+        Self(place)
     }
 
     /// Puts the keys of an entry away and gives the entry with a reference for each. `None` when
@@ -73,19 +66,6 @@ impl Keys {
         for id in ids_in(definition) {
             let gone = self.0.forget(&account(&id)).await;
             gone.map_err(|reason| Error::Settings(format!("its key is still there: {reason}")))?;
-        }
-        Ok(())
-    }
-
-    /// How many sign-ins and keys are in the keychain.
-    pub fn count(&self) -> usize {
-        self.0.names().len()
-    }
-
-    /// Takes every sign-in and key out of the keychain. Private files go with their folder.
-    pub async fn forget_all(&self) -> Result<(), String> {
-        for name in self.0.names() {
-            self.0.forget(&name).await?;
         }
         Ok(())
     }

@@ -76,7 +76,7 @@ pub(crate) struct Context {
 impl Context {
     /// The variables with the keys of this server, read for each start and not remembered.
     pub(crate) async fn variables_of(&self, name: &str, transport: &Transport) -> Result<Variables, String> {
-        let keys = Keys::from(self.tokens.place.clone()).read(name, transport).await?;
+        let keys = Keys::new(self.tokens.place.clone()).read(name, transport).await?;
         Ok(Variables { keys, ..Variables::clone(&self.variables) })
     }
 

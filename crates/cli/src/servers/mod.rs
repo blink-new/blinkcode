@@ -12,14 +12,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use blinkcode_account::{Keychain, SECRET_VARIABLES, SystemKeychain};
+use blinkcode_account::{SECRET_VARIABLES, SecretPlace};
 use blinkcode_config::{
     Candidate, Cleared, Config, Edit, HeldBack, Kind, Level, McpServer, Start, State, Switch, WriteError,
 };
-use blinkcode_mcp::{
-    Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings, Vault, VaultError,
-};
-use blinkcode_protocol::Secret;
+use blinkcode_mcp::{Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings};
 pub use live::Servers;
 use serde_json::Value;
 
@@ -209,34 +206,6 @@ impl Settings for ServerFiles {
     }
 }
 
-/// The system's keychain, for the sign-ins and keys of servers.
-struct Tokens(SystemKeychain);
-
-impl Tokens {
-    /// Only after a failure, because it asks the system once more.
-    fn why(&self, reason: String) -> VaultError {
-        if self.0.is_there() { VaultError::Refused(reason) } else { VaultError::Missing }
-    }
-}
-
-impl Vault for Tokens {
-    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
-        self.0.read(account).map_err(|reason| self.why(reason))
-    }
-
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
-        self.0.write(account, secret).map_err(|reason| self.why(reason))
-    }
-
-    fn delete(&self, account: &str) -> Result<(), VaultError> {
-        self.0.delete(account).map_err(|reason| self.why(reason))
-    }
-}
-
-fn vault() -> Arc<dyn Vault> {
-    Arc::new(Tokens(SystemKeychain))
-}
-
 /// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, and
 /// an environment without the person's Blink key.
 pub fn options(config: &Config) -> Options {
@@ -246,7 +215,7 @@ pub fn options(config: &Config) -> Options {
     for name in SECRET_VARIABLES {
         options.environment.remove(name);
     }
-    options.vault = Some(vault());
+    options.secrets = Some(SecretPlace::of_this_computer(&config.paths().data));
     options
 }
 

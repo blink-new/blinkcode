@@ -18,7 +18,7 @@ use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
     Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Refusal, Sample, SampleRequest,
-    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Scope, SecretPlace, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, ToolContent};
 use nothing::context;
@@ -189,7 +189,7 @@ impl Bench {
 
     /// Where `mcp add` puts keys, with the folder of `connect` and without a keychain.
     pub fn keys(&self) -> blinkcode_mcp::Keys {
-        blinkcode_mcp::Keys::new(None, &self.path("data"))
+        blinkcode_mcp::Keys::new(SecretPlace::new(None, &self.path("data")))
     }
 
     /// The same person opens the program again.
