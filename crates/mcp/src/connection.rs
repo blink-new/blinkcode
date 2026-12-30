@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_net::Net;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, ServiceError,
     model::{
@@ -27,8 +28,9 @@ use crate::{
     client::{Client, Progress},
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
     process::{LastOutput, Process},
+    remote::{Site, Trouble},
     text::one_line,
-    variables::Variables,
+    variables::{ReadyLaunch, Variables},
     wire::{Lines, Stray},
 };
 
@@ -59,6 +61,19 @@ pub(crate) struct Context {
     pub(crate) variables: Arc<Variables>,
     pub(crate) sampling: bool,
     pub(crate) silence_timeout: Duration,
+    pub(crate) net: Net,
+}
+
+impl Context {
+    fn client(&self, name: &str) -> Arc<Client> {
+        Arc::new(Client::new(
+            name,
+            self.client.clone(),
+            Arc::clone(&self.host),
+            Arc::clone(&self.roots),
+            self.sampling,
+        ))
+    }
 }
 
 /// Why a server isn't there. `reason` is for the person and holds no secret.
@@ -66,11 +81,23 @@ pub(crate) struct Context {
 pub(crate) struct Failure {
     pub(crate) reason: String,
     pub(crate) output: Vec<String>,
+    /// Trying again by itself can help: the network, or a server that is starting up.
+    pub(crate) again: bool,
+    /// The connection is as good as before.
+    pub(crate) passing: bool,
+    /// It wants a sign-in, and this is what it said about it.
+    pub(crate) challenge: Option<String>,
 }
 
 impl From<String> for Failure {
     fn from(reason: String) -> Self {
-        Self { reason, output: Vec::new() }
+        Self { reason, output: Vec::new(), again: false, passing: false, challenge: None }
+    }
+}
+
+impl Failure {
+    pub(crate) fn sign_in(challenge: String) -> Self {
+        Self { challenge: Some(challenge), ..Self::from("it needs a sign-in".to_owned()) }
     }
 }
 
@@ -79,6 +106,8 @@ pub(crate) struct Connection {
     pub(crate) client: Arc<Client>,
     pub(crate) era: Era,
     silence_timeout: Duration,
+    /// Its address, when it has one.
+    site: Option<Site>,
     /// Ask it to end.
     stop: CancellationToken,
     /// It has ended, and no process of it is left.
@@ -96,6 +125,8 @@ pub(crate) enum CallError {
     Refused(String),
     /// The call didn't get through or got no answer. It may have run.
     Broken(String),
+    /// The server wants a sign-in first. Nothing ran.
+    SignIn(String),
 }
 
 impl Connection {
@@ -107,42 +138,71 @@ impl Connection {
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
-        let Transport::Stdio(launch) = &config.transport else {
-            return Err("servers with an address can't be used in this version yet".to_owned().into());
+        let remote = match &config.transport {
+            Transport::Stdio(launch) => {
+                let launch = context.variables.launch(launch)?;
+                return Self::open_program(name, &launch, context, era, clues).await;
+            }
+            Transport::Http(remote) | Transport::Sse(remote) => remote,
         };
-        let launch = context.variables.launch(launch)?;
-        let mut modes = match era {
-            Some(Era::Handshake) => vec![ClientLifecycleMode::Initialize, any_version()],
+        let site = Site::new(name, remote, &context.variables, &context.net).await?;
+        let handshake = ClientLifecycleMode::Initialize;
+        if matches!(config.transport, Transport::Http(_)) {
+            let mode = if era == Some(Era::Handshake) { handshake.clone() } else { any_version() };
+            let client = context.client(name);
+            let error = match Arc::clone(&client).serve_with_lifecycle(site.streamable(), mode).await {
+                Ok(service) => return Ok(Self::keep(service, client, Watch::Site(site), context).await),
+                Err(error) => error,
+            };
+            match site.trouble(cause(&error)) {
+                Some(Trouble::OtherTransport(failure)) if !remote.guessed => return Err(failure),
+                Some(Trouble::OtherTransport(_)) => {}
+                Some(Trouble::Said(failure)) => return Err(failure),
+                None => return Err(explain_start(&error).into()),
+            }
+        }
+        let client = context.client(name);
+        match Arc::clone(&client).serve_with_lifecycle(site.sse().await?, handshake).await {
+            Ok(service) => Ok(Self::keep(service, client, Watch::Site(site), context).await),
+            Err(error) => {
+                Err(site.trouble(cause(&error)).map_or_else(|| explain_start(&error).into(), Failure::from))
+            }
+        }
+    }
+
+    async fn open_program(
+        name: &str,
+        launch: &ReadyLaunch,
+        context: &Context,
+        era: Option<Era>,
+        clues: &Clues,
+    ) -> Result<Self, Failure> {
+        let modes = match era {
+            Some(Era::Handshake) => [ClientLifecycleMode::Initialize, any_version()],
             // Some older servers end at a question they don't know, and then need a new start.
-            _ => vec![any_version(), ClientLifecycleMode::Initialize],
+            _ => [any_version(), ClientLifecycleMode::Initialize],
         };
-        let last = modes.pop();
         let mut failure = None;
-        for mode in modes.into_iter().chain(last) {
-            let (process, stdout, stdin) = Process::start(&launch).map_err(|error| match error.kind() {
+        for mode in modes {
+            let (process, stdout, stdin) = Process::start(launch).map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound => {
                     format!("the program {:?} was not found. Is it installed, and in PATH?", launch.command)
                 }
                 _ => format!("{:?} could not be started: {error}", launch.command),
             })?;
-            let mut watch = Watch { process, stray: Stray::default() };
-            clues.set(&watch);
-            let transport = Lines::new(stdout, stdin, watch.stray.clone());
-            let client = Arc::new(Client::new(
-                name,
-                context.client.clone(),
-                Arc::clone(&context.host),
-                Arc::clone(&context.roots),
-                context.sampling,
-            ));
+            let stray = Stray::default();
+            clues.set(&stray, process.output());
+            let transport = Lines::new(stdout, stdin, stray.clone());
+            let mut watch = Watch::Process(process, stray);
+            let client = context.client(name);
             match Arc::clone(&client).serve_with_lifecycle(transport, mode).await {
-                Ok(service) => return Ok(Self::keep(service, client, watch, context.silence_timeout).await),
+                Ok(service) => return Ok(Self::keep(service, client, watch, context).await),
                 Err(error) => {
                     // The first reason is the better one: the second try is a guess.
                     if failure.is_none() {
                         failure = Some(watch.failure(&error).await);
                     }
-                    watch.process.stop().await;
+                    watch.stop().await;
                     if !is_worth_another_way(&error) {
                         break;
                     }
@@ -156,7 +216,7 @@ impl Connection {
         service: rmcp::service::RunningService<RoleClient, Arc<Client>>,
         client: Arc<Client>,
         mut watch: Watch,
-        silence_timeout: Duration,
+        context: &Context,
     ) -> Self {
         let peer = service.peer().clone();
         // We keep lists ourselves, and a call to see whether a server lives must reach it.
@@ -166,7 +226,11 @@ impl Connection {
             peer,
             client,
             era: if handshake { Era::Handshake } else { Era::Stateless },
-            silence_timeout,
+            silence_timeout: context.silence_timeout,
+            site: match &watch {
+                Watch::Site(site) => Some(site.clone()),
+                Watch::Process(..) => None,
+            },
             stop: CancellationToken::new(),
             ended: CancellationToken::new(),
             ending: Arc::default(),
@@ -181,8 +245,8 @@ impl Connection {
             tokio::pin!(waiting);
             tokio::select! {
                 _ = &mut waiting => {
-                    let reason = watch.process.ending().await.unwrap_or_else(|| "it closed the connection".into());
-                    *ending.lock().unwrap_or_else(PoisonError::into_inner) = Some(watch.explained(reason));
+                    let failure = watch.ending().await;
+                    ending.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(failure);
                 }
                 () = stop.cancelled() => {
                     end_service.cancel();
@@ -191,7 +255,7 @@ impl Connection {
                 }
             }
             explained.cancel();
-            watch.process.stop().await;
+            watch.stop().await;
         });
         connection
     }
@@ -459,7 +523,7 @@ impl Connection {
         let sent = self.peer.send_cancellable_request(request, PeerRequestOptions::no_options());
         let handle = match sent.await {
             Ok(handle) => handle,
-            Err(error) => return Err(CallError::Broken(self.why(&error).await)),
+            Err(error) => return Err(self.why(&error).await),
         };
         let mut progress = self.client.follow_progress(handle.progress_token.clone());
         // Also when whoever waits for this call goes away.
@@ -486,13 +550,13 @@ impl Connection {
                         Ok(Ok(result)) => Ok(result),
                         Ok(Err(ServiceError::McpError(error))) => Err(self.refused(error)),
                         Ok(Err(ServiceError::Cancelled { .. })) => Err(CallError::Cancelled),
-                        Ok(Err(error)) => Err(CallError::Broken(self.why(&error).await)),
-                        Err(_) => Err(CallError::Broken(self.why(&ServiceError::TransportClosed).await)),
+                        Ok(Err(error)) => Err(self.why(&error).await),
+                        Err(_) => Err(self.why(&ServiceError::TransportClosed).await),
                     };
                 }
                 () = self.ended.cancelled() => {
                     waiting.handle = None;
-                    return Err(CallError::Broken(self.why(&ServiceError::TransportClosed).await));
+                    return Err(self.why(&ServiceError::TransportClosed).await);
                 }
                 () = tokio::time::sleep_until(silence_ends), if !asking => {
                     waiting.give_up("no sign of life");
@@ -530,12 +594,27 @@ impl Connection {
         }
     }
 
-    async fn why(&self, error: &ServiceError) -> String {
+    async fn why(&self, error: &ServiceError) -> CallError {
+        if let (ServiceError::TransportSend(error), Some(site)) = (error, &self.site)
+            && let Some(trouble) = site.trouble(error)
+        {
+            let failure = Failure::from(trouble);
+            // Others may still be at work on this connection when a server only has a bad moment.
+            if !failure.passing {
+                // The next call begins with a new one.
+                self.ending.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(failure.clone());
+                self.stop.cancel();
+            }
+            return match failure.challenge {
+                Some(challenge) => CallError::SignIn(challenge),
+                None => CallError::Broken(failure.reason),
+            };
+        }
         if matches!(error, ServiceError::TransportClosed | ServiceError::TransportSend(_)) {
             // The connection closes a moment before we know how the program ended.
             tokio::time::timeout(Duration::from_secs(1), self.explained.cancelled()).await.ok();
         }
-        self.ending().map_or_else(|| explain(error), |failure| failure.reason)
+        CallError::Broken(self.ending().map_or_else(|| explain(error), |failure| failure.reason))
     }
 
     /// After a call that got no answer: a server that is stuck in it is ended, so that the next
@@ -605,8 +684,8 @@ impl Drop for Waiting {
 pub(crate) struct Clues(Arc<Mutex<Option<(Stray, LastOutput)>>>);
 
 impl Clues {
-    fn set(&self, watch: &Watch) {
-        let clues = (watch.stray.clone(), watch.process.output().clone());
+    fn set(&self, stray: &Stray, output: &LastOutput) {
+        let clues = (stray.clone(), output.clone());
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(clues);
     }
 
@@ -622,27 +701,44 @@ fn explained(mut reason: String, stray: &Stray, output: &LastOutput) -> Failure 
     if let Some(stray) = stray.first() {
         reason.push_str(&format!(". It wrote {stray:?} where only MCP messages belong"));
     }
-    Failure { reason, output: output.lines() }
+    Failure { output: output.lines(), ..Failure::from(reason) }
 }
 
-struct Watch {
-    process: Process,
-    stray: Stray,
+/// What is behind a connection.
+enum Watch {
+    Process(Process, Stray),
+    Site(Site),
 }
 
 impl Watch {
     async fn failure(&mut self, error: &ClientInitializeError) -> Failure {
-        let reason = match error {
-            ClientInitializeError::ConnectionClosed(_) | ClientInitializeError::TransportError { .. } => {
-                self.process.ending().await.unwrap_or_else(|| "it closed the connection".into())
+        match (error, &*self) {
+            (
+                ClientInitializeError::ConnectionClosed(_) | ClientInitializeError::TransportError { .. },
+                _,
+            ) => self.ending().await,
+            (error, Self::Process(process, stray)) => {
+                explained(explain_start(error), stray, process.output())
             }
-            error => explain_start(error),
-        };
-        self.explained(reason)
+            (error, Self::Site(_)) => explain_start(error).into(),
+        }
     }
 
-    fn explained(&self, reason: String) -> Failure {
-        explained(reason, &self.stray, self.process.output())
+    async fn ending(&mut self) -> Failure {
+        let closed = || "it closed the connection".to_owned();
+        match self {
+            Self::Process(process, stray) => {
+                let reason = process.ending().await.unwrap_or_else(closed);
+                explained(reason, stray, process.output())
+            }
+            Self::Site(_) => Failure { again: true, ..Failure::from(closed()) },
+        }
+    }
+
+    async fn stop(self) {
+        if let Self::Process(process, _) = self {
+            process.stop().await;
+        }
     }
 }
 
@@ -655,6 +751,15 @@ fn any_version() -> ClientLifecycleMode {
 
 fn is_worth_another_way(error: &ClientInitializeError) -> bool {
     !matches!(error, ClientInitializeError::NoCompatibleProtocolVersion { .. })
+}
+
+/// What went wrong on the way. The SDK doesn't name it as the source of its error.
+fn cause(error: &ClientInitializeError) -> &(dyn std::error::Error + 'static) {
+    match error {
+        ClientInitializeError::TransportError { error, .. } => error,
+        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => cause(fallback),
+        error => error,
+    }
 }
 
 pub(crate) fn explain_start(error: &ClientInitializeError) -> String {
