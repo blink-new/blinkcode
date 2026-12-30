@@ -1,0 +1,27 @@
+{
+  "family": "gemini",
+  "match": ["gemini"],
+  "sources": [
+    "https://ai.google.dev/gemini-api/docs/openai (2026-12-30): efforts; a tool call carries a signature in extra_content that must go back, else 400",
+    "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words of Gemini 4"
+  ],
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": ["low", "medium", "high"], "instead": { "minimal": "low", "xhigh": "high", "max": "high" } },
+  "thinking": "always",
+  "temperature": "send",
+  "replay": "keep",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 65536,
+  "system_midway": false,
+  "review": false,
+  "think_tags": false,
+  "variants": [
+    {
+      "match": ["gemini-4-neon"],
+      "effort": { "values": ["low", "medium", "high", "xhigh"], "instead": { "minimal": "low", "max": "xhigh" } }
+    },
+    { "match": ["gemini-3"], "effort": { "values": ["minimal", "low", "medium", "high"] } },
+    { "match": ["gemini-2-5"], "effort": { "values": ["none", "low", "medium", "high"] }, "thinking": "optional" }
+  ]
+}

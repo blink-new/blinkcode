@@ -37,6 +37,8 @@ class StreamReader:
         #: The provider sent an error inside the stream.
         self.error: str | None = None
         self.text: list[str] = []
+        #: The model that answered, by the provider's own word.
+        self.model: str | None = None
         self._block: dict[str, Any] = {}
         self._rest = b""
 
@@ -56,6 +58,9 @@ class StreamReader:
             return
         if not isinstance(event, dict):
             return
+        for part in (event, event.get("response"), event.get("message")):
+            if self.model is None and isinstance(part, dict):
+                self.model = part.get("model")
         if event.get("error") or event.get("type") == "error":
             self.error = json.dumps(event)[:500]
         {"chat": self._chat, "responses": self._responses, "messages": self._messages}[self.form](event)

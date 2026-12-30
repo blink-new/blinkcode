@@ -306,7 +306,7 @@ fn similar_name<'a>(schema: &'a Value, given: &str) -> Option<&'a str> {
     })
 }
 
-fn distance_at_most_two(a: &str, b: &str) -> bool {
+pub(crate) fn distance_at_most_two(a: &str, b: &str) -> bool {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     if a.len().abs_diff(b.len()) > 2 {
         return false;

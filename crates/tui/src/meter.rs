@@ -1,0 +1,119 @@
+//! What the work costs, always on screen.
+
+use blinkcode_protocol::{Cost, Usage};
+
+use crate::{
+    format,
+    style::{ACCENT, BAD, FAINT, SOFT, TEXT, WARN},
+    text::Line,
+};
+
+/// From this share on the conversation is about to be compacted, or the budget to run out.
+const NEARLY_FULL: f64 = 0.85;
+
+#[derive(Debug, Clone, Default)]
+pub struct Meter {
+    /// Everything this session used, subagents included.
+    pub total: Usage,
+    pub dollars: f64,
+    /// False once any part of the price is our own estimate.
+    pub reported: bool,
+    /// Tokens in the main conversation, after the last call.
+    pub context: u64,
+    pub window: u64,
+    pub budget: Option<f64>,
+}
+
+impl Meter {
+    pub fn add(&mut self, usage: Usage, cost: Option<Cost>) {
+        self.reported =
+            cost.is_some_and(|cost| cost.reported) && (self.reported || self.total == Usage::default());
+        self.total += usage;
+        self.dollars += cost.map_or(0.0, |cost| cost.usd);
+    }
+
+    fn share_of_context(&self) -> f64 {
+        if self.window == 0 { 0.0 } else { (self.context as f64 / self.window as f64).min(1.0) }
+    }
+
+    /// The line over the prompt is the gauge: its heavy part is the share of the context in use.
+    pub fn rule(&self, width: usize) -> Line {
+        let share = self.share_of_context();
+        let used =
+            if self.context == 0 { 0 } else { ((share * width as f64).round() as usize).clamp(1, width) };
+        let style = if share >= NEARLY_FULL { WARN } else { ACCENT };
+        let mut line = Line::new(&"━".repeat(used), style);
+        line.push(&"─".repeat(width - used), FAINT);
+        line
+    }
+
+    /// Context, cache and money. The last part goes first when there is no room.
+    pub fn line(&self, room: usize) -> Line {
+        let mut parts: Vec<Line> = Vec::new();
+        let mut money = Line::new(&format::dollars(self.dollars), TEXT);
+        if let Some(budget) = self.budget {
+            money.push(&format!(" of {}", format::dollars(budget)), SOFT);
+            let share = self.dollars / budget.max(f64::EPSILON);
+            if share >= NEARLY_FULL {
+                let end = money.text.len();
+                money.restyle(0, end, |_| if share >= 1.0 { BAD } else { WARN });
+            }
+        }
+        parts.push(money);
+        if self.window > 0 {
+            let mut context = Line::new(&format::count(self.context), TEXT);
+            context.push(&format!(" of {}", format::count(self.window)), SOFT);
+            parts.push(context);
+        }
+        if let Some(rate) = self.total.cache_hit_rate() {
+            let mut cached = Line::new(&format!("{:.0}%", rate * 100.0), TEXT);
+            cached.push(" cached", SOFT);
+            parts.push(cached);
+        }
+        while parts.len() > 1 && total_width(&parts) > room {
+            parts.pop();
+        }
+        // Money stands at the edge, where the eye finds it without looking.
+        parts.rotate_left(1);
+        let mut line = Line::default();
+        for (index, part) in parts.iter().enumerate() {
+            line.push(if index > 0 { "   " } else { "" }, TEXT);
+            line.push_line(part);
+        }
+        line
+    }
+}
+
+fn total_width(parts: &[Line]) -> usize {
+    parts.iter().map(|part| part.width() + 3).sum::<usize>().saturating_sub(3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meter() -> Meter {
+        let mut meter = Meter { context: 38_400, window: 200_000, budget: Some(2.0), ..Meter::default() };
+        let usage = Usage { input: 1_000, cache_read: 910, output: 50, ..Usage::default() };
+        meter.add(usage, Some(Cost { usd: 0.041, reported: true }));
+        meter
+    }
+
+    #[test]
+    fn the_meter_says_what_was_used() {
+        assert_eq!(meter().line(80).text, "38k of 200k   91% cached   $0.041 of $2.00");
+        assert_eq!(meter().line(30).text, "38k of 200k   $0.041 of $2.00");
+        assert_eq!(meter().line(5).text, "$0.041 of $2.00");
+        assert_eq!(meter().rule(10).text, "━━────────");
+    }
+
+    #[test]
+    fn an_estimate_stays_an_estimate() {
+        let mut meter = meter();
+        assert!(meter.reported);
+        meter.add(Usage::default(), None);
+        assert!(!meter.reported);
+        meter.add(Usage::default(), Some(Cost { usd: 1.0, reported: true }));
+        assert!(!meter.reported);
+    }
+}

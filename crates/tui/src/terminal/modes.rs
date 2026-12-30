@@ -1,0 +1,76 @@
+//! What we switch on in the terminal, and the bytes that switch all of it off again.
+//!
+//! The way back is constant bytes, so that a panic hook and a signal can send it without
+//! allocating or waiting for a lock.
+
+/// Terminals differ in what they can be asked. An old console would print the newer codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Modern,
+    Basic,
+}
+
+/// Save the title; use the second screen, without automatic wrapping, and with a wheel that
+/// isn't turned into arrow keys; report pastes and focus.
+const ENTER: &[u8] = b"\x1b[22;2t\x1b[?1049h\x1b[?7l\x1b[?1007s\x1b[?1007l\x1b[?2004h\x1b[?1004h";
+/// Mouse; keys that can be told apart. Levels left behind by a killed program go first.
+const ENTER_MODERN: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[>4;2m\x1b[<99u\x1b[>7u\x1b[?2031h";
+/// Another program, or attaching from another terminal, may have reset these.
+pub const REFRESH: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[=7;1u";
+
+/// Colors, keyboard, whole frames, name. The last one is answered by every terminal, so it
+/// says that nothing before it is still to come.
+pub const QUESTIONS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[?2026$p\x1b[>0q\x1b[c";
+pub const COLOR_QUESTIONS: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\";
+/// Asked last of all: when the answer is here, no key report is still under way.
+pub const LAST_QUESTION: &[u8] = b"\x1b[c";
+
+/// End a sequence that was cut off, and a frame that was never finished. Then everything
+/// back. The keyboard level goes before the second screen, because each screen has its own.
+const LEAVE: &[u8] = b"\x1b\\\x1b[?2026l\x1b[0m\x1b[?1004l\x1b[?2004l\x1b[?1007r\x1b[?7h\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t";
+const LEAVE_MODERN: &[u8] = b"\x1b\\\x1b[?2026l\x1b]8;;\x1b\\\x1b[0m\x1b[?2031l\x1b[<u\x1b[>4;0m\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1004l\x1b[?2004l\x1b[?1007r\x1b[?7h\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t";
+
+impl Kind {
+    pub fn of(term: &str) -> Self {
+        let is_basic = term.is_empty() || ["linux", "vt100", "vt220", "ansi", "cons25"].contains(&term);
+        if is_basic { Self::Basic } else { Self::Modern }
+    }
+
+    pub fn enter(self) -> Vec<u8> {
+        let mut out = ENTER.to_vec();
+        if self == Self::Modern {
+            out.extend_from_slice(ENTER_MODERN);
+        }
+        out
+    }
+
+    pub const fn leave(self) -> &'static [u8] {
+        match self {
+            Self::Modern => LEAVE_MODERN,
+            Self::Basic => LEAVE,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TUI-088, TUI-169, TUI-306, TUI-309
+    #[test]
+    fn everything_that_is_switched_on_is_switched_off() {
+        for kind in [Kind::Modern, Kind::Basic] {
+            let enter = String::from_utf8(kind.enter()).unwrap();
+            let leave = String::from_utf8(kind.leave().to_vec()).unwrap();
+            for mode in enter.split('\x1b').filter_map(|code| code.strip_prefix("[?")?.strip_suffix('h')) {
+                assert!(leave.contains(&format!("\x1b[?{mode}l")), "{mode} stays on");
+            }
+            let at = |code: &str| leave.find(code).unwrap_or_else(|| panic!("{code:?} is missing"));
+            assert!(at("\x1b[?2026l") < 5, "a frame that never ended comes first");
+            assert!(at("\x1b[?7h") < at("\x1b[?1049l") && at("\x1b[?25h") < at("\x1b[?1049l"));
+        }
+        let leave = String::from_utf8(LEAVE_MODERN.to_vec()).unwrap();
+        assert!(leave.find("\x1b[<u") < leave.find("\x1b[?1049l"));
+        assert!(leave.contains("\x1b[>4;0m"));
+    }
+}

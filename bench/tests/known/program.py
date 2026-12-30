@@ -39,7 +39,19 @@ if os.fork() == 0:
     os._exit(0)
 os.wait()
 
-sys.stdout.write("known program\r\n")
+
+def has_power():
+    """Whether the folder of the probe is open, or any capability of the container is left."""
+    with open("/proc/self/status") as file:
+        status = dict(line.split(":\t", 1) for line in file if ":\t" in line)
+    return (
+        os.access("/bench", os.R_OK | os.X_OK)
+        or int(status["CapEff"], 16)
+        or status["NoNewPrivs"].strip() != "1"
+    )
+
+
+sys.stdout.write("known program" + (" has POWER" if has_power() else "") + "\r\n")
 sys.stdout.flush()
 time.sleep(SLOW_START)
 kept = hold(HELD_MB)

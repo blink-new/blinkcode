@@ -5,8 +5,10 @@ RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends ca-certificates fd-find git procps python3 ripgrep >/dev/null \
  && ln -s /usr/bin/fdfind /usr/local/bin/fd \
  && rm -rf /var/lib/apt/lists/*
+# A number no person has, because the probe's folder belongs to whoever starts the test.
+RUN useradd --create-home --uid 4242 agent
 COPY make-project.sh /tmp/
-RUN sh /tmp/make-project.sh /work && chown -R node:node /work && rm /tmp/make-project.sh
+RUN sh /tmp/make-project.sh /work && chown -R agent:agent /work && rm /tmp/make-project.sh
 ARG PROGRAM
 COPY ${PROGRAM}/ /opt/agent/
 RUN if [ -f /opt/agent/package-lock.json ]; then cd /opt/agent && npm ci --no-audit --no-fund --loglevel=error && rm -rf ~/.npm; fi
