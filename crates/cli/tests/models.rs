@@ -255,7 +255,8 @@ async fn thinking_goes_back_over_ten_calls_and_a_resume() {
     assert!(last.contains("and now") && !last.contains("thought "), "{last}");
 }
 
-/// F-0383, MODEL-001
+/// F-0383, MODEL-001. How many pieces the program sees is up to the machine; that the text comes
+/// before the end is proved by `words_are_there_before_the_answer_ends`.
 #[tokio::test]
 async fn text_is_the_same_however_the_network_cuts_it() {
     let text = "Grüße, 銀行送金 です, مرحبا بالعالم, नमस्ते, สวัสดี, 🧑\u{200d}💻👍🏽 e\u{301}.";
@@ -269,7 +270,6 @@ async fn text_is_the_same_however_the_network_cuts_it() {
             .filter(|line| line["type"] == "text_delta")
             .map(|line| line["text"].as_str().unwrap().to_owned())
             .collect();
-        assert!(pieces.len() > 1, "it comes in pieces");
         assert_eq!(pieces.concat(), text, "in pieces of {size}");
         assert_eq!(ended.result()["result"], text);
     }
