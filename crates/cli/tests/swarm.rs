@@ -8,7 +8,7 @@ mod support;
 
 use std::{collections::BTreeMap, path::Path};
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::{Value, json};
 use support::*;
 
@@ -242,7 +242,9 @@ async fn a_formatter_after_a_workers_edit_writes_in_the_copy_alone() {
 #[tokio::test]
 async fn nothing_starts_before_a_yes() {
     let stage = three_broken().await;
-    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    let mut sly = part("a", &[]);
+    sly["goal"] = "Repair a.\u{1b}[8m And more.".into();
+    proposes(&stage, json!([sly, part("b", &[]), part("c", &[])]), None);
     let before = everything(stage.project.path());
     let ended = swarm(&stage, &["Repair all"]).await;
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
@@ -250,7 +252,36 @@ async fn nothing_starts_before_a_yes() {
         assert!(ended.stdout.contains(words), "{words} is missing in {}", ended.stdout);
     }
     assert!(ended.stderr.contains("Nothing was started"));
+    assert!(ended.stdout.contains("And more.") && !ended.stdout.contains('\u{1b}'), "{}", ended.stdout);
     assert_eq!((stage.asked().len(), everything(stage.project.path())), (1, before));
+}
+
+/// F-0240 for somebody at a terminal: they read the plan and answer. Ctrl+C at the question is a no.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_answers_the_plan() {
+    let stage = three_broken().await;
+    let plan = json!([part("a", &[]), part("b", &[]), part("c", &[])]);
+    let ask = || {
+        proposes(&stage, plan.clone(), None);
+        let terminal = person::open(&stage, &["swarm", "Repair all"], &[("BLINKCODE_MODEL", MODEL)]);
+        terminal.wait_for("Start 3 tasks, at most $3.00? [y/N]").unwrap();
+        terminal
+    };
+    let mut terminal = ask();
+    terminal.press(Key::Ctrl('c')).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 130);
+    let mut terminal = ask();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 130);
+    assert_eq!((stage.asked().len(), stage.read("a/value")), (2, "bad\n".into()));
+
+    let mut terminal = ask();
+    ["a", "b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    terminal.type_text("y").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    assert_eq!(stage.read("a/value"), "bad\n", "it waits for --apply");
 }
 
 /// F-0242

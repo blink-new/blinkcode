@@ -66,6 +66,9 @@ pub fn judge(plan: &SwarmPlan) -> Judgement {
     if !plan.budget_usd.is_finite() || plan.budget_usd <= 0.0 {
         faults.push("The limit in dollars must be above zero.".into());
     }
+    if !plan.check.as_deref().is_none_or(is_plain) {
+        faults.push(format!("The check of the whole has to be {PLAIN}."));
+    }
     let claims = each_alone(plan, &mut faults);
     let follows = order(plan, &mut faults);
     if let Some(circle) = circle(plan) {
@@ -127,6 +130,9 @@ fn each_alone(plan: &SwarmPlan, faults: &mut Vec<String>) -> Vec<Vec<Claim>> {
         if task.writes() && task.check.is_none() {
             faults.push(format!("{name} changes files, so it needs a command that proves it."));
         }
+        if !task.check.iter().chain(&task.files).all(|text| is_plain(text)) {
+            faults.push(format!("{name}: its check and each of its files have to be {PLAIN}."));
+        }
         let mut own = Vec::new();
         for file in &task.files {
             match Claim::parse(file) {
@@ -137,6 +143,18 @@ fn each_alone(plan: &SwarmPlan, faults: &mut Vec<String>) -> Vec<Vec<Claim>> {
         claims.push(own);
     }
     claims
+}
+
+const PLAIN: &str = "one line without hidden characters";
+
+/// A person reads the commands and files of a plan before they say yes. So nothing in them may be
+/// swallowed or turned around by a terminal, or look like the next line.
+fn is_plain(text: &str) -> bool {
+    let is_hidden = |letter: char| {
+        matches!(letter, '\u{ad}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+            || matches!(letter, '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    !text.chars().any(|letter| letter.is_control() || is_hidden(letter))
 }
 
 /// Windows makes no folder with these names, nor with one of them and a number behind it.
@@ -293,6 +311,26 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part} is missing in:\n{text}");
         }
+    }
+
+    /// What the person says yes to is what runs: no line break that hides the rest, no escape
+    /// sequence, and no letter that turns the direction around.
+    #[test]
+    fn nothing_in_a_plan_can_hide() {
+        for hidden in
+            ["true\nrm -rf src", "rm -rf src\r true", "true\u{1b}[8m; rm src", "x\u{202e}y", "a\u{200b}b"]
+        {
+            let mut bad = task("a", &["a/**"], &[]);
+            bad.check = Some(hidden.into());
+            assert!(faults(vec![bad, task("b", &["b"], &[])]).contains("a: its check"), "{hidden:?}");
+            assert!(
+                faults(vec![task("a", &[hidden], &[]), task("b", &["b"], &[])]).contains("hidden characters")
+            );
+            let mut whole = plan(vec![task("a", &["a"], &[]), task("b", &["b"], &[])]);
+            whole.check = Some(hidden.into());
+            assert!(matches!(judge(&whole), Judgement::Faults(_)), "{hidden:?}");
+        }
+        assert!(is_plain("cargo test -p größe -- --exact 'é 👩‍💻'"));
     }
 
     /// AGENT-145: a name becomes a folder and a ref, on every system. One that can't is refused

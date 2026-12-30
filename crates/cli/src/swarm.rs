@@ -7,6 +7,7 @@ use blinkcode_protocol::{
     Command, Event, EventBody, PermissionMode, Swarm, SwarmOrder, SwarmPlan, SwarmStep,
     swarm::{Attempt, NoteKind, PauseReason, SwarmOptions, SwarmPhase, TaskProgress, TaskState},
 };
+use blinkcode_tui::prose;
 use clap::{Args, Parser};
 use serde_json::{Value, json};
 
@@ -53,7 +54,7 @@ pub struct Arguments {
     worker_model: Option<String>,
 
     /// The command that proves the whole, such as "cargo test"
-    #[arg(long, value_name = "COMMAND")]
+    #[arg(long, value_name = "COMMAND", value_parser = one_line)]
     check: Option<String>,
 
     /// Put the result into this folder. With a job, once all of it has landed
@@ -83,6 +84,15 @@ pub struct Arguments {
     /// The saved sign-in to use
     #[arg(long, value_name = "NAME")]
     profile: Option<String>,
+}
+
+fn one_line(text: &str) -> Result<String, String> {
+    if text.contains(char::is_control) { Err("use one line".into()) } else { Ok(text.into()) }
+}
+
+/// Much of what is said here was written by a model. It never gets to steer the terminal.
+fn note(text: &str) {
+    out::note(&prose(text));
 }
 
 pub fn run(arguments: Arguments) -> Exit {
@@ -227,12 +237,12 @@ impl Run<'_> {
                     _ => {}
                 }
                 if let Some(line) = self.state.as_ref().and_then(|state| told(step, state)) {
-                    out::note(&line);
+                    note(&line);
                 }
             }
             EventBody::Notice { text } => self.said = Some(text.clone()),
             EventBody::PermissionDenied { call, reason, .. } => {
-                out::note(&format!("{} was refused {}. {reason}", self.who(event), call.name));
+                note(&format!("{} was refused {}. {reason}", self.who(event), call.name));
             }
             _ => {}
         }
@@ -281,7 +291,7 @@ impl Run<'_> {
         let is_all = !self.arguments.yes && !stdin().is_terminal();
         // The plan is the result when nothing comes after it.
         let show = if is_all && !self.arguments.json { out::line } else { out::note };
-        show(&described(plan));
+        show(&prose(&described(plan)));
         if self.arguments.yes {
             return Then::Send(start);
         }
@@ -291,7 +301,14 @@ impl Run<'_> {
         }
         let question =
             format!("Start {}, at most ${:.2}? [y/N] ", counted(plan.tasks.len(), "task"), plan.budget_usd);
-        let answer = tokio::task::spawn_blocking(move || out::ask(&question)).await;
+        let answer = tokio::select! {
+            answer = tokio::task::spawn_blocking(move || out::ask(&question)) => answer,
+            _ = tokio::signal::ctrl_c() => {
+                // An answer would have ended the line.
+                out::note("");
+                return Then::End(Exit::Interrupted);
+            }
+        };
         if matches!(answer, Ok(Ok(true))) { Then::Send(start) } else { Then::End(Exit::Interrupted) }
     }
 
@@ -314,9 +331,9 @@ impl Run<'_> {
             return out::line(&self.result(assembled, exit).to_string());
         }
         let Some(state) = self.state.as_ref().filter(|state| !state.progress.is_empty()) else {
-            return self.said.iter().for_each(|text| out::error(text));
+            return self.said.iter().for_each(|text| out::error(&prose(text)));
         };
-        out::line(&blinkcode_swarm::summary(state));
+        out::line(&prose(&blinkcode_swarm::summary(state)));
         state.tasks().for_each(|(task, now)| out::line(&cost_line(&task.name, now)));
         if state.is_open() {
             let id = &assembled.session_id;
@@ -327,7 +344,7 @@ impl Run<'_> {
             ));
         }
         if exit != Exit::Done {
-            self.said.iter().for_each(|text| out::error(text));
+            self.said.iter().for_each(|text| out::error(&prose(text)));
         }
     }
 
