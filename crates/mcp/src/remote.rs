@@ -30,9 +30,10 @@ use url::Url;
 use crate::{
     Remote,
     client::Client as McpClient,
-    connection::{Clear, Failure},
+    connection::Failure,
     process::CHANGED,
     sign_in,
+    start::Gatekeeper,
     text::one_line,
     tokens::TokenPlace,
     variables::{ReadyRemote, Variables},
@@ -57,7 +58,7 @@ impl Site {
     pub(crate) async fn new(
         name: &str,
         remote: &Remote,
-        clear: Clear<'_>,
+        gate: &Gatekeeper,
         variables: &Variables,
         net: &Net,
         place: &TokenPlace,
@@ -70,7 +71,7 @@ impl Site {
             add_header(&mut all, &name, &value)?;
         }
         if let Some(command) = &remote.headers_helper {
-            for (header, value) in ask_helper(clear()?, command, name, &url, variables).await? {
+            for (header, value) in ask_helper(gate.clear().await?, command, name, &url, variables).await? {
                 let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
                 add_header(&mut all, &header, &value)?;
             }

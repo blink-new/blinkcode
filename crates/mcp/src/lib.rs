@@ -35,6 +35,7 @@ mod serve;
 mod server;
 mod settings;
 mod sign_in;
+mod start;
 mod status;
 mod text;
 mod tokens;
