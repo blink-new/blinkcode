@@ -194,18 +194,23 @@ async fn only_what_leaves_the_sandbox_needs_a_person() {
     assert!(!stage.project.path().join("c").exists());
 }
 
-/// A plan changes nothing in the project, and its commands still have a temporary folder.
+/// A plan changes nothing in the project, and its commands still have a temporary folder. In this
+/// mode, and in the one that never asks, nothing leaves the sandbox, and the model is told why.
 #[tokio::test]
 async fn a_plan_only_looks() {
     let stage = stage().await;
-    let args = ["-p", "go", "--permission-mode", "plan"];
-    let calls = [run("touch made"), run("echo hi > $TMPDIR/x; cat $TMPDIR/x")];
-    let got = call_with(&stage, &args, &calls).await;
+    let calls = [run("touch made"), run("echo hi > $TMPDIR/x; cat $TMPDIR/x"), outside("touch made")];
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "plan"], &calls).await;
     assert!(got[0].contains("[exit code 1]"), "{}", got[0]);
-    assert!(!stage.project.path().join("made").exists());
     assert_eq!(got[1], "hi\n");
-    call_with(&stage, PLAIN, &[run("touch made")]).await;
+    assert!(got[2].contains("In plan mode no command runs outside the sandbox"), "{}", got[2]);
+    assert!(!stage.project.path().join("made").exists());
+
+    let calls = [run("touch made"), outside("touch ~/made")];
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "dontAsk"], &calls).await;
     assert!(stage.project.path().join("made").exists());
+    assert!(got[1].contains("In this mode nobody is asked"), "{}", got[1]);
+    assert!(!stage.home.path().join("made").exists());
 }
 
 /// F-0467

@@ -67,7 +67,9 @@ impl CarefulPermissions {
         let hold = if leaves_because.is_some() { Hold::Outside } else { Hold::sandbox() };
         let mut why = leaves_because.map(|_| "It wants to run outside the sandbox.".to_owned());
         let mut held = self.walls.confinement(mode, &hold, &[]);
+        let mut there_is_none = String::new();
         if let Err(Refused::NeedsYes(reason)) = held {
+            there_is_none = format!("{reason} ");
             why = Some(reason);
             held = self.walls.confinement(mode, &Hold::Outside, &[]);
         }
@@ -76,6 +78,9 @@ impl CarefulPermissions {
             Err(Refused::NeedsYes(reason) | Refused::Never(reason)) => return Verdict::Deny { reason },
         };
         let is_confined = confinement != Confinement::None;
+        if let Some(reason) = never_outside(mode).filter(|_| !is_confined) {
+            return Verdict::Deny { reason: there_is_none + reason };
+        }
         let reason = if self.cautious {
             NO_RULES.into()
         } else if mode == PermissionMode::Bypass {
@@ -98,6 +103,21 @@ impl CarefulPermissions {
         let existing = path.ancestors().find(|part| part.symlink_metadata().is_ok());
         let Some(real) = existing.and_then(|part| part.canonicalize().ok()) else { return false };
         self.roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(root))
+    }
+}
+
+/// Modes in which nothing leaves the sandbox, and nobody is asked whether it may.
+fn never_outside(mode: PermissionMode) -> Option<&'static str> {
+    match mode {
+        PermissionMode::Plan => Some(
+            "In plan mode no command runs outside the sandbox. Don't try it again: make it a step of your \
+             plan, and find out what you need with commands that work inside or with the file tools.",
+        ),
+        PermissionMode::DontAsk => Some(
+            "In this mode nobody is asked, so no command runs outside the sandbox. Don't try it again: go on \
+             without it, and say at the end which command is left to run.",
+        ),
+        _ => None,
     }
 }
 
@@ -187,18 +207,25 @@ mod tests {
             }
         };
         for mode in [Default, AcceptEdits, Auto, DontAsk, Plan, Bypass] {
-            let asks = || if mode == Bypass { Runs } else { Asks };
+            let asks = || match mode {
+                Bypass => Runs,
+                Plan | DontAsk => Never,
+                _ => Asks,
+            };
+            // A refusal has no walls to speak of.
+            let outside = || (asks(), asks() == Never);
             assert_eq!(say(&walls(), mode, false, false), (Runs, true), "{mode:?}");
-            assert_eq!(say(&walls(), mode, true, false), (asks(), false), "{mode:?}");
-            assert_eq!(say(&without_a_sandbox(walls()), mode, false, false), (asks(), false), "{mode:?}");
-            assert_eq!(say(&switched_off(walls()), mode, false, false), (asks(), false), "{mode:?}");
+            assert_eq!(say(&walls(), mode, true, false), outside(), "{mode:?}");
+            assert_eq!(say(&without_a_sandbox(walls()), mode, false, false), outside(), "{mode:?}");
+            assert_eq!(say(&switched_off(walls()), mode, false, false), outside(), "{mode:?}");
             let kept = nothing_leaves(walls());
             assert_eq!(say(&kept, mode, false, false), (Runs, true), "{mode:?}");
             assert_eq!(say(&kept, mode, true, false), (Never, true), "{mode:?}");
             assert_eq!(say(&without_a_sandbox(kept), mode, false, false), (Never, true), "{mode:?}");
             // With rules nobody can apply, also in the mode that asks nothing.
             assert_eq!(say(&walls(), mode, false, true), (Asks, true), "{mode:?}");
-            assert_eq!(say(&walls(), mode, true, true), (Asks, false), "{mode:?}");
+            let asked = if asks() == Never { (Never, true) } else { (Asks, false) };
+            assert_eq!(say(&walls(), mode, true, true), asked, "{mode:?}");
         }
         let mut wants_questions = careful(Path::new("/"), walls(), false);
         wants_questions.commands_run_unasked = false;
