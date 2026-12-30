@@ -9,7 +9,7 @@ use super::ServerFiles;
 use crate::{account::Failure, exit::Exit, out};
 
 pub fn run(files: &ServerFiles, names: &[String], yes: bool) -> Result<Exit, Failure> {
-    let project = files.config().project().root.clone();
+    let project = files.read().config.project().root.clone();
     let home = std::env::home_dir().ok_or_else(|| Failure::new("No home folder was found.", Exit::Failed))?;
     let places = Places::new(&home, Some(project), |name| std::env::var(name).ok());
     let mut found = find_foreign(&places);

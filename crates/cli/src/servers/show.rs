@@ -2,7 +2,7 @@
 
 use std::{io::IsTerminal, sync::Arc, time::Duration};
 
-use blinkcode_config::hide_secrets;
+use blinkcode_config::{HeldBack, hide_secrets};
 use blinkcode_mcp::{Error, Mcp, Scope, ServerState, ServerStatus};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -21,12 +21,14 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
     }
     let servers = tried(&mcp).await;
     mcp.shutdown().await;
+    let waiting = files.waiting();
     if as_json {
-        let all: Vec<Value> = servers.iter().map(|server| to_json(files, server)).collect();
+        let all = servers.iter().map(|server| to_json(files, server)).chain(waiting.iter().map(question));
+        let all: Vec<Value> = all.collect();
         out::line(&Value::Array(all).to_string());
         return Ok(Exit::Done);
     }
-    if servers.is_empty() {
+    if servers.is_empty() && waiting.is_empty() {
         out::line("There are no MCP servers. `blinkcode mcp add --help` shows how to add one.");
     }
     for server in &servers {
@@ -36,11 +38,23 @@ pub async fn list(files: &Arc<ServerFiles>, as_json: bool) -> Result<Exit, Failu
             out::line(&format!("  Not used, because this one is closer: {}", file.display()));
         }
     }
+    for held in &waiting {
+        out::line(&format!("{}: {WAITS}", held.name));
+        out::line(&format!("  {}  ({})", hide_secrets(&held.what), whose(scope(held.origin.level))));
+    }
     Ok(Exit::Done)
 }
 
 pub async fn one(files: &Arc<ServerFiles>, name: &str, as_json: bool) -> Result<Exit, Error> {
     let files = files.only(name)?;
+    if let Some(held) = files.waiting().first() {
+        if as_json {
+            out::line(&question(held).to_string());
+        } else {
+            ask(held);
+        }
+        return Ok(Exit::Done);
+    }
     let mcp = start(&files);
     let servers = tried(&mcp).await;
     mcp.shutdown().await;
@@ -80,22 +94,16 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
         let file = entry.origin.file.display();
         out::line(&format!("From {file} ({})", whose(server.scope)));
         for (key, what) in [("env", "Variables"), ("headers", "Headers")] {
-            let names: Vec<&str> =
-                entry.value[key].as_object().into_iter().flatten().map(|(name, _)| name.as_str()).collect();
-            if !names.is_empty() {
-                out::line(&format!("{what}: {}", names.join(", ")));
+            let pairs = entry.value[key].as_object().into_iter().flatten();
+            let pairs: Vec<String> =
+                pairs.map(|(name, value)| format!("{name}={}", by_name(value))).collect();
+            if !pairs.is_empty() {
+                out::line(&format!("{what}: {}", pairs.join(", ")));
             }
         }
     }
     for file in unused(files, server) {
         out::line(&format!("Not used, because this one is closer: {}", file.display()));
-    }
-    if let Some(question) = files.question(&server.name) {
-        for file in &question.files {
-            let how = if file.before.is_some() { "changed since your last yes" } else { "new to you" };
-            out::line(&format!("It runs {}, which is {how}.", file.path.display()));
-        }
-        question.unclear.iter().for_each(|unclear| out::line(unclear));
     }
     if !server.tools.is_empty() {
         out::line("Tools:");
@@ -114,6 +122,27 @@ fn in_full(files: &ServerFiles, server: &ServerStatus) {
     }
 }
 
+const WAITS: &str = "waits for your yes. Open `blinkcode` here and type /trust";
+
+/// Everything a person needs for the yes, without what is only for us.
+fn ask(held: &HeldBack) {
+    out::line(&format!("{}: {WAITS}", held.name));
+    out::line(&format!("It would run: {}", hide_secrets(&held.what)));
+    out::line(&format!("From {} ({})", held.origin.file.display(), whose(scope(held.origin.level))));
+    for file in &held.files {
+        let how = if file.before.is_some() { "changed since your last yes" } else { "new to you" };
+        out::line(&format!("It runs {}, which is {how}.", file.path.display()));
+    }
+    held.unclear.iter().for_each(|unclear| out::line(unclear));
+}
+
+fn question(held: &HeldBack) -> Value {
+    json!({
+        "name": held.name, "scope": scope(held.origin.level), "state": "needs_approval",
+        "target": hide_secrets(&held.what), "file": held.origin.file, "question": held,
+    })
+}
+
 fn state(state: &ServerState, tools: usize) -> String {
     match state {
         ServerState::Connected | ServerState::Ready => match tools {
@@ -123,12 +152,17 @@ fn state(state: &ServerState, tools: usize) -> String {
         ServerState::Off => "switched off".into(),
         ServerState::Blocked { reason } => format!("can't run: {reason}"),
         ServerState::NeedsTrust | ServerState::NeedsApproval { .. } | ServerState::HeldBack { .. } => {
-            "waits for your yes. Open `blinkcode` here and type /trust".into()
+            WAITS.into()
         }
         ServerState::Connecting => "still starting".into(),
         ServerState::NeedsSignIn => "needs a sign-in. Run `blinkcode mcp login` with its name".into(),
         ServerState::Failed { reason } => format!("doesn't work: {reason}"),
     }
+}
+
+/// A value that names a variable, or the news that somebody wrote it out.
+fn by_name(value: &Value) -> &str {
+    value.as_str().filter(|text| text.contains("${")).map_or("[written out in the file]", |text| text)
 }
 
 /// Variables stand there by name. A key somebody wrote out is not shown.

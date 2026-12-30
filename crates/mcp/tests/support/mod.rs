@@ -2,6 +2,7 @@
 #![allow(dead_code, clippy::unwrap_used, reason = "each test file uses a part of it; a test may panic")]
 
 pub mod nothing;
+pub mod office;
 pub mod web;
 
 use std::{

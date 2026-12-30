@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Config, Options, Paths};
-use blinkcode_mcp::{Error, NewServer, Scope};
+use blinkcode_mcp::{Error, NewServer, Scope, Settings};
 use clap::ValueEnum;
 
 use super::{ServerFiles, import, show, sign_in};
@@ -42,9 +42,12 @@ enum Command {
         callback_port: Option<u16>,
         /// A name of your choice. Its tools are called `mcp__name__tool`
         name: String,
-        /// Its address, or `--` and the command that starts it
-        #[arg(required = true, trailing_var_arg = true, value_name = "ADDRESS|COMMAND")]
+        /// Its address, or a command without options
+        #[arg(required_unless_present = "command", value_name = "ADDRESS|COMMAND")]
         target: Vec<String>,
+        /// The command that starts it, with its options
+        #[arg(last = true, conflicts_with = "target")]
+        command: Vec<String>,
     },
     /// Add a server from JSON in the form of `.mcp.json`
     AddJson {
@@ -137,8 +140,19 @@ fn refused(error: Error) -> Failure {
 pub fn run(arguments: Arguments) -> Exit {
     account::run_with(find, |files| async move {
         match arguments.command {
-            Command::Add { place, transport, env, header, client_id, callback_port, name, target } => {
+            Command::Add {
+                place,
+                transport,
+                env,
+                header,
+                client_id,
+                callback_port,
+                name,
+                mut target,
+                command,
+            } => {
                 let headers = header;
+                target.extend(command);
                 let server = NewServer { transport, target, env, headers, client_id, callback_port };
                 let file =
                     blinkcode_mcp::add(&*files, place.scope.into(), &name, &server).map_err(refused)?;
@@ -158,7 +172,13 @@ pub fn run(arguments: Arguments) -> Exit {
             Command::Remove { name, scope } => {
                 // First, because afterwards nobody knows its address. No sign-in is no problem.
                 sign_out(&files, &name).await.ok();
-                let file = blinkcode_mcp::remove(&*files, scope.map(Scope::from), &name).map_err(refused)?;
+                let waiting = files.waiting().into_iter().find(|held| held.name == name);
+                let file = match waiting {
+                    // Nobody has to say yes to a server to get rid of it.
+                    Some(held) => files.write_server(super::scope(held.origin.level), &name, None),
+                    None => blinkcode_mcp::remove(&*files, scope.map(Scope::from), &name),
+                };
+                let file = file.map_err(refused)?;
                 out::line(&format!("Removed {name} from {}.", file.display()));
                 Ok(Exit::Done)
             }

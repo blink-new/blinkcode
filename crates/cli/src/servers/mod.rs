@@ -20,51 +20,64 @@ use serde_json::Value;
 
 /// The servers of the settings files. `config` reads and writes them, holds back what the person
 /// hasn't said yes to, and knows what the company allows.
-pub struct ServerFiles {
-    config: Mutex<Config>,
-    /// The one server a command is about. The others don't start for it.
-    only: Option<String>,
+///
+/// Answers come from memory, because servers ask before every call.
+pub struct ServerFiles(Mutex<Read>);
+
+struct Read {
+    config: Config,
+    servers: Vec<McpServer>,
+    /// What the person has to look at before one that waits may run.
+    waiting: Vec<HeldBack>,
+}
+
+impl Read {
+    fn new(config: Config) -> Self {
+        let extensions = config.find_extensions(&[]);
+        let servers = config.mcp_servers(&extensions);
+        let held = config.held_back().iter().chain(extensions.held_back());
+        let waits = |held: &&HeldBack| {
+            let mut servers = servers.iter().filter(|server| server.state == State::Held);
+            held.kind == "mcpServers" && servers.any(|server| server.name == held.name)
+        };
+        Self { waiting: held.filter(waits).cloned().collect(), servers, config }
+    }
 }
 
 impl ServerFiles {
     pub fn new(config: Config) -> Arc<Self> {
-        Arc::new(Self { config: Mutex::new(config), only: None })
+        Arc::new(Self(Mutex::new(Read::new(config))))
     }
 
-    fn config(&self) -> MutexGuard<'_, Config> {
-        self.config.lock().unwrap_or_else(PoisonError::into_inner)
+    fn read(&self) -> MutexGuard<'_, Read> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The same files, for a command about one server.
+    /// The same files, for a command about one server. The others don't start for it.
     fn only(&self, name: &str) -> Result<Arc<Self>, Error> {
-        let known: Vec<String> = self.all().into_iter().map(|server| server.name).collect();
-        if !known.iter().any(|known| known == name) {
+        let mut read = Read::new(self.read().config.clone());
+        if !read.servers.iter().any(|server| server.name == name) {
+            let known = read.servers.into_iter().map(|server| server.name).collect();
             return Err(Error::UnknownServer { name: name.into(), known });
         }
-        Ok(Arc::new(Self { config: Mutex::new(self.config().clone()), only: Some(name.into()) }))
+        read.servers.retain(|server| server.name == name);
+        read.waiting.retain(|held| held.name == name);
+        Ok(Arc::new(Self(Mutex::new(read))))
     }
 
-    fn all(&self) -> Vec<McpServer> {
-        let config = self.config();
-        let mut servers = config.mcp_servers(&config.find_extensions(&[]));
-        servers.retain(|server| self.only.as_ref().is_none_or(|only| *only == server.name));
-        servers
-    }
-
-    /// What the person has to look at before this server may run.
-    fn question(&self, name: &str) -> Option<HeldBack> {
-        let config = self.config();
-        config.held_back().iter().find(|held| held.kind == "mcpServers" && held.name == name).cloned()
+    fn waiting(&self) -> Vec<HeldBack> {
+        self.read().waiting.clone()
     }
 
     /// Each entry of this name in the settings files, strongest first.
     fn places(&self, name: &str) -> Vec<Candidate> {
-        self.config().explain_at(&["mcpServers", name])
+        self.read().config.explain_at(&["mcpServers", name])
     }
 
     fn change(&self, change: impl FnOnce(&Config) -> Result<Config, WriteError>) -> Result<(), Error> {
-        let mut config = self.config();
-        *config = change(&config).map_err(|error| Error::Settings(error.to_string()))?;
+        let mut read = self.read();
+        let config = change(&read.config).map_err(|error| Error::Settings(error.to_string()))?;
+        *read = Read::new(config);
         Ok(())
     }
 }
@@ -83,18 +96,20 @@ fn scope(level: Level) -> Scope {
 impl Settings for ServerFiles {
     fn servers(&self) -> Vec<ServerEntry> {
         let mut entries = Vec::new();
-        for server in self.all() {
+        let servers = self.read().servers.clone();
+        for server in servers {
+            // Of one that waits for a yes, `config` gives the question and not the entry.
+            if server.state == State::Held {
+                continue;
+            }
             let places = self.places(&server.name);
             let used = scope(server.origin.level);
-            // Of one that waits for a yes, `config` gives only the name.
-            let waits = server.state == State::Held;
-            let written = places.iter().find(|place| waits && place.origin.file == server.origin.file);
             entries.push(ServerEntry {
-                definition: written.map_or_else(|| server.definition(), |place| place.value.clone()),
+                definition: server.definition(),
                 scope: used,
                 file: Some(server.origin.file),
                 name: server.name.clone(),
-                approved: !waits,
+                approved: true,
             });
             // Weaker ones of the same name are not used, but can be removed.
             let weaker = places.into_iter().filter(|place| scope(place.origin.level) > used);
@@ -109,14 +124,15 @@ impl Settings for ServerFiles {
         entries
     }
 
-    /// `config` asks about each server of a project, trusted or not, and says so in `approved`.
+    /// `config` gives out no server of a project before the yes, so what it gives may run.
     fn project_is_trusted(&self) -> bool {
         true
     }
 
     fn choices(&self) -> Choices {
-        let off = self.all().into_iter().filter(|server| matches!(server.state, State::Off(_)));
-        Choices { disabled_servers: off.map(|server| server.name).collect(), ..Choices::default() }
+        let read = self.read();
+        let off = read.servers.iter().filter(|server| matches!(server.state, State::Off(_)));
+        Choices { disabled_servers: off.map(|server| server.name.clone()).collect(), ..Choices::default() }
     }
 
     fn change_choices(&self, change: &mut dyn FnMut(&mut Choices)) -> Result<(), Error> {
@@ -132,7 +148,7 @@ impl Settings for ServerFiles {
             self.change(|config| config.set_switch(Kind::McpServer, name, switch, Level::User))?;
         }
         for name in after.approved_servers.keys() {
-            if let Some(question) = self.question(name) {
+            if let Some(question) = self.waiting().into_iter().find(|question| question.name == *name) {
                 self.change(|config| config.approve(&[question], true))?;
             }
         }
@@ -148,16 +164,18 @@ impl Settings for ServerFiles {
             Scope::Project => Level::Project,
             _ => Level::User,
         };
-        let file = self.config().file_of(level).unwrap_or_default();
-        let mut there = self.places(name).into_iter().filter(|place| place.origin.level == level);
-        if let Some(place) = there.next() {
-            let there = place.origin.file.display();
+        let file = self.read().config.file_of(level).unwrap_or_default();
+        let waiting = self.waiting().into_iter().filter(|question| question.name == name);
+        let places = self.places(name).into_iter().map(|place| place.origin);
+        let mut places = places.chain(waiting.map(|question| question.origin));
+        if let Some(place) = places.find(|place| place.level == level) {
+            let there = place.file.display();
             if definition.is_some() {
                 return Err(Error::Invalid(format!(
                     "there is already an MCP server named {name:?} in {there}"
                 )));
             }
-            if place.origin.file != file {
+            if place.file != file {
                 return Err(Error::Invalid(format!("{name:?} stands in {there}. Take it out of that file")));
             }
         }
@@ -171,17 +189,18 @@ impl Settings for ServerFiles {
     }
 
     fn company_allows(&self, entry: &ServerEntry) -> Result<(), String> {
-        match self.all().into_iter().find(|server| server.name == entry.name).map(|server| server.state) {
-            Some(State::Refused(reason)) => Err(reason),
+        let read = self.read();
+        match read.servers.iter().find(|server| server.name == entry.name).map(|server| &server.state) {
+            Some(State::Refused(reason)) => Err(reason.clone()),
             _ => Ok(()),
         }
     }
 
     fn clear_to_start(&self, entry: &ServerEntry) -> Result<Cleared, Refusal> {
-        let server = self.all().into_iter().find(|server| server.name == entry.name);
+        let Read { config, servers, .. } = &*self.read();
+        let server = servers.iter().find(|server| server.name == entry.name);
         let server = server.ok_or_else(|| "it is no longer in the settings".to_owned())?;
-        let config = self.config();
-        config.clear_to_start(Start::Server(&server), &config.project().root)
+        config.clear_to_start(Start::Server(server), &config.project().root)
     }
 }
 
@@ -190,26 +209,21 @@ struct Tokens(SystemKeychain);
 
 impl Vault for Tokens {
     fn read(&self, account: &str) -> Result<Option<Secret>, String> {
-        self.0.read(&named(account))
+        self.0.read(account)
     }
 
     fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        self.0.write(&named(account), secret)
+        self.0.write(account, secret)
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        self.0.delete(&named(account))
+        self.0.delete(account)
     }
 }
 
-/// Beside the keys of providers, which are saved under the provider's name.
-fn named(account: &str) -> String {
-    format!("mcp:{account}")
-}
-
-/// Starts the servers, with nobody there to answer their questions.
-fn start(files: &Arc<ServerFiles>) -> Mcp {
-    let config = files.config();
+/// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, and
+/// an environment without the person's Blink key.
+pub fn options(config: &Config) -> Options {
     let mut options = Options::new(config.paths().data.clone());
     options.client = ("Blink Code".into(), env!("CARGO_PKG_VERSION").into());
     options.roots = vec![config.project().root.clone()];
@@ -217,7 +231,12 @@ fn start(files: &Arc<ServerFiles>) -> Mcp {
         options.environment.remove(name);
     }
     options.vault = Some(Arc::new(Tokens(SystemKeychain)));
-    drop(config);
+    options
+}
+
+/// Starts the servers, with nobody there to answer their questions.
+fn start(files: &Arc<ServerFiles>) -> Mcp {
+    let options = options(&files.read().config);
     let mcp = Mcp::new(files.clone(), Arc::new(NoHost), options);
     mcp.start();
     mcp
