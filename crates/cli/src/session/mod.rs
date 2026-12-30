@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+mod trial;
 mod walls;
 
 use std::{
@@ -43,6 +44,7 @@ use around::Around;
 use careful::CarefulPermissions;
 use files::ProjectFiles;
 use parts::{Log, Models};
+use trial::Trial;
 use walls::Walls;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -118,11 +120,11 @@ pub struct Assembled {
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
-    let runner = walls::runner();
     let notes = Notes { attended, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
+    let trial = Trial::start(&paths.data);
     let Loaded { config, found, instructions } =
         load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
     let settings = config.settings();
@@ -158,8 +160,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
     }
     let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
-    let walls = Walls::new(&config, &runner, &cwd, &outputs, cautious).trusting(&config, waits.is_empty());
-    let mode = cli.mode().unwrap_or_else(|| walls.start_mode(&config));
+    let walls = Walls::new(&config, &trial, &cwd, &outputs, cautious).trusting(&config, waits.is_empty());
+    let (mode, second_look) = cli.mode().map_or_else(|| walls.start_mode(&config), |mode| (mode, None));
     let tools = blinkcode_tools::builtin(ToolOptions {
         edit_form: match client.profile(&model).edit {
             blinkcode_models::EditForm::Replace => EditForm::Replace,
@@ -232,7 +234,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         later_tools,
-        commands: Arc::new(runner),
+        commands: Arc::new(trial.runner()),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
         surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
@@ -258,6 +260,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             model,
             effort,
             permission_mode: mode,
+            second_look,
             system_prompt: prompt.text(),
             opening: Some(opening.text()),
             opening_rest: Some(Box::pin(async move {

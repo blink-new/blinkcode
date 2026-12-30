@@ -47,6 +47,9 @@ pub struct SessionOptions {
     /// `None` leaves the choice to the model's own default.
     pub effort: Option<Effort>,
     pub permission_mode: PermissionMode,
+    /// The mode was chosen before everything was known. When this gives a sentence for the
+    /// person, the session goes back to asking first, unless they have changed the mode by then.
+    pub second_look: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     /// The same for the whole session, so that providers can cache it.
     pub system_prompt: String,
     /// What is only true now, such as the date and the state of the repository. It goes in
@@ -169,6 +172,16 @@ impl Session {
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             agent.resume(resume.messages, resume.turn);
+        }
+        if let Some(look) = options.second_look {
+            let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
+            tokio::spawn(async move {
+                if let Some(why) = look.await
+                    && let Some(shared) = shared.upgrade()
+                {
+                    shared.fall_back(first, why);
+                }
+            });
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
         let desk =

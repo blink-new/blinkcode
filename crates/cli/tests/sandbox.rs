@@ -269,6 +269,21 @@ async fn without_a_sandbox_a_person_decides() {
 
 /// The program inside another sandbox that takes away what it needs for its own.
 fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Command {
+    behind(stage, args, |command| {
+        for place in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
+            if let Ok(real) = Path::new(place).canonicalize() {
+                command.args(["--ro-bind", "/dev/null", real.to_str().unwrap()]);
+            }
+        }
+    })
+}
+
+/// The program behind other walls. `more` goes to `bwrap` on Linux.
+fn behind(
+    stage: &Stage,
+    args: &[&str],
+    more: impl FnOnce(&mut tokio::process::Command),
+) -> tokio::process::Command {
     let program = stage.command(args);
     let mut command = if cfg!(target_os = "macos") {
         let mut command = tokio::process::Command::new("/usr/bin/sandbox-exec");
@@ -277,12 +292,7 @@ fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Co
     } else {
         let mut command = tokio::process::Command::new("bwrap");
         command.args(["--dev-bind", "/", "/"]);
-        for place in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
-            let real = Path::new(place).canonicalize();
-            if let Ok(real) = real {
-                command.args(["--ro-bind", "/dev/null", real.to_str().unwrap()]);
-            }
-        }
+        more(&mut command);
         command
     };
     command.arg(env!("CARGO_BIN_EXE_blinkcode")).args(args).current_dir(stage.project.path()).env_clear();
@@ -306,8 +316,8 @@ async fn the_mode_a_session_starts_in() {
     let mut at_home = stage.command(&trusted);
     at_home.current_dir(stage.home.path());
     let cases = [
-        (stage.command(&json), "accept-edits"),
         (where_nothing_is_confined(&stage, &json), "default"),
+        (stage.command(&json), "accept-edits"),
         (stage.command(&settings(r#"{"sessions": {"undo": false}}"#)), "default"),
         (stage.command(&settings(r#"{"sandbox": {"enabled": false}}"#)), "default"),
         (at_home, "default"),
@@ -333,6 +343,36 @@ async fn check_modes<const N: usize>(
         assert_eq!(ended.lines()[0]["permission_mode"], mode, "case {at}: {}", ended.stderr);
         assert_eq!(stage.project.path().join(new).exists(), mode == "accept-edits", "case {at}");
     }
+}
+
+/// A start doesn't wait for the trial of the sandbox when it worked the last time. When it then
+/// fails all the same, the session asks first again and says why, and the next one waits.
+#[tokio::test]
+async fn a_remembered_sandbox_that_is_gone_is_noticed() {
+    let stage = stage().await;
+    let json = ["-p", "go", "--output-format", "stream-json"];
+    // The same files as before, and no walls inside these walls.
+    let gone = || behind(&stage, &json, |bwrap| _ = bwrap.args(["--unshare-user", "--disable-userns"]));
+    let mut seen = Vec::new();
+    for command in [gone(), stage.command(&json), gone(), gone()] {
+        plan(&stage, &[run("echo ran > made"), run("echo ran > made")]);
+        let ended = stage.end(command, None).await;
+        let lines = ended.lines();
+        let changed: Vec<_> = lines
+            .iter()
+            .filter(|line| line["type"] == "permission_mode_changed")
+            .map(|line| &line["mode"])
+            .collect();
+        let says_why = ended.stderr.contains("You are asked about edits too from now on");
+        seen.push((lines[0]["permission_mode"].as_str().unwrap().to_owned(), json!(changed), says_why));
+        let made = stage.project.path().join("made");
+        assert_eq!(std::fs::remove_file(made).is_ok(), seen.len() == 2, "no command runs without walls");
+    }
+    let waited = ("default".to_owned(), json!([]), false);
+    assert_eq!(seen[0], waited, "nothing is remembered yet");
+    assert_eq!(seen[1], ("accept-edits".to_owned(), json!([]), false));
+    assert_eq!(seen[2], ("accept-edits".to_owned(), json!(["default"]), true));
+    assert_eq!(seen[3], waited, "a failure is not remembered as anything");
 }
 
 /// The screen never shows a mode that turns out to be another.

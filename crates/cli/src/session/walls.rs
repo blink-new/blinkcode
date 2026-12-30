@@ -9,8 +9,9 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
 use blinkcode_protocol::PermissionMode;
-use blinkcode_sandbox::SandboxRunner;
 use blinkcode_tools::{Formatters, Helper, HoldHelpers, lsp::Servers};
+
+use super::trial::{SecondLook, Trial};
 
 /// Where a command is to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +58,7 @@ pub struct Walls {
 /// for it at the start who doesn't need it.
 #[derive(Debug, Clone)]
 enum Sandbox {
-    Ours(SandboxRunner),
+    Ours(Trial),
     #[cfg(test)]
     Known(Option<&'static str>),
 }
@@ -65,24 +66,16 @@ enum Sandbox {
 impl Sandbox {
     fn why_unconfined(&self) -> Option<&'static str> {
         match self {
-            Self::Ours(runner) => runner.why_unconfined(),
+            Self::Ours(trial) => trial.why_unconfined(),
             #[cfg(test)]
             Self::Known(answer) => *answer,
         }
     }
 }
 
-/// Runs the commands of a session. It tries the sandbox out once, beside whatever comes next.
-pub fn runner() -> SandboxRunner {
-    let runner = SandboxRunner::new();
-    let trial = runner.clone();
-    std::thread::spawn(move || trial.why_unconfined());
-    runner
-}
-
 impl Walls {
     /// `cautious` means that something that protects the person could not be read.
-    pub fn new(config: &Config, runner: &SandboxRunner, cwd: &Path, outputs: &Path, cautious: bool) -> Self {
+    pub fn new(config: &Config, trial: &Trial, cwd: &Path, outputs: &Path, cautious: bool) -> Self {
         let settings = &config.settings().sandbox;
         let place = |text: &String| config.paths().resolve(cwd, text);
         let project = &config.project().root;
@@ -100,7 +93,7 @@ impl Walls {
             hidden,
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
-            sandbox: Sandbox::Ours(runner.clone()),
+            sandbox: Sandbox::Ours(trial.clone()),
             cautious,
             trusted: false,
         }
@@ -123,14 +116,21 @@ impl Walls {
     /// The mode when the command line names none. What the settings and the company say comes
     /// first. Else edits in the project go through where nothing can be lost: the person trusts
     /// the folder, commands are confined, and every change can be taken back.
-    pub fn start_mode(&self, config: &Config) -> PermissionMode {
+    ///
+    /// When that rests on a remembered answer, the second part looks again.
+    pub fn start_mode(&self, config: &Config) -> (PermissionMode, Option<SecondLook>) {
         let (edits, settings) = (PermissionMode::AcceptEdits, config.settings());
         let is_free = settings.permissions.default_mode.is_none() && config.may_use_mode(edits).is_ok();
         let is_safe = self.trusted && settings.sessions.undo != Some(false) && !self.cautious;
-        if is_free && is_safe && self.is_on && self.sandbox.why_unconfined().is_none() {
-            return edits;
+        if is_free
+            && is_safe
+            && self.is_on
+            && let Sandbox::Ours(trial) = &self.sandbox
+            && trial.is_likely()
+        {
+            return (edits, trial.second_look());
         }
-        config.start_mode()
+        (config.start_mode(), None)
     }
 
     /// They run code of the project, so only in one the person trusts.
