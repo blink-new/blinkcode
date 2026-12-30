@@ -14,6 +14,11 @@ blinkcode-api.workspace = true
 blinkcode-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio-util.workspace = true
 
 [lints]
 workspace = true

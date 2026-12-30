@@ -20,6 +20,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 |---|---|
 | `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |
 | `crates/api` | The traits the engine is assembled from: `ModelClient`, `Tool`, `CommandRunner`, `FileJournal` |
+| `crates/tools` | The built-in tools, and the repair of their arguments |
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
 
