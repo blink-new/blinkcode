@@ -20,12 +20,13 @@ use blinkcode_api::{
     ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Compaction, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, Resume,
-    RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict,
+    Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions,
+    Price, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
-    PermissionMode, RuleScope, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    PermissionMode, RuleScope, Secret, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    report::FileCount,
 };
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -127,6 +128,10 @@ pub fn busy(message: &str) -> ModelError {
 pub struct FakeModel {
     scripts: Mutex<VecDeque<Script>>,
     pub requests: Mutex<Vec<ModelRequest>>,
+    /// Answers to requests whose first message holds these words, before any other.
+    pub for_words: Mutex<Vec<(String, VecDeque<Script>)>>,
+    /// The answer when nothing else is left.
+    pub fallback: Mutex<Option<Script>>,
     /// Answers to requests for a summary, which can come beside the others.
     pub summaries: Mutex<VecDeque<Script>>,
     pub summary_requests: Mutex<Vec<ModelRequest>>,
@@ -148,8 +153,20 @@ impl ModelClient for FakeModel {
         } else {
             (&self.requests, &self.scripts)
         };
+        let first = request.messages.first().map(|message| message.plain_text()).unwrap_or_default();
         requests.lock().unwrap().push(request);
-        let script = scripts.lock().unwrap().pop_front();
+        let own = {
+            let mut for_words = self.for_words.lock().unwrap();
+            for_words
+                .iter_mut()
+                .find(|(words, _)| first.contains(words.as_str()))
+                .map(|(_, own)| own.pop_front())
+        };
+        let script = match own {
+            Some(script) => script,
+            None => scripts.lock().unwrap().pop_front(),
+        };
+        let script = script.or_else(|| self.fallback.lock().unwrap().clone());
         let script = script.ok_or_else(|| ModelError::BadRequest { message: "no answer left".into() })?;
         if let (true, Then::Fail(error)) = (script.events.is_empty(), &script.then) {
             return Err(error.clone());
@@ -160,6 +177,24 @@ impl ModelClient for FakeModel {
             then: script.then,
             open: Arc::clone(&self.open_streams),
         }))
+    }
+}
+
+impl FakeModel {
+    /// Requests whose first message holds `words` get these answers.
+    pub fn answer_for(&self, words: &str, scripts: impl IntoIterator<Item = Script>) {
+        self.for_words.lock().unwrap().push((words.into(), scripts.into_iter().collect()));
+    }
+
+    /// Everything that has no script of its own gets this answer.
+    pub fn answer_all_else(&self, script: Script) {
+        *self.fallback.lock().unwrap() = Some(script);
+    }
+
+    /// Requests whose first message holds `words` get this answer, as often as they come.
+    pub fn answer_part(&self, words: &str, script: Script) {
+        let many = std::iter::repeat_n(script, 1_000).collect();
+        self.for_words.lock().unwrap().push((words.into(), many));
     }
 }
 
@@ -242,6 +277,23 @@ impl FakeTool {
         self
     }
 
+    pub fn writes(mut self) -> Self {
+        self.access = Access::Write { paths: vec!["/p/a".into()] };
+        self
+    }
+
+    /// A shell that knows these lines: what they print and their exit code.
+    pub fn shell(lines: &'static [(&'static str, &'static str, i32)]) -> Self {
+        Self::new("Bash", move |input, _| {
+            let command = input["command"].as_str().unwrap_or_default();
+            let (_, output, code) = lines
+                .iter()
+                .find(|(line, ..)| *line == command)
+                .ok_or_else(|| ToolError::Failed(format!("this shell does not know {command}")))?;
+            Ok(ToolOutput { is_error: *code != 0, exit_code: Some(*code), ..ToolOutput::text(*output) })
+        })
+    }
+
     pub fn takes(mut self, delay: Duration) -> Self {
         self.delay = delay;
         self
@@ -270,8 +322,12 @@ impl Tool for FakeTool {
         Ok(input)
     }
 
-    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
-        Ok(self.access.clone())
+    fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        let mut access = self.access.clone();
+        if let (Access::Execute { command, .. }, Some(line)) = (&mut access, input["command"].as_str()) {
+            *command = line.into();
+        }
+        Ok(access)
     }
 
     fn title(&self, input: &Value) -> String {
@@ -308,12 +364,15 @@ impl Tool for FakeTool {
 pub struct Rules {
     pub asks: Mutex<Vec<String>>,
     pub denies: Vec<String>,
+    /// The mode of each check, in order.
+    pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
 }
 
 impl Permissions for Rules {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let tool = request.tool.to_owned();
+        self.modes.lock().unwrap().push(request.mode);
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
         }
@@ -335,11 +394,19 @@ impl Permissions for Rules {
     }
 }
 
-pub struct Catalog(pub ModelInfo);
+pub struct Catalog(pub ModelInfo, pub std::collections::BTreeMap<String, Price>);
 
 impl ModelCatalog for Catalog {
-    fn info(&self, _: &str) -> ModelInfo {
-        self.0.clone()
+    fn info(&self, model: &str) -> ModelInfo {
+        let price = self.1.get(model).copied().or(self.0.price);
+        ModelInfo { price, ..self.0.clone() }
+    }
+
+    fn find(&self, name: &str) -> Result<String, String> {
+        if name == "nobody-has-it" {
+            return Err("There is no model nobody-has-it.".into());
+        }
+        Ok(name.to_owned())
     }
 }
 
@@ -376,6 +443,46 @@ impl CommandRunner for NoCommands {
     }
 }
 
+/// Holds no file. It remembers who asked, and says about commands what a test wants.
+#[derive(Default)]
+pub struct FakeFiles {
+    /// Commands with this in their call id change a file.
+    pub changing: Mutex<Option<String>>,
+    pub changed: AtomicUsize,
+    pub agents: Mutex<Vec<Option<String>>>,
+    /// The events from which changes were counted.
+    pub counted_from: Mutex<Vec<u64>>,
+}
+
+struct FakeWatch {
+    changes: usize,
+}
+
+impl Watch for FakeWatch {
+    fn finish(self: Box<Self>) -> usize {
+        self.changes
+    }
+}
+
+impl Files for FakeFiles {
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal> {
+        self.agents.lock().unwrap().push(agent_id.map(str::to_owned));
+        Arc::new(NoFiles)
+    }
+
+    fn watch(&self, _: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
+        let changes =
+            self.changing.lock().unwrap().as_ref().is_some_and(|mark| call_id.contains(mark.as_str()));
+        self.changed.fetch_add(changes.into(), Ordering::SeqCst);
+        Some(Box::new(FakeWatch { changes: changes.into() }))
+    }
+
+    fn changed_since(&self, event: u64) -> FileCount {
+        self.counted_from.lock().unwrap().push(event);
+        FileCount { changed: self.changed.load(Ordering::SeqCst) as u64, ..FileCount::default() }
+    }
+}
+
 struct NoFiles;
 
 impl FileJournal for NoFiles {
@@ -393,6 +500,7 @@ pub struct Stage {
     pub model: Arc<FakeModel>,
     pub rules: Arc<Rules>,
     pub disk: Arc<Disk>,
+    pub files: Arc<FakeFiles>,
     pub tools: Vec<Arc<FakeTool>>,
     pub info: ModelInfo,
     pub limits: Limits,
@@ -402,6 +510,13 @@ pub struct Stage {
     pub mode: PermissionMode,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
+    pub hooks: Hooks,
+    pub cwd: std::path::PathBuf,
+    pub agents: Agents,
+    pub more_tools: Vec<Arc<dyn Tool>>,
+    pub later_tools: Vec<Arc<dyn Tool>>,
+    /// Prices of other models than `main`.
+    pub prices: std::collections::BTreeMap<String, Price>,
 }
 
 pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
@@ -414,6 +529,7 @@ impl Stage {
             model: Arc::new(model),
             rules: Arc::default(),
             disk: Arc::default(),
+            files: Arc::default(),
             tools: Vec::new(),
             info: ModelInfo {
                 context_window: 100_000,
@@ -433,6 +549,12 @@ impl Stage {
             mode: PermissionMode::Default,
             resume: None,
             compaction: Compaction::default(),
+            hooks: Hooks::default(),
+            cwd: "/p".into(),
+            agents: Agents::default(),
+            more_tools: Vec::new(),
+            later_tools: Vec::new(),
+            prices: Default::default(),
         }
     }
 
@@ -454,10 +576,16 @@ impl Stage {
     pub fn start(&self) -> Session {
         let parts = Parts {
             model: self.model.clone(),
-            catalog: Arc::new(Catalog(self.info.clone())),
-            tools: self.tools.iter().map(|tool| Arc::clone(tool) as Arc<dyn Tool>).collect(),
+            catalog: Arc::new(Catalog(self.info.clone(), self.prices.clone())),
+            tools: self
+                .tools
+                .iter()
+                .map(|tool| Arc::clone(tool) as Arc<dyn Tool>)
+                .chain(self.more_tools.iter().cloned())
+                .collect(),
+            later_tools: self.later_tools.clone(),
             commands: Arc::new(NoCommands),
-            files: Arc::new(NoFiles),
+            files: self.files.clone(),
             permissions: self.rules.clone(),
             log: self.disk.clone(),
         };
@@ -466,19 +594,22 @@ impl Stage {
             SessionOptions {
                 session_id: "s1".into(),
                 conversation: Some("c1".into()),
-                cwd: "/p".into(),
+                cwd: self.cwd.clone(),
                 model: "main".into(),
                 effort: None,
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
+                opening_rest: None,
                 limits: self.limits,
                 compaction: self.compaction.clone(),
                 attended: self.attended,
                 retry: self.retry,
-                masker: Masker::default(),
+                masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
                 version: "0".into(),
                 resume: self.resume.clone(),
+                hooks: self.hooks.clone(),
+                agents: self.agents.clone(),
             },
         )
     }

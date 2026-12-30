@@ -10,7 +10,7 @@ use std::{
 };
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
-use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope};
+use blinkcode_protocol::{Access, Event, EventBody, PermissionMode, RuleScope, report::FileCount};
 use serde_json::Value;
 
 /// Everything a session is assembled from.
@@ -18,9 +18,12 @@ use serde_json::Value;
 pub struct Parts {
     pub model: Arc<dyn ModelClient>,
     pub catalog: Arc<dyn ModelCatalog>,
+    /// Sent with every request.
     pub tools: Vec<Arc<dyn Tool>>,
+    /// Only named at the start, and brought in when the model wants one.
+    pub later_tools: Vec<Arc<dyn Tool>>,
     pub commands: Arc<dyn CommandRunner>,
-    pub files: Arc<dyn FileJournal>,
+    pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub log: Arc<dyn SessionLog>,
 }
@@ -29,6 +32,12 @@ pub struct Parts {
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
+    /// the company doesn't allow it.
+    fn find(&self, name: &str) -> Result<String, String> {
+        Ok(name.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,9 +64,34 @@ pub struct Price {
     pub output: f64,
 }
 
+/// The person's files, and what agents and their commands do to them. Every call may take as
+/// long as the disk does.
+pub trait Files: Send + Sync {
+    /// The journal for one agent: what one has read, another has not seen.
+    fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
+
+    /// Called before a command runs that may write. `None` when it can't be watched.
+    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+
+    /// What this session changed since just before an event.
+    fn changed_since(&self, event: u64) -> FileCount;
+}
+
+/// The files as they were before a command.
+pub trait Watch: Send {
+    /// How many of them the command changed. Called when it has ended, however it ended.
+    fn finish(self: Box<Self>) -> usize;
+}
+
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
 pub trait Permissions: Send + Sync {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict;
+
+    /// Whether a call is one a rule such as `Bash(git *)` speaks about. Used for the `if` of a
+    /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
+    fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
+        true
+    }
 
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;

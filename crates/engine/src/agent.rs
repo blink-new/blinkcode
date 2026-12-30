@@ -1,7 +1,11 @@
 //! One agent and its loop: ask the model, run its calls, send the results back, until it
 //! stops calling.
 
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Instant, SystemTime},
+};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
@@ -9,6 +13,8 @@ use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
     ToolResult, ToolSpec, TurnOutcome, Usage,
 };
+use serde_json::json;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -16,11 +22,13 @@ use crate::{
     answer::{Answer, Draft},
     compaction::{Compaction, Room, Why, words_in},
     history::History,
+    hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
     listen::{Call, Heard},
     lock,
     loop_guard::LoopGuard,
-    retry::{Failures, Next, wait},
+    receipt::Mark,
+    retry::{Failures, Next, random, wait},
 };
 
 /// How often an answer without a word or a call is asked for again.
@@ -33,6 +41,8 @@ const TEXT_CALL_AGAIN: u32 = 2;
 const UNREADABLE_AGAIN: u32 = 10;
 /// How often a provider may say that a request is too long before that is the answer.
 const OVERFLOWS: u32 = 2;
+/// How often in a row hooks may keep a turn from ending.
+const HOLD_AGAIN: u32 = 8;
 /// Room for counting errors between our guess and the provider's count.
 pub(crate) const MARGIN: u64 = 2_000;
 
@@ -42,6 +52,8 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    /// What still has to be found out for it.
+    pub opening_rest: Option<JoinHandle<Option<String>>>,
     pub conversation: Option<String>,
     pub limits: Limits,
     pub using: Wanted,
@@ -53,8 +65,12 @@ pub(crate) struct Agent {
     pub room: Room,
     /// Everything the person wrote, for when the messages are replaced by a summary.
     pub words: Vec<String>,
+    /// The hooks at the start of the session. The first turn waits for what they say.
+    pub start_hooks: Option<JoinHandle<Said>>,
     guard: LoopGuard,
     answered_by: Option<String>,
+    /// Why the last turn failed, for the one who started this agent.
+    pub last_error: Option<String>,
     /// Told to the model with the next message.
     notes: Vec<String>,
 }
@@ -63,7 +79,13 @@ pub(crate) struct Agent {
 pub(crate) enum Stop {
     Interrupted,
     Budget(String),
-    Failed { kind: ErrorKind, message: String, url: Option<String> },
+    Failed {
+        kind: ErrorKind,
+        message: String,
+        url: Option<String>,
+    },
+    /// A hook ended it, with these words for the person.
+    Hook(String),
 }
 
 /// What has already been tried in this turn.
@@ -75,6 +97,10 @@ struct Tries {
     text_calls: u32,
     unreadable: u32,
     pushed: bool,
+    /// Told that a claim has no proof.
+    doubted: bool,
+    /// How often in a row a hook did not let the turn end.
+    held: u32,
 }
 
 enum Step {
@@ -85,30 +111,42 @@ enum Step {
 
 impl Agent {
     pub fn new(host: Arc<AgentHost>, system: String, opening: Option<String>, limits: Limits) -> Self {
-        let specs: Vec<ToolSpec> = host.tools.iter().map(|tool| tool.spec().clone()).collect();
-        let tools: u64 = specs
-            .iter()
-            .map(|spec| estimate_tokens(&spec.description) + estimate_tokens(&spec.input_schema.to_string()))
-            .sum();
         let using = lock(&host.wanted).clone();
         Self {
-            fixed_tokens: estimate_tokens(&system) + tools,
             host,
             history: History::default(),
             system,
             opening,
+            opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
             words: Vec::new(),
+            start_hooks: None,
             limits,
             using,
             turn: 0,
-            specs,
+            specs: Vec::new(),
+            fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
+            last_error: None,
             notes: Vec::new(),
         }
+    }
+
+    /// Tools that came in are sent from the next call on.
+    fn take_over_tools(&mut self) {
+        if self.fixed_tokens > 0 && self.specs.len() == self.host.tools.count() {
+            return;
+        }
+        self.specs = self.host.tools.specs();
+        let tools = self.specs.iter().map(|spec| {
+            estimate_tokens(&spec.name)
+                + estimate_tokens(&spec.description)
+                + estimate_tokens(&spec.input_schema.to_string())
+        });
+        self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
     }
 
     /// Takes over an earlier conversation.
@@ -125,6 +163,7 @@ impl Agent {
     /// Makes the conversation smaller between two turns, because the person asked for it.
     pub async fn compact(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let inbox = self.host.take_inbox(&cancel).unwrap_or_default();
+        self.take_over_tools();
         for wishes in self.add_inputs(inbox) {
             if self.history.is_only_the_person() {
                 self.host.emit(EventBody::Notice { text: "There is nothing to summarise yet.".into() });
@@ -133,7 +172,7 @@ impl Agent {
             match self.shrink(Why::Asked(wishes), &cancel).await {
                 Ok(()) => {}
                 Err(Stop::Interrupted) => return TurnOutcome::Interrupted,
-                Err(Stop::Budget(text)) => self.host.emit(EventBody::Notice { text }),
+                Err(Stop::Budget(text) | Stop::Hook(text)) => self.host.emit(EventBody::Notice { text }),
                 Err(Stop::Failed { kind, message, url }) => {
                     self.host.emit(EventBody::Error { kind, message, url });
                 }
@@ -147,10 +186,19 @@ impl Agent {
     pub async fn turn(&mut self, cancel: CancellationToken) -> TurnOutcome {
         let started = Instant::now();
         self.turn += 1;
-        self.host.emit(EventBody::TurnStarted { turn: self.turn });
+        let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
+        let shared = Arc::clone(&self.host.shared);
+        let mark = shared.evidence.mark(event, shared.meter.read());
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
+            Err(Stop::Hook(text)) => {
+                self.host.emit(EventBody::Notice { text });
+                TurnOutcome::Done
+            }
             Err(Stop::Interrupted) => {
+                if self.host.id.is_none() {
+                    self.host.hooks_aside("Interrupt", "user".into(), json!({"source": "user"}));
+                }
                 self.notes.push("The person interrupted your last answer or the calls in it.".into());
                 TurnOutcome::Interrupted
             }
@@ -160,10 +208,17 @@ impl Agent {
             }
             Err(Stop::Failed { kind, message, url }) => {
                 let message = self.host.shared.masker.mask(&message).into_owned();
+                let name = json!(kind).as_str().unwrap_or_default().to_owned();
+                let fields = json!({"error": name, "error_details": message});
+                self.host.hooks_aside("StopFailure", name, fields);
+                self.last_error = Some(message.clone());
                 self.host.emit(EventBody::Error { kind, message, url });
                 TurnOutcome::Failed
             }
         };
+        if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
+            self.give_receipt(mark).await;
+        }
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
@@ -172,10 +227,31 @@ impl Agent {
         outcome
     }
 
+    /// Says what this turn proved, changed and cost. A turn that asked no model has none.
+    async fn give_receipt(&self, from: Mark) {
+        let shared = &self.host.shared;
+        let reading = shared.meter.read();
+        if reading.spent.calls == from.calls() {
+            return;
+        }
+        let files = Arc::clone(&shared.parts.files);
+        let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
+        let answer = self.history.last_answer();
+        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), reading);
+        self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
+    }
+
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
+        self.get_ready(cancel).await?;
         loop {
+            self.take_over_tools();
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
+            let came = inbox.len();
+            let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
+            if tries.calls == 0 && came > 0 && inbox.is_empty() {
+                return Ok(TurnOutcome::Done);
+            }
             for wishes in self.add_inputs(inbox) {
                 self.shrink(Why::Asked(wishes), cancel).await?;
             }
@@ -188,11 +264,126 @@ impl Agent {
             match self.digest(answer, &mut tries, cancel).await {
                 Step::Again => {}
                 // Words that arrived during the last answer are read now, not lost.
-                Step::Done if !lock(&self.host.inbox).is_empty() => {}
-                Step::Done => return Ok(TurnOutcome::Done),
+                Step::Done if self.host.has_work() => {}
+                Step::Done => {
+                    if !self.hooks_hold_the_turn(&mut tries, cancel).await? {
+                        return Ok(TurnOutcome::Done);
+                    }
+                }
                 Step::Stop(stop) => return Err(stop),
             }
         }
+    }
+
+    /// Starts the hooks of a new, resumed or compacted conversation.
+    pub fn session_start(host: &Arc<AgentHost>, source: &'static str) -> JoinHandle<Said> {
+        let host = Arc::clone(host);
+        tokio::spawn(async move {
+            let moment = Moment::new("SessionStart", source, json!({"source": source}));
+            host.hooks(moment, &CancellationToken::new()).await
+        })
+    }
+
+    /// Waits for what the first message needs: facts about the folder, and hooks.
+    async fn get_ready(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        if let Some(rest) = &mut self.opening_rest {
+            let rest = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                rest = rest => rest.ok().flatten(),
+            };
+            self.opening_rest = None;
+            if let Some(rest) = rest {
+                let opening = self.opening.take().map(|opening| opening + "\n\n").unwrap_or_default();
+                self.opening = Some(opening + &rest);
+            }
+        }
+        self.hear_start_hooks(cancel).await
+    }
+
+    async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        let Some(hooks) = &mut self.start_hooks else { return Ok(()) };
+        let said = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            said = hooks => said.unwrap_or_default(),
+        };
+        self.start_hooks = None;
+        self.notes.extend(said.context.into_iter().map(from_hook));
+        said.stop.map_or(Ok(()), |text| Err(Stop::Hook(text)))
+    }
+
+    /// A hook can refuse a prompt, which then goes back to the person, or add to it.
+    async fn ask_hooks_about_prompts(
+        &mut self,
+        inputs: Vec<Input>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Input>, Stop> {
+        // An agent's task is written by a model, not by the person.
+        if self.host.id.is_some() || !self.host.shared.hooks.has("UserPromptSubmit") {
+            return Ok(inputs);
+        }
+        let mut allowed = Vec::with_capacity(inputs.len());
+        let mut inputs = inputs.into_iter();
+        while let Some(input) = inputs.next() {
+            let Input::Prompt(parts) = input else {
+                allowed.push(input);
+                continue;
+            };
+            let text = Message { role: Role::User, parts: parts.clone() }.plain_text();
+            let moment = Moment::new("UserPromptSubmit", "", json!({"prompt": text}));
+            let said = self.host.hooks(moment, cancel).await;
+            if cancel.is_cancelled() {
+                // Nothing was sent, so all of it goes back, in the order it came.
+                let unread = allowed.into_iter().chain([Input::Prompt(parts)]).chain(inputs);
+                self.host.put_back(unread);
+                return Err(Stop::Interrupted);
+            }
+            if let Some(reason) = said.block.or(said.stop) {
+                self.host.emit(EventBody::PromptsReturned { prompts: vec![parts] });
+                self.host
+                    .emit(EventBody::Notice { text: format!("A hook did not let this through: {reason}") });
+                continue;
+            }
+            allowed.push(Input::Prompt(parts));
+            allowed.extend(said.context.into_iter().map(|text| Input::Note(from_hook(text))));
+        }
+        Ok(allowed)
+    }
+
+    /// The model is done. A hook may see that it isn't.
+    async fn hooks_hold_the_turn(
+        &mut self,
+        tries: &mut Tries,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Stop> {
+        let event = if self.host.id.is_none() { "Stop" } else { "SubagentStop" };
+        if !self.host.shared.hooks.has(event) {
+            return Ok(false);
+        }
+        let fields = json!({
+            "stop_hook_active": tries.held > 0,
+            "last_assistant_message": self.history.last_answer(),
+            "background_tasks": lock(&self.host.background).keys().collect::<Vec<_>>(),
+        });
+        let said = self.host.hooks(Moment::new(event, "", fields), cancel).await;
+        if cancel.is_cancelled() {
+            return Err(Stop::Interrupted);
+        }
+        if let Some(text) = said.stop {
+            return Err(Stop::Hook(text));
+        }
+        let Some(reason) = said.block else { return Ok(false) };
+        tries.held += 1;
+        if tries.held > HOLD_AGAIN {
+            let text = format!(
+                "A hook kept the turn from ending {HOLD_AGAIN} times in a row, so it ends now: {reason}"
+            );
+            self.host.emit(EventBody::Notice { text });
+            return Ok(false);
+        }
+        self.notes.push(format!("A hook of the person says that you are not done: {reason}"));
+        Ok(true)
     }
 
     /// Adds what arrived as one message of the person's side. Returns the requests to make the
@@ -218,7 +409,9 @@ impl Agent {
                     parts.extend(prompt);
                 }
                 Input::Compact(wishes) => compact.push(wishes),
-                Input::Note(note) => parts.push(Part::Text { text: from_program(&note) }),
+                Input::Note(note) | Input::Aside(note) => {
+                    parts.push(Part::Text { text: from_program(&note) });
+                }
             }
         }
         if !parts.is_empty() {
@@ -259,6 +452,7 @@ impl Agent {
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
                 return Err(Stop::Failed { kind: ErrorKind::Storage, message, url: None });
             }
+            self.wait_for_quiet(cancel).await?;
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
             let reservation = tokio::select! {
@@ -288,6 +482,7 @@ impl Agent {
                     self.shrink(Why::Refused, cancel).await?;
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
+                    self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
                             self.host.emit(EventBody::Retrying {
@@ -314,6 +509,27 @@ impl Agent {
 
     fn history_was_sent(&self) -> bool {
         self.turn > 1 || self.history.was_counted()
+    }
+
+    /// One provider refused one agent: the others would only be refused too.
+    fn ask_for_quiet(&self, error: &ModelError) {
+        if let ModelError::RateLimited { retry_after: Some(wait), .. } = error
+            && *wait <= self.host.shared.retry.longest_asked
+        {
+            let until = SystemTime::now() + *wait;
+            let mut quiet = lock(&self.host.shared.quiet_until);
+            *quiet = Some(quiet.map_or(until, |other| other.max(until)));
+        }
+    }
+
+    async fn wait_for_quiet(&self, cancel: &CancellationToken) -> Result<(), Stop> {
+        let shared = &self.host.shared;
+        let until = *lock(&shared.quiet_until);
+        let Some(left) = until.and_then(|until| until.duration_since(SystemTime::now()).ok()) else {
+            return Ok(());
+        };
+        let spread = shared.retry.first_wait.mul_f64(random() * 3.0);
+        if wait(left + spread, &shared.retry_now, cancel).await { Ok(()) } else { Err(Stop::Interrupted) }
     }
 
     pub fn info(&self) -> ModelInfo {
@@ -402,6 +618,10 @@ impl Agent {
         if cancel.is_cancelled() {
             return Step::Stop(Stop::Interrupted);
         }
+        if let Some(text) = lock(&self.host.stopped).take() {
+            return Step::Stop(Stop::Hook(text));
+        }
+        tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };
         if tries.unreadable >= UNREADABLE_AGAIN {
             return Step::Stop(Stop::Failed {
@@ -492,6 +712,15 @@ impl Agent {
             self.notes.push(note);
             return Step::Again;
         }
+        // With no call left it could not answer.
+        if !tries.doubted && self.limits.turns.is_none_or(|most| tries.calls < most) {
+            let can_run = self.host.tools.has("Bash");
+            if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
+                tries.doubted = true;
+                self.notes.push(note);
+                return Step::Again;
+            }
+        }
         Step::Done
     }
 }
@@ -511,6 +740,10 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::Unavailable { .. } => (ErrorKind::Unavailable, None),
     };
     Stop::Failed { kind, message, url }
+}
+
+fn from_hook(text: String) -> String {
+    format!("From a hook of the person: {text}")
 }
 
 /// Marks words of the program, so that they are never taken for the person's.
