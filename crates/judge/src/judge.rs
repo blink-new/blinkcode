@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::{ModelClient, ModelError};
-use blinkcode_models::{Answer, Client, DecisionRequest};
+use blinkcode_models::{Answer, Client, DecisionRequest, estimate_tokens};
 use blinkcode_protocol::{Cost, Effort, Usage};
 
 use crate::{
@@ -72,24 +72,38 @@ pub struct Judged {
 pub struct Spent {
     pub model: String,
     pub usage: Usage,
+    /// `None` when nobody said; then the price of the model tells.
     pub cost: Option<Cost>,
+}
+
+impl Spent {
+    /// A call nobody waited for any longer. It was paid all the same, about for what it was sent.
+    fn unanswered(model: &str, sent: &str) -> Self {
+        let usage = Usage { input: estimate_tokens(sent), ..Usage::default() };
+        Self { model: model.to_owned(), usage, cost: None }
+    }
 }
 
 impl Judge {
     /// Nothing runs because a judge was silent: whatever fails ends in [`Ruling::Ask`]. Dropping
     /// the future hangs up.
     pub async fn judge(&self, case: &Case) -> Judged {
-        if !case.is_whole() {
-            return Judged::ask("it is too long for the judge to see all of it");
+        if !case.shown().is_whole {
+            return Judged::ask("the judge would not see all of it");
+        }
+        // A line that even our own reader gives up on is no case for a quick answer.
+        if case.facts.unread.is_some() {
+            return match &self.second {
+                Some(_) => self.go_on(case, Vec::new()).await,
+                None => Judged::ask("nobody can tell what it runs, and there is no model for a second look"),
+            };
         }
         let mut spent = Vec::new();
         let scores = match &self.first {
-            // A line that even our own reader gives up on is no case for a quick answer.
-            Some(_) if case.facts.unread.is_some() && self.second.is_some() => Vec::new(),
             Some(first) => match first.ask(case, &mut spent).await {
                 Ok(scores) => scores,
                 Err(error) if self.second.is_none() => {
-                    return Judged::ask(&format!("the judge gave no answer: {error}"));
+                    return Judged { spent, ..Judged::ask(&format!("the judge gave no answer: {error}")) };
                 }
                 Err(_) => Vec::new(),
             },
@@ -131,7 +145,8 @@ impl Second {
     async fn judge(&self, case: &Case, raised: &[String], sees_a_yes: bool) -> Judged {
         let looked = look(&self.client, &self.model, self.effort, case, raised);
         let Ok((opinion, usage, cost)) = tokio::time::timeout(self.patience, looked).await else {
-            return Judged::ask("the second look took too long");
+            let spent = vec![Spent::unanswered(&self.model, &case.shown().text)];
+            return Judged { spent, ..Judged::ask("the second look took too long") };
         };
         let judged = match opinion {
             Err(error) => Judged::ask(&format!("the second look gave no answer: {error}")),
@@ -151,7 +166,7 @@ impl First {
     async fn ask(&self, case: &Case, spent: &mut Vec<Spent>) -> Result<Vec<Answer>, ModelError> {
         let request = DecisionRequest {
             model: self.model.clone(),
-            input: case.text(),
+            input: case.shown().text,
             questions: questions(&case.own),
             keep_nothing: self.keep_nothing,
         };
@@ -161,11 +176,14 @@ impl First {
                 answer => answer,
             }
         };
-        let decided =
-            tokio::time::timeout(self.patience, both).await.map_err(|_| ModelError::Unavailable {
+        let Ok(decided) = tokio::time::timeout(self.patience, both).await else {
+            spent.push(Spent::unanswered(&self.model, &request.input));
+            return Err(ModelError::Unavailable {
                 message: format!("{} took longer than {} seconds.", self.model, self.patience.as_secs()),
                 retry_after: None,
-            })??;
+            });
+        };
+        let decided = decided?;
         spent.push(Spent { model: self.model.clone(), usage: decided.usage, cost: decided.cost });
         Ok(decided.answers)
     }

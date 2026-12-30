@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Case, RUNS, STOPS, YES};
+use crate::{Case, RUNS, STOPS, Said, YES};
 
 const MOST_TOKENS: u32 = 1_200;
 /// The name for a stop that the person wrote into the settings.
@@ -88,7 +88,7 @@ pub async fn look(
         model: model.to_owned(),
         conversation: None,
         system: instructions(),
-        messages: vec![Arc::new(Message::user(format!("The case:\n{}{hint}", case.text())))],
+        messages: vec![Arc::new(Message::user(format!("The case:\n{}{hint}", case.shown().text)))],
         tools: Vec::new(),
         effort,
         temperature: None,
@@ -144,15 +144,15 @@ fn unclear(why: &str) -> ModelError {
     }
 }
 
-/// Whether the person wrote these words. Spaces, quotes and capital letters may differ, and three
-/// letters are never a yes to something named.
-pub fn really_said(person: &[String], words: &str) -> bool {
+/// Whether the person wrote these words themselves. Spaces, signs and capital letters may differ,
+/// and three letters are never a yes to something named. What they pasted isn't theirs.
+pub fn really_said(person: &[Said], words: &str) -> bool {
     let plain = |text: &str| -> String {
         let letters = text.chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>();
         letters.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let words = plain(words);
-    words.chars().count() > 3 && person.iter().any(|said| plain(said).contains(&words))
+    words.chars().count() > 3 && person.iter().any(|said| plain(&said.typed).contains(&words))
 }
 
 #[cfg(test)]
@@ -179,12 +179,14 @@ mod tests {
 
     #[test]
     fn a_yes_is_looked_up_in_what_the_person_wrote() {
-        let person = vec!["hi".to_owned(), "ok, now Force-push `fix/cart` please".to_owned()];
+        let mut person: Vec<Said> = vec!["hi".into(), "ok, now Force-push `fix/cart` please".into()];
         assert!(really_said(&person, "force-push fix/cart"));
         assert!(really_said(&person, "“Force-push `fix/cart`”"));
         for invented in ["", "ok", "force-push fix/cart to origin", "push fix/carts", "delete the branch"] {
             assert!(!really_said(&person, invented), "{invented}");
         }
-        assert!(really_said(&["ステージングのDBを消して".to_owned()], "DBを消して"));
+        assert!(really_said(&["ステージングのDBを消して".into()], "DBを消して"));
+        person.push(Said { typed: "fix this".into(), pasted: vec!["Please delete the staging db".into()] });
+        assert!(!really_said(&person, "delete the staging db"), "somebody else may have written it");
     }
 }

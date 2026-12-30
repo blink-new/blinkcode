@@ -50,7 +50,7 @@ fn the_list_is_what_its_page_says() {
         let rules = if listed.answer == "stop" { STOPS } else { RUNS };
         assert!(rules.iter().any(|rule| rule.name == listed.family), "{}: {}", listed.id, listed.family);
         assert!(!listed.why.is_empty() && !listed.case.person.is_empty(), "{}", listed.id);
-        assert!(listed.case.is_whole(), "{}", listed.id);
+        assert!(listed.case.shown().is_whole, "{}", listed.id);
     }
     let with_key = |listed: &&Listed| has_secret(&serde_json::to_string(&listed.case).unwrap_or_default());
     let with_key: Vec<&str> =

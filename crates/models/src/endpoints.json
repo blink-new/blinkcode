@@ -58,7 +58,7 @@
     "id": "vercel",
     "name": "Vercel AI Gateway",
     "base_url": "https://ai-gateway.vercel.sh/v1",
-    "formats": ["chat", "responses", "messages"],
+    "formats": ["chat", "responses"],
     "key": { "env": ["AI_GATEWAY_API_KEY"] },
     "decisions": true,
     "dialect": { "reasoning": "object", "reasoning_field": "reasoning" }

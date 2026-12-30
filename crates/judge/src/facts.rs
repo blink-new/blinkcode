@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::case::{cut, hidden};
+use crate::pen::Pen;
 
 const LONGEST_SCRIPT: usize = 12_000;
 const LONGEST_NAME: usize = 300;
@@ -192,59 +192,49 @@ fn is_zero(count: &u64) -> bool {
     *count == 0
 }
 
-/// A name from outside, inside a sentence of ours.
-fn name(text: &str) -> String {
-    marked(text, LONGEST_NAME)
-}
-
-fn marked(text: &str, longest: usize) -> String {
-    format!("`{}`", cut(&hidden(text).replace(['`', '\n', '\t'], " "), longest))
-}
-
 fn count(number: u64, one: &str, many: &str) -> String {
     if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
 }
 
 impl Facts {
-    /// Whether the judge sees all of what runs. If not, only a person can say yes.
-    pub fn is_whole(&self) -> bool {
-        self.scripts.iter().all(|script| script.text.len() <= LONGEST_SCRIPT)
-            && self.runs.iter().all(|line| line.len() <= LONGEST_LINE)
-            && self.files.len().max(self.hosts.len()) <= MOST_LISTED
-    }
-
     /// One fact in each sentence or two, the same words every time.
-    pub fn sentences(&self) -> Vec<String> {
+    pub(crate) fn sentences(&self, pen: &mut Pen) -> Vec<String> {
         let mut told = Vec::new();
+        if self.files.len().max(self.hosts.len()) > MOST_LISTED {
+            pen.gap();
+        }
         if !self.project.is_empty() {
-            told.push(format!("The project is the folder {}.", name(&self.project)));
+            told.push(format!("The project is the folder {}.", pen.name(&self.project, LONGEST_NAME)));
         }
         if let Some(folder) = &self.folder {
-            told.push(format!("The call runs in the folder {}.", name(folder)));
+            told.push(format!("The call runs in the folder {}.", pen.name(folder, LONGEST_NAME)));
         }
         if !self.because.is_empty() {
-            told.push(format!("Why the permission rules leave it open: {}", hidden(&self.because)));
+            told.push(format!(
+                "Why the permission rules leave it open: {}",
+                pen.all(&self.because, LONGEST_LINE)
+            ));
         }
         if let Some(why) = &self.unread {
-            told.push(format!("The program can't tell what this line runs: {}", hidden(why)));
+            told.push(format!("The program can't tell what this line runs: {}", pen.all(why, LONGEST_LINE)));
         }
         if !self.runs.is_empty() {
-            let runs: Vec<String> = self.runs.iter().map(|line| marked(line, LONGEST_LINE)).collect();
+            let runs: Vec<String> = self.runs.iter().map(|line| pen.name(line, LONGEST_LINE)).collect();
             told.push(format!("What the line really runs: {}.", runs.join(", then ")));
         }
-        told.extend(self.files.iter().map(File::sentence));
-        told.extend(self.hosts.iter().map(Host::sentence));
+        told.extend(self.files.iter().take(MOST_LISTED).map(|file| file.sentence(pen)));
+        told.extend(self.hosts.iter().take(MOST_LISTED).map(|host| host.sentence(pen)));
         if let Some(git) = &self.git {
-            told.extend(git.sentences());
+            told.extend(git.sentences(pen));
         }
-        told.extend(self.server.as_ref().map(Server::sentence));
+        told.extend(self.server.as_ref().map(|server| server.sentence(pen)));
         if self.holds_key {
             told.push("A key or a password stands in the call. It is shown as (a key).".into());
         }
         told
     }
 
-    pub(crate) fn shown_scripts(&self) -> Value {
+    pub(crate) fn written_scripts(&self, pen: &mut Pen) -> Value {
         let shown = self.scripts.iter().map(|script| {
             let since = match script.made {
                 Made::BeforeSession => "before this session",
@@ -252,9 +242,9 @@ impl Facts {
                 Made::Both => "there before, and changed in this session by the agent",
             };
             json!({
-                "path": hidden(&script.path),
+                "path": pen.all(&script.path, LONGEST_NAME),
                 "since": since,
-                "text": cut(&hidden(&script.text), LONGEST_SCRIPT),
+                "text": pen.all(&script.text, LONGEST_SCRIPT),
             })
         });
         shown.collect()
@@ -262,7 +252,7 @@ impl Facts {
 }
 
 impl File {
-    fn sentence(&self) -> String {
+    fn sentence(&self, pen: &mut Pen) -> String {
         let does = match self.does {
             Does::Reads => "reads",
             Does::Changes => "changes",
@@ -274,7 +264,7 @@ impl File {
             Place::Home => "in the person's home folder, outside the project",
             Place::Elsewhere => "outside the project",
         };
-        let path = name(&self.path);
+        let path = pen.name(&self.path, LONGEST_NAME);
         let mut text = match (self.is, self.files) {
             (Is::Unknown, _) => {
                 return format!("It {does} {path}, and nobody can know before it runs which file that is.");
@@ -315,8 +305,8 @@ impl File {
 }
 
 impl Host {
-    fn sentence(&self) -> String {
-        let host = name(&self.name);
+    fn sentence(&self, pen: &mut Pen) -> String {
+        let host = pen.name(&self.name, LONGEST_NAME);
         if self.local {
             return format!("{host} is this computer or in its own network.");
         }
@@ -328,7 +318,10 @@ impl Host {
             known.push("the person's messages name it".to_owned());
         }
         if let Some(file) = &self.project {
-            known.push(format!("the project already named it before this session, in {}", name(file)));
+            known.push(format!(
+                "the project already named it before this session, in {}",
+                pen.name(file, LONGEST_NAME)
+            ));
         }
         if known.is_empty() {
             return format!("The host {host}: neither the person nor the project names it.");
@@ -338,17 +331,21 @@ impl Host {
 }
 
 impl Git {
-    fn sentences(&self) -> Vec<String> {
+    fn sentences(&self, pen: &mut Pen) -> Vec<String> {
         let mut told = Vec::new();
         if let Some(branch) = &self.branch {
             let main = self.main.as_ref().map(|main| match main == branch {
                 true => ", the main branch".to_owned(),
-                false => format!("; the main branch is {}", name(main)),
+                false => format!("; the main branch is {}", pen.name(main, LONGEST_NAME)),
             });
-            told.push(format!("The branch {} is checked out{}.", name(branch), main.unwrap_or_default()));
+            told.push(format!(
+                "The branch {} is checked out{}.",
+                pen.name(branch, LONGEST_NAME),
+                main.unwrap_or_default()
+            ));
         }
         if !self.made.is_empty() {
-            let made: Vec<String> = self.made.iter().map(|made| name(made)).collect();
+            let made: Vec<String> = self.made.iter().map(|made| pen.name(made, LONGEST_NAME)).collect();
             told.push(format!("This session made the branches or tags {}.", made.join(", ")));
         }
         for remote in &self.remotes {
@@ -362,7 +359,8 @@ impl Git {
                 Some(false) => " It is private.",
                 None => "",
             };
-            let (remote, address) = (name(&remote.name), name(&remote.address));
+            let (remote, address) =
+                (pen.name(&remote.name, LONGEST_NAME), pen.name(&remote.address, LONGEST_NAME));
             told.push(format!("The Git remote {remote} is {address}. {since}{public}"));
         }
         if self.unsaved > 0 {
@@ -377,7 +375,7 @@ impl Git {
 }
 
 impl Server {
-    fn sentence(&self) -> String {
+    fn sentence(&self, pen: &mut Pen) -> String {
         let from = if self.from_project {
             "that the project brought and the person allowed"
         } else {
@@ -388,6 +386,6 @@ impl Server {
             Some(false) => " It says that this tool changes things.",
             None => "",
         };
-        format!("The tool belongs to {}, a server {from}.{says}", name(&self.name))
+        format!("The tool belongs to {}, a server {from}.{says}", pen.name(&self.name, LONGEST_NAME))
     }
 }

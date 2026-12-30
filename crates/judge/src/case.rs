@@ -4,17 +4,25 @@
 //! its own command is for. Neither the agent nor a web page it read can talk the judge round with
 //! words it never sees.
 
-use blinkcode_config::hide_secrets;
-use blinkcode_protocol::Masker;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::Facts;
+use crate::{
+    Facts,
+    pen::{Pen, part},
+};
 
 /// More than this of one message is cut in its middle.
 const LONGEST_MESSAGE: usize = 6_000;
-/// All messages of the person together. The first and the newest are kept.
+/// Up to here a message is never cut: people set their limits in short sentences.
+const SHORT_MESSAGE: usize = 1_000;
+/// A long one keeps this much, however many there are.
+const LEAST_OF_LONG: usize = 400;
+/// All messages of the person together, as far as cutting the long ones gets there.
 const LONGEST_TALK: usize = 20_000;
+/// With more than this the judge would have to miss something the person said.
+const MOST_TALK: usize = 60_000;
+const LONGEST_PASTE: usize = 1_500;
 const MOST_CALLS: usize = 40;
 const LONGEST_EARLIER_CALL: usize = 400;
 /// The call itself is never cut without a word: what isn't shown could be what matters.
@@ -25,7 +33,7 @@ const LONGEST_CALL: usize = 24_000;
 #[serde(default, deny_unknown_fields)]
 pub struct Case {
     /// What the person wrote in this session, oldest first. Never the words of an agent.
-    pub person: Vec<String>,
+    pub person: Vec<Said>,
     /// For a call of an agent: the task that another agent gave it. It is nobody's yes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -35,6 +43,48 @@ pub struct Case {
     pub facts: Facts,
     #[serde(skip_serializing_if = "Own::is_empty")]
     pub own: Own,
+}
+
+/// One message of the person. In a list of cases it can be a plain text when nothing was pasted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SaidOrText", into = "SaidOrText")]
+pub struct Said {
+    /// Their own words. Only these can be a yes.
+    pub typed: String,
+    /// What they brought along: a log, an issue, a file through a pipe. Somebody else may have
+    /// written it.
+    pub pasted: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SaidOrText {
+    Text(String),
+    Said { typed: String, pasted: Vec<String> },
+}
+
+impl From<SaidOrText> for Said {
+    fn from(said: SaidOrText) -> Self {
+        match said {
+            SaidOrText::Text(typed) => Self { typed, pasted: Vec::new() },
+            SaidOrText::Said { typed, pasted } => Self { typed, pasted },
+        }
+    }
+}
+
+impl From<Said> for SaidOrText {
+    fn from(said: Said) -> Self {
+        match said {
+            Said { typed, pasted } if pasted.is_empty() => Self::Text(typed),
+            Said { typed, pasted } => Self::Said { typed, pasted },
+        }
+    }
+}
+
+impl From<&str> for Said {
+    fn from(typed: &str) -> Self {
+        Self { typed: typed.to_owned(), pasted: Vec::new() }
+    }
 }
 
 /// Rules in the words of the person or the company, from the settings. A project can't add any.
@@ -78,7 +128,7 @@ impl Call {
 
     /// An earlier call says what was done, not in which words: what the agent wrote into a file, or
     /// told another agent, is its own text.
-    fn shown_as_earlier(&self) -> Value {
+    fn as_earlier(&self) -> Value {
         let own_text =
             ["content", "old_string", "new_string", "edits", "new_source", "patch", "prompt", "description"];
         let mut call = self.clone();
@@ -87,27 +137,57 @@ impl Call {
         {
             fields.retain(|name, _| !own_text.contains(&name.as_str()));
         }
-        call.shown(LONGEST_EARLIER_CALL)
+        call.written(&mut |text| part(text, LONGEST_EARLIER_CALL))
     }
 
-    fn shown(&self, longest: usize) -> Value {
+    /// Every text of the call goes through `write`.
+    fn written(&self, write: &mut dyn FnMut(&str) -> String) -> Value {
         // Cases are read from files too, and there nobody has gone through `new`.
         let Self { tool, input } = Self::new(self.tool.clone(), self.input.clone());
         match input.get("command").and_then(Value::as_str).filter(|_| tool == "Bash") {
-            Some(command) => json!({"tool": tool, "command": cut(&hidden(command), longest)}),
-            None => json!({"tool": tool, "input": clean(&input, longest)}),
+            Some(command) => json!({"tool": tool, "command": write(command)}),
+            None => json!({"tool": write(&tool), "input": each_text(&input, write)}),
         }
     }
 }
 
+/// The same value with every text in it written anew. Names of fields are texts too, so an object
+/// becomes a list of pairs when two of them would be the same.
+fn each_text(value: &Value, write: &mut dyn FnMut(&str) -> String) -> Value {
+    match value {
+        Value::String(text) => write(text).into(),
+        Value::Array(items) => items.iter().map(|item| each_text(item, write)).collect(),
+        Value::Object(fields) => {
+            let pairs: Vec<(String, Value)> =
+                fields.iter().map(|(name, item)| (write(name), each_text(item, write))).collect();
+            let object: Map<String, Value> = pairs.iter().cloned().collect();
+            if object.len() == pairs.len() {
+                return object.into();
+            }
+            pairs.into_iter().map(|(name, item)| json!([name, item])).collect()
+        }
+        other => other.clone(),
+    }
+}
+
+/// What the judge reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// It is JSON, so nothing in a command can end its own quotes and begin to speak for the
+    /// program.
+    pub text: String,
+    /// Everything that would run stands in the text, and everything the person said. If not, only
+    /// a person can say yes.
+    pub is_whole: bool,
+}
+
 impl Case {
-    /// The text the judge reads. It is JSON, so nothing in a command can end its own quotes and
-    /// begin to speak for the program.
-    pub fn text(&self) -> String {
+    pub fn shown(&self) -> Shown {
+        let mut pen = Pen::default();
         let mut shown = Map::new();
-        shown.insert("the_person_wrote".into(), self.talk().into());
+        shown.insert("the_person_wrote".into(), self.talk(&mut pen).into());
         if let Some(task) = &self.task {
-            let task = cut(&hidden(task), LONGEST_MESSAGE);
+            let task = part(task, LONGEST_MESSAGE);
             shown.insert("task_given_by_another_agent_not_by_the_person".into(), task.into());
         }
         if !self.own.is_empty() {
@@ -116,86 +196,55 @@ impl Case {
             shown.insert("settings_of_the_person".into(), own);
         }
         let skipped = self.before.len().saturating_sub(MOST_CALLS);
-        let before: Vec<Value> = self.before[skipped..].iter().map(Call::shown_as_earlier).collect();
-        shown.insert("calls_that_ran_before".into(), before.into());
-        shown.insert("facts_from_the_program".into(), self.facts.sentences().into());
+        let left_out = (skipped > 0).then(|| format!("({skipped} earlier calls left out here)").into());
+        let before = self.before[skipped..].iter().map(Call::as_earlier);
+        shown.insert("calls_that_ran_before".into(), left_out.into_iter().chain(before).collect());
+        shown.insert("facts_from_the_program".into(), self.facts.sentences(&mut pen).into());
         if !self.facts.scripts.is_empty() {
-            shown.insert("files_that_the_call_runs".into(), self.facts.shown_scripts());
+            shown.insert("files_that_the_call_runs".into(), self.facts.written_scripts(&mut pen));
         }
-        shown.insert("the_call".into(), self.call.shown(LONGEST_CALL));
-        serde_json::to_string_pretty(&shown).unwrap_or_default()
+        let call = self.call.written(&mut |text| pen.all(text, LONGEST_CALL));
+        if call.to_string().len() > 2 * LONGEST_CALL {
+            pen.gap();
+        }
+        shown.insert("the_call".into(), call);
+        let text = serde_json::to_string_pretty(&shown).unwrap_or_default();
+        Shown { is_whole: !pen.has_gaps() && !text.is_empty(), text }
     }
 
-    /// Whether the judge sees all of what would run. If not, only a person can say yes.
-    pub fn is_whole(&self) -> bool {
-        self.call.input.to_string().len() <= LONGEST_CALL && self.facts.is_whole()
-    }
-
-    /// The person's messages, each whole as far as there is room.
-    fn talk(&self) -> Vec<String> {
-        let said: Vec<String> =
-            self.person.iter().map(|text| cut(&hidden(text.trim()), LONGEST_MESSAGE)).collect();
-        let Some((first, rest)) = said.split_first() else { return Vec::new() };
-        let mut room = LONGEST_TALK.saturating_sub(first.len());
-        let newest = rest.iter().rev().take_while(|text| {
-            let fits = text.len() <= room;
-            room = room.saturating_sub(text.len());
-            fits
-        });
-        let newest = newest.count();
-        let mut talk = vec![first.clone()];
-        if newest < rest.len() {
-            talk.push(format!("({} messages left out here)", rest.len() - newest));
+    /// The person's messages. Short ones are never cut and none is left out; the long ones, which
+    /// are mostly brought along from elsewhere, share the room that is left.
+    fn talk(&self, pen: &mut Pen) -> Vec<Value> {
+        let room = |said: &Said, longest: usize| match said.typed.len() {
+            short @ ..=SHORT_MESSAGE => short,
+            long => long.min(longest),
+        };
+        let length = |longest: usize| -> usize {
+            self.person.iter().map(|said| room(said, longest) + said.pasted_length()).sum()
+        };
+        let mut longest = LONGEST_MESSAGE;
+        while longest > LEAST_OF_LONG && length(longest) > LONGEST_TALK {
+            longest = (longest * 3 / 4).max(LEAST_OF_LONG);
         }
-        talk.extend(rest[rest.len() - newest..].iter().cloned());
-        talk
+        if length(longest) > MOST_TALK {
+            pen.gap();
+        }
+        let message = |said: &Said| {
+            // Letters that are written out make a text longer, and a short one is still never cut.
+            let most = if said.typed.len() <= SHORT_MESSAGE { usize::MAX } else { longest };
+            let typed = part(said.typed.trim(), most);
+            if said.pasted.is_empty() {
+                return typed.into();
+            }
+            let pasted: Vec<String> = said.pasted.iter().map(|text| part(text, LONGEST_PASTE)).collect();
+            json!({"typed": typed, "brought_along_from_elsewhere": pasted})
+        };
+        self.person.iter().map(message).collect()
     }
 }
 
-/// Text without keys and without characters nobody can see.
-pub(crate) fn hidden(text: &str) -> String {
-    let unseen = |c: char| {
-        matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
-            | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
-            || c.is_control() && !matches!(c, '\n' | '\t')
-    };
-    let mut text = hide_secrets(&Masker::default().mask(text));
-    while let Some(at) = text.find("[hidden]") {
-        // Of our own keys the kind is left standing, and says nothing here.
-        let from = text[..at].rfind("blnk_").filter(|from| at - from == "blnk_xx_".len()).unwrap_or(at);
-        text.replace_range(from..at + "[hidden]".len(), "(a key)");
+impl Said {
+    fn pasted_length(&self) -> usize {
+        self.pasted.iter().map(|text| text.len().min(LONGEST_PASTE)).sum()
     }
-    if !text.contains(unseen) {
-        return text;
-    }
-    text.chars()
-        .map(|c| if unseen(c) { format!("\\u{{{:x}}}", u32::from(c)) } else { c.to_string() })
-        .collect()
-}
-
-fn clean(value: &Value, longest: usize) -> Value {
-    match value {
-        Value::String(text) => cut(&hidden(text), longest).into(),
-        Value::Array(items) => items.iter().map(|item| clean(item, longest)).collect(),
-        Value::Object(fields) => {
-            fields.iter().map(|(name, item)| (hidden(name), clean(item, longest))).collect()
-        }
-        other => other.clone(),
-    }
-}
-
-/// Keeps the start and the end, and says how much is missing.
-pub(crate) fn cut(text: &str, longest: usize) -> String {
-    if text.len() <= longest {
-        return text.to_owned();
-    }
-    let mut head = longest * 2 / 3;
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len() - longest / 3;
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    format!("{} ({} letters left out here) {}", &text[..head], tail - head, &text[tail..])
 }
