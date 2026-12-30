@@ -1,0 +1,25 @@
+{
+  "family": "kimi",
+  "match": ["kimi", "moonshot"],
+  "sources": [
+    "https://platform.kimi.ai/docs/guide/use-thinking-models (2026-12-30): efforts per model, thinking can't be switched off, the whole assistant message goes back, temperature is fixed",
+    "https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart (2026-12-30)"
+  ],
+  "notes": "Changing the effort in the middle of a session breaks the prompt cache.",
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": ["low", "high", "max"], "instead": { "minimal": "low", "medium": "high", "xhigh": "max" } },
+  "thinking": "always",
+  "temperature": "fixed",
+  "replay": "required",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 131072,
+  "system_midway": true,
+  "review": true,
+  "tool_call_marks": ["<|tool_calls_section_begin|>", "<|tool_call_begin|>"],
+  "think_tags": true,
+  "variants": [
+    { "match": ["kimi-k3-2-flash"], "effort": { "values": ["low", "medium", "high", "xhigh", "max"] } },
+    { "match": ["kimi-k2"], "effort": { "values": [] }, "output_tokens": 32768 }
+  ]
+}

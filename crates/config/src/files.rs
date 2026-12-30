@@ -1,0 +1,283 @@
+//! Reading files that anybody may have put there, and writing files that other programs
+//! read and write at the same moment.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime},
+};
+
+use sha2::{Digest, Sha256};
+
+/// What tells that a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    length: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    id: (u64, u64, i64),
+}
+
+impl Stamp {
+    /// `None` when there is no such file.
+    pub fn of(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|meta| Self::new(&meta))
+    }
+
+    fn new(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            length: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            id: (meta.dev(), meta.ino(), meta.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unread {
+    Missing,
+    /// It is there and can't be used. The text says why.
+    Unusable(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Content {
+    /// At most the limit that was asked for.
+    pub bytes: Vec<u8>,
+    /// The size of the whole file.
+    pub length: u64,
+}
+
+impl Content {
+    pub fn is_cut(&self) -> bool {
+        self.length > self.bytes.len() as u64
+    }
+}
+
+/// Reads the start of a file. Never waits for a pipe or a device, and reads again when the
+/// file changed meanwhile or the system was short of something for a moment.
+pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
+    let mut last = String::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(attempt * 2));
+        }
+        match read_once(path, limit) {
+            Ok(Some(content)) => return Ok(content),
+            Ok(None) => last = "it is being changed all the time".into(),
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound if fs::symlink_metadata(path).is_ok() => {
+                    return Err(Unread::Unusable("the link points to a file that isn't there".into()));
+                }
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => return Err(Unread::Missing),
+                io::ErrorKind::PermissionDenied => {
+                    return Err(Unread::Unusable("you have no right to read it".into()));
+                }
+                io::ErrorKind::InvalidInput => return Err(Unread::Unusable(error.to_string())),
+                _ => last = error.to_string(),
+            },
+        }
+    }
+    Err(Unread::Unusable(last))
+}
+
+fn read_once(path: &Path, limit: u64) -> io::Result<Option<Content>> {
+    let meta = fs::metadata(path)?;
+    if meta.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is a folder, not a file"));
+    }
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a normal file"));
+    }
+    let file = File::open(path)?;
+    let mut bytes = Vec::with_capacity(meta.len().min(limit) as usize);
+    (&file).take(limit).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    let whole = bytes.len() as u64 == after.len().min(limit);
+    Ok((Stamp::new(&meta) == Stamp::new(&after) && whole).then_some(Content { bytes, length: after.len() }))
+}
+
+/// Replaces a file in one move, so that a reader sees the old or the new text and never half.
+/// A link stays a link: the file it leads to is replaced.
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let target = follow(path)?;
+    let folder = target.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(folder)?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let draft = folder.join(format!(".{name}.{}.{count}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&draft)?;
+        file.write_all(bytes)?;
+        if let Ok(meta) = fs::metadata(&target) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        rename(&draft, &target)
+    })();
+    if result.is_err() {
+        // The first error is the one to report; a draft left behind does no harm.
+        let _ = fs::remove_file(&draft);
+    }
+    result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", target.display())))
+}
+
+/// On Windows another program that reads the file can hold up the move for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == io::ErrorKind::PermissionDenied
+                    && start.elapsed() < Duration::from_secs(1) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The file a chain of links leads to, also when it isn't there yet.
+fn follow(path: &Path) -> io::Result<PathBuf> {
+    let mut target = path.to_owned();
+    for _ in 0..40 {
+        match fs::read_link(&target) {
+            Ok(next) => target = target.parent().unwrap_or(Path::new("")).join(next),
+            Err(_) => return Ok(target),
+        }
+    }
+    Err(io::Error::other(format!("{}: the links lead in a circle", path.display())))
+}
+
+/// Does something while no other program of ours does the same to `target`.
+pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let folder = data.join("locks");
+    fs::create_dir_all(&folder)?;
+    let name = settled(&follow(target)?);
+    let path = folder.join(format!("{}.lock", &hash(name.to_string_lossy().as_bytes())[..16]));
+    let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)?;
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(20) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::other(format!("{}: another program is changing it", name.display())));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
+    let result = work();
+    drop(lock);
+    result
+}
+
+/// The true path of a file that may not be there yet. It must not change when the file appears,
+/// or two programs would hold two locks for one file.
+fn settled(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    for folder in path.ancestors() {
+        if let Ok(real) = canonical(folder) {
+            return missing.iter().rev().fold(real, |at, name| at.join(name));
+        }
+        missing.extend(folder.file_name());
+    }
+    path.to_owned()
+}
+
+/// The one true path: links followed, and without the `\\?\` that Windows puts in front.
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
+    if cfg!(windows)
+        && let Some(short) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
+        && short.as_bytes().get(1) == Some(&b':')
+    {
+        return Ok(PathBuf::from(short));
+    }
+    Ok(path)
+}
+
+/// SHA-256 as text.
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AGENT-287, AGENT-288: folders, pipes, devices and broken links never hold us up.
+    #[cfg(unix)]
+    #[test]
+    fn strange_files_are_refused_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::create_dir(at("folder")).unwrap();
+        std::os::unix::fs::symlink("nowhere", at("broken")).unwrap();
+        std::os::unix::fs::symlink("self", at("self")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", at("zero")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+        for name in ["folder", "broken", "self", "zero", "pipe"] {
+            assert!(matches!(read(&at(name), 100), Err(Unread::Unusable(_))), "{name}");
+        }
+        assert_eq!(read(&at("none"), 100), Err(Unread::Missing));
+    }
+
+    #[test]
+    fn only_the_start_of_a_large_file_is_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("large");
+        File::create(&path).unwrap().set_len(3 << 30).unwrap();
+        let content = read(&path, 10).unwrap();
+        assert_eq!((content.bytes.len(), content.length), (10, 3 << 30));
+        assert!(content.is_cut());
+    }
+
+    /// The lock has one name before and after the file is there, however its path is written.
+    #[test]
+    fn a_new_file_keeps_its_lock() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut paths = vec![folder.path().join("a/b.json"), folder.path().join("./a").join("b.json")];
+        fs::create_dir(folder.path().join("a")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a", folder.path().join("link")).unwrap();
+            paths.push(folder.path().join("link/b.json"));
+        }
+        paths.push(folder.path().join("a").join("b.json"));
+        let before: Vec<_> = paths.iter().map(|path| settled(path)).collect();
+        write(&paths[0], b"x").unwrap();
+        let after: Vec<_> = paths.iter().map(|path| settled(path)).collect();
+        assert_eq!(before, after);
+        assert!(after.iter().all(|path| *path == canonical(&paths[0]).unwrap()), "{after:?}");
+    }
+
+    /// AGENT-459, AGENT-282: writing through links keeps them, and the file's rights.
+    #[cfg(unix)]
+    #[test]
+    fn links_and_rights_survive_a_write() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::write(at("real"), "old").unwrap();
+        fs::set_permissions(at("real"), fs::Permissions::from_mode(0o600)).unwrap();
+        symlink("real", at("middle")).unwrap();
+        symlink(at("middle"), at("link")).unwrap();
+        write(&at("link"), b"new").unwrap();
+        assert!(fs::symlink_metadata(at("link")).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(at("real")).unwrap(), "new");
+        assert_eq!(fs::metadata(at("real")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3, "no draft is left");
+    }
+}
