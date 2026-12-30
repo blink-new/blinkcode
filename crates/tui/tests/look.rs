@@ -73,6 +73,30 @@ fn trust_shows_what_would_run() {
     let (mut app, _) = open();
     app.input(Input::Key(Key::new(Code::Char('y'))));
     assert!(app.take_effects().contains(&Effect::Trust(vec![0, 1])));
+
+    // Too early it is no answer, and it doesn't stop a later one either.
+    let (mut app, _) = open();
+    let key = |code| Input::Key(Key::new(code));
+    app.input(key(Code::Char('n')));
+    let text = |app: &mut App| {
+        let mut screen = Screen::new(80, 30);
+        app.settle_for_picture(&mut screen);
+        screen.text()
+    };
+    let shown = text(&mut app);
+    assert!(shown.contains("› n") && shown.contains("/trust asks again"), "{shown}");
+    let (mut app, _) = open();
+    app.input(key(Code::Up));
+    app.set_time(10_100);
+    app.input(key(Code::Char('3')));
+    let mut screen = Screen::new(80, 30);
+    app.draw(&mut screen);
+    app.shown();
+    app.input(key(Code::Char('y')));
+    assert!(!app.take_effects().iter().any(|effect| matches!(effect, Effect::Trust(_))));
+    app.set_time(20_000);
+    app.input(key(Code::Char('y')));
+    assert!(text(&mut app).contains("Trust this? 2 of 2"));
 }
 
 /// TUI-105

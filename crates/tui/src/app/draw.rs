@@ -21,7 +21,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
-        let place = Place::new(screen.cols(), screen.rows());
+        let place = Place::new(screen.cols(), self.look.text_width.unwrap_or(MAX_TEXT).max(20));
         if place.width == 0 || screen.rows() == 0 {
             return;
         }
@@ -414,9 +414,9 @@ pub(super) struct Place {
 }
 
 impl Place {
-    fn new(cols: usize, _rows: usize) -> Self {
+    fn new(cols: usize, widest: usize) -> Self {
         let margin = if cols < 60 { 2 } else { MARGIN };
-        let width = cols.saturating_sub(margin * 2).min(MAX_TEXT);
+        let width = cols.saturating_sub(margin * 2).min(widest);
         let left = (cols - width) / 2;
         Self { mark: left.saturating_sub(2), left, right: left + width, width }
     }

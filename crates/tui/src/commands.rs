@@ -2,6 +2,8 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
+use crate::theme;
+
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomCommand {
@@ -49,6 +51,7 @@ pub const BUILTINS: &[Builtin] = &[
         "What it may do without asking: default, accept-edits, plan, auto",
     ),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
+    builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
@@ -68,6 +71,7 @@ pub struct Choice {
 /// What may follow, where that is known here. Models come from outside.
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
+        Some("theme") => theme::THEMES,
         Some("effort") => &[
             ("off", "Answers at once"),
             ("minimal", "A moment"),
@@ -94,6 +98,7 @@ pub enum Asked {
     Help,
     Usage,
     Trust,
+    Theme(String),
     /// Leave this session for that one, or for a new one.
     Switch(Option<String>),
     Copy,
@@ -125,6 +130,11 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "agents" => Asked::Agents,
         "trust" => Asked::Trust,
+        "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),
+        "theme" => {
+            let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
+            Asked::Wrong(format!("Which theme? {}", names.join(", ")))
+        }
         "new" => Asked::Switch(None),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Switch(Some(rest.to_owned())),

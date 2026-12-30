@@ -207,6 +207,10 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     fn sessions(&self, query: &str) -> Vec<Choice> {
         let session = |value: &str, title: &str, detail: &str| Choice {
             value: value.into(),

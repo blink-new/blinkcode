@@ -8,7 +8,7 @@ use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Trusted};
 use ignore::WalkBuilder;
 
-use super::trust::Waiting;
+use super::{look, trust::Waiting};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -95,6 +95,10 @@ impl Host for Folder {
         };
         // A list that can't be read is an empty one, and the session goes on.
         find().unwrap_or_default()
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<(), String> {
+        look::save(&self.path, key, value)
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

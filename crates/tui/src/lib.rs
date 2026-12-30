@@ -36,7 +36,7 @@ mod transcript;
 mod trust;
 mod undo;
 
-pub use app::{App, Effect, Options};
+pub use app::{App, Effect, Look, Options};
 pub use commands::{Choice, CustomCommand};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;

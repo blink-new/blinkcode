@@ -250,7 +250,12 @@ impl Plain {
                 }
                 Asked::Usage => return self.say(format!("{} so far.", format::dollars(self.dollars))),
                 Asked::Wrong(why) => return self.say(why),
-                Asked::Copy | Asked::Redo | Asked::Agents | Asked::Trust | Asked::Switch(_) => {
+                Asked::Copy
+                | Asked::Redo
+                | Asked::Agents
+                | Asked::Trust
+                | Asked::Switch(_)
+                | Asked::Theme(_) => {
                     return self.say("This needs the full screen.");
                 }
                 Asked::Unknown => {}

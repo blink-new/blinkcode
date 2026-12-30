@@ -30,6 +30,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
+    fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
+        Err("there are no settings here".into())
+    }
+
     /// The person said yes to these, by their place in what [`super::Inbox::hold`] was given.
     fn trust(&self, _which: &[usize]) -> Result<Trusted, String> {
         Err("Nothing can be trusted here".into())

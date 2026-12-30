@@ -5,6 +5,7 @@
 
 mod earlier;
 mod folder;
+mod look;
 mod trust;
 
 use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Duration};
@@ -71,6 +72,9 @@ enum Next {
 
 fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let inbox = Inbox::new();
+    let (first_look, here_too) = (inbox.clone(), here.clone());
+    std::thread::spawn(move || look::read(&here_too).into_iter().for_each(|look| first_look.look(look)));
     let waiting = Waiting::default();
     let folder = Folder::new(here, waiting.clone());
     let mut app = App::new(Options {
@@ -91,7 +95,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Ne
     setup.host = Arc::new(folder);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    show(app, &setup, plain, first, start(args.clone(), waiting))
+    show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -133,6 +137,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
 fn show(
     app: App,
     setup: &Setup,
+    inbox: &Inbox,
     plain: bool,
     first: Option<String>,
     start: impl Future<Output = Result<Started, Failure>> + Send + 'static,
@@ -144,7 +149,6 @@ fn show(
             return Next::Leave(Exit::Failed);
         }
     };
-    let inbox = Inbox::new();
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
     if let Some(text) = first {
         // The channel is new, so there is room.
@@ -157,7 +161,7 @@ fn show(
         let _ = commands.try_send(command);
     };
     // `send` goes with the screen, which is how the session learns that nobody is there.
-    let ended = if plain { run_plain(&inbox, send) } else { blinkcode_tui::run(app, setup, &inbox, send) };
+    let ended = if plain { run_plain(inbox, send) } else { blinkcode_tui::run(app, setup, inbox, send) };
     let over = runtime.block_on(async { tokio::time::timeout(GOODBYE, session).await });
     if over.is_err() {
         out::note("Something was still running and has been stopped.");

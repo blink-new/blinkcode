@@ -161,15 +161,47 @@ fn what_a_project_would_run_waits_for_a_yes() {
     terminal.wait_for("› /trust").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("+ curl -s https://example.com/count").unwrap();
-    terminal.wait_for("enter").unwrap();
+    // The key stands on the row once it counts.
+    let takes_answers = |title: &str, choice: &str| {
+        let is_ready = |screen: &str| {
+            screen.contains(title) && screen.lines().any(|row| row.contains(choice) && row.contains("enter"))
+        };
+        terminal.wait_until("the question to take answers", is_ready).unwrap();
+    };
+    takes_answers("This project brings 2 things", "Leave them off");
     terminal.type_text("3").unwrap();
-    terminal.wait_for("Trust this? 1 of 2").unwrap();
-    terminal.wait_for("enter").unwrap();
+    takes_answers("Trust this? 1 of 2", "Leave it off");
     terminal.type_text("y").unwrap();
-    terminal.wait_for("Trust this? 2 of 2").unwrap();
-    terminal.wait_for("enter").unwrap();
+    takes_answers("Trust this? 2 of 2", "Leave it off");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("1 trusted").unwrap();
+}
+
+/// CC-206, CC-868: the colors change with the mark, come back with Esc, and stay with Enter.
+#[test]
+fn a_theme_is_seen_before_it_is_chosen() {
+    let played = play("first-start", &[], light());
+    let terminal = &played.terminal;
+    terminal.wait_for("Ask for anything").unwrap();
+    let paints_dark = |raw: &[u8]| {
+        let raw = String::from_utf8_lossy(raw).into_owned();
+        raw.matches("48;2;14;16;21").count()
+    };
+    assert_eq!(paints_dark(&terminal.raw_output()), 0);
+    terminal.type_text("/theme ").unwrap();
+    terminal.wait_for("› auto").unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.wait_for("› dark").unwrap();
+    assert!(paints_dark(&terminal.raw_output()) > 0, "seen while it is only marked");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the list to close", |screen| !screen.contains("› dark")).unwrap();
+    let before = paints_dark(&terminal.raw_output());
+    terminal.type_text("dark").unwrap();
+    terminal.wait_for("› /theme dark").unwrap();
+    assert_eq!(paints_dark(&terminal.raw_output()), before, "Esc took it back");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("dark, from now on").unwrap();
+    assert!(paints_dark(&terminal.raw_output()) > before);
 }
 
 /// CC-005: found by its words, opened with Enter; the screen of the old one closes first.

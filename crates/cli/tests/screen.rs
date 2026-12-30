@@ -149,7 +149,29 @@ async fn a_project_that_runs_things_is_trusted_once() {
     ask(&third);
     let screen = third.screen();
     assert!(screen.contains("changed since your yes") && screen.contains("+ curl evil.example"), "{screen}");
+    third.press(Key::Ctrl('c')).unwrap();
+    third.wait_for("Still off").unwrap();
     assert_eq!(leave(third), 0);
+}
+
+/// CC-206, TUI-330: a theme that was chosen is there at the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_theme_is_kept() {
+    let stage = Stage::new([]).await;
+    let first = open(&stage, &[], &[]);
+    first.wait_for("Model    model").unwrap();
+    first.type_text("/theme light").unwrap();
+    first.wait_for("› /theme light").unwrap();
+    first.press(Key::Enter).unwrap();
+    first.wait_for("light, from now on").unwrap();
+    assert_eq!(leave(first), 0);
+
+    let second = open(&stage, &[], &[]);
+    let paper = b"48;2;255;255;255";
+    second.wait_for("Model    model").unwrap();
+    let raw = second.raw_output();
+    assert!(raw.windows(paper.len()).any(|part| part == paper), "white, on a dark terminal");
+    assert_eq!(leave(second), 0);
 }
 
 /// TUI-136, TUI-239: `@` offers what the project has, and not what it hides.

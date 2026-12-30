@@ -31,6 +31,7 @@ use crate::{
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
+    theme,
     transcript::{Doing, Transcript, VERBS},
     trust::{self, HeldBack},
     undo,
@@ -71,6 +72,17 @@ pub struct Options {
     pub budget_usd: Option<f64>,
     /// No motion at all.
     pub still: bool,
+}
+
+/// How the person wants the screen to be. It comes from the settings, a moment after the start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Look {
+    /// One of [`crate::theme::THEMES`]. Empty is `auto`.
+    pub theme: String,
+    /// No motion at all.
+    pub still: bool,
+    /// The widest a line of an answer gets.
+    pub text_width: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -127,6 +139,7 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    look: Look,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
     asked: u64,
@@ -182,6 +195,11 @@ pub enum Effect {
     Copy {
         text: String,
         what: String,
+    },
+    /// Keep a setting from now on, and say so; answer with [`App::say`].
+    Save {
+        key: &'static str,
+        value: String,
     },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
@@ -245,6 +263,7 @@ impl App {
             custom: Vec::new(),
             models: Vec::new(),
             held: HeldBack::default(),
+            look: Look::default(),
             menu: None,
             asked: 0,
             history: Vec::new(),
@@ -595,6 +614,21 @@ impl App {
             self.transcript.note(&trust::notice(&held), SOFT);
         }
         self.held = held;
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        if theme::Wish::named(&look.theme).is_none() && !look.theme.is_empty() {
+            self.say(&format!("There is no theme {}. /theme lists them", text::exact(&look.theme)));
+        }
+        self.options.still |= look.still;
+        self.look = look;
+    }
+
+    /// The colors to draw with now: while the list of themes is open, those of the marked one.
+    pub fn colors(&self) -> theme::Wish {
+        let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
+        let name = marked.map_or(&self.look.theme, |item| &item.label);
+        if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
     }
 
     pub fn trusted(&mut self, result: Result<trust::Trusted, String>) {

@@ -13,6 +13,7 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::clipboard::Copied;
 use crate::{
+    app::Look,
     attach::Dropped,
     commands::Choice,
     trust::{HeldBack, Trusted},
@@ -44,6 +45,7 @@ pub enum Message {
     /// Earlier prompts have been read.
     History(Vec<String>),
     Models(Vec<Choice>),
+    Look(Look),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// What a yes to some of it did, or why it did nothing.
@@ -107,6 +109,11 @@ impl Inbox {
     pub fn close(&self) {
         self.lock().closed = true;
         self.0.changed.notify_one();
+    }
+
+    /// The settings have been read.
+    pub fn look(&self, look: Look) {
+        self.system(Message::Look(look));
     }
 
     /// The project would run these. They stay off until the person says yes.
