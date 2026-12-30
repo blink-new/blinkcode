@@ -241,6 +241,14 @@ impl PermissionEngine {
         self
     }
 
+    /// The same rules for an agent that works in a folder of its own, such as a worktree.
+    #[must_use]
+    pub fn in_folder(&self, folder: impl Into<PathBuf>) -> Self {
+        let places = self.places.clone().with_folder(folder);
+        let rules = self.rules.iter().map(|ready| Ready::new(ready.rule.clone(), &places)).collect();
+        Self { rules, places, ..self.clone() }
+    }
+
     /// Adds a permission the person has just given, for this session. The text comes from
     /// [`Offer::rule`].
     pub fn allow(&mut self, text: &str, origin: Origin) -> Result<(), String> {
@@ -1212,8 +1220,9 @@ impl<'e> View<'e> {
             needed.file.iter().filter(|file| !file.names).filter_map(for_file).collect();
         let words: Option<Vec<&Word>> = part.words.iter().map(|word| word.literal().map(|_| word)).collect();
         if let (Some(count), Some(words), false) = (part.named_by, words, runs_anything(&part.path)) {
-            let text =
-                |words: &[&Word]| words.iter().map(|word| shown_word(word)).collect::<Vec<_>>().join(" ");
+            // A star in a word stands for itself. Bare it would open the rule to everything.
+            let one = |word: &&Word| shown_word(word).replace('*', "\\*");
+            let text = |words: &[&Word]| words.iter().map(one).collect::<Vec<_>>().join(" ");
             // `npm run build` says what happens; `rm` alone doesn't.
             let known = part.path.first().is_some_and(|name| table().command(name).is_some());
             if (2..=3).contains(&count) && words.len() >= count && known {

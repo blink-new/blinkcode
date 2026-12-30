@@ -412,6 +412,11 @@ fn what_dont_ask_again_offers() {
         ("rm README.md", Some("Bash(rm README.md)")),
         ("cat OUT/secret.txt", Some("Read(/OUT/secret.txt)")),
         ("echo x > notes.txt", Some("Edit(/ROOT/notes.txt)")),
+        // A star in the command is only a star in the rule.
+        ("'*'", Some("Bash(\\*)")),
+        ("mytool '*'", Some("Bash(mytool \\*)")),
+        ("mytool ':*'", Some("Bash(mytool :\\*)")),
+        ("mytool 'a *'", Some("Bash(mytool 'a \\*')")),
         // Two different rules would be needed.
         ("npm test && cargo test", None),
         // Interpreters and programs that start others.
@@ -439,10 +444,30 @@ fn what_dont_ask_again_offers() {
         assert_eq!(got.action, Ask, "{command}");
         // `npm test` has no words after it, so the exact call and its beginning are the same.
         let wanted = if command == "npm test" { Some("Bash(npm test:*)") } else { offered };
-        assert_eq!(rule_of(got), wanted.map(|rule| world.fill(rule)), "{command}");
+        let rule = rule_of(got);
+        assert_eq!(rule, wanted.map(|rule| world.fill(rule)), "{command}");
+        if let Some(rule) = rule {
+            let more = world.engine(allow(&[&rule]), false);
+            assert_eq!(world.run(&more, Default, "./evil").action, Ask, "{rule} opens more than {command}");
+            assert_eq!(world.run(&more, Default, "mytool x").action, Ask, "{rule} opens more than {command}");
+        }
     }
     let secret = touch(&world.engine(RuleSet::new(), false), "Read", Default, &world.root.join(".env"));
     assert_eq!(rule_of(secret), Some(world.fill("Read(/ROOT/.env)")));
+}
+
+/// An agent in a worktree works there as in the project, and what it may do ends there.
+#[test]
+fn an_agent_in_a_worktree() {
+    let world = World::new();
+    let engine = world.engine(allow(&["Edit(src/**)"]), false);
+    let worktree = world.out.join("worktree");
+    let there = engine.in_folder(&worktree);
+    assert_eq!(touch(&engine, "Read", Default, &worktree.join("README.md")).action, Ask);
+    assert_eq!(touch(&there, "Read", Default, &worktree.join("README.md")).action, Allow);
+    assert_eq!(touch(&there, "Edit", Default, &worktree.join("src/a.rs")).action, Allow);
+    assert_eq!(touch(&there, "Edit", AcceptEdits, &worktree.join("docs/a.md")).action, Allow);
+    assert_eq!(touch(&there, "Edit", AcceptEdits, &world.out.join("secret.txt")).action, Ask);
 }
 
 /// A permission given now counts for the next call of everybody.

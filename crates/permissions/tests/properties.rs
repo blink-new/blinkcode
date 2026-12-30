@@ -163,15 +163,16 @@ proptest! {
             let line = world.fill(&line);
             let decide = |set: RuleSet| world.run(&world.engine(set, sandbox), mode, &line).action;
             let before = decide(set(&rules));
+            // A rule with `!` takes files out of the others of its kind, so it goes the other way.
+            if more.contains('!') {
+                return Ok(());
+            }
             let denied = decide(set(&rules).with(Behavior::Deny, more));
             prop_assert!(denied >= before, "a refusal turned {before:?} into {denied:?}");
             let asked = decide(set(&rules).with(Behavior::Ask, more));
             prop_assert!(asked >= before, "a question turned {before:?} into {asked:?}");
-            // `!` in a permission takes something out of it.
-            if !more.contains('!') {
-                let allowed = decide(set(&rules).with(Behavior::Allow, more));
-                prop_assert!(allowed <= before, "a permission turned {before:?} into {allowed:?}");
-            }
+            let allowed = decide(set(&rules).with(Behavior::Allow, more));
+            prop_assert!(allowed <= before, "a permission turned {before:?} into {allowed:?}");
             Ok(())
         })?;
     }
