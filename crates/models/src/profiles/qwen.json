@@ -6,7 +6,7 @@
     "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words"
   ],
   "formats": ["chat", "messages", "responses"],
-  "effort": { "values": ["none", "low", "high", "xhigh"], "instead": { "medium": "high" } },
+  "effort": { "values": ["none", "low", "high", "xhigh"] },
   "thinking": "optional",
   "temperature": "send",
   "replay": "keep",

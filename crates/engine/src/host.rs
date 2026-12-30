@@ -12,8 +12,8 @@ use std::{
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, Question, RuleScope, Todo, ToolCall,
-    ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
+    ToolCall, ToolSpec,
 };
 use serde_json::Value;
 use tokio::{
@@ -23,7 +23,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Compaction, Parts, PermissionCheck, RetryPolicy, SkillText, Verdict,
+    Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -44,6 +44,10 @@ pub(crate) struct Shared {
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
     pub evidence: Evidence,
+    /// How changes are reviewed. `None` when they are not.
+    pub review: Option<ReviewOptions>,
+    /// The plan the person said yes to. It outlives a summary.
+    pub plan: Mutex<Option<String>>,
     pub crew: Crew,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
@@ -62,7 +66,10 @@ pub(crate) struct Shared {
     pub cwd: PathBuf,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
+    /// The session was started without limits. Only then can it go back to that.
+    pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
@@ -80,6 +87,9 @@ pub(crate) enum OpenRequest {
     },
     Question {
         answer: oneshot::Sender<Vec<String>>,
+    },
+    Plan {
+        answer: oneshot::Sender<PlanAnswer>,
     },
 }
 
@@ -158,7 +168,9 @@ impl Shared {
     /// The person answered a permission question. An answer to one that is gone is ignored,
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, true) else {
+        let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
+        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
+        else {
             return;
         };
         let rule = match &decision {
@@ -172,16 +184,23 @@ impl Shared {
     }
 
     pub fn answer_question(&self, request_id: &str, answers: Vec<String>) {
-        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, false) {
+        let is_question = |open: &OpenRequest| matches!(open, OpenRequest::Question { .. });
+        if let Some(OpenRequest::Question { answer }) = self.take_request(request_id, is_question) {
             answer.send(answers).ok();
         }
     }
 
-    fn take_request(&self, request_id: &str, permission: bool) -> Option<OpenRequest> {
+    pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
+        let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
+        if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
+            answer.send(given).ok();
+        }
+    }
+
+    fn take_request(&self, request_id: &str, fits: impl Fn(&OpenRequest) -> bool) -> Option<OpenRequest> {
         let id: u64 = request_id.parse().ok()?;
         let mut open = lock(&self.open);
-        let fits = matches!(open.get(&id)?, OpenRequest::Permission { .. }) == permission;
-        if fits { open.remove(&id) } else { None }
+        if fits(open.get(&id)?) { open.remove(&id) } else { None }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) {
@@ -192,12 +211,26 @@ impl Shared {
         self.check_open_requests();
     }
 
-    pub fn set_mode(&self, mode: PermissionMode) {
+    /// The one way into another mode while the session runs, whoever asks. False when it isn't
+    /// allowed: the mode stays as it was, and a notice says who forbids it.
+    pub fn set_mode(&self, mode: PermissionMode) -> bool {
+        let allowed = match self.parts.permissions.may_use(mode) {
+            Ok(()) if mode == PermissionMode::Bypass && !self.may_bypass => {
+                Err("Only a session that was started without limits can go back to that.".to_owned())
+            }
+            allowed => allowed,
+        };
+        if let Err(reason) = allowed {
+            let text = format!("The permission mode stays as it was. {reason}");
+            self.outbox.emit(None, EventBody::Notice { text });
+            return false;
+        }
         if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
-            return;
+            return true;
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+        true
     }
 
     /// Answers the questions a new rule or mode has settled, so nobody is asked twice.
@@ -300,7 +333,7 @@ impl AgentHost {
             };
             let mut host = Self {
                 id: None,
-                tools: Toolbox::new(shared.parts.tools.clone(), shared.parts.later_tools.clone()),
+                tools: Toolbox::default(),
                 place,
                 purses: Purses::of_session(&shared.meter),
                 shared,
@@ -409,8 +442,6 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
     prompts
 }
 
-const NOT_YET: &str = "This is not part of this version yet. Go on without it.";
-
 #[async_trait::async_trait]
 impl SessionHost for AgentHost {
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
@@ -441,8 +472,49 @@ impl SessionHost for AgentHost {
         self.emit(EventBody::TodosChanged { todos });
     }
 
-    async fn propose_plan(&self, _plan: String) -> Result<ToolOutput, ToolError> {
-        Err(ToolError::Failed(NOT_YET.into()))
+    async fn propose_plan(&self, plan: String) -> Result<ToolOutput, ToolError> {
+        let failed = |text: &str| Err(ToolError::Failed(text.into()));
+        if plan.trim().is_empty() {
+            return failed("The plan is empty. Write it as Markdown.");
+        }
+        if self.mode() != PermissionMode::Plan {
+            return failed("Plan mode is off, so there is nothing to approve. Go on with the work.");
+        }
+        if !self.shared.attended {
+            return Ok(ToolOutput::text(
+                "Nobody is here to approve it. Don't change anything. End now, with the whole plan as your answer.",
+            ));
+        }
+        let cancel = lock(&self.turn).clone();
+        let (answer, answered) = oneshot::channel();
+        let request_id = self.shared.open_request(OpenRequest::Plan { answer });
+        self.emit(EventBody::PlanProposed { request_id: request_id.to_string(), plan: plan.clone() });
+        let answer = tokio::select! {
+            biased;
+            () = cancel.cancelled() => None,
+            answer = answered => answer.ok(),
+        };
+        lock(&self.shared.open).remove(&request_id);
+        let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
+        self.emit(EventBody::PlanAnswered { request_id: request_id.to_string(), approved });
+        match answer {
+            None => Err(ToolError::Interrupted("the plan was not answered".into())),
+            Some(PlanAnswer::Approve { mode }) => {
+                *lock(&self.shared.plan) = Some(plan);
+                // A yes to a plan that left us planning would mean nothing.
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
+                Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
+            }
+            Some(PlanAnswer::Revise { feedback }) => {
+                let said = feedback.filter(|text| !text.trim().is_empty());
+                let said = said.map(|text| format!(" They said: {text}")).unwrap_or_default();
+                failed(&format!("The person did not approve the plan.{said} Change it and show it again."))
+            }
+        }
     }
 
     async fn run_agent(&self, request: AgentRequest) -> Result<ToolOutput, ToolError> {

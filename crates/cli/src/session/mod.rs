@@ -7,6 +7,8 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+pub mod serve;
+mod stand_ins;
 
 use std::{
     path::{Path, PathBuf},
@@ -21,9 +23,10 @@ use blinkcode_account::{
 use blinkcode_api::Tool;
 use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
+    Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
+    SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -42,6 +45,7 @@ use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
+use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -49,8 +53,6 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
-/// What these need is not part of the engine yet, so they are not offered.
-const NOT_YET: [&str; 1] = ["ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -132,6 +134,7 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
+    let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -194,6 +197,7 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         .filter(|_| cli.effort.is_none())
         .or(settings.effort)
         .or(client.profile(&model).effort.default);
+    let review_by_profile = client.profile(&model).review;
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
     let start = json!({
         "type": "init",
@@ -212,16 +216,23 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         })),
     });
 
-    let permissions =
-        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let limits_of = Arc::new(config.clone());
+    let permissions = CarefulPermissions { config: Arc::clone(&limits_of), roots, cautious };
     let parts = Parts {
-        model: Arc::new(client.clone()),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
+        catalog: Arc::new(Models {
+            client,
+            settings: settings.models.clone(),
+            config: limits_of,
+            provider: provider.name,
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
+        servers: None,
         surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
         log: Arc::new(Log(saved.writer)),
     };
@@ -230,6 +241,8 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
         at_percent: settings.compaction.at_percent,
         instructions: settings.compaction.instructions.clone(),
     };
+    let review = settings.review.auto.unwrap_or(review_by_profile);
+    let review = review.then(|| ReviewOptions { model: settings.review.model.clone() });
     let limits = Limits {
         turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
         usd: budget,
@@ -256,11 +269,12 @@ pub async fn assemble(Request { args: cli, attended, folder }: Request<'_>) -> R
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key),
+            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
             agents,
+            review,
         },
     );
     Ok(Assembled {
@@ -281,17 +295,21 @@ fn failed(error: StoreError) -> Failure {
     }
 }
 
+/// The text of an option that takes JSON or the name of a file with it.
+fn file_or_json(option: &str, given: &str) -> Result<(String, String), Failure> {
+    if given.trim_start().starts_with('{') {
+        return Ok((format!("<{option}>"), given.to_owned()));
+    }
+    let text = std::fs::read_to_string(given)
+        .map_err(|error| usage(format!("{option}: the file {given} can't be read: {error}")))?;
+    Ok((given.to_owned(), text))
+}
+
 /// The command line counts as the strongest settings, so that one place decides what holds.
 fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Result<Config, Failure> {
     let mut options = Options::new(paths, cwd);
     for given in &cli.settings {
-        let (name, text) = if given.trim_start().starts_with('{') {
-            ("<--settings>".into(), given.clone())
-        } else {
-            let text = std::fs::read_to_string(given)
-                .map_err(|error| usage(format!("The settings file {given} can't be read: {error}")))?;
-            (given.clone(), text)
-        };
+        let (name, text) = file_or_json("--settings", given)?;
         options.command_line.push((name, text));
     }
     for folder in &cli.add_dir {
@@ -304,6 +322,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
         "deny": split_rules(&cli.disallowed_tools),
         "additionalDirectories": cli.add_dir,
     }});
+    if !cli.fallback_model.is_empty() {
+        own["fallbackModels"] = json!(cli.fallback_model);
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -457,10 +478,7 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     let own = config.settings().providers.get(name);
     let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
         (Some(preset), None) => preset,
-        (Some(mut preset), Some(url)) => {
-            preset.base_url.clone_from(url);
-            preset
-        }
+        (Some(preset), Some(url)) => preset.moved_to(url),
         (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
             Endpoint::anthropic_compatible(name, url)
         }
@@ -553,8 +571,7 @@ fn choose_tools(
     let denied = &config.settings().permissions.deny;
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
-        !NOT_YET.contains(&name)
-            && (attended || name != "AskUserQuestion")
+        (attended || name != "AskUserQuestion")
             && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });

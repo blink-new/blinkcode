@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use support::*;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout},
+    process::{Child, ChildStdin, ChildStdout, Command},
 };
 
 /// Only catches a hang.
@@ -30,17 +30,25 @@ struct Client {
 
 impl Client {
     fn silent(stage: &Stage) -> Self {
-        let mut child = stage.command(&["app-server"]).stdin(Stdio::piped()).spawn().unwrap();
+        Self::start(stage.command(&["app-server"]))
+    }
+
+    fn start(mut command: Command) -> Self {
+        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap()).lines();
         Self { input: child.stdin.take(), child, output }
     }
 
     async fn new(stage: &Stage) -> Self {
         let mut client = Self::silent(stage);
-        client.say(json!({"type": "hello", "version": 1, "client": "a test"})).await;
-        let hello = client.next().await;
-        assert_eq!((hello["type"].as_str(), hello["version"].as_u64()), (Some("hello"), Some(1)));
+        client.greet().await;
         client
+    }
+
+    async fn greet(&mut self) {
+        self.say(json!({"type": "hello", "version": 1, "client": "a test"})).await;
+        let hello = self.next().await;
+        assert_eq!((hello["type"].as_str(), hello["version"].as_u64()), (Some("hello"), Some(1)));
     }
 
     async fn say(&mut self, message: Value) {
@@ -182,6 +190,45 @@ async fn a_turn_is_stopped_while_another_session_works() {
     }
     client.command("a", json!({"type": "interrupt"})).await;
     assert_eq!(client.until("turn_finished").await["outcome"], "interrupted");
+    client.leave().await;
+}
+
+/// AGENT-450: what the company forbids at the start, no client gets later either.
+#[tokio::test]
+async fn a_client_gets_nothing_the_company_forbids() {
+    let company = tempfile::tempdir().unwrap();
+    let policy = json!({"policy": {"deniedModes": ["bypass"], "deniedModels": ["secret/*"]}});
+    std::fs::write(company.path().join("managed.json"), policy.to_string()).unwrap();
+    let stage = Stage::new([]).await;
+    let mut command = stage.command(&["app-server"]);
+    command.env("BLINKCODE_POLICY", company.path());
+    let mut client = Client::start(command);
+    client.greet().await;
+    client.open(&stage, "a", OpenFrom::New).await;
+    for (wish, stays) in [
+        (json!({"type": "set_permission_mode", "mode": "bypass"}), "The permission mode stays as it was"),
+        (json!({"type": "set_model", "model": "secret/plan"}), "The model stays as it was"),
+    ] {
+        client.command("a", wish).await;
+        let notice = client.until("notice").await["text"].as_str().unwrap().to_owned();
+        assert!(notice.contains(stays) && notice.contains("refused by your company"), "{notice}");
+    }
+    stage.model.push(write_call(&stage, "c1"));
+    client.prompt("a", "write it").await;
+    client.until("permission_requested").await;
+    assert_eq!(stage.asked()[0]["model"], MODEL);
+
+    let cwd = stage.project.path();
+    for (key, value) in [("permission_mode", "bypass"), ("model", "secret/plan")] {
+        client.say(json!({"type": "open", "session": "b", "cwd": cwd, key: value})).await;
+        let refused = loop {
+            let message = client.next().await;
+            if message["type"] == "refused" {
+                break message;
+            }
+        };
+        assert!(refused["message"].as_str().unwrap().contains("refused by your company"), "{refused}");
+    }
     client.leave().await;
 }
 

@@ -13,14 +13,14 @@ use blinkcode_protocol::{
     Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, RewindWish, Spent,
-    WentBack,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
+    RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::HookSet,
@@ -68,6 +68,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Let an agent that hasn't seen the work check every change once. `None` is no.
+    pub review: Option<ReviewOptions>,
 }
 
 /// Agents this session may start.
@@ -102,6 +104,9 @@ pub struct Resume {
 pub struct Session {
     orders: mpsc::Sender<Order>,
     pub(crate) shared: Arc<Shared>,
+    pub(crate) host: Arc<AgentHost>,
+    /// Calls from outside: those that change something wait for each other.
+    pub(crate) turns: Arc<RwLock<()>>,
     task: JoinHandle<()>,
 }
 
@@ -119,6 +124,8 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
+        let refused = parts.permissions.may_use(options.permission_mode).err();
+        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
         let resume = options.resume;
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
@@ -128,6 +135,8 @@ impl Session {
             retry: options.retry,
             hooks,
             evidence: Evidence::default(),
+            plan: Mutex::default(),
+            review: options.review,
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,
@@ -139,7 +148,8 @@ impl Session {
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
-            mode: Mutex::new(options.permission_mode),
+            mode: Mutex::new(mode),
+            may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             last_request: AtomicU64::new(0),
@@ -152,14 +162,23 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: options.permission_mode,
+                    permission_mode: mode,
                     version: options.version,
                     forked_from: None,
                 },
             );
         }
+        if let Some(reason) = refused {
+            let text = format!("This session asks before each change. {reason}");
+            shared.outbox.emit(None, EventBody::Notice { text });
+        }
         let wanted = Wanted { model: options.model, effort: options.effort };
-        let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
+        let window = shared.parts.catalog.info(&wanted.model).context_window;
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let host = AgentHost::make(Arc::clone(&shared), |host| {
+            host.wanted = Mutex::new(wanted);
+            host.tools = tools.with_servers(servers);
+        });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
         agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
@@ -171,9 +190,10 @@ impl Session {
             agent.resume(resume.messages, resume.turn);
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
+        let main = Arc::clone(&host);
         let desk =
             Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
-        Self { orders, shared, task: tokio::spawn(desk.run()) }
+        Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
     }
 
     /// False when the session has ended.
@@ -309,13 +329,22 @@ impl Desk {
             Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
-            Command::SetPermissionMode { mode } => shared.set_mode(mode),
-            Command::SetModel { model } => {
-                lock(&self.host.wanted).model = model;
-                self.take_over_settings();
-                // A call that waits to be sent again goes to the new model now.
-                self.host.shared.try_now();
+            Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
+            Command::SetPermissionMode { mode } => {
+                shared.set_mode(mode);
             }
+            Command::SetModel { model } => match shared.parts.catalog.find(&model) {
+                Ok(model) => {
+                    lock(&self.host.wanted).model = model;
+                    self.take_over_settings();
+                    // A call that waits to be sent again goes to the new model now.
+                    self.host.shared.try_now();
+                }
+                Err(reason) => {
+                    let text = format!("The model stays as it was. {reason}");
+                    self.host.emit(EventBody::Notice { text });
+                }
+            },
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();
@@ -457,6 +486,9 @@ impl Desk {
         }
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
+        if let Some(servers) = &self.host.shared.parts.servers {
+            servers.end().await;
+        }
         self.host.shared.outbox.finish();
     }
 }

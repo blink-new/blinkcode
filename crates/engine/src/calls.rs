@@ -52,11 +52,11 @@ enum Plan {
 
 /// A call that was understood. What is shown, asked, recorded and run is this one input.
 #[derive(Clone)]
-struct Ready {
+pub(crate) struct Ready {
     call: ToolCall,
     tool: Arc<dyn Tool>,
     input: Value,
-    only_reads: bool,
+    pub only_reads: bool,
 }
 
 impl AgentHost {
@@ -117,7 +117,7 @@ impl AgentHost {
         plans
     }
 
-    fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
+    pub fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
         let tool = self
             .tools
             .take(&call.name)
@@ -159,7 +159,7 @@ impl AgentHost {
         }
     }
 
-    async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
+    pub async fn run_one(self: Arc<Self>, mut ready: Ready, cancel: CancellationToken) -> ToolResult {
         let id = ready.call.id.clone();
         let refused = |text: String| ToolResult::error(&id, text);
         if cancel.is_cancelled() {
@@ -223,15 +223,25 @@ impl AgentHost {
     /// Instructions of a folder count from the moment work gets there. They go into the result,
     /// so everything sent before stays as it was.
     async fn tell_instructions(&self, touched: &[PathBuf], result: &mut ToolResult) {
+        if let Some(text) = self.told_by(touched).await {
+            result.content.push(ToolContent::Text { text: from_program(&text) });
+        }
+    }
+
+    /// What this agent has to be told because of these files.
+    pub(crate) async fn told_by(&self, touched: &[PathBuf]) -> Option<String> {
         if touched.is_empty() {
-            return;
+            return None;
         }
         let around = Arc::clone(&self.shared.parts.surroundings);
         let (agent, touched) = (self.id.clone(), touched.to_vec());
-        let told = spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await;
-        if let Some(text) = told.ok().flatten() {
-            result.content.push(ToolContent::Text { text: from_program(&text) });
-        }
+        spawn_blocking(move || around.touched(agent.as_deref(), &touched)).await.ok().flatten()
+    }
+
+    /// For a tool that runs without a call of the model.
+    pub(crate) fn context_for(self: &Arc<Self>, id: &str) -> ToolContext {
+        let (live, _) = mpsc::unbounded_channel();
+        self.context(id, live, &lock(&self.turn).clone())
     }
 
     /// Looks at the files before a command that may write.
@@ -510,7 +520,7 @@ impl AgentHost {
         ToolResult::error(&ready.call.id, format!("Not allowed, so it was not run. {reason}"))
     }
 
-    fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
+    pub fn refuse(&self, call: &ToolCall, reason: &str) -> ToolResult {
         self.finish(&call.id, ToolResult::error(&call.id, reason), Duration::ZERO, None)
     }
 

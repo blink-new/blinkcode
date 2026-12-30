@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope,
+    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -31,6 +31,7 @@ pub struct Parts {
     pub files: Arc<dyn Files>,
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
+    pub servers: Option<Arc<dyn Servers>>,
     pub log: Arc<dyn SessionLog>,
 }
 
@@ -40,10 +41,9 @@ pub trait ModelCatalog: Send + Sync {
     fn info(&self, model: &str) -> ModelInfo;
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +81,12 @@ pub trait Files: Send + Sync {
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
+
+    /// The same as a diff, for a reader who has not seen the files. Very long ones are cut, with
+    /// the names of what is left out.
+    fn diff_since(&self, _event: u64) -> String {
+        String::new()
+    }
 
     /// What going back to just before an event would do. Without one it is the last prompt.
     fn plan_rewind(&self, _to_event: Option<u64>) -> Result<RewindPlan, String> {
@@ -128,6 +134,37 @@ pub trait Surroundings: Send + Sync {
     fn forgotten(&self, agent_id: Option<&str>);
 }
 
+/// The tools of other people's servers. All agents of a session share the connections.
+#[async_trait::async_trait]
+pub trait Servers: Send + Sync {
+    /// Waits for servers that are still starting, a moment at most. Called before the first
+    /// request. Gives what the person should know, such as one that doesn't answer.
+    async fn ready(&self) -> Vec<String>;
+
+    /// The tools for one agent, whose model reads this many tokens at once.
+    fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+
+    /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
+    async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
+        None
+    }
+
+    /// The session is over. When this returns, nothing of theirs runs any more.
+    async fn end(&self);
+}
+
+/// Tools that come and go while a session runs.
+pub trait ToolSource: Send + Sync {
+    /// Takes in what changed. Called between turns only. The text tells the model about it.
+    fn update(&self) -> Option<String>;
+
+    /// Those to send with a request, new ones at the end.
+    fn tools(&self) -> Vec<Arc<dyn Tool>>;
+
+    /// Loads what fits words, or `select:name,name`, and gives it back.
+    fn find(&self, query: &str) -> Vec<ToolSpec>;
+}
+
 /// A skill, ready for the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillText {
@@ -167,6 +204,10 @@ pub trait Permissions: Send + Sync {
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
     }
+
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;

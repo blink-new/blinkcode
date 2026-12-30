@@ -123,10 +123,13 @@ async fn always_answers_the_other_open_questions_too() {
 
 #[tokio::test]
 async fn a_new_mode_settles_an_open_question() {
-    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
         .with(FakeTool::echo("Bash"))
         .asks_about("Bash");
+    // Only a session that began without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
     let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
     session.send(prompt_of("go")).await;
     wait_for(&session, "the question", is_question).await;
     session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;

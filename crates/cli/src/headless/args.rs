@@ -68,6 +68,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "NAME")]
     pub model: Option<String>,
 
+    /// Models to ask, in this order, when the first one can't answer
+    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    pub fallback_model: Vec<String>,
+
     /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,
@@ -132,6 +136,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Attach a file, or a folder's list of names
+    #[arg(short = 'f', long = "file", value_name = "FILE")]
+    pub file: Vec<PathBuf>,
+
+    /// Attach a picture
+    #[arg(short = 'i', long = "image", value_name = "FILE")]
+    pub image: Vec<PathBuf>,
+
     /// Agents the model may start: a file, or JSON such as
     /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
     #[arg(long, value_name = "FILE|JSON")]
@@ -170,7 +182,7 @@ fn effort(text: &str) -> Result<Effort, String> {
 }
 
 /// Takes our names and the ones scripts for other tools use.
-fn permission_mode(text: &str) -> Result<PermissionMode, String> {
+pub fn permission_mode(text: &str) -> Result<PermissionMode, String> {
     match text.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
         "default" | "manual" => Ok(PermissionMode::Default),
         "acceptedits" => Ok(PermissionMode::AcceptEdits),

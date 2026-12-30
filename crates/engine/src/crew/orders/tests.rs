@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use super::*;
 use crate::{
     AgentDefinition, CrewLimits, Limits, PermissionCheck, Permissions, Session, Spent, Verdict, meter::Meter,
-    place::Place,
+    place::Place, toolbox::Toolbox,
 };
 
 struct Copy;
@@ -37,6 +37,9 @@ impl Permissions for AllBut {
             return Verdict::Deny { reason: "Not part of this task.".into() };
         }
         Verdict::Allow { by: "plan".into(), confinement: blinkcode_api::Confinement::None }
+    }
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Ok(())
     }
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Ok(())
@@ -67,6 +70,7 @@ fn start(stage: &Stage) -> (Session, Arc<AgentHost>) {
     let session = stage.start();
     let host = AgentHost::make(Arc::clone(&session.shared), |host| {
         lock(&host.wanted).model = "main".into();
+        host.tools = Toolbox::new(host.shared.parts.tools.clone(), Vec::new());
     });
     (session, host)
 }

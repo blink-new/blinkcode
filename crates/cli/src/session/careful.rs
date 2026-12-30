@@ -1,8 +1,12 @@
 //! What a session may do until the permission engine and the sandbox are part of the program.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_config::Config;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
@@ -24,6 +28,8 @@ impl CommandRunner for NoCommands {
 /// rules, so it lets only reads inside the project through and asks about the rest. **No
 /// command runs, in no mode**: without the sandbox there would be nothing around it.
 pub struct CarefulPermissions {
+    /// What the company and the settings allow.
+    pub config: Arc<Config>,
     pub roots: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
@@ -45,6 +51,9 @@ impl Permissions for CarefulPermissions {
                          ready. Do what you can with the file tools, and say which command is left to run."
                         .into(),
             },
+            Access::Write { .. } if request.mode == PermissionMode::Plan => Verdict::Deny {
+                reason: "Plan mode changes no file. Show your plan with ExitPlanMode first.".into(),
+            },
             _ if self.cautious => ask("Your rules can't be applied, so every call is asked about.".into()),
             _ if request.mode == PermissionMode::Bypass => allow("mode bypass"),
             Access::None => allow("touches nothing"),
@@ -59,6 +68,10 @@ impl Permissions for CarefulPermissions {
             }
             _ => ask(format!("{} is not allowed by any rule.", request.tool)),
         }
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.config.may_use_mode(mode).map_err(|refused| format!("{refused}."))
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
@@ -90,6 +103,7 @@ fn is_protected(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blinkcode_config::{Options, Paths};
     use serde_json::json;
 
     fn verdict(mode: PermissionMode, access: Access, root: &Path) -> bool {
@@ -97,7 +111,15 @@ mod tests {
     }
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
-        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()], cautious };
+        let paths = Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+            home: None,
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
+        let config = Arc::new(Config::load(Options::new(paths, root)).unwrap());
+        let permissions = CarefulPermissions { config, roots: vec![root.to_path_buf()], cautious };
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })
@@ -120,6 +142,8 @@ mod tests {
         assert!(verdict(AcceptEdits, write(root.join("new/file")), &root));
         assert!(!verdict(AcceptEdits, write(root.join(".git/hooks/pre-commit")), &root));
         assert!(verdict(Bypass, write(root.join("a")), &root));
+        assert!(!verdict(PermissionMode::Plan, write(root.join("a")), &root));
+        assert!(verdict(PermissionMode::Plan, read(root.join("a")), &root));
         for mode in [Default, AcceptEdits, Bypass] {
             assert!(!verdict(mode, run.clone(), &root), "no command runs without a sandbox");
             assert!(

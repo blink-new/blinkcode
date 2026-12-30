@@ -35,6 +35,8 @@ mod orders;
 const NOTE: &str = include_str!("agent-note.md");
 /// The tool that starts agents.
 pub(crate) const TASK: &str = "Task";
+/// The tool that shows a plan.
+pub(crate) const PLAN: &str = "ExitPlanMode";
 /// A task longer than this belongs in a file.
 const LONGEST_TASK: usize = 400_000;
 /// What a report may add to the conversation of the one who asked, in characters.
@@ -246,6 +248,11 @@ impl Crew {
         })
     }
 
+    /// Whether there is a kind of agent with exactly this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.definitions.iter().any(|kind| kind.name == name)
+    }
+
     pub fn is_busy(&self) -> bool {
         lock(&self.members).values().any(|member| member.busy)
     }
@@ -424,18 +431,19 @@ impl AgentHost {
         }
         let id = format!("a{}", crew.last.fetch_add(1, Ordering::Relaxed) + 1);
         let effort = kind.effort.or(using.effort);
+        let own_mode = kind.permission_mode.map(|mode| self.allowed_mode(mode, &kind.name));
         let place = place.unwrap_or_else(|| self.place_for(&id));
         let purses = self.purses_for(&place);
         let host = AgentHost::make(Arc::clone(&self.shared), |host| {
             host.id = Some(id.clone());
-            host.tools = self.tools_for(&kind).with(tools);
+            host.tools = self.tools_for(&kind, &model).with(tools);
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
-            host.own_mode = kind.permission_mode;
+            host.own_mode = own_mode;
             host.always_background = kind.background;
         });
         let own_words = !kind.prompt.trim().is_empty();
@@ -474,6 +482,15 @@ impl AgentHost {
         Ok(id)
     }
 
+    /// The mode an agent's file asks for, or the one that asks about each change when nobody may use
+    /// it. A mode the agent above doesn't have is no matter for this: it never gets more than that.
+    fn allowed_mode(&self, mode: PermissionMode, agent: &str) -> PermissionMode {
+        let Err(reason) = self.shared.parts.permissions.may_use(mode) else { return mode };
+        let text = format!("The agent {agent} asks before each change, and not as its file says. {reason}");
+        self.emit(EventBody::Notice { text });
+        PermissionMode::Default
+    }
+
     /// An agent of ours that works on the same request right now.
     fn same_task(self: &Arc<Self>, task: &str) -> Option<String> {
         let members = lock(&self.shared.crew.members);
@@ -510,19 +527,30 @@ impl AgentHost {
         }
     }
 
-    fn tools_for(&self, kind: &AgentDefinition) -> Toolbox {
+    fn tools_for(&self, kind: &AgentDefinition, model: &str) -> Toolbox {
         let deepest = self.depth + 1 >= self.shared.crew.limits.depth;
-        let listed =
-            |list: &[String], name: &str| list.iter().any(|rule| rule.split('(').next() == Some(name));
-        let wanted = |name: &str| kind.tools.as_ref().is_some_and(|list| listed(list, name));
-        let may_use = |name: &str| {
-            // Only the main agent talks with the person about plans.
-            name != "ExitPlanMode"
-                && !(deepest && name == TASK)
-                && (kind.tools.is_none() || wanted(name))
-                && !listed(&kind.without_tools, name)
+        let names = |list: &[String]| -> Vec<String> {
+            list.iter().map(|rule| rule.split('(').next().unwrap_or(rule).trim().to_owned()).collect()
         };
-        self.tools.part(may_use, wanted)
+        let (only, without) = (kind.tools.as_deref().map(names), names(&kind.without_tools));
+        let wanted = only.clone().unwrap_or_default();
+        let at_once = move |name: &str| wanted.iter().any(|listed| listed == name);
+        let may_use = move |name: &str| {
+            // `mcp__server` stands for all of its tools.
+            let fits = |listed: &String| {
+                name.strip_prefix(listed.as_str()).is_some_and(|rest| {
+                    rest.is_empty() || listed.starts_with("mcp__") && rest.starts_with("__")
+                })
+            };
+            // Only the main agent talks with the person about plans.
+            name != PLAN
+                && !(deepest && name == TASK)
+                && only.as_ref().is_none_or(|only| only.iter().any(fits))
+                && !without.iter().any(fits)
+        };
+        let window = self.shared.parts.catalog.info(model).context_window;
+        let servers = self.shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        self.tools.part(servers, may_use, at_once)
     }
 
     fn wake_agent(
@@ -688,19 +716,7 @@ impl AgentHost {
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.
     fn fit_report(&self, id: &str, words: &str) -> String {
-        let harmless = [
-            "program-note",
-            "earlier-work",
-            "agent-report",
-            "environment",
-            "instructions",
-            "system-reminder",
-        ]
-        .iter()
-        .fold(words.to_owned(), |text, mark| {
-            text.replace(&format!("<{mark}"), &format!("‹{mark}"))
-                .replace(&format!("</{mark}"), &format!("‹/{mark}"))
-        });
+        let harmless = defang(words);
         let count = harmless.chars().count();
         if count <= LONGEST_REPORT {
             return harmless;
@@ -748,6 +764,26 @@ impl AgentHost {
             self.woken.notified().await;
         }
     }
+}
+
+/// Takes the meaning out of our own marks in a text that others wrote.
+pub(crate) fn defang(text: &str) -> String {
+    let marks = [
+        "program-note",
+        "earlier-work",
+        "agent-report",
+        "environment",
+        "instructions",
+        "system-reminder",
+        "task",
+        "change",
+        "skill",
+        "attached",
+    ];
+    marks.iter().fold(text.to_owned(), |text, mark| {
+        text.replace(&format!("<{mark}"), &format!("‹{mark}"))
+            .replace(&format!("</{mark}"), &format!("‹/{mark}"))
+    })
 }
 
 async fn stopped(stop: &CancellationToken, turn: Option<&CancellationToken>) {
