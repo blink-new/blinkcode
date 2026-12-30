@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use blinkcode_protocol::{
     Cost, Receipt, Usage,
-    report::{Check, FileCount},
+    report::{Check, FileCount, Review},
 };
 
 use crate::{
@@ -49,7 +49,7 @@ impl Checked {
 /// Where a turn began.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mark {
-    now: u64,
+    pub now: u64,
     pub event: u64,
     reading: Reading,
 }
@@ -66,6 +66,11 @@ impl Evidence {
         let mut state = lock(&self.0);
         state.now += 1;
         state.now
+    }
+
+    /// Whether files are other than they were at this moment.
+    pub fn changed_after(&self, now: u64) -> bool {
+        lock(&self.0).last_change > now
     }
 
     pub fn mark(&self, event: u64, reading: Reading) -> Mark {
@@ -121,7 +126,14 @@ impl Evidence {
     }
 
     /// The receipt for what happened since `from`.
-    pub fn receipt(&self, from: Mark, answer: &str, files: FileCount, reading: Reading) -> Receipt {
+    pub fn receipt(
+        &self,
+        from: Mark,
+        answer: &str,
+        files: FileCount,
+        review: Option<Review>,
+        reading: Reading,
+    ) -> Receipt {
         let claims = self.unproved(answer).into_iter();
         let unproved = claims.map(|(claim, _)| claim.trim_end_matches(['.', '!', '。']).to_owned()).collect();
         let state = lock(&self.0);
@@ -135,7 +147,7 @@ impl Evidence {
             .collect();
         checks.drain(..checks.len().saturating_sub(MOST_CHECKS));
         let (usage, cost) = reading.since(&from.reading);
-        Receipt { checks, unproved, review: None, files, usage, cost }
+        Receipt { checks, unproved, review, files, usage, cost }
     }
 }
 
@@ -242,7 +254,8 @@ mod tests {
     fn the_receipt_says_what_was_not_checked() {
         let evidence = Evidence::default();
         let start = evidence.mark(0, Reading::default());
-        let receipt = |answer| evidence.receipt(start, answer, FileCount::default(), Reading::default());
+        let receipt =
+            |answer| evidence.receipt(start, answer, FileCount::default(), None, Reading::default());
         assert_eq!(
             receipt("Hello."),
             Receipt { cost: Some(Cost { usd: 0.0, reported: true }), ..Receipt::default() }
@@ -257,7 +270,7 @@ mod tests {
         assert_eq!((made.checks.len(), made.unproved.len()), (1, 0));
         assert_eq!(made.checks[0].summary.as_deref(), Some("4 passed, 1 failed"));
         let next = evidence.mark(9, Reading::default());
-        let later = evidence.receipt(next, "As I said.", FileCount::default(), Reading::default());
+        let later = evidence.receipt(next, "As I said.", FileCount::default(), None, Reading::default());
         assert!(later.checks.is_empty(), "a check belongs to the turn it ran in");
     }
 }

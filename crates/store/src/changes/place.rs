@@ -150,12 +150,22 @@ pub(crate) fn not_a_file(meta: &fs::Metadata) -> &'static str {
 
 /// Read a file that nobody changes meanwhile. `None` when somebody keeps doing so.
 pub(crate) fn read_steady(path: &Path, most: u64) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
+    read_steady_and(path, most, || ())
+}
+
+/// `seen` runs each time the size is known and nothing has been read yet.
+fn read_steady_and(
+    path: &Path,
+    most: u64,
+    mut seen: impl FnMut(),
+) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
     for _ in 0..3 {
         let (file, meta) = open_file(path)?;
         let before = stat_of(&meta);
         if before.size > most {
             return Err(io::Error::new(io::ErrorKind::FileTooLarge, "it is too large"));
         }
+        seen();
         let mut bytes = Vec::with_capacity(before.size as usize);
         // One byte more shows that it grew, and a file that never ends does not hold us.
         (&file).take(before.size + 1).read_to_end(&mut bytes)?;
@@ -622,4 +632,32 @@ pub(crate) fn sync_all(path: &Path) {
     let _ = path;
     #[cfg(unix)]
     rustix::fs::sync();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// STATE-095: a file that never stops growing doesn't hold us, and is not taken for whole.
+    #[test]
+    fn a_growing_file_is_not_read_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        fs::write(&path, "start").unwrap();
+        let size = || fs::metadata(&path).unwrap().len();
+        let grow = || {
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(&[b'x'; 100]).unwrap();
+        };
+        // It grows under every look: after three we give up, and take no half of it.
+        assert!(read_steady_and(&path, 1 << 30, grow).unwrap().is_none());
+        assert_eq!(size(), 305);
+        // It grows once more and then stands still.
+        let mut once = Some(grow);
+        let read = read_steady_and(&path, 1 << 30, || once.take().into_iter().for_each(|grow| grow()));
+        let (bytes, stat, _) = read.unwrap().unwrap();
+        assert_eq!((bytes.len() as u64, stat.size, size()), (405, 405, 405));
+        assert!(read_steady(&path, 3).is_err());
+        assert!(read_steady(&path, 1 << 30).unwrap().is_some());
+    }
 }

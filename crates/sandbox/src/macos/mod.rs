@@ -10,12 +10,13 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use tokio::net::TcpSocket;
 
 use crate::{
-    plan::{Plan, Rule, Wanted},
+    plan::{Lookup, Plan, Rule, Wanted},
     proxy::{Policy as Hosts, Proxy},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
@@ -103,6 +104,10 @@ impl Walls {
         None
     }
 
+    pub fn pause(&self, longest: Duration) {
+        std::thread::sleep(crate::running::PAUSE.min(longest));
+    }
+
     pub fn kill(&self) {}
 }
 
@@ -116,12 +121,14 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: confined.hidden,
         shown: confined.shown,
         ours: confined.ours,
         at_home: confined.at_home,
         kept: confined.kept,
         is_placeholder: &|_| false,
+        lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
     policy.folders(&plan);

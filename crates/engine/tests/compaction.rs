@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Compaction, Resume};
-use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Role, TurnOutcome};
+use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Message, Role, TurnOutcome};
 use support::*;
 
 /// A model that can read 20,000 tokens and begins to make room at 16,000.
@@ -287,4 +287,29 @@ async fn words_survive_a_restart_and_another_summary() {
     assert!(first.contains("Never push to main.") && first.contains("Now fix it."));
     assert!(first.contains("Second.") && !first.contains("First."));
     assert_eq!(first.matches("Always use tabs.").count(), 1);
+}
+
+/// A session of 20,000 messages that is far larger than the window. Work that grows with the
+/// square of them would take minutes before the first request leaves.
+#[tokio::test]
+async fn a_huge_session_is_summarised_before_anybody_gives_up() {
+    let mut stage = Stage::new([say("Here I am.")]).summarises([say("A long story.")]);
+    let words = "a few words of a long story that nobody reads to its end ".repeat(4);
+    let messages = (0..10_000)
+        .flat_map(|n| [Message::user(format!("{n} {words}")), Message::assistant(format!("{n} {words}"))]);
+    stage.resume = Some(Resume { messages: messages.collect(), turn: 10_000, ..Resume::default() });
+    let session = stage.start();
+    session.send(prompt_of("go on")).await;
+    let answered = async {
+        while let Some(event) = session.next_event().await {
+            if matches!(event.body, EventBody::TurnFinished { .. }) {
+                return;
+            }
+        }
+    };
+    // Far more than it needs. It only ends a test that would go on for ever.
+    tokio::time::timeout(std::time::Duration::from_secs(60), answered).await.expect("it is done in time");
+    assert_eq!(stage.requests().len(), 1);
+    let summary = stage.model.summary_requests.lock().unwrap()[0].messages.len();
+    assert!(summary > 1 && summary < 20_000, "{summary}");
 }

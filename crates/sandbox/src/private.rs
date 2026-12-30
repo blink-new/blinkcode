@@ -7,7 +7,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Grant, plan::Kept};
+use crate::{
+    Grant,
+    plan::{Kept, real},
+};
 
 /// Below the home folder, on every system.
 const HOME: &[&str] = &[
@@ -203,6 +206,20 @@ pub(crate) fn kept() -> Vec<Kept> {
     folders.chain([Kept::cache(crate::folders::cache())]).collect()
 }
 
+/// Takes those off the list that the caller names, and gives what is to be shown then: they, and
+/// what was named inside a hidden place that stays.
+pub(crate) fn open(hidden: &mut Vec<PathBuf>, readable: &[PathBuf], unreadable: &[PathBuf]) -> Vec<PathBuf> {
+    // Looking up all of them takes a while, and nearly nobody names any.
+    if readable.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<_> = hidden.iter().chain(unreadable).map(|place| real(place)).collect();
+    let mut named: Vec<_> = readable.iter().map(|place| real(place)).collect();
+    hidden.retain(|place| !named.contains(&real(place)));
+    named.retain(|path| around.iter().any(|place| path.starts_with(place)));
+    named
+}
+
 /// The socket of the agent that holds the person's SSH keys.
 pub(crate) fn ssh_agent() -> Option<PathBuf> {
     folder("SSH_AUTH_SOCK").and_then(|socket| socket.canonicalize().ok())
@@ -240,8 +257,13 @@ pub(crate) fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 
-/// What the system has in its list of users.
+/// What the system has in its list of users. It stays the same while we run.
 fn home_on_file() -> Option<PathBuf> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home_on_file).clone()
+}
+
+fn find_home_on_file() -> Option<PathBuf> {
     let mut space = vec![0; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: the entry points into `space`, which is as long as we say and outlives the copy.

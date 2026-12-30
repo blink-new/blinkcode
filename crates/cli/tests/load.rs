@@ -110,6 +110,16 @@ async fn a_tool_call_takes_10_ms() {
 fn the_first_frame_is_there_within_50_ms() {
     use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
     let home = tempfile::tempdir().unwrap();
+    // Somebody who is signed in, and no network, as on a train.
+    let nowhere = "http://127.0.0.1:9";
+    let environment: Vec<(String, String)> = [
+        ("HOME", home.path().to_str().unwrap()),
+        ("BLINK_API_KEY", support::KEY),
+        ("BLINK_APIS_URL", nowhere),
+        ("BLINK_APP_URL", nowhere),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .to_vec();
     for (what, answers) in
         [("with answers", Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")), ("without", Answers::none())]
     {
@@ -119,7 +129,7 @@ fn the_first_frame_is_there_within_50_ms() {
                     program: env!("CARGO_BIN_EXE_blinkcode").into(),
                     args: Vec::new(),
                     cwd: home.path().into(),
-                    env: vec![("HOME".into(), home.path().display().to_string())],
+                    env: environment.clone(),
                     rows: 40,
                     cols: 120,
                 };
@@ -131,4 +141,19 @@ fn the_first_frame_is_there_within_50_ms() {
         println!("start to first frame, {what}: {:?} in the middle, {:?} at most", times[10], times[20]);
         assert!(times[10] < Duration::from_millis(50), "{what}: {:?}", times[10]);
     }
+}
+
+/// The variable with which tests stand in for the company's folder must mean nothing in a program
+/// people get: with it anybody could take the company's rules away.
+#[tokio::test]
+#[ignore = "about the optimised build: run with --release"]
+async fn a_released_program_takes_the_companys_folder_from_nobody() {
+    let stage = Stage::new([Reply::text("Hi.")]).await;
+    let company = stage.home.path().join("company");
+    std::fs::create_dir(&company).unwrap();
+    std::fs::write(company.join("managed.json"), "broken").unwrap();
+    let mut command = stage.command(&["-p", "hi"]);
+    command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+    let ended = stage.end(command, None).await;
+    assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""), "the folder was read");
 }

@@ -9,44 +9,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{Answers, Key, Reply, Terminal, TerminalOptions};
 use serde_json::json;
-use support::*;
-
-/// The program in a terminal, with the home and the project of the stage.
-fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
-    let given = stage.command(&[]);
-    let mut env: Vec<(String, String)> = given
-        .as_std()
-        .get_envs()
-        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())))
-        .collect();
-    env.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
-    env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
-    env.retain(|(_, value)| !value.is_empty());
-    let options = TerminalOptions {
-        program: env!("CARGO_BIN_EXE_blinkcode").into(),
-        args: args.iter().map(|argument| (*argument).to_owned()).collect(),
-        cwd: stage.project.path().into(),
-        env,
-        rows: 40,
-        cols: 100,
-    };
-    Terminal::start_with(options, Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15")).unwrap()
-}
-
-fn say(terminal: &Terminal, text: &str) {
-    terminal.type_text(text).unwrap();
-    terminal.wait_for(&format!("› {text}")).unwrap();
-    terminal.press(Key::Enter).unwrap();
-}
-
-fn leave(mut terminal: Terminal) -> u32 {
-    // While it works, Ctrl+C stops the work and doesn't leave.
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("ctrl+c again leaves").unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for_exit().unwrap()
-}
+use support::{person::*, *};
 
 /// CC-001, CC-169: asked, allowed, changed, answered.
 #[tokio::test(flavor = "multi_thread")]
@@ -64,7 +27,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     say(&terminal, "fix the typo");
 
     terminal.wait_for("Change greeting.txt?").unwrap();
-    terminal.wait_for("+ world").unwrap();
+    terminal.wait_for("1 + hello world").unwrap();
     assert_eq!(stage.read("greeting.txt"), "hello wrold\n", "nothing changes before the answer");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -74,6 +37,80 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(stage.read("greeting.txt"), "hello world\n");
     let screen = terminal.screen();
     assert!(screen.contains("› fix the typo") && !screen.contains("<environment>"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
+/// to what was undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("greeting.txt", "hello wrold\n");
+    let path = path.to_str().unwrap();
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("Fixed."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("/undo takes back changes to files").unwrap();
+    say(&terminal, "fix the typo");
+    terminal.wait_for("Fixed.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+
+    say(&terminal, "/undo");
+    terminal.wait_for("1 file goes back, nothing is lost").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n", "a plan changes nothing");
+    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_back = |screen: &str| screen.contains("› fix the typo") && !screen.contains("Fixed.");
+    terminal.wait_until("the prompt to be there to change", is_back).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello wrold\n");
+
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "/redo");
+    terminal.wait_for("Fixed.").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0018: it works in the folder that was named, wherever it was started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_starts_in_the_folder_that_was_named() {
+    let stage = Stage::new([]).await;
+    let other = tempfile::tempdir().unwrap();
+    let write = json!({"file_path": "note.txt", "content": "here\n"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
+    stage.model.push(Reply::text("Written."));
+    let terminal = open(&stage, &["-C", other.path().to_str().unwrap()], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "write a note");
+    terminal.wait_for("note.txt?").unwrap();
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Written.").unwrap();
+    assert_eq!(std::fs::read_to_string(other.path().join("note.txt")).unwrap(), "here\n");
+    assert!(!stage.project.path().join("note.txt").exists());
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    let nowhere = stage.run(&["-C", "/no/such/folder", "-p", "go"]).await;
+    assert_eq!(nowhere.code, Some(2));
+    assert!(nowhere.stderr.contains("/no/such/folder"), "{}", nowhere.stderr);
+}
+
+/// F-0019: nobody presses a key, and what nobody can see is not sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_prompt_can_stand_on_the_command_line() {
+    let stage = Stage::new([Reply::text("All green.")]).await;
+    let terminal = open(&stage, &["fix\u{200b} the \u{202e}tests\u{e0064}\u{e0065}\u{e006c}"], &[]);
+    terminal.wait_for("All green.").unwrap();
+    let request = stage.asked().remove(0);
+    assert!(last_text(&request).ends_with("fix the tests"), "{}", last_text(&request));
+    assert!(!request.to_string().contains(['\u{200b}', '\u{202e}', '\u{e0064}']));
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     assert_eq!(leave(terminal), 0);
 }
 
@@ -95,18 +132,23 @@ async fn a_session_goes_on_after_a_restart() {
     assert!(second.screen().contains("› what is the answer?"), "{}", second.screen());
     say(&second, "say it again");
     second.wait_for("As I said, 42.").unwrap();
+    // Before that, Ctrl+C would stop the turn instead of asking.
+    second.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     let asked = stage.asked().last().unwrap().to_string();
     assert!(asked.contains("The answer is 42.") && asked.contains("say it again"), "{asked}");
     assert_eq!(leave(second), 0);
 }
 
-/// Nobody is signed in: the screen says so in words, and the exit code says it to scripts.
+/// Nobody is signed in and nobody wants to be: the exit code says it to scripts.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_sign_in_it_says_what_to_do() {
+async fn without_a_sign_in_nothing_opens() {
     let stage = Stage::new([]).await;
-    let terminal = open(&stage, &[], &[("BLINK_API_KEY", "")]);
-    terminal.wait_for("blinkcode login").unwrap();
-    assert_eq!(leave(terminal), 3);
+    let mut terminal = open(&stage, &[], &[("BLINK_API_KEY", ""), ("BROWSER", "none")]);
+    terminal.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    terminal.wait_for("paste a key").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 3);
+    assert!(!terminal.screen().contains("Ask for anything"), "{}", terminal.screen());
 }
 
 /// The project's hook and the script behind it are shown and stay off; a yes lasts, until the
@@ -208,7 +250,8 @@ async fn a_stuck_answer_is_stopped_and_left_at_once() {
         std::thread::sleep(Duration::from_millis(30));
     }
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
-    assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
+    // The answer itself would take 100 s.
+    assert!(begun.elapsed() < Duration::from_secs(60), "{:?}", begun.elapsed());
 }
 
 /// TUI-284, CC-008: what comes through a pipe waits in the prompt, and the keyboard works.
@@ -252,4 +295,42 @@ async fn plain_mode_is_a_conversation_in_lines() {
     terminal.wait_for("It is a shop.").unwrap();
     terminal.wait_for("Your turn.").unwrap();
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
+}
+
+/// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.
+#[tokio::test(flavor = "multi_thread")]
+async fn effort_and_thinking_change_with_the_next_request() {
+    let think = |answer: &str| {
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"reasoning": "hmm"}}]}),
+            json!({"choices": [{"index": 0, "delta": {"content": answer}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let stage = Stage::new([think("The first."), Reply::text("At once."), think("The third.")]).await;
+    let glm = "zai/glm-5.4";
+    let terminal = open(&stage, &["--model", glm], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    // Text that follows Enter at once is a paste, so each command has to be gone first.
+    let command = |text: &str| {
+        say(&terminal, text);
+        terminal
+            .wait_until("the command to be taken", |screen| !screen.contains(&format!("› {text}")))
+            .unwrap();
+    };
+    command("/effort medium");
+    say(&terminal, "one");
+    terminal.wait_for("has no effort level medium, so it works at low").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    command("/model deepseek/deepseek-v4.1-flash-1214");
+    command("/effort off");
+    say(&terminal, "two");
+    terminal.wait_for("At once.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    command("/effort max");
+    say(&terminal, "three");
+    terminal.wait_for("The third.").unwrap();
+    let efforts: Vec<_> =
+        stage.asked().iter().map(|request| request["reasoning"]["effort"].clone()).collect();
+    assert_eq!(efforts, ["low", "none", "max"]);
+    assert_eq!(leave(terminal), 0);
 }

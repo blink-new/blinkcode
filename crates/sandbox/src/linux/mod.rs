@@ -17,6 +17,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 pub use net::Session;
@@ -25,7 +26,7 @@ use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
-    plan::{Filler, Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -63,6 +64,16 @@ impl Walls {
         Some(self.space.is_alive())
     }
 
+    /// Until something may have ended. The system says when, so this is never too long.
+    pub fn pause(&self, longest: Duration) {
+        if self.space.is_alive() {
+            self.space.is_alive_after(longest);
+        } else {
+            // Bubblewrap itself is on its way out.
+            std::thread::sleep(crate::running::PAUSE);
+        }
+    }
+
     pub fn kill(&self) {
         self.space.kill();
     }
@@ -77,6 +88,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     if let Some(port) = net.proxy() {
         confined.reach_through(port);
     }
+    let lookup = Lookup::default();
     let locks = crate::folders::cache().join("locks");
     // Which places are missing, and that they stay so, is settled in one go.
     let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
@@ -85,16 +97,18 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     hidden.push(locks.clone());
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
-    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
+    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: &hidden,
         shown: confined.shown,
         ours: confined.ours,
         at_home: confined.at_home,
         kept: confined.kept,
         is_placeholder: &|place| turn.is_placeholder(place),
+        lookup: &lookup,
     })?;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
     let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
@@ -104,7 +118,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts"]);
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
-    mounts::add(&mut options, &plan, &placeholders.places, confined)?;
+    mounts::add(&mut options, &plan, &placeholders.places, confined, &lookup)?;
     options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
     for (name, value) in &confined.environment {
         options.add([OsStr::new("--setenv"), name, value]);

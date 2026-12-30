@@ -111,7 +111,7 @@ mod unix {
     use std::{
         ffi::{OsStr, OsString},
         fs::File,
-        os::fd::OwnedFd,
+        os::{fd::OwnedFd, unix::fs::FileTypeExt},
         path::{Path, PathBuf},
         sync::OnceLock,
         time::Duration,
@@ -143,6 +143,7 @@ mod unix {
         pub environment: Vec<(OsString, OsString)>,
         pub cwd: &'a Path,
         pub writable: &'a [PathBuf],
+        pub read_only: &'a [PathBuf],
         pub hidden: &'a [PathBuf],
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
@@ -204,7 +205,14 @@ mod unix {
     /// The only sure sign that commands can be confined here is one that was.
     async fn try_out() -> Result<(), String> {
         let runner = SandboxRunner::new();
-        let nothing = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: false };
+        let nothing = Confinement::Sandbox {
+            writable: vec![],
+            read_only: vec![],
+            unreadable: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        };
         let request = CommandRequest {
             command: "exit 7".into(),
             cwd: PathBuf::from("/"),
@@ -212,7 +220,7 @@ mod unix {
             confinement: nothing,
             terminal: None,
         };
-        let mut command = runner.confine(&request, &[], &[], false).await?;
+        let mut command = runner.confine(&request).await?;
         match command.wait().await {
             Ok(7) => Ok(()),
             other => Err(format!("a test command ended with {other:?}")),
@@ -223,24 +231,21 @@ mod unix {
         pub(super) async fn run(&self, request: CommandRequest) -> Result<Running, CommandError> {
             match &request.confinement {
                 Confinement::None => plain(&request).map_err(|error| CommandError::Start(error.to_string())),
-                Confinement::Sandbox { writable, unreadable, network } => {
+                Confinement::Sandbox { .. } => {
                     if let Some(why) = why_unconfined() {
                         return Err(CommandError::Sandbox(why.into()));
                     }
-                    self.confine(&request, writable, unreadable, *network)
-                        .await
-                        .map_err(CommandError::Sandbox)
+                    self.confine(&request).await.map_err(CommandError::Sandbox)
                 }
             }
         }
 
-        async fn confine(
-            &self,
-            request: &CommandRequest,
-            writable: &[PathBuf],
-            unreadable: &[PathBuf],
-            network: bool,
-        ) -> Result<Running, String> {
+        async fn confine(&self, request: &CommandRequest) -> Result<Running, String> {
+            let Confinement::Sandbox { writable, read_only, unreadable, readable, unix_sockets, network } =
+                &request.confinement
+            else {
+                return Err("it was to run without a sandbox".into());
+            };
             let temporary = self.temporary()?;
             let cwd = real(&request.cwd);
             let project = writable.iter().map(|root| real(root)).find(|root| cwd.starts_with(root));
@@ -264,12 +269,25 @@ mod unix {
                 variables.push(("SSH_AUTH_SOCK".into(), agent.clone().into_os_string()));
                 sockets.push(agent);
             }
+            // What the person named, and nothing that a command has made of it since.
+            let allowed: Vec<_> = writable.iter().map(|root| real(root)).collect();
+            let settle = |paths: &[PathBuf]| -> Result<Vec<_>, String> {
+                paths.iter().map(|path| plan::settled(path, &allowed)).collect()
+            };
+            // One that isn't there may still come, and on macOS it is open then. Naming a file or a
+            // folder opens nothing.
+            let is_socket =
+                |path: &PathBuf| path.metadata().map_or(true, |about| about.file_type().is_socket());
+            sockets.extend(settle(unix_sockets)?.into_iter().filter(is_socket));
             let (at_home, kept) = (plan::at_home(), private::kept());
             let mut hidden = private::private_places();
+            let opened = private::open(&mut hidden, &settle(readable)?, unreadable);
             hidden.extend_from_slice(unreadable);
             // No session can look into the folder of another.
             hidden.push(temporary.shared.clone());
             let mut shown = private::shown(grants);
+            // One that may be written to as well needs no rule that says less.
+            shown.extend(opened.into_iter().filter(|path| !writable.iter().any(|root| real(root) == *path)));
             shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
             let ours = [temporary.own.clone(), cache];
             let environment = environment(&request.env, &request.cwd, Some(variables));
@@ -282,6 +300,7 @@ mod unix {
                     environment: environment.clone(),
                     cwd: &request.cwd,
                     writable,
+                    read_only,
                     hidden: &hidden,
                     shown: &shown,
                     ours: &ours,

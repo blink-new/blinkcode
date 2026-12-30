@@ -43,6 +43,9 @@ impl Session {
         let confinement = network.map_or(Confinement::None, |network| Confinement::Sandbox {
             writable: vec![self.project.clone()],
             unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             network,
         });
         let (command, cwd) = (command.into(), self.project.clone());

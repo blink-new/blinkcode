@@ -995,7 +995,14 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             "{why}"
         );
         assert_eq!(why.matches(". ").count(), 0, "one sentence: {why}");
-        let confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: false };
+        let confinement = Confinement::Sandbox {
+            writable: vec![],
+            unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        };
         let folder = std::path::PathBuf::from(std::env::var_os("TMPDIR").unwrap());
         let request = blinkcode_api::CommandRequest {
             command: "touch ran".into(),

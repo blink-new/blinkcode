@@ -9,7 +9,7 @@ use std::{
     io::{Read, Write},
 };
 
-use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult};
+use blinkcode_protocol::{ErrorKind, EventBody, HookOutcome, Message, Part, Role, ToolResult};
 use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
 
@@ -61,14 +61,21 @@ fn resuming_goes_on_where_it_stopped() {
     add(&session, assistant("hi"));
     add(&session, spent("model-a", 5, Some(0.25)));
     add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let helper = |name: &str| EventBody::AgentStarted {
+        id: name.into(),
+        name: name.into(),
+        model: "model-c".into(),
+        task: "help".into(),
+    };
+    add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
     assert_eq!(agent.unsaved, None);
     let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
     drop(session);
 
     let session = place.store.resume(&id).unwrap();
-    assert_eq!(session.last_seq(), 8);
-    assert_eq!(add(&session, user("again")), 9);
+    assert_eq!(session.last_seq(), 9);
+    assert_eq!(add(&session, user("again")), 10);
     let reader = session.reader().unwrap();
     assert_eq!(reader.recovery(), &Default::default());
     let state = reader.replay(None).unwrap();
@@ -79,7 +86,8 @@ fn resuming_goes_on_where_it_stopped() {
     assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
     assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
     let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
-    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+    assert_eq!(prompts, [(3, "hello".into()), (10, "again".into())]);
+    assert_eq!(state.agents, 1, "STATE-190: the next agent gets a name of its own");
 }
 
 /// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
@@ -312,6 +320,14 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
     assert_eq!(messages[1].plain_text(), "another way");
     assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    // MODEL-270: what the parent spent is counted there, and only there.
+    let _ = child.append(None, spent("m", 1, Some(0.5))).unwrap();
+    let grandchild = place.store.fork(child.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = grandchild.append(None, spent("m", 1, Some(0.25))).unwrap();
+    let usd = |session: &blinkcode_store::SessionWriter| {
+        session.reader().unwrap().replay(None).unwrap().spent["m"].usd
+    };
+    assert_eq!((usd(&child), usd(&grandchild)), (0.5, 0.25));
     let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
@@ -428,6 +444,37 @@ fn damage_costs_only_what_is_damaged() {
     }
 }
 
+/// STATE-180: a field called `message` is a text in some events, and only in one a message.
+#[test]
+fn an_error_in_a_session_is_not_damage() {
+    let place = Place::new();
+    let session = place.start();
+    let hook = EventBody::HookFinished {
+        event: "Stop".into(),
+        name: "check".into(),
+        outcome: HookOutcome::Blocked,
+        exit_code: Some(2),
+        message: Some("Not done yet".into()),
+        duration_ms: 1,
+    };
+    let error = EventBody::Error { kind: ErrorKind::SignIn, message: "No \"key\".".into(), url: None };
+    let all = [hook, error, user("go on")];
+    for body in &all {
+        add(&session, body.clone());
+    }
+    let id = session.id().clone();
+    drop(session);
+    for _ in ["from the lines", "from the offsets"] {
+        let reader = place.store.read(&id).unwrap();
+        assert_eq!((&reader.recovery().broken, reader.recovery().missing.len()), (&Vec::new(), 0));
+        let last = reader.records(reader.len() - 3..reader.len()).unwrap();
+        assert!(last.iter().map(|record| record.known().unwrap()).eq(&all));
+        assert_eq!(reader.kind(reader.len() - 2), Some(EventKind::Other));
+        assert_eq!(reader.prompts().unwrap().len(), 1);
+        drop(place.store.resume(&id).unwrap());
+    }
+}
+
 /// STATE-037, STATE-130, STATE-133: a newer format is read when that is safe, never written.
 #[test]
 fn a_newer_session_is_not_misread() {
@@ -517,6 +564,22 @@ fn values_json_cannot_hold_do_not_break_the_line() {
     assert!(reader.records(0..9).unwrap().iter().all(|r| r.known().is_some()));
     let state = reader.replay(None).unwrap();
     assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
+}
+
+/// STATE-081, STATE-090, AGENT-103: the folder of the project goes away while it is open.
+#[test]
+fn a_session_outlives_its_project_folder() {
+    let place = Place::new();
+    let session = place.start();
+    let project = place.store.project(&place.project).unwrap();
+    fs::remove_dir(&place.project).unwrap();
+    add(&session, user("still saved"));
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.reader().unwrap().len(), 2);
+    assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
+    assert!(place.store.create(new_in(&place.project)).is_err());
 }
 
 /// CC-058, CC-749, STATE-046.

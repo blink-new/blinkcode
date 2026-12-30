@@ -26,6 +26,9 @@ pub struct Ground {
     pub home: PathBuf,
     pub hidden: Vec<PathBuf>,
     pub writable: Vec<PathBuf>,
+    pub read_only: Vec<PathBuf>,
+    pub readable: Vec<PathBuf>,
+    pub unix_sockets: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
     pub runner: SandboxRunner,
 }
@@ -80,6 +83,9 @@ impl Ground {
             outside,
             home,
             hidden: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             env: vec![],
             runner,
         }
@@ -88,7 +94,10 @@ impl Ground {
     pub fn sandbox(&self) -> Confinement {
         Confinement::Sandbox {
             writable: self.writable.clone(),
+            read_only: self.read_only.clone(),
             unreadable: self.hidden.clone(),
+            readable: self.readable.clone(),
+            unix_sockets: self.unix_sockets.clone(),
             network: false,
         }
     }

@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
 };
@@ -161,6 +161,8 @@ pub struct Wanted<'a> {
     pub cwd: &'a Path,
     /// The places as the person saw them. See [`settled`].
     pub writable: &'a [PathBuf],
+    /// Beats those, also where one of them names a place inside.
+    pub read_only: &'a [PathBuf],
     pub hidden: &'a [PathBuf],
     /// Readable, though they lie in a hidden folder.
     pub shown: &'a [PathBuf],
@@ -171,21 +173,30 @@ pub struct Wanted<'a> {
     pub kept: &'a [Kept],
     /// Whether something is only ours, put there to keep a missing place from being made.
     pub is_placeholder: &'a dyn Fn(&Path) -> bool,
+    pub lookup: &'a Lookup,
 }
 
 impl Plan {
     pub fn new(wanted: &Wanted<'_>) -> Result<Self, String> {
         let mut plan = Self::default();
-        let known = RefCell::default();
-        let absolute = |path: &PathBuf| real_among(&known, &wanted.cwd.join(path));
-        let cwd = real(wanted.cwd);
+        let absolute = |path: &PathBuf| wanted.lookup.real(&wanted.cwd.join(path));
+        let cwd = wanted.lookup.real(wanted.cwd);
+        // By its name, and where that leads.
+        let by_name = |path: &PathBuf| match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => absolute(&folder.to_owned()).join(name),
+            _ => absolute(path),
+        };
+        let fixed: Vec<_> =
+            wanted.read_only.iter().flat_map(|path| [by_name(path), absolute(path)]).collect();
+        let is_fixed = |path: &Path| fixed.iter().any(|place| path.starts_with(place));
         // What isn't there can't be written to. The command says so itself when it tries.
         let writable: Vec<_> = wanted.writable.iter().map(absolute).collect();
         let settle = |path: &PathBuf| Ok((settled(&wanted.cwd.join(path), &writable)?, kind(path)));
-        let named = wanted.writable.iter().map(settle).collect::<Result<Vec<_>, String>>()?;
+        let mut named = wanted.writable.iter().map(settle).collect::<Result<Vec<_>, String>>()?;
+        named.retain(|(path, _)| !is_fixed(path));
         let roots: Vec<_> = named.iter().map(|(path, _)| path.clone()).filter(|root| root.exists()).collect();
         plan.rules.extend(roots.iter().map(|root| (root.clone(), Rule::Writable)));
-        plan.rules.extend(wanted.ours.iter().map(|folder| (real(folder), Rule::Writable)));
+        plan.rules.extend(wanted.ours.iter().map(|folder| (absolute(folder), Rule::Writable)));
         plan.rules.extend(wanted.shown.iter().map(|place| (absolute(place), Rule::ReadOnly)));
         plan.rules.extend(wanted.hidden.iter().map(|place| (absolute(place), Rule::Hidden)));
         plan.sort();
@@ -198,13 +209,18 @@ impl Plan {
             closed: vec![],
             strict: true,
         };
+        let temporary = [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()];
+        let temporary = temporary.map(|folder| wanted.lookup.real(&folder));
         for root in roots.iter().filter(|root| root.is_dir()) {
             // The temporary folder isn't a project, unless the work happens right there.
-            guard.strict = !is_temporary(root) || *root == cwd;
+            guard.strict = !temporary.contains(root) || *root == cwd;
             guard.project(root)?;
         }
         guard.strict = true;
         guard.homes(&roots, &cwd)?;
+        for place in &fixed {
+            guard.inside(&roots, place, Filler::Folder, Yes::ChangesNothing)?;
+        }
         // Whichever of its places was looked at first, one that is closed anywhere is closed.
         let mut opened = std::mem::take(&mut guard.found.opened);
         opened.retain(|(path, _)| !guard.closed.contains(path));
@@ -215,7 +231,9 @@ impl Plan {
         let around = opened.iter().flat_map(|(path, _)| around(path)).collect();
         let Guard { found, closed, .. } = guard;
         plan.rules.retain(|(path, rule)| *rule != Rule::Writable || !closed.contains(path));
-        plan.rules.extend(found.rules);
+        // The part of a repository that belongs to a worktree is opened without being named.
+        let holds = |(path, rule): &(PathBuf, Rule)| *rule != Rule::Writable || !is_fixed(path);
+        plan.rules.extend(found.rules.into_iter().filter(holds));
         plan.missing = found.missing;
         (plan.opened, plan.around) = (opened, around);
         plan.sort();
@@ -338,21 +356,18 @@ impl Guard<'_> {
 
     /// Each place that lies in a writable folder.
     fn homes(&mut self, roots: &[PathBuf], cwd: &Path) -> Result<(), String> {
-        let known = RefCell::default();
-        let mut places = Vec::new();
-        for (folder, place) in self.wanted.at_home {
-            // By its name, and where that leads.
-            places.extend([real_among(&known, folder).join(place), folder.join(place)]);
-        }
-        places.extend(places.clone().iter().map(|place| real_among(&known, place)));
-        places.sort();
-        places.dedup();
+        let lookup = self.wanted.lookup;
+        // By its name, and where that leads.
+        let named = self.wanted.at_home.iter().map(|(folder, place)| folder.join(place));
+        let led = self.wanted.at_home.iter().map(|(folder, place)| lookup.real(folder).join(place));
+        let mut places: BTreeSet<_> = named.chain(led).collect();
+        places.extend(places.clone().iter().map(|place| lookup.real(place)));
         for place in places {
             // A folder that is itself such a place was opened on purpose.
             self.inside(roots, &place, Filler::Folder, Yes::Opens)?;
         }
         for Kept { folder, whole, parts } in self.wanted.kept {
-            let folder = real_among(&known, folder);
+            let folder = lookup.real(folder);
             // Then the rest of it has to stay open. So it does for a project below it.
             let is_worked_in = cwd.starts_with(&folder);
             if !is_worked_in {
@@ -363,7 +378,7 @@ impl Guard<'_> {
                 let yes = if *whole == Yes::Opens { *whole } else { *yes };
                 let part = folder.join(part);
                 // People keep some of these in a project of their own and put a link here.
-                let led = real_among(&known, &part);
+                let led = lookup.real(&part);
                 if is_worked_in {
                     self.inside(roots, &part, *filler, yes)?;
                 }
@@ -430,7 +445,10 @@ impl Guard<'_> {
     }
 
     fn is_hidden(&self, path: &Path) -> bool {
-        self.wanted.hidden.iter().any(|hidden| path.starts_with(real(&self.wanted.cwd.join(hidden))))
+        self.wanted
+            .hidden
+            .iter()
+            .any(|hidden| path.starts_with(self.wanted.lookup.real(&self.wanted.cwd.join(hidden))))
     }
 
     fn is_missing(&self, path: &Path) -> bool {
@@ -476,7 +494,7 @@ impl Guard<'_> {
     fn link(&mut self, path: PathBuf) -> Result<(), String> {
         // Seatbelt goes by names, so there a link can be kept as it is. A mount can't cover one.
         if cfg!(target_os = "macos") {
-            let target = real(&path);
+            let target = self.wanted.lookup.real(&path);
             if self.rule(&target) != Some(Rule::Hidden) {
                 self.found.rules.push((target, Rule::ReadOnly));
             }
@@ -538,30 +556,26 @@ fn is_git_folder(folder: &Path) -> bool {
     folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
 }
 
-fn is_temporary(folder: &Path) -> bool {
-    [std::env::temp_dir(), "/tmp".into(), "/var/tmp".into()].iter().any(|known| real(known) == folder)
-}
+/// Real paths, each looked up once. The places of one command lie in the same few folders, and
+/// walking down to them each time took longer than anything else of ours. Made anew for each
+/// command, since any folder can become something else.
+#[derive(Default)]
+pub struct Lookup(RefCell<HashMap<PathBuf, PathBuf>>);
 
-/// Folders that were looked up before, by their names.
-type Known = RefCell<HashMap<PathBuf, PathBuf>>;
-
-/// The same as [`real`], for many paths in the same few folders. Most of the places to hide
-/// don't exist, and looking up all of their folders each time took longer than anything else.
-fn real_among(known: &Known, path: &Path) -> PathBuf {
-    let has_dots = path.components().any(|part| part == Component::ParentDir);
-    let (false, Some(folder), Some(name)) = (has_dots, path.parent(), path.file_name()) else {
-        return real(path);
-    };
-    match path.symlink_metadata() {
-        Ok(about) if about.is_symlink() => return real(path),
-        _ => {}
+impl Lookup {
+    /// The same as [`real`].
+    pub fn real(&self, path: &Path) -> PathBuf {
+        if let Some(found) = self.0.borrow().get(path) {
+            return found.clone();
+        }
+        let has_dots = path.components().any(|part| part == Component::ParentDir);
+        let found = match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) if !has_dots && !path.is_symlink() => self.real(folder).join(name),
+            _ => real(path),
+        };
+        self.0.borrow_mut().insert(path.to_owned(), found.clone());
+        found
     }
-    if let Some(found) = known.borrow().get(folder) {
-        return found.join(name);
-    }
-    let found = real(folder);
-    known.borrow_mut().insert(folder.to_owned(), found.clone());
-    found.join(name)
 }
 
 /// The path without links and dots. Of a path that isn't there, as far as it is.
@@ -598,12 +612,14 @@ mod tests {
         Plan::new(&Wanted {
             cwd: root,
             writable: &at(writable),
+            read_only: &[],
             hidden: &at(hidden),
             shown: &[],
             ours: &[],
             at_home: &[],
             kept: &[],
             is_placeholder: &|_| false,
+            lookup: &Lookup::default(),
         })
     }
 
@@ -628,12 +644,14 @@ mod tests {
         let both = super::Plan::new(&Wanted {
             cwd: &root,
             writable: &[root.join("d")],
+            read_only: &[],
             hidden: &[root.join("d")],
             shown: &[],
             ours: &[],
             at_home: &[],
             kept: &[],
             is_placeholder: &|_| false,
+            lookup: &Lookup::default(),
         });
         assert_eq!(both.unwrap().rule(&root.join("d/x")), Some(Rule::Hidden), "a refusal wins a tie");
     }
@@ -694,10 +712,10 @@ mod tests {
         let (_keep, root) = folder(&["a"]);
         std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
         assert_eq!(real(&root.join("link/x/y")), root.join("a/x/y"));
-        let known = RefCell::default();
+        let lookup = Lookup::default();
         for path in ["link/x/y", "link/x/z", "link", "a", "a/../link/x", "none/x", "."] {
             let path = root.join(path);
-            assert_eq!(real_among(&known, &path), real(&path), "{}", path.display());
+            assert_eq!(lookup.real(&path), real(&path), "{}", path.display());
         }
         assert_eq!(real(Path::new("/")), Path::new("/"));
     }
@@ -720,12 +738,14 @@ mod tests {
         let plan = Plan::new(&Wanted {
             cwd: &root.join("p"),
             writable: &[root.join("p"), root.join("p/.vscode/tasks.json")],
+            read_only: &[],
             hidden: &[],
             shown: &[],
             ours: &[],
             at_home: &[(root.join("home"), ".zshrc")],
             kept: &[],
             is_placeholder: &|_| false,
+            lookup: &Lookup::default(),
         });
         let why = plan.unwrap_err();
         assert!(why.contains("tasks.json is a symbolic link to") && why.contains("home/.zshrc"), "{why}");
@@ -738,12 +758,14 @@ mod tests {
         let plan = Plan::new(&Wanted {
             cwd: &root.join("p"),
             writable: &[root.join("p"), root.join("p/.blinkcode/agents/x.md")],
+            read_only: &[],
             hidden: &[],
             shown: &[],
             ours: &[],
             at_home: &[],
             kept: &[Kept::settings(root.join("p/.blinkcode"))],
             is_placeholder: &|_| false,
+            lookup: &Lookup::default(),
         })
         .unwrap();
         assert!(plan.opened.is_empty(), "{:?}", plan.opened);
@@ -756,12 +778,14 @@ mod tests {
         let plan = Plan::new(&Wanted {
             cwd: &root.join("cache"),
             writable: &[root.join("cache")],
+            read_only: &[],
             hidden: &[],
             shown: &[],
             ours: &[],
             at_home: &[],
             kept: &[Kept::cache(root.join("cache"))],
             is_placeholder: &|_| false,
+            lookup: &Lookup::default(),
         })
         .unwrap();
         assert_eq!(plan.rule(&root.join("cache/locks/made/x")), Some(Rule::ReadOnly));
@@ -803,9 +827,8 @@ mod tests {
             } else {
                 root.join(expected)
             };
-            let known = RefCell::default();
             assert_eq!(real(&root.join(path)), expected, "{path}");
-            assert_eq!(real_among(&known, &root.join(path)), expected, "{path}");
+            assert_eq!(Lookup::default().real(&root.join(path)), expected, "{path}");
         }
     }
 

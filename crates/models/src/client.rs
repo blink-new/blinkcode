@@ -17,13 +17,15 @@ use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
 use serde_json::{Map, Value};
 
 use crate::{
-    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature,
+    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Profile, ReasoningStyle,
+    Temperature,
     endpoint::safe_address,
     estimate_request,
-    failure::{Place, Refusal, retry_after, window_in},
+    failure::{Place, Refusal, is_no_model, retry_after, window_in},
     history::Origin,
     json::Read,
     names::Names,
+    profile::other_effort,
     reading::{Reading, was_cut},
     wire::{Call, Emitter, rough_size},
 };
@@ -91,8 +93,17 @@ struct Inner {
     options: ClientOptions,
     catalog: Catalog,
     learned: Mutex<Learned>,
+    /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
+    /// after a change the old one is gone.
+    signed_in: Mutex<Option<SignedIn>>,
     /// A key a program gave us, and when.
     command_key: tokio::sync::Mutex<Option<(Secret, Instant)>>,
+}
+
+#[derive(Clone)]
+struct SignedIn {
+    key: Secret,
+    account: Option<String>,
 }
 
 /// What this server refused, so that it isn't asked for the same twice.
@@ -120,14 +131,22 @@ struct Prepared {
 
 impl Client {
     /// Does no work: no file is read and no connection is made before the first request.
-    pub fn new(endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
+    pub fn new(mut endpoint: Endpoint, net: Net, options: ClientOptions) -> Self {
         let catalog = Catalog::new(&endpoint.id, options.cache_folder.clone());
+        let signed_in = match std::mem::take(&mut endpoint.key) {
+            Key::Value(key) => Some(SignedIn { key, account: endpoint.account.take() }),
+            other => {
+                endpoint.key = other;
+                None
+            }
+        };
         Self(Arc::new(Inner {
             endpoint,
             net,
             options,
             catalog,
             learned: Mutex::default(),
+            signed_in: Mutex::new(signed_in),
             command_key: tokio::sync::Mutex::default(),
         }))
     }
@@ -169,6 +188,17 @@ impl Client {
         found
     }
 
+    /// From now on this key pays, for every clone of this client. A call that is on its way ends
+    /// with the key it has. `account` is who pays, when that is known.
+    pub fn sign_in(&self, key: Secret, account: Option<String>) {
+        *self.signed_in() = Some(SignedIn { key, account });
+    }
+
+    fn signed_in(&self) -> MutexGuard<'_, Option<SignedIn>> {
+        self.0.signed_in.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Without the key and the account, which [`Client::sign_in`] can change.
     pub fn endpoint(&self) -> &Endpoint {
         &self.0.endpoint
     }
@@ -271,7 +301,20 @@ impl Client {
             provider: self.0.endpoint.title().to_owned(),
             url: safe_address(url),
             model: model.to_owned(),
+            sign_in: self.how_to_sign_in(key.is_some()),
             masker: Masker::new(key.cloned()),
+        }
+    }
+
+    fn how_to_sign_in(&self, has_key: bool) -> String {
+        let id = &self.0.endpoint.id;
+        match &self.0.endpoint.key {
+            Key::Command(command) => {
+                format!("Its key comes from `{}`. Run it to see what is wrong.", command.join(" "))
+            }
+            _ if id == "blink" => "Sign in again with `blinkcode login`.".into(),
+            _ if has_key => format!("Save another key with `blinkcode login {id}`."),
+            _ => format!("Name the variable that holds its key: `apiKeyEnv` of the provider `{id}`."),
         }
     }
 
@@ -280,10 +323,13 @@ impl Client {
     }
 
     async fn key(&self, renew: bool) -> Result<Option<Secret>, ModelError> {
+        if let Some(now) = &*self.signed_in() {
+            return Ok(Some(now.key.clone()));
+        }
         let endpoint = &self.0.endpoint;
         match &endpoint.key {
-            Key::None => Ok(None),
-            Key::Value(key) => Ok(Some(key.clone())),
+            // A value is in `signed_in`.
+            Key::None | Key::Value(_) => Ok(None),
             Key::Env(names) => {
                 let set = names.iter().find_map(|name| {
                     (self.0.options.variables)(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
@@ -375,7 +421,10 @@ impl Client {
         let format = endpoint.format_for(&profile.formats);
         let origin = Origin {
             endpoint: endpoint.id.clone(),
-            account: endpoint.account.clone(),
+            account: self
+                .signed_in()
+                .as_ref()
+                .map_or_else(|| endpoint.account.clone(), |now| now.account.clone()),
             model: request.model.clone(),
             format,
         };
@@ -414,11 +463,13 @@ impl Client {
     ) -> Result<Response, Refused> {
         let endpoint = &self.0.endpoint;
         let http = self.0.net.client(&prepared.url).await.map_err(|error| place.unreachable(error))?;
+        let started = Instant::now();
         // Room for all of it from the start; growing would copy megabytes again and again.
         let mut body = Vec::with_capacity(prepared.size);
         serde_json::to_writer(&mut body, &prepared.body).map_err(|error| ModelError::BadRequest {
             message: format!("The request can't be written: {error}."),
         })?;
+        let bytes = body.len();
         let patience = Duration::from_secs(endpoint.first_byte_seconds + body.len() as u64 / SLOWEST_UPLOAD);
         let request = http
             .post(&prepared.url)
@@ -426,10 +477,13 @@ impl Client {
             .header("accept", "text/event-stream")
             .body(body);
         let request = self.with_headers(request, key, prepared.format)?;
+        tracing::debug!(target: "model", url = place.url, model = place.model, bytes, "asking");
         let response = match tokio::time::timeout(patience, request.send()).await {
             Ok(Ok(response)) => response,
             Ok(Err(error)) => {
-                return Err(place.unreachable(self.0.net.explain(&prepared.url, &error)).into());
+                let error = place.unreachable(self.0.net.explain(&prepared.url, &error));
+                tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, %error, "no answer");
+                return Err(error.into());
             }
             Err(_) => {
                 let message = format!(
@@ -443,6 +497,8 @@ impl Client {
                 );
             }
         };
+        let status = response.status().as_u16();
+        tracing::debug!(target: "model", ms = started.elapsed().as_millis() as u64, status, "first sign of life");
         if let Some(error) = self.0.net.redirected(&response) {
             return Err(place.unreachable(error).into());
         }
@@ -454,6 +510,7 @@ impl Client {
         refusal.body = read_all(response, LARGEST_REFUSAL).await;
         Err(Refused {
             error: place.refused(&refusal),
+            no_such_model: is_no_model(&refusal),
             body: String::from_utf8_lossy(&refusal.body).into_owned(),
         })
     }
@@ -487,7 +544,7 @@ impl Client {
         added.then(|| format!("{provider} does not take the field `{field}`, so it is left out from now on."))
     }
 
-    async fn open(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+    pub(crate) async fn open(&self, request: ModelRequest) -> Result<ModelStream, Refused> {
         let mut key = self.key(false).await?;
         let mut notices = Vec::new();
         let mut renewed = false;
@@ -497,21 +554,25 @@ impl Client {
             match self.send(&prepared, key.as_ref(), &place).await {
                 Ok(response) => return Ok(self.read(&request, prepared, place, response, notices)),
                 Err(refused) => {
-                    let expired = matches!(refused.error, ModelError::SignIn { .. })
-                        && matches!(self.0.endpoint.key, Key::Command(_));
+                    // Somebody may have signed in while this call was on its way.
+                    let has_another =
+                        self.signed_in().as_ref().is_some_and(|now| Some(&now.key) != key.as_ref())
+                            || matches!(self.0.endpoint.key, Key::Command(_));
+                    let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
                         key = self.key(true).await?;
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
                     } else {
-                        return Err(refused.error);
+                        return Err(refused);
                     }
                 }
             }
         }
         Err(ModelError::BadRequest {
             message: format!("{} refuses one part of the request after another.", self.0.endpoint.title()),
-        })
+        }
+        .into())
     }
 
     fn read(
@@ -526,6 +587,16 @@ impl Client {
         if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
             notices
                 .push(format!("The maker of {} fixed its temperature, so yours is not used.", request.model));
+        }
+        if let Some(asked) = request.effort {
+            // A server we know nothing about isn't told, because it may refuse the word.
+            let is_told =
+                format == Format::Messages || self.0.endpoint.dialect.reasoning != ReasoningStyle::None;
+            let chosen = match profile.choose_effort(Some(asked), model.efforts.as_deref()) {
+                _ if !is_told => ChosenEffort::Unset,
+                chosen => chosen,
+            };
+            notices.extend(other_effort(&request.model, asked, &chosen));
         }
         let id = header(&response, "x-generation-id").or_else(|| header(&response, "request-id"));
         let mut to = Emitter::new(origin, names, model.prices.clone(), id);
@@ -568,19 +639,21 @@ impl ModelClient for Client {
     /// The one thing done twice here is a request the server refused before it answered
     /// anything, sent again without the part it refused. Everything else is the engine's call.
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
-        self.open(request).await
+        self.open(request).await.map_err(|refused| refused.error)
     }
 }
 
-struct Refused {
-    error: ModelError,
+pub(crate) struct Refused {
+    pub error: ModelError,
+    /// The provider doesn't have it, or not for this account.
+    pub no_such_model: bool,
     /// As it came, for finding out what was refused. Never shown.
     body: String,
 }
 
 impl From<ModelError> for Refused {
     fn from(error: ModelError) -> Self {
-        Self { error, body: String::new() }
+        Self { error, no_such_model: false, body: String::new() }
     }
 }
 

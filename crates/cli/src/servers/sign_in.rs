@@ -21,10 +21,10 @@ use crate::{
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Result<Exit, Error> {
-    let mcp = start(&files.only(name)?);
+    let servers = start(&files.only(name)?);
     // The server says best itself where to sign in, so it is asked first.
-    mcp.settled(PATIENCE).await;
-    let sign_in = mcp.sign_in(name).await?;
+    servers.mcp.settled(PATIENCE).await;
+    let sign_in = servers.sign_in(name).await?;
     out::note(&format!("Open this address to sign in to {name}:\n\n{}\n", sign_in.url()));
     let environment = Environment::of_this_process();
     let opened = !no_browser
@@ -41,7 +41,7 @@ pub async fn run(files: &Arc<ServerFiles>, name: &str, no_browser: bool) -> Resu
     } else {
         Some(from_pipe(&sign_in).await?)
     };
-    mcp.shutdown().await;
+    servers.mcp.shutdown().await;
     let Some(kept) = kept else {
         out::error("Cancelled. Nothing was changed.");
         return Ok(Exit::Interrupted);

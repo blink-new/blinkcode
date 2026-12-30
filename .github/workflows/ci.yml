@@ -32,27 +32,57 @@ jobs:
       # never fails it. The page of the run shows what is proved.
       - run: cargo run -q -p xtask --locked -- ledger --all >> "$GITHUB_STEP_SUMMARY"
 
+  # GitHub has few machines with macOS, and everybody waits for them. A pull request is tested there
+  # only when it changes something that is different on macOS. The merge queue always does it.
+  where:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: read }
+    outputs:
+      mac: ${{ steps.look.outputs.mac }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mac=true
+          if [ -n "$NUMBER" ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
+            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|.*(macos|unix|darwin))' <<< "$files" || mac=false
+          fi
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: where
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && needs.where.outputs.mac != 'true' && 'ubuntu-latest' || matrix.os }}
+    env:
+      # The name of the check stays the same, because main requires it.
+      LATER: ${{ matrix.os == 'macos-latest' && needs.where.outputs.mac != 'true' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - if: env.LATER == 'true'
+        run: echo "Nothing here differs on macOS. The merge queue tests it there."
+      - if: env.LATER != 'true'
+        uses: actions/checkout@v4
+      - if: env.LATER != 'true'
+        uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - uses: taiki-e/install-action@nextest
+      - if: env.LATER != 'true'
+        uses: taiki-e/install-action@nextest
       # The tests of the sandbox fail where none can be built, instead of being left out.
-      - if: runner.os == 'Linux'
+      - if: env.LATER != 'true' && runner.os == 'Linux'
         run: scripts/dev/allow-sandbox.sh
-      - if: runner.os == 'macOS'
+      - if: env.LATER != 'true' && runner.os == 'macOS'
         run: brew install --quiet go && python3 -m pip install --quiet --break-system-packages pytest
       # A real keychain for the sign-in tests. macOS and Windows have theirs.
-      - if: runner.os == 'Linux'
+      - if: env.LATER != 'true' && runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq dbus gnome-keyring
-      - run: cargo nextest run --workspace --locked --no-fail-fast
-      - if: runner.os == 'macOS'
+      - if: env.LATER != 'true'
+        run: cargo nextest run --workspace --locked --no-fail-fast
+      - if: env.LATER != 'true' && runner.os == 'macOS'
         run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
 
   bench:
@@ -77,7 +107,10 @@ jobs:
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
       - run: scripts/dev/allow-sandbox.sh
-      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture
+      # `--test load` builds only these. All tests of the program in this profile take 10 minutes.
+      # The server that the tests of MCP start has to be built by its name then.
+      - run: cargo build --locked --profile limits -p blinkcode-mcp --examples
+      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only --test load --no-capture
 
   # Undo once more on a disk that can share space between files, as on many Linux machines.
   undo-on-clones:
