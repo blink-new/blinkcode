@@ -76,8 +76,9 @@ async fn an_agent_moves_only_itself() {
 #[tokio::test]
 async fn a_flood_keeps_its_start_and_its_end() {
     let bench = Bench::new();
-    let text = bench.ok("Bash", json!({"command": "seq 1 2000000"})).await;
-    assert!(text.len() < 31_000 && text.starts_with("1\n2\n") && text.ends_with("1999999\n2000000\n"));
+    let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 2000000"})).await;
+    assert!(text.len() < 31_000, "{}", text.len());
+    assert!(text.starts_with("1\n2\n") && text.ends_with("1999999\n2000000\n"), "{text}");
     let file = std::fs::read_dir(bench.outputs()).unwrap().next().unwrap().unwrap().path();
     assert!(text.contains(file.to_str().unwrap()));
     assert_eq!(std::fs::read_to_string(file).unwrap().lines().count(), 2_000_000);
