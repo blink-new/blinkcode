@@ -670,6 +670,8 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
 async fn an_inline_session_stays_in_the_scrollback() {
     let stage = Stage::new([]).await;
     let path = stage.write("a.txt", "one\n");
+    // On a Mac the folder for temporary files is a link, and the program works in the real one.
+    let path = if cfg!(unix) { path.canonicalize().unwrap() } else { path };
     let long = |name: &str| (1..=30).map(|line| format!("- {name} line {line}\n")).collect::<String>();
     stage.model.push(Reply::text(&long("first")));
     stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
