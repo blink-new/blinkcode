@@ -41,8 +41,11 @@ SPEED_ROWS = (
 )
 
 
-def newest_speed_result() -> Path | None:
-    return max((RESULTS / "speed").glob("*.json"), default=None)
+def newest_speed_result(folder: Path = RESULTS / "speed") -> Path | None:
+    """By the time inside the file: a second run of the same day has any name."""
+    return max(
+        folder.glob("*.json"), key=lambda file: json.loads(file.read_text())["measured_at"], default=None
+    )
 
 
 def _cell(program: dict[str, Any], name: str, digits: int) -> str:

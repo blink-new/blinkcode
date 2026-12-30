@@ -1,0 +1,1518 @@
+{
+ "schema": 1,
+ "measured_at": "2026-12-30T20:09:42+00:00",
+ "commit": "f52580b28f9d3c0675640026d2be2601a751147d",
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "cores": 4,
+  "memory_gb": 23,
+  "virtual_machine": "kvm",
+  "kernel": "6.1.158+",
+  "docker": "29.10.2",
+  "load_before": 0.41845703125
+ },
+ "repeats": 5,
+ "idle_seconds": 15,
+ "terminal": "120x40",
+ "model": "deepseek/deepseek-v4.1-flash-1214",
+ "tokenizer": "deepseek-ai/DeepSeek-V4.1-Flash-1214@1589eba",
+ "programs": {
+  "blinkcode": {
+   "label": "Blink Code",
+   "version": "0.1.0, main at db4260f",
+   "download_bytes": null,
+   "summary": {
+    "version_ms": {
+     "median": 2.323002,
+     "low": 2.232657,
+     "high": 2.478726,
+     "runs": 5
+    },
+    "tokens_in_an_empty_folder": {
+     "median": 1584,
+     "low": 1584,
+     "high": 1584,
+     "runs": 5
+    },
+    "first_request_after_ms": {
+     "median": 2.333304999396205,
+     "low": 1.9869289994239807,
+     "high": 2.5436330009251833,
+     "runs": 5
+    },
+    "enters": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 3.55032,
+     "low": 3.34143,
+     "high": 4.485841,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 5.682548,
+     "low": 5.441883,
+     "high": 7.274695,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 16.49609375,
+     "low": 16.1015625,
+     "high": 16.67578125,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.0009358034800143089,
+     "low": 0.0006598665495002168,
+     "high": 0.001488571389808119,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 1592,
+     "low": 1592,
+     "high": 1592,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 16.5,
+     "low": 16.10546875,
+     "high": 16.6796875,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 0,
+     "low": 0,
+     "high": 0,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 5.998483514746721,
+     "low": 5.6236417250934165,
+     "high": 6.406263030124572,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 157.20412706718133,
+     "low": 156.81743273011895,
+     "high": 159.20468755542834,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 5.927524,
+     "low": 5.706285,
+     "high": 6.452391,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 2.478726
+    },
+    {
+     "kind": "empty",
+     "repeat": 0,
+     "tokens_in_an_empty_folder": 1584,
+     "first_request_after_ms": 2.333304999396205,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 3.34143,
+     "prompt_takes_key_ms": 5.441883,
+     "memory_after_start_mb": 16.5625,
+     "idle_cpu_percent": 0.0009186419476446076,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1592,
+     "processes": [
+      "blinkcode"
+     ],
+     "rss_after_start_mb": 16.56640625,
+     "side_requests": 0,
+     "problem": "0 of 24 commands gave their output back to the model. It said: \"Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 6.406263030124572,
+     "stream_kb_per_second": 158.00121214727795,
+     "shown_after_ms": 6.452391
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 2.232657
+    },
+    {
+     "kind": "empty",
+     "repeat": 1,
+     "tokens_in_an_empty_folder": 1584,
+     "first_request_after_ms": 1.9869289994239807,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 4.485841,
+     "prompt_takes_key_ms": 7.274695,
+     "memory_after_start_mb": 16.1015625,
+     "idle_cpu_percent": 0.0009599976862617807,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1592,
+     "processes": [
+      "blinkcode"
+     ],
+     "rss_after_start_mb": 16.10546875,
+     "side_requests": 0,
+     "problem": "0 of 24 commands gave their output back to the model. It said: \"Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 6.358904310322901,
+     "stream_kb_per_second": 157.00129583151377,
+     "shown_after_ms": 6.089692
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 2.353944
+    },
+    {
+     "kind": "empty",
+     "repeat": 2,
+     "tokens_in_an_empty_folder": 1584,
+     "first_request_after_ms": 2.531658001244068,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 3.620233,
+     "prompt_takes_key_ms": 5.682548,
+     "memory_after_start_mb": 16.30078125,
+     "idle_cpu_percent": 0.0009358034800143089,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1592,
+     "processes": [
+      "blinkcode"
+     ],
+     "rss_after_start_mb": 16.3046875,
+     "side_requests": 0,
+     "problem": "0 of 24 commands gave their output back to the model. It said: \"Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 5.998483514746721,
+     "stream_kb_per_second": 159.20468755542834,
+     "shown_after_ms": 5.706285
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 2.323002
+    },
+    {
+     "kind": "empty",
+     "repeat": 3,
+     "tokens_in_an_empty_folder": 1584,
+     "first_request_after_ms": 2.5436330009251833,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 3.480307,
+     "prompt_takes_key_ms": 5.61467,
+     "memory_after_start_mb": 16.49609375,
+     "idle_cpu_percent": 0.001488571389808119,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1592,
+     "processes": [
+      "blinkcode"
+     ],
+     "rss_after_start_mb": 16.5,
+     "side_requests": 0,
+     "problem": "0 of 24 commands gave their output back to the model. It said: \"Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 5.6236417250934165,
+     "stream_kb_per_second": 157.20412706718133,
+     "shown_after_ms": 5.774767
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 2.31334
+    },
+    {
+     "kind": "empty",
+     "repeat": 4,
+     "tokens_in_an_empty_folder": 1584,
+     "first_request_after_ms": 2.1776769999414682,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 3.55032,
+     "prompt_takes_key_ms": 5.840024,
+     "memory_after_start_mb": 16.67578125,
+     "idle_cpu_percent": 0.0006598665495002168,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1592,
+     "processes": [
+      "blinkcode"
+     ],
+     "rss_after_start_mb": 16.6796875,
+     "side_requests": 0,
+     "problem": "0 of 24 commands gave their output back to the model. It said: \"Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 5.816137229966111,
+     "stream_kb_per_second": 156.81743273011895,
+     "shown_after_ms": 5.927524
+    }
+   ]
+  },
+  "claude-code": {
+   "label": "Claude Code",
+   "version": "2.1.358",
+   "download_bytes": 165747343,
+   "summary": {
+    "version_ms": {
+     "median": 9.356403,
+     "low": 9.156816,
+     "high": 9.720536,
+     "runs": 5
+    },
+    "tokens_in_an_empty_folder": {
+     "median": 12650,
+     "low": 12650,
+     "high": 12650,
+     "runs": 5
+    },
+    "first_request_after_ms": {
+     "median": 41.93512199819088,
+     "low": 39.15061300061643,
+     "high": 46.209923999384046,
+     "runs": 5
+    },
+    "enters": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 124.667707,
+     "low": 117.110236,
+     "high": 126.808456,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 175.335303,
+     "low": 163.530575,
+     "high": 177.008438,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 139.1484375,
+     "low": 138.455078125,
+     "high": 139.34765625,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.5024120728453914,
+     "low": 0.47225372098737806,
+     "high": 0.5127362813113684,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 251.9939385546016,
+     "low": 251.9930747935167,
+     "high": 379.9893052010051,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 12783,
+     "low": 12783,
+     "high": 12783,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 140.3359375,
+     "low": 139.6640625,
+     "high": 140.4765625,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 2,
+     "low": 2,
+     "high": 2,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 163.837890625,
+     "low": 159.69921875,
+     "high": 164.47265625,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 165.078125,
+     "low": 160.94921875,
+     "high": 165.671875,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 40.381888999036164,
+     "low": 38.69533599936403,
+     "high": 41.715846001352475,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 6.496030375280541,
+     "low": 6.106318983993144,
+     "high": 7.446530696274713,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 16.274688634169625,
+     "low": 16.15053973065985,
+     "high": 16.53816517058036,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 60.369874,
+     "low": 57.078057,
+     "high": 61.668447,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 9.356403
+    },
+    {
+     "kind": "empty",
+     "repeat": 0,
+     "tokens_in_an_empty_folder": 12650,
+     "first_request_after_ms": 39.15061300061643,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 125.738549,
+     "prompt_takes_key_ms": 176.759876,
+     "memory_after_start_mb": 138.455078125,
+     "idle_cpu_percent": 0.5024120728453914,
+     "idle_bytes_per_minute": 251.9930747935167,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 139.6640625,
+     "side_requests": 2,
+     "memory_after_calls_mb": 163.837890625,
+     "rss_after_calls_mb": 165.078125,
+     "step_ms": 41.715846001352475
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 6.749400198126574,
+     "stream_kb_per_second": 16.15053973065985,
+     "shown_after_ms": 60.369874
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 9.156816
+    },
+    {
+     "kind": "empty",
+     "repeat": 1,
+     "tokens_in_an_empty_folder": 12650,
+     "first_request_after_ms": 41.69452699832618,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 124.667707,
+     "prompt_takes_key_ms": 175.335303,
+     "memory_after_start_mb": 138.70703125,
+     "idle_cpu_percent": 0.5127362813113684,
+     "idle_bytes_per_minute": 251.9935198186422,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 139.875,
+     "side_requests": 2,
+     "memory_after_calls_mb": 164.47265625,
+     "rss_after_calls_mb": 165.671875,
+     "step_ms": 41.26831899975514
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 6.201937084677468,
+     "stream_kb_per_second": 16.53816517058036,
+     "shown_after_ms": 60.402798
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 9.720536
+    },
+    {
+     "kind": "empty",
+     "repeat": 2,
+     "tokens_in_an_empty_folder": 12650,
+     "first_request_after_ms": 46.209923999384046,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 119.503931,
+     "prompt_takes_key_ms": 172.279136,
+     "memory_after_start_mb": 139.1484375,
+     "idle_cpu_percent": 0.5032363830786653,
+     "idle_bytes_per_minute": 379.9893052010051,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 140.3359375,
+     "side_requests": 2,
+     "memory_after_calls_mb": 159.69921875,
+     "rss_after_calls_mb": 160.94921875,
+     "step_ms": 40.381888999036164
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 7.446530696274713,
+     "stream_kb_per_second": 16.274688634169625,
+     "shown_after_ms": 60.259659
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 9.231987
+    },
+    {
+     "kind": "empty",
+     "repeat": 3,
+     "tokens_in_an_empty_folder": 12650,
+     "first_request_after_ms": 44.75533200055361,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 126.808456,
+     "prompt_takes_key_ms": 177.008438,
+     "memory_after_start_mb": 139.34765625,
+     "idle_cpu_percent": 0.4754386238310383,
+     "idle_bytes_per_minute": 251.9939385546016,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 140.4765625,
+     "side_requests": 2,
+     "memory_after_calls_mb": 160.13671875,
+     "rss_after_calls_mb": 161.296875,
+     "step_ms": 38.69533599936403
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 6.106318983993144,
+     "stream_kb_per_second": 16.260740429540586,
+     "shown_after_ms": 57.078057
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 9.718172
+    },
+    {
+     "kind": "empty",
+     "repeat": 4,
+     "tokens_in_an_empty_folder": 12650,
+     "first_request_after_ms": 41.93512199819088,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 117.110236,
+     "prompt_takes_key_ms": 163.530575,
+     "memory_after_start_mb": 139.185546875,
+     "idle_cpu_percent": 0.47225372098737806,
+     "idle_bytes_per_minute": 251.99472855587265,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 140.40234375,
+     "side_requests": 2,
+     "memory_after_calls_mb": 164.267578125,
+     "rss_after_calls_mb": 165.515625,
+     "step_ms": 39.546096500089334
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 6.496030375280541,
+     "stream_kb_per_second": 16.46701563202742,
+     "shown_after_ms": 61.668447
+    }
+   ]
+  },
+  "codex": {
+   "label": "Codex CLI",
+   "version": "0.180.0",
+   "download_bytes": 163489578,
+   "summary": {
+    "version_ms": {
+     "median": 7.93689,
+     "low": 7.701533,
+     "high": 9.070571,
+     "runs": 5
+    },
+    "tokens_in_an_empty_folder": {
+     "median": 8657,
+     "low": 8657,
+     "high": 8657,
+     "runs": 5
+    },
+    "first_request_after_ms": {
+     "median": 1083.7073139995337,
+     "low": 1042.2596579995006,
+     "high": 1113.577854000032,
+     "runs": 5
+    },
+    "enters": {
+     "median": 3,
+     "low": 3,
+     "high": 3,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 12.410743,
+     "low": 12.051658,
+     "high": 14.903043,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 43.960114,
+     "low": 33.865157,
+     "high": 46.824697,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 289.6875,
+     "low": 286.7421875,
+     "high": 290.21484375,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.21435477904003641,
+     "low": 0.2014930050466205,
+     "high": 0.24721020851461,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 8657,
+     "low": 8657,
+     "high": 8657,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 325.4765625,
+     "low": 324.4453125,
+     "high": 325.796875,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 324.37890625,
+     "low": 322.15625,
+     "high": 327.4765625,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 361.44921875,
+     "low": 360.51953125,
+     "high": 363.5859375,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 28.478647000156343,
+     "low": 26.457982000465563,
+     "high": 32.72094799922343,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 49.74523716097467,
+     "low": 47.27759289859875,
+     "high": 65.85534952879519,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 232.76998373560497,
+     "low": 229.2617277056996,
+     "high": 237.56706879717743,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 46.04117,
+     "low": 45.50835,
+     "high": 47.792353,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 7.93689
+    },
+    {
+     "kind": "empty",
+     "repeat": 0,
+     "tokens_in_an_empty_folder": 8657,
+     "first_request_after_ms": 1064.3885689992458,
+     "enters": 3
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 14.903043,
+     "prompt_takes_key_ms": 46.824697,
+     "memory_after_start_mb": 289.6875,
+     "idle_cpu_percent": 0.24721020851461,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 8657,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 325.65625,
+     "side_requests": 1,
+     "memory_after_calls_mb": 324.37890625,
+     "rss_after_calls_mb": 361.11328125,
+     "step_ms": 28.478647000156343
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 65.85534952879519,
+     "stream_kb_per_second": 229.2617277056996,
+     "shown_after_ms": 46.04117
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 7.701533
+    },
+    {
+     "kind": "empty",
+     "repeat": 1,
+     "tokens_in_an_empty_folder": 8657,
+     "first_request_after_ms": 1099.037388999015,
+     "enters": 3
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 12.051658,
+     "prompt_takes_key_ms": 43.960114,
+     "memory_after_start_mb": 287.171875,
+     "idle_cpu_percent": 0.2262053152991237,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 8657,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 325.796875,
+     "side_requests": 1,
+     "memory_after_calls_mb": 322.69140625,
+     "rss_after_calls_mb": 361.75390625,
+     "step_ms": 32.72094799922343
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 51.42007154938092,
+     "stream_kb_per_second": 232.48352811429865,
+     "shown_after_ms": 45.50835
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 7.851767
+    },
+    {
+     "kind": "empty",
+     "repeat": 2,
+     "tokens_in_an_empty_folder": 8657,
+     "first_request_after_ms": 1083.7073139995337,
+     "enters": 3
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 12.410743,
+     "prompt_takes_key_ms": 34.426047,
+     "memory_after_start_mb": 286.7421875,
+     "idle_cpu_percent": 0.21435477904003641,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 8657,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 324.4453125,
+     "side_requests": 1,
+     "memory_after_calls_mb": 322.15625,
+     "rss_after_calls_mb": 360.51953125,
+     "step_ms": 30.832076999104174
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 49.74523716097467,
+     "stream_kb_per_second": 234.639941673321,
+     "shown_after_ms": 47.792353
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 8.444923
+    },
+    {
+     "kind": "empty",
+     "repeat": 3,
+     "tokens_in_an_empty_folder": 8657,
+     "first_request_after_ms": 1042.2596579995006,
+     "enters": 3
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 12.381752,
+     "prompt_takes_key_ms": 33.865157,
+     "memory_after_start_mb": 290.21484375,
+     "idle_cpu_percent": 0.2014930050466205,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 8657,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 325.4765625,
+     "side_requests": 1,
+     "memory_after_calls_mb": 327.4765625,
+     "rss_after_calls_mb": 363.5859375,
+     "step_ms": 26.457982000465563
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 47.27759289859875,
+     "stream_kb_per_second": 232.76998373560497,
+     "shown_after_ms": 46.291673
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 9.070571
+    },
+    {
+     "kind": "empty",
+     "repeat": 4,
+     "tokens_in_an_empty_folder": 8657,
+     "first_request_after_ms": 1113.577854000032,
+     "enters": 3
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 12.417154,
+     "prompt_takes_key_ms": 44.015843,
+     "memory_after_start_mb": 289.96875,
+     "idle_cpu_percent": 0.20747341550822274,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 8657,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 325.41796875,
+     "side_requests": 1,
+     "memory_after_calls_mb": 324.86328125,
+     "rss_after_calls_mb": 361.44921875,
+     "step_ms": 28.411041000254045
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 49.26736826327788,
+     "stream_kb_per_second": 237.56706879717743,
+     "shown_after_ms": 45.94002
+    }
+   ]
+  },
+  "opencode": {
+   "label": "OpenCode",
+   "version": "2.7.0",
+   "download_bytes": 130519586,
+   "summary": {
+    "version_ms": {
+     "median": 106.265018,
+     "low": 100.08472,
+     "high": 109.152144,
+     "runs": 5
+    },
+    "tokens_in_an_empty_folder": {
+     "median": 4586,
+     "low": 4586,
+     "high": 4586,
+     "runs": 5
+    },
+    "first_request_after_ms": {
+     "median": 149.15062900073826,
+     "low": 132.51582900062203,
+     "high": 172.6374260019511,
+     "runs": 5
+    },
+    "enters": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 136.355087,
+     "low": 133.00978,
+     "high": 158.554887,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 919.459885,
+     "low": 881.434685,
+     "high": 950.066786,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 386.810546875,
+     "low": 383.544921875,
+     "high": 389.58203125,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 3.0175337990242324,
+     "low": 2.8431555832605824,
+     "high": 3.130721972017663,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 4586,
+     "low": 4586,
+     "high": 4586,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 439.8671875,
+     "low": 436.6484375,
+     "high": 442.84765625,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 477.0087890625,
+     "low": 475.58984375,
+     "high": 479.63671875,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 532.359375,
+     "low": 531.234375,
+     "high": 534.9765625,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 53.94862299908709,
+     "low": 47.28813150086353,
+     "high": 59.004481499869144,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 38.47097632647556,
+     "low": 36.84494860159742,
+     "high": 39.91614974488098,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 59.833399323651896,
+     "low": 59.219439817986746,
+     "high": 60.774059266172046,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 69.423184,
+     "low": 67.311412,
+     "high": 72.360905,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 100.08472
+    },
+    {
+     "kind": "empty",
+     "repeat": 0,
+     "tokens_in_an_empty_folder": 4586,
+     "first_request_after_ms": 146.6534620001912,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 158.554887,
+     "prompt_takes_key_ms": 931.156504,
+     "memory_after_start_mb": 387.505859375,
+     "idle_cpu_percent": 3.0175337990242324,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 440.67578125,
+     "side_requests": 1,
+     "memory_after_calls_mb": 476.8955078125,
+     "rss_after_calls_mb": 532.21875,
+     "step_ms": 53.94862299908709
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 38.47097632647556,
+     "stream_kb_per_second": 59.66993161034944,
+     "shown_after_ms": 69.423184
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 108.529912
+    },
+    {
+     "kind": "empty",
+     "repeat": 1,
+     "tokens_in_an_empty_folder": 4586,
+     "first_request_after_ms": 171.69875499978662,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 133.00978,
+     "prompt_takes_key_ms": 881.434685,
+     "memory_after_start_mb": 383.544921875,
+     "idle_cpu_percent": 3.130721972017663,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 436.6484375,
+     "side_requests": 1,
+     "memory_after_calls_mb": 478.4931640625,
+     "rss_after_calls_mb": 534.06640625,
+     "step_ms": 56.81699400065554
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 38.916002518137994,
+     "stream_kb_per_second": 59.219439817986746,
+     "shown_after_ms": 70.273121
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 109.152144
+    },
+    {
+     "kind": "empty",
+     "repeat": 2,
+     "tokens_in_an_empty_folder": 4586,
+     "first_request_after_ms": 172.6374260019511,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 145.453651,
+     "prompt_takes_key_ms": 950.066786,
+     "memory_after_start_mb": 386.810546875,
+     "idle_cpu_percent": 3.1176711069628427,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 439.8671875,
+     "side_requests": 1,
+     "memory_after_calls_mb": 479.63671875,
+     "rss_after_calls_mb": 534.9765625,
+     "step_ms": 59.004481499869144
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 38.28055904266012,
+     "stream_kb_per_second": 59.833399323651896,
+     "shown_after_ms": 68.366476
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 106.265018
+    },
+    {
+     "kind": "empty",
+     "repeat": 3,
+     "tokens_in_an_empty_folder": 4586,
+     "first_request_after_ms": 132.51582900062203,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 136.355087,
+     "prompt_takes_key_ms": 893.466317,
+     "memory_after_start_mb": 389.58203125,
+     "idle_cpu_percent": 2.8431555832605824,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 442.84765625,
+     "side_requests": 1,
+     "memory_after_calls_mb": 475.58984375,
+     "rss_after_calls_mb": 531.234375,
+     "step_ms": 47.28813150086353
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 36.84494860159742,
+     "stream_kb_per_second": 59.87682625306547,
+     "shown_after_ms": 67.311412
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 106.12395
+    },
+    {
+     "kind": "empty",
+     "repeat": 4,
+     "tokens_in_an_empty_folder": 4586,
+     "first_request_after_ms": 149.15062900073826,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 134.723594,
+     "prompt_takes_key_ms": 919.459885,
+     "memory_after_start_mb": 385.296875,
+     "idle_cpu_percent": 2.92381803459465,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 438.37109375,
+     "side_requests": 1,
+     "memory_after_calls_mb": 477.0087890625,
+     "rss_after_calls_mb": 532.359375,
+     "step_ms": 49.98630799946113
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 39.91614974488098,
+     "stream_kb_per_second": 60.774059266172046,
+     "shown_after_ms": 72.360905
+    }
+   ]
+  },
+  "pi": {
+   "label": "Pi",
+   "version": "1.12.0",
+   "download_bytes": 26859676,
+   "summary": {
+    "version_ms": {
+     "median": 355.568409,
+     "low": 351.370554,
+     "high": 371.135648,
+     "runs": 5
+    },
+    "tokens_in_an_empty_folder": {
+     "median": 1177,
+     "low": 1177,
+     "high": 1177,
+     "runs": 5
+    },
+    "first_request_after_ms": {
+     "median": 49.169508999213576,
+     "low": 46.43600899912417,
+     "high": 51.74973299913108,
+     "runs": 5
+    },
+    "enters": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 427.348228,
+     "low": 422.923041,
+     "high": 460.856522,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 445.79611,
+     "low": 440.151195,
+     "high": 478.930774,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 110.78125,
+     "low": 110.59375,
+     "high": 110.9140625,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.7383226348243358,
+     "low": 0.6827011957672966,
+     "high": 0.8323092772837523,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 1176,
+     "low": 1176,
+     "high": 1176,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 111.7265625,
+     "low": 111.5703125,
+     "high": 111.88671875,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 0,
+     "low": 0,
+     "high": 0,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 115.9140625,
+     "low": 114.470703125,
+     "high": 116.76171875,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 116.9296875,
+     "low": 115.48046875,
+     "high": 117.73046875,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 11.75770749887306,
+     "low": 10.938174499642628,
+     "high": 14.59312150018377,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 25.59081746632672,
+     "low": 24.18314252716099,
+     "high": 28.590030510351188,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 294.8243581160791,
+     "low": 292.529468054477,
+     "high": 298.0506449591121,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 7.839406,
+     "low": 7.514289,
+     "high": 8.933924,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 351.370554
+    },
+    {
+     "kind": "empty",
+     "repeat": 0,
+     "tokens_in_an_empty_folder": 1177,
+     "first_request_after_ms": 46.43600899912417,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 427.348228,
+     "prompt_takes_key_ms": 445.79611,
+     "memory_after_start_mb": 110.9140625,
+     "idle_cpu_percent": 0.8240040403691827,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.88671875,
+     "side_requests": 0,
+     "memory_after_calls_mb": 114.54296875,
+     "rss_after_calls_mb": 115.546875,
+     "step_ms": 11.75770749887306
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 25.59081746632672,
+     "stream_kb_per_second": 295.1321859588109,
+     "shown_after_ms": 8.933924
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 353.946866
+    },
+    {
+     "kind": "empty",
+     "repeat": 1,
+     "tokens_in_an_empty_folder": 1177,
+     "first_request_after_ms": 49.133876997977495,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 460.856522,
+     "prompt_takes_key_ms": 478.453942,
+     "memory_after_start_mb": 110.677734375,
+     "idle_cpu_percent": 0.6827011957672966,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.625,
+     "side_requests": 0,
+     "memory_after_calls_mb": 114.470703125,
+     "rss_after_calls_mb": 115.48046875,
+     "step_ms": 14.59312150018377
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 28.590030510351188,
+     "stream_kb_per_second": 294.8243581160791,
+     "shown_after_ms": 8.26267
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 369.692494
+    },
+    {
+     "kind": "empty",
+     "repeat": 2,
+     "tokens_in_an_empty_folder": 1177,
+     "first_request_after_ms": 51.74973299913108,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 460.107793,
+     "prompt_takes_key_ms": 478.930774,
+     "memory_after_start_mb": 110.78125,
+     "idle_cpu_percent": 0.7383226348243358,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.7265625,
+     "side_requests": 0,
+     "memory_after_calls_mb": 115.9765625,
+     "rss_after_calls_mb": 116.953125,
+     "step_ms": 11.36024949937564
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 25.022378324294102,
+     "stream_kb_per_second": 292.529468054477,
+     "shown_after_ms": 7.514289
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 371.135648
+    },
+    {
+     "kind": "empty",
+     "repeat": 3,
+     "tokens_in_an_empty_folder": 1177,
+     "first_request_after_ms": 51.06884700059891,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 422.923041,
+     "prompt_takes_key_ms": 440.151195,
+     "memory_after_start_mb": 110.88671875,
+     "idle_cpu_percent": 0.7106207401955252,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.82421875,
+     "side_requests": 0,
+     "memory_after_calls_mb": 116.76171875,
+     "rss_after_calls_mb": 117.73046875,
+     "step_ms": 12.021792499581352
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 24.18314252716099,
+     "stream_kb_per_second": 298.0506449591121,
+     "shown_after_ms": 7.575969
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 355.568409
+    },
+    {
+     "kind": "empty",
+     "repeat": 4,
+     "tokens_in_an_empty_folder": 1177,
+     "first_request_after_ms": 49.169508999213576,
+     "enters": 1
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 426.816605,
+     "prompt_takes_key_ms": 444.620575,
+     "memory_after_start_mb": 110.59375,
+     "idle_cpu_percent": 0.8323092772837523,
+     "idle_bytes_per_minute": 0.0,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.5703125,
+     "side_requests": 0,
+     "memory_after_calls_mb": 115.9140625,
+     "rss_after_calls_mb": 116.9296875,
+     "step_ms": 10.938174499642628
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 25.75435358567228,
+     "stream_kb_per_second": 292.6637111622559,
+     "shown_after_ms": 7.839406
+    }
+   ]
+  }
+ }
+}
