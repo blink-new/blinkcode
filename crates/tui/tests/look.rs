@@ -155,6 +155,63 @@ mod several_agents {
         assert_eq!(app.take_commands(), [Command::AgentStop { agent_id: "a1".into() }]);
     }
 
+    /// TUI-315
+    #[test]
+    fn leaving_says_what_would_stop() {
+        let mut app = app();
+        for letter in "/exit".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        let said = press(&mut app, Code::Enter, false);
+        assert!(said.contains("stops the work, also of 2 agents, and leaves"), "{said}");
+        assert!(app.take_commands().is_empty());
+        app.set_time(9_500);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Interrupt]);
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Shutdown]);
+    }
+
+    /// TUI-274: stopped before the model read it, so the words are the person's again.
+    #[test]
+    fn a_message_nobody_read_comes_back() {
+        let mut app = app();
+        let back = r#"{"seq":60,"at":60000,"type":"prompts_returned","prompts":[[{"type":"text","text":"one long message"}]]}"#;
+        app.event(serde_json::from_str::<Event>(back).unwrap());
+        assert!(draw(&mut app).contains("› one long message"));
+    }
+
+    /// TUI-265, TUI-114: nobody answers for two hours, scrolled up, and it still waits.
+    #[test]
+    fn a_question_waits_for_ever_and_in_sight() {
+        let mut app = app();
+        let ask = r#"{"seq":50,"at":50000,"type":"permission_requested","request_id":"p","call":{"id":"c","name":"Bash","arguments":"{}"},"access":{"kind":"execute","command":"make","cwd":"/w"},"reason":"no rule"}"#;
+        app.event(serde_json::from_str::<Event>(ask).unwrap());
+        press(&mut app, Code::PageUp, false);
+        app.set_time(50_000 + 7_200_000);
+        assert!(draw(&mut app).contains("Run this command?"));
+        assert_eq!(app.take_commands(), []);
+    }
+
+    /// TUI-328, TUI-277: letters filter, and no plain key alone does anything lasting.
+    #[test]
+    fn letters_never_act_in_a_list_or_an_empty_prompt() {
+        let mut app = app();
+        press(&mut app, Code::Char('t'), true);
+        for letter in "dq1/jx".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        assert!(draw(&mut app).contains("› dq1/jx"));
+        press(&mut app, Code::Escape, false);
+        press(&mut app, Code::Escape, false);
+        for code in [Code::Left, Code::Left, Code::Right, Code::Up, Code::Down, Code::Delete, Code::Backspace]
+        {
+            press(&mut app, code, false);
+        }
+        assert_eq!(app.take_commands(), []);
+        assert!(app.take_effects().is_empty());
+    }
+
     /// TUI-266, TUI-267, TUI-268
     #[test]
     fn a_prompt_for_later_waits_and_can_be_taken_back() {

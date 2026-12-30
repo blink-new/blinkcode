@@ -109,8 +109,17 @@ impl App {
             self.effects.push(Effect::Quit);
         } else {
             self.leaving_until = self.now + LEAVE_MS;
-            let what = if self.turn.is_some() { "stops the work and leaves" } else { "leaves" };
-            self.say(&format!("{key} again {what}"));
+            let agents = self.agents.running();
+            let what = match (self.turn.is_some(), agents) {
+                (true, 0) => "stops the work and leaves".to_owned(),
+                (true, _) => format!(
+                    "stops the work, also of {}, and leaves",
+                    format::plural(agents, "agent", "agents")
+                ),
+                (false, _) if !self.queue.is_empty() => "leaves, and drops what is queued".to_owned(),
+                (false, _) => "leaves".to_owned(),
+            };
+            self.say(&format!("{key} again {what}. The session can be opened again"));
         }
     }
 
@@ -271,6 +280,8 @@ impl App {
         self.draft.take();
         match asked {
             Asked::Engine(command) => self.commands.push(command),
+            // Asks once more only when something would be lost.
+            Asked::Exit if self.turn.is_some() || !self.queue.is_empty() => self.leave("ctrl+c"),
             Asked::Exit => {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);

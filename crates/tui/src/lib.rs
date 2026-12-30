@@ -35,7 +35,7 @@ mod theme;
 mod transcript;
 mod undo;
 
-pub use app::{App, Options};
+pub use app::{App, Effect, Options};
 pub use commands::CustomCommand;
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;

@@ -456,6 +456,50 @@ mod leaving {
         assert!(raw(&played.terminal).contains("\x1b[<99u\x1b[>7u"));
     }
 
+    /// TUI-082, TUI-116, TUI-124: what the shell printed before is still there, and nobody
+    /// ever asks for the scrollback to be wiped.
+    #[test]
+    fn the_shells_own_text_survives() {
+        let played = from_shell("receipt.jsonl --speed 0");
+        let terminal = &played.terminal;
+        terminal.wait_for("Unproved").unwrap();
+        terminal.resize(20, 60).unwrap();
+        terminal.press(Key::Ctrl('l')).unwrap();
+        terminal.resize(30, 100).unwrap();
+        terminal.type_text("/exit").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        terminal.press(Key::Enter).ok();
+        terminal.wait_for("same settings").unwrap();
+        terminal.wait_for("shell-line").unwrap();
+        let raw = raw(terminal);
+        assert!(!raw.contains("\x1b[3J"));
+        assert!(raw.contains("\x1b[?1007l"), "the wheel isn't turned into arrow keys");
+    }
+
+    /// TUI-284
+    #[test]
+    fn the_keyboard_works_when_the_input_is_a_pipe() {
+        let home = tempfile::tempdir().unwrap();
+        let script =
+            format!("echo piped | {} {SESSIONS}/first-start.jsonl; echo \"code=$?\"", program().display());
+        let options = TerminalOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            cwd: home.path().into(),
+            env: environment(),
+            rows: 30,
+            cols: 100,
+        };
+        let terminal = Terminal::start_with(options, light()).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("still typing").unwrap();
+        terminal.wait_for("› still typing").unwrap();
+        for _ in 0..3 {
+            terminal.press(Key::Ctrl('c')).unwrap();
+        }
+        terminal.wait_for("code=0").unwrap();
+    }
+
     /// TUI-283
     #[test]
     fn without_a_terminal_it_says_so() {
