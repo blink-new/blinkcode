@@ -219,3 +219,43 @@ async fn nothing_is_left_when_nothing_should_be() {
     assert_eq!((ended.code, stage.read("b.txt").as_str()), (Some(0), "hello\n"), "{}", ended.stderr);
     assert_eq!(files(stage.home.path()), Vec::<PathBuf>::new());
 }
+
+/// F-0055: a model that never stops gets exactly so many requests.
+#[tokio::test]
+async fn a_run_has_as_many_model_calls_as_it_may() {
+    for most in [1, 3] {
+        let again = |at: usize| Reply::tool_calls(&[("c", "Glob", json!({"pattern": format!("*{at}")}))]);
+        let stage = Stage::new((0..9).map(again)).await;
+        let count = most.to_string();
+        let ended = stage.run(&["-p", "go", "--max-turns", &count, "--output-format", "json"]).await;
+        assert_eq!((ended.code, stage.asked().len()), (Some(5), most), "{}", ended.stderr);
+        assert_eq!(ended.result()["num_turns"], most);
+    }
+}
+
+/// F-0056: what the server reported, the agent's calls included, never passes the amount.
+#[tokio::test]
+async fn a_run_never_costs_more_than_it_may() {
+    let took = |cost: f64| json!({"prompt_tokens": 100, "completion_tokens": 10, "cost": cost});
+    let calls = |name: &str, input: Value| {
+        let call = json!([{"index": 0, "id": "c", "type": "function",
+            "function": {"name": name, "arguments": input.to_string()}}]);
+        Reply::chunks(vec![
+            json!({"choices": [{"index": 0, "delta": {"tool_calls": call}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+            json!({"choices": [], "usage": took(0.02)}),
+        ])
+    };
+    let stage = Stage::new([]).await;
+    let task = json!({"description": "part", "prompt": "Write a line.", "subagent_type": "general"});
+    stage.model.push(calls("Task", task));
+    stage.model.answer_to("Write a line.", answer("A line.", took(0.02)));
+    for at in 0..9 {
+        stage.model.push(calls("Glob", json!({"pattern": format!("*{at}")})));
+    }
+    let ended = stage.run(&["-p", "go", "--max-budget-usd", "0.05", "--output-format", "json"]).await;
+    let (result, reported) = (ended.result(), stage.asked().len() as f64 * 0.02);
+    assert_eq!((ended.code, result["reason"].as_str()), (Some(6), Some("budget_limit")), "{result}");
+    assert!(reported <= 0.05 + 1e-9, "{reported} dollars were spent");
+    assert!((result["total_cost_usd"].as_f64().unwrap() - reported).abs() < 1e-9, "{result}");
+}

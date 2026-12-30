@@ -390,8 +390,6 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
         notes.add(trouble);
     }
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
     // A session that leaves nothing behind keeps no list of models either.
     let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
     let options = ClientOptions { cache_folder, ..ClientOptions::default() };
