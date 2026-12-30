@@ -5,8 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::Serialize;
+
 /// How strong a source is. A later one wins over an earlier one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Level {
     /// Comes with the program.
     #[default]
@@ -47,7 +50,7 @@ impl Level {
 }
 
 /// The file and line a value was read from.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Origin {
     pub level: Level,
     /// A file, or a name in brackets such as `<command line>`.

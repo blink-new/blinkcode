@@ -16,8 +16,8 @@ use std::{
 use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
-    ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Refusal, Sample, SampleRequest,
+    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, ToolContent};
 use nothing::context;
@@ -83,7 +83,7 @@ impl Settings for Memory {
     }
 
     /// The real check, with the entry as the person's own setting.
-    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String> {
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal> {
         let paths = Paths {
             config: self.folder.join("config"),
             data: self.folder.join("config-data"),
@@ -100,8 +100,7 @@ impl Settings for Memory {
         let servers = config.mcp_servers(&config.find_extensions(&[]));
         let found = servers.iter().find(|found| found.name == server.name);
         let found = found.ok_or_else(|| format!("{:?}", config.problems()))?;
-        let cleared = config.clear_to_start(Start::Server(found), &self.folder.join("project"));
-        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
+        config.clear_to_start(Start::Server(found), &self.folder.join("project"))
     }
 }
 
