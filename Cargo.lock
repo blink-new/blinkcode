@@ -267,6 +267,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-store",
  "blinkcode-testkit",
  "blinkcode-tools",
