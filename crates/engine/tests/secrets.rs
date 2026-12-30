@@ -1,0 +1,360 @@
+//! Secrets with a person beside them: who is asked what, for how long a yes counts, and that the
+//! value is in nothing the session says, saves or sends.
+
+mod support;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use blinkcode_api::{SecretWant, SecretWish, Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_engine::{GivenSecret, KeptSecret, Safe, SecretOptions, Session};
+use blinkcode_protocol::{
+    Access, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret, SecretUse,
+    ToolSpec,
+};
+use serde_json::{Value, json};
+use support::*;
+
+const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
+
+/// Runs nothing, and keeps what it was given.
+struct Shell {
+    spec: ToolSpec,
+    got: Mutex<Vec<(String, Vec<(String, Secret)>)>>,
+}
+
+/// Asks as `RequestSecret` does.
+struct Asks {
+    spec: ToolSpec,
+}
+
+fn spec(name: &str) -> ToolSpec {
+    ToolSpec { name: name.into(), description: "for a test".into(), input_schema: json!({"type": "object"}) }
+}
+
+fn execute(command: &str) -> Access {
+    Access::Execute { command: command.into(), cwd: "/p".into(), unconfined_reason: None }
+}
+
+#[async_trait::async_trait]
+impl Tool for Shell {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(execute(input["command"].as_str().unwrap()))
+    }
+    fn secrets(&self, input: &Value) -> Option<SecretWant> {
+        let names =
+            input["secrets"].as_array()?.iter().map(|name| name.as_str().unwrap().to_owned()).collect();
+        Some(SecretWant { names, has_them: input["typed"] == true })
+    }
+    fn title(&self, input: &Value) -> String {
+        input["command"].to_string()
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let secrets = context.session.take_secrets(&context.call_id);
+        assert!(context.session.take_secrets(&context.call_id).is_empty(), "a second time there are none");
+        let said: Vec<&str> = secrets.iter().map(|(_, value)| value.expose()).collect();
+        let text = format!("ran with {}", said.join(" "));
+        self.got.lock().unwrap().push((input["command"].as_str().unwrap().into(), secrets));
+        Ok(ToolOutput::text(text))
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for Asks {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+    fn title(&self, _: &Value) -> String {
+        "asks".into()
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let wish = SecretWish {
+            name: "KEY".into(),
+            label: "Stripe key".into(),
+            why: "to list the plans".into(),
+            page: Some("https://dashboard.stripe.com/apikeys".into()),
+            command: input["command"].as_str().map(execute),
+            replace: input["replace"] == true,
+        };
+        context.session.request_secret(wish).await
+    }
+}
+
+/// A keychain in memory.
+#[derive(Default)]
+struct Drawer(Mutex<HashMap<String, KeptSecret>>);
+
+#[async_trait::async_trait]
+impl Safe for Drawer {
+    async fn is_there(&self) -> bool {
+        true
+    }
+    async fn read(&self, name: &str) -> Result<Option<KeptSecret>, String> {
+        Ok(self.0.lock().unwrap().get(name).cloned())
+    }
+    async fn keep(&self, name: &str, kept: &KeptSecret) -> Result<(), String> {
+        self.0.lock().unwrap().insert(name.into(), kept.clone());
+        Ok(())
+    }
+}
+
+struct Scene {
+    stage: Stage,
+    shell: Arc<Shell>,
+    session: Session,
+    events: Vec<Event>,
+}
+
+/// The model makes these calls, one in each answer.
+fn scene(calls: &[(&str, Value)], safe: Option<Arc<Drawer>>, set: impl FnOnce(&mut Stage)) -> Scene {
+    let scripts = calls
+        .iter()
+        .enumerate()
+        .map(|(at, (name, input))| call(&[(&format!("c{at}"), name, &input.to_string())]));
+    let mut stage = Stage::new(scripts.chain([say("done"), say("done again")]));
+    let shell = Arc::new(Shell { spec: spec("Bash"), got: Mutex::default() });
+    stage.more_tools = vec![shell.clone(), Arc::new(Asks { spec: spec("RequestSecret") })];
+    stage.secrets =
+        SecretOptions { can_ask: true, given: Vec::new(), safe: safe.map(|safe| safe as Arc<dyn Safe>) };
+    set(&mut stage);
+    let session = stage.start();
+    Scene { stage, shell, session, events: Vec::new() }
+}
+
+/// What the person sees.
+#[derive(Debug, Clone, PartialEq)]
+enum Seen {
+    Card { command: Option<String>, reach: Option<Reach>, keep: Vec<Keep> },
+    Question(Option<SecretUse>),
+}
+
+impl Scene {
+    /// Lets the turn run to its end, and answers whatever is asked in this order.
+    async fn play(&mut self, answers: impl IntoIterator<Item = Answer>) -> Vec<Seen> {
+        let mut answers = answers.into_iter();
+        let mut seen = Vec::new();
+        self.session.send(prompt_of("go")).await;
+        loop {
+            let event = self.session.next_event().await.unwrap();
+            let mut answer = |what: Seen| {
+                seen.push(what);
+                answers.next().unwrap_or_else(|| panic!("nobody expected a question: {seen:#?}"))
+            };
+            match &event.body {
+                EventBody::SecretRequested { request_id, command, reach, keep, name, label, .. } => {
+                    assert_eq!((name.as_str(), label.as_str()), ("KEY", "Stripe key"));
+                    let card =
+                        Seen::Card { command: command.clone(), reach: reach.clone(), keep: keep.clone() };
+                    match answer(card) {
+                        Answer::Give(keep) => {
+                            let given = GivenSecret::new(Secret::new(VALUE), keep).unwrap();
+                            self.session.give_secret(request_id, Some(given));
+                        }
+                        Answer::Say(Decision::Deny { .. }) => self.session.give_secret(request_id, None),
+                        Answer::Interrupt => assert!(self.session.send(Command::Interrupt).await),
+                        Answer::Say(other) => panic!("{other:?} is no answer to a card"),
+                    }
+                }
+                EventBody::PermissionRequested { request_id, secret, suggested_rule, .. } => {
+                    assert!(secret.is_none() || suggested_rule.is_none(), "a rule never covers a secret");
+                    let Answer::Say(decision) = answer(Seen::Question(secret.clone())) else { panic!() };
+                    let request_id = request_id.clone();
+                    self.session.send(Command::Permission { request_id, decision }).await;
+                }
+                _ => {}
+            }
+            let is_over = matches!(event.body, EventBody::TurnFinished { .. });
+            self.events.push(event);
+            if is_over {
+                return seen;
+            }
+        }
+    }
+
+    fn ran(&self) -> Vec<(String, bool)> {
+        let got = self.shell.got.lock().unwrap();
+        got.iter()
+            .map(|(command, secrets)| {
+                (
+                    command.clone(),
+                    secrets.iter().any(|(name, value)| name == "KEY" && value.expose() == VALUE),
+                )
+            })
+            .collect()
+    }
+
+    fn told(&self) -> Vec<String> {
+        let requests = self.stage.requests();
+        results(requests.last().unwrap()).iter().map(text_of).collect()
+    }
+
+    fn assert_nothing_shows(&self) {
+        let events = serde_json::to_string(&self.events).unwrap();
+        let requests = format!("{:?}", self.stage.requests());
+        assert!(!events.contains(VALUE) && !requests.contains(VALUE), "{events}\n{requests}");
+        assert!(self.stage.rules.remembered.lock().unwrap().is_empty(), "a yes for a secret is no rule");
+    }
+}
+
+enum Answer {
+    Give(Keep),
+    Say(Decision),
+    Interrupt,
+}
+
+const YES: Answer = Answer::Say(Decision::Allow);
+const NO: Answer = Answer::Say(Decision::Deny { feedback: None });
+
+fn always(scope: RuleScope) -> Answer {
+    Answer::Say(Decision::AllowAlways { rule: "Bash".into(), scope })
+}
+
+fn asks(input: Value) -> (&'static str, Value) {
+    ("RequestSecret", input)
+}
+
+fn runs(command: &str) -> (&'static str, Value) {
+    ("Bash", json!({"command": command, "secrets": ["KEY"]}))
+}
+
+fn question(keep: &[Keep]) -> Seen {
+    Seen::Question(Some(SecretUse { names: vec!["KEY".into()], reach: Reach::Anywhere, keep: keep.into() }))
+}
+
+fn with(commands: &[&str]) -> Vec<(String, bool)> {
+    commands.iter().map(|command| ((*command).to_owned(), true)).collect()
+}
+
+/// F-0690, F-0691. One card, which shows the command and where it can go, is the yes for exactly that
+/// command, once.
+#[tokio::test]
+async fn giving_a_secret_for_a_command_is_the_yes_for_it() {
+    let calls = [asks(json!({"command": "stripe plans"})), runs("stripe plans"), runs("stripe plans")];
+    let mut scene = scene(&calls, None, |stage| stage.rules.asks.lock().unwrap().push("Bash".into()));
+    let seen = scene.play([Answer::Give(Keep::Command)]).await;
+    let card = Seen::Card {
+        command: Some("stripe plans".into()),
+        reach: Some(Reach::Anywhere),
+        keep: vec![Keep::Command, Keep::Session],
+    };
+    assert_eq!(seen, [card]);
+    assert_eq!(scene.ran(), with(&["stripe plans"]));
+    let told = scene.told();
+    assert!(told[0].contains("secrets: [\"KEY\"]"), "{told:?}");
+    assert_eq!(told[1], "ran with [hidden]");
+    assert!(told[2].contains("There is no secret KEY"), "it counted once: {told:?}");
+    scene.assert_nothing_shows();
+}
+
+/// F-0691. No mode, no rule and no hook says yes in place of the person.
+#[tokio::test]
+async fn another_command_is_a_question_in_every_mode() {
+    use PermissionMode::{AcceptEdits, Auto, Bypass, Default};
+    for mode in [Default, AcceptEdits, Auto, Bypass] {
+        let calls = [
+            asks(json!({"command": "one"})),
+            runs("one"),
+            runs("one"),
+            runs("two"),
+            runs("two"),
+            runs("two"),
+            ("Bash", json!({"command": "free"})),
+        ];
+        let mut scene = scene(&calls, None, |stage| stage.mode = mode);
+        let answers = [Answer::Give(Keep::Session), YES, always(RuleScope::Session)];
+        let seen = scene.play(answers).await;
+        let asked = question(&[Keep::Command, Keep::Session]);
+        assert_eq!(seen[1..], [asked.clone(), asked], "{mode:?}");
+        assert_eq!(scene.ran()[..5], with(&["one", "one", "two", "two", "two"]));
+        assert_eq!(scene.ran()[5], ("free".into(), false));
+        scene.assert_nothing_shows();
+    }
+}
+
+/// F-0691. The next session asks nothing about what was kept for the project, and asks about the rest.
+#[tokio::test]
+async fn what_is_kept_for_the_project_counts_in_the_next_session() {
+    let safe = Arc::new(Drawer::default());
+    let calls = [asks(json!({"command": "one"})), runs("one"), runs("two"), runs("three"), runs("three")];
+    let mut first = scene(&calls, Some(safe.clone()), |_| {});
+    let answers = [Answer::Give(Keep::Project), always(RuleScope::ProjectLocal), always(RuleScope::Session)];
+    let seen = first.play(answers).await;
+    assert_eq!(seen[1], question(&[Keep::Command, Keep::Session, Keep::Project]));
+    assert_eq!(seen.len(), 3);
+    let allowed = |safe: &Drawer| -> Vec<String> {
+        safe.0.lock().unwrap()["KEY"].allowed.iter().map(|allowed| allowed.command.clone()).collect()
+    };
+    assert_eq!(allowed(&safe), ["one", "two"], "a yes for the session isn't kept");
+    first.assert_nothing_shows();
+
+    let calls = [runs("one"), asks(json!({})), runs("two"), runs("three")];
+    let mut next = scene(&calls, Some(safe.clone()), |_| {});
+    let seen = next.play([NO]).await;
+    assert_eq!(seen, [question(&[Keep::Command, Keep::Session, Keep::Project])]);
+    assert_eq!(next.ran(), with(&["one", "two"]));
+    assert!(next.told()[1].contains("It is there already"), "{:?}", next.told());
+    next.assert_nothing_shows();
+}
+
+/// F-0690. An agent that asks again with another reason gets no second card, until the person has spoken.
+#[tokio::test]
+async fn a_no_holds_until_the_person_says_something() {
+    let calls = [asks(json!({})), asks(json!({"command": "one"})), runs("one")];
+    let mut scene = scene(&calls, None, |_| {});
+    assert_eq!(scene.play([NO]).await.len(), 1);
+    let told = scene.told();
+    assert!(told[0].contains("said no") && told[1].contains("said no"), "{told:?}");
+    assert!(told[2].contains("There is no secret KEY"), "{told:?}");
+    assert!(scene.ran().is_empty());
+
+    scene.stage.model.answer_all_else(say("done"));
+    drop(scene);
+}
+
+#[tokio::test]
+async fn an_interrupt_closes_the_card_and_a_late_answer_changes_nothing() {
+    let mut scene = scene(&[asks(json!({})), runs("one")], None, |_| {});
+    scene.play([Answer::Interrupt]).await;
+    let closed = |event: &&Event| matches!(event.body, EventBody::SecretAnswered { given: false, .. });
+    assert_eq!(scene.events.iter().filter(closed).count(), 1);
+    let given = GivenSecret::new(Secret::new(VALUE), Keep::Session).unwrap();
+    scene.session.give_secret("1", Some(given));
+    assert!(scene.ran().is_empty());
+}
+
+/// A command the rules forbid is no reason to ask for a key.
+#[tokio::test]
+async fn a_forbidden_command_brings_no_card() {
+    let mut scene = scene(&[asks(json!({"command": "one"}))], None, |stage| {
+        stage.rules = Arc::new(Rules { denies: vec!["Bash".into()], ..Rules::default() });
+    });
+    assert!(scene.play([]).await.is_empty());
+    assert!(scene.told()[0].contains("A rule forbids Bash"), "{:?}", scene.told());
+}
+
+/// What is typed into a shell that has the secret is a new command each time.
+#[tokio::test]
+async fn typing_into_a_command_that_has_it_is_always_a_question() {
+    let typed = ("Bash", json!({"command": "echo $KEY", "secrets": ["KEY"], "typed": true}));
+    let calls = [asks(json!({"command": "sh"})), runs("sh"), typed.clone(), typed];
+    let mut scene = scene(&calls, None, |stage| stage.mode = PermissionMode::Bypass);
+    let seen = scene.play([Answer::Give(Keep::Session), YES, always(RuleScope::Session)]).await;
+    assert_eq!(seen[1..], [question(&[Keep::Command]), question(&[Keep::Command])]);
+}
+
+/// The one there is did not work: the person gives another, and the old yes doesn't count for it.
+#[tokio::test]
+async fn a_new_value_needs_a_new_yes() {
+    let calls = [asks(json!({"command": "one"})), runs("one"), asks(json!({"replace": true})), runs("one")];
+    let mut scene = scene(&calls, None, |_| {});
+    let seen = scene.play([Answer::Give(Keep::Session), Answer::Give(Keep::Session), YES]).await;
+    assert_eq!(seen[2], question(&[Keep::Command, Keep::Session]));
+}
