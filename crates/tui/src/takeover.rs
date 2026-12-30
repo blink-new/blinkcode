@@ -74,8 +74,7 @@ fn title(offer: &Takeover, now: u64) -> Line {
 
 fn choices(offer: &Takeover) -> Vec<Choice> {
     let model = offer.model.rsplit('/').next().unwrap_or(&offer.model);
-    let price =
-        offer.cost.map(|cost| format!(" for about {}", format::dollars(cost.usd))).unwrap_or_default();
+    let price = offer.cost.map(|cost| format!(" for {}", format::about(cost.usd))).unwrap_or_default();
     vec![
         Choice::new(format!("Go on with {}{price}", text::exact(model)), "enter"),
         Choice::new("See what would be sent", "v"),

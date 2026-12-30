@@ -55,7 +55,15 @@ struct Turn {
     since: u64,
     /// When the model last sent something.
     heard: u64,
-    retry: Option<(u32, u64, String)>,
+    retry: Option<Retry>,
+}
+
+#[derive(Debug)]
+struct Retry {
+    attempt: u32,
+    of: u32,
+    at: u64,
+    reason: String,
 }
 
 pub struct App {
@@ -169,6 +177,15 @@ impl App {
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
             EventBody::MessageAdded { message } => self.transcript.message(&message, now),
+            EventBody::PromptsReturned { prompts } => {
+                for text in prompts.iter().flatten().filter_map(|part| match part {
+                    Part::Text { text } => Some(text),
+                    _ => None,
+                }) {
+                    self.draft.push_str(if self.draft.is_empty() { "" } else { "\n" });
+                    self.draft.push_str(text);
+                }
+            }
             EventBody::TextDelta { text } => self.transcript.text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript.reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
@@ -181,9 +198,10 @@ impl App {
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript.tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
-            EventBody::Retrying { attempt, delay_ms, reason } => {
+            EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
+                self.transcript.void_live();
                 if let Some(turn) = &mut self.turn {
-                    turn.retry = Some((attempt, now + delay_ms, reason));
+                    turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
                 }
             }
             EventBody::Compacted { before_tokens, after_tokens, .. } => {
@@ -196,7 +214,14 @@ impl App {
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => self.mode = mode,
             EventBody::Notice { text } => self.transcript.note(&text, SOFT),
-            EventBody::Error { message, .. } => self.transcript.note(&message, BAD),
+            EventBody::PermissionDenied { call, reason, .. } => self.transcript.refused(&call, &reason),
+            EventBody::BackgroundFinished { note, .. } => self.transcript.note(&note, SOFT),
+            EventBody::Error { message, url, .. } => {
+                self.transcript.note(&message, BAD);
+                if let Some(url) = url {
+                    self.transcript.note(&url, TEXT.underline());
+                }
+            }
             _ => {}
         }
     }
@@ -372,7 +397,7 @@ impl App {
         bottom = match &self.panel {
             _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
             Some(Panel { what: What::Undo(plan), selected, .. }) => {
-                let height = bottom.saturating_sub(3);
+                let height = bottom.saturating_sub(5);
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
@@ -492,9 +517,10 @@ impl App {
     }
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
-        if let Some((attempt, at, reason)) = &turn.retry {
-            let wait = format::elapsed(at.saturating_sub(self.now).max(1_000));
-            return (format!("Trying again in {wait}, attempt {attempt}: {}", text::exact(reason)), None);
+        if let Some(retry) = &turn.retry {
+            let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
+            let reason = text::exact(&retry.reason);
+            return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
         }
         let silent = self.now.saturating_sub(turn.heard) >= SILENCE_MS;
         match self.transcript.doing() {

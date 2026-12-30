@@ -180,7 +180,9 @@ impl Questions {
 
         // The choices and the title always fit; then the command, then the reasons.
         let spare = height.saturating_sub(head.len() + choices.len() + 3);
-        let facts_room = facts.len().min(spare.saturating_sub(subject.len().min(TAIL + 2)));
+        // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
+        let left = spare.saturating_sub(subject.len() + 1);
+        let facts_room = if subject.len() < spare { left } else { 2.min(spare.saturating_sub(TAIL + 3)) };
         facts.truncate(facts_room);
         let gap = usize::from(!facts.is_empty());
         let subject = fold(subject, spare.saturating_sub(facts.len() + gap).max(1), self.scroll, width);

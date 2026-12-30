@@ -58,6 +58,8 @@ struct Tool {
     state: State,
     result: Line,
     detail: Detail,
+    /// Why it wasn't allowed to run.
+    refused: Option<String>,
     /// The person's choice; without one, changes and failures are open.
     open: Option<bool>,
 }
@@ -133,6 +135,24 @@ impl Transcript {
         let mut document = Document::default();
         document.push(text);
         self.push(Body::Answer(document));
+    }
+
+    /// The answer that was streaming broke off, and will be written again from the start.
+    pub fn void_live(&mut self) {
+        self.items.truncate(self.live_from);
+    }
+
+    /// A call that a rule refused, or that needed a person when nobody was there.
+    pub fn refused(&mut self, call: &ToolCall, reason: &str) {
+        if self.tool(&call.id).is_none() {
+            self.push(Body::Tool(Box::new(Tool::new(call, ""))));
+        }
+        // Its `ToolFinished` still comes, and says no more than this.
+        if let Some(Item { body: Body::Tool(tool), rows }) = self.tool(&call.id) {
+            tool.refused = Some(reason.to_owned());
+            *rows = None;
+        }
+        self.live_from = self.items.len();
     }
 
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
@@ -420,6 +440,7 @@ impl Tool {
             state: State::Waiting,
             result: Line::default(),
             detail: Detail::None,
+            refused: None,
             open: None,
         }
     }
@@ -451,7 +472,10 @@ impl Tool {
         } else if !output.trim().is_empty() {
             self.detail = Detail::Output(output);
         }
-        if result.is_error {
+        if let Some(reason) = &self.refused {
+            self.result = Line::new("not allowed", BAD);
+            self.detail = Detail::Output(reason.clone());
+        } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
         }
@@ -597,6 +621,28 @@ mod tests {
         transcript.tool_started(&call, &Access::None, "", 2_300);
         transcript.tool_finished("c1", &ToolResult::ok("c1", "one\ntwo"), 5, None);
         insta::assert_snapshot!(text(&mut transcript));
+    }
+
+    #[test]
+    fn a_refused_call_says_why() {
+        let mut transcript = Transcript::default();
+        let call =
+            ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
+        transcript.refused(&call, "A rule of your company forbids make");
+        transcript.tool_finished("c", &ToolResult::error("c", "denied"), 0, None);
+        let shown = text(&mut transcript);
+        assert!(shown.contains("not allowed") && shown.contains("A rule of your company"), "{shown}");
+    }
+
+    /// TUI-094
+    #[test]
+    fn a_broken_answer_is_replaced_by_the_next_try() {
+        let mut transcript = Transcript::default();
+        transcript.message(&Message::user("hi"), 0);
+        transcript.text_delta("Half an ans", 1);
+        transcript.void_live();
+        transcript.text_delta("Hello.", 2);
+        assert_eq!(text(&mut transcript), "hi\n\nHello.\n");
     }
 
     #[test]

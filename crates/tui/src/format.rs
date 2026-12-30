@@ -29,6 +29,11 @@ pub fn dollars(amount: f64) -> String {
     }
 }
 
+/// Dollars that are only an estimate, so without digits that would claim more.
+pub fn about(amount: f64) -> String {
+    if amount < 0.01 { "less than a cent".to_owned() } else { format!("about ${amount:.2}") }
+}
+
 /// How long something has been going on: `8s`, `1m 05s`, `2h 10m`.
 pub fn elapsed(ms: u64) -> String {
     let seconds = ms / 1_000;
