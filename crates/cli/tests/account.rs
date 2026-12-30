@@ -397,3 +397,27 @@ async fn the_first_start_signs_in_and_opens_the_screen() {
     second.wait_for("Ask for anything").unwrap();
     assert!(!String::from_utf8_lossy(&second.raw_output()).contains("Welcome to Blink Code."));
 }
+
+/// F-0574, F-0001: from an empty home folder to the prompt with a pasted key and Enter. The next
+/// start asks nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_start_signs_in_and_opens_the_screen() {
+    let computer = Computer::new("pro").await;
+    let ssh = [("SSH_CONNECTION", "1 2 3 4"), ("TERM", "xterm-256color")];
+    let mut first = computer.terminal_of(&[], &ssh, 110);
+    first.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    first.wait_for("paste a key").unwrap();
+    first.paste(KEY).unwrap();
+    first.press(Key::Enter).unwrap();
+    first.wait_for("Ask for anything").unwrap();
+    assert!(!first.screen().contains("Sign in"), "{}", first.screen());
+    for _ in 0..2 {
+        first.press(Key::Ctrl('d')).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(first.wait_for_exit().unwrap(), 0);
+
+    let second = computer.terminal_of(&[], &ssh, 110);
+    second.wait_for("Ask for anything").unwrap();
+    assert!(!String::from_utf8_lossy(&second.raw_output()).contains("Welcome to Blink Code."));
+}

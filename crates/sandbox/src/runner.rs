@@ -1,0 +1,322 @@
+use std::{collections::BTreeSet, sync::Arc};
+
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+
+use crate::Grant;
+
+/// What the person's settings open in the sandbox.
+#[derive(Debug, Clone, Default)]
+pub struct SandboxOptions {
+    pub grants: BTreeSet<Grant>,
+}
+
+/// Runs the commands of one session. Copies share what belongs to it, such as the temporary
+/// folder, which goes with the last of them.
+#[derive(Debug, Clone, Default)]
+pub struct SandboxRunner {
+    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there yet"))]
+    session: Arc<Session>,
+}
+
+#[derive(Debug, Default)]
+struct Session {
+    #[cfg_attr(not(unix), allow(dead_code, reason = "nothing can be confined there yet"))]
+    options: SandboxOptions,
+    #[cfg(unix)]
+    temporary: std::sync::OnceLock<Arc<crate::folders::Temporary>>,
+    #[cfg(unix)]
+    here: crate::system::Session,
+}
+
+impl SandboxRunner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_options(options: SandboxOptions) -> Self {
+        #[cfg_attr(not(unix), allow(clippy::needless_update, reason = "it has more fields elsewhere"))]
+        let session = Session { options, ..Session::default() };
+        Self { session: Arc::new(session) }
+    }
+
+    /// Why no command can be confined on this computer, as one sentence for the person. `None`
+    /// when it can. The first call tries it out, which takes a few milliseconds.
+    pub fn why_unconfined(&self) -> Option<&'static str> {
+        #[cfg(unix)]
+        return unix::why_unconfined();
+        #[cfg(not(unix))]
+        Some("Commands can't be confined on Windows yet, so you are asked about each one.")
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for SandboxRunner {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        let refuse = |why: &str| Err(CommandError::Start(why.into()));
+        if request.command.contains('\0')
+            || request.env.iter().any(|(n, v)| n.contains('\0') || v.contains('\0'))
+        {
+            return refuse("it has a NUL character, and the system would cut it off there");
+        }
+        if request.env.iter().any(|(name, _)| name.is_empty() || name.contains('=')) {
+            return refuse("the name of a variable is empty or has an equals sign");
+        }
+        if !request.cwd.is_absolute() || !request.cwd.is_dir() {
+            return refuse(&format!("there is no folder {}", request.cwd.display()));
+        }
+        #[cfg(unix)]
+        return Ok(Box::new(self.run(request).await?));
+        #[cfg(not(unix))]
+        refuse("this version can't run commands on Windows yet")
+    }
+
+    fn can_confine(&self) -> bool {
+        self.why_unconfined().is_none()
+    }
+}
+
+#[cfg(unix)]
+pub(crate) use unix::Confined;
+
+#[cfg(unix)]
+mod unix {
+    use std::{
+        ffi::OsString,
+        fs::File,
+        os::fd::OwnedFd,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+        time::Duration,
+    };
+
+    use blinkcode_api::Confinement;
+    use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
+
+    use super::*;
+    use crate::{
+        environment::{environment, shell},
+        folders::{self, Temporary},
+        plan::real,
+        private,
+        running::{Ends, Running},
+        spawn::{self, Launch, STATUS},
+        system,
+    };
+
+    /// Far more than it takes on a computer that is busy with other things.
+    const LONGEST_SETUP: Duration = Duration::from_secs(30);
+    /// A socket or a folder that a wall was to cover can go away while the walls are built.
+    const TRIES: usize = 5;
+
+    /// All that a system needs to know to build the walls around one command.
+    pub struct Confined<'a> {
+        pub command: Vec<OsString>,
+        pub environment: Vec<(OsString, OsString)>,
+        pub cwd: &'a Path,
+        pub writable: &'a [PathBuf],
+        pub hidden: &'a [PathBuf],
+        pub shown: &'a [PathBuf],
+        pub ours: &'a [PathBuf],
+        pub homes: &'a [PathBuf],
+        /// Sockets of programs outside that the person opened.
+        pub sockets: &'a [PathBuf],
+        /// The terminal of the command, if it has one.
+        pub terminal: Option<&'a OwnedFd>,
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
+        pub temporary: &'a Temporary,
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
+        pub session: &'a system::Session,
+    }
+
+    pub fn why_unconfined() -> Option<&'static str> {
+        static ANSWER: OnceLock<Option<String>> = OnceLock::new();
+        let find = || {
+            // On a thread of its own, because this may be called from anywhere.
+            let tried = std::thread::spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                let runtime = runtime.map_err(|error| error.to_string())?;
+                runtime.block_on(try_out())
+            });
+            let answer = tried.join().unwrap_or_else(|_| Err("trying it out failed".into()));
+            answer.err().map(|why| {
+                format!(
+                    "Commands can't be confined on this computer, so you are asked about each one: {why}."
+                )
+            })
+        };
+        ANSWER.get_or_init(find).as_deref()
+    }
+
+    /// The only sure sign that commands can be confined here is one that was.
+    async fn try_out() -> Result<(), String> {
+        let runner = SandboxRunner::new();
+        let nothing = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: false };
+        let request = CommandRequest {
+            command: "exit 7".into(),
+            cwd: PathBuf::from("/"),
+            env: vec![],
+            confinement: nothing,
+            terminal: None,
+        };
+        let mut command = runner.confine(&request, &[], &[]).await?;
+        match command.wait().await {
+            Ok(7) => Ok(()),
+            other => Err(format!("a test command ended with {other:?}")),
+        }
+    }
+
+    impl SandboxRunner {
+        pub(super) async fn run(&self, request: CommandRequest) -> Result<Running, CommandError> {
+            match &request.confinement {
+                Confinement::None => plain(&request).map_err(|error| CommandError::Start(error.to_string())),
+                Confinement::Sandbox { network: true, .. } => {
+                    Err(CommandError::Sandbox("this version can't open the network for a command yet".into()))
+                }
+                Confinement::Sandbox { writable, unreadable, .. } => {
+                    if let Some(why) = why_unconfined() {
+                        return Err(CommandError::Sandbox(why.into()));
+                    }
+                    self.confine(&request, writable, unreadable).await.map_err(CommandError::Sandbox)
+                }
+            }
+        }
+
+        async fn confine(
+            &self,
+            request: &CommandRequest,
+            writable: &[PathBuf],
+            unreadable: &[PathBuf],
+        ) -> Result<Running, String> {
+            let temporary = self.temporary()?;
+            let cwd = real(&request.cwd);
+            let project = writable.iter().map(|root| real(root)).find(|root| cwd.starts_with(root));
+            let project = project.unwrap_or(cwd);
+            let (cache, mut variables) = folders::caches(&project)
+                .or_else(|_| folders::caches_in(&temporary.own.join("cache")))
+                .map_err(|error| format!("there is no place for its caches: {error}"))?;
+            for name in ["TMPDIR", "TMP", "TEMP"] {
+                variables.push((name.into(), temporary.short.clone().into_os_string()));
+            }
+            // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
+            variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
+            let grants = &self.session.options.grants;
+            let mut sockets = Vec::new();
+            if grants.contains(&Grant::Docker) {
+                sockets.push(real(Path::new("/var/run/docker.sock")));
+            }
+            if grants.contains(&Grant::KeychainGit)
+                && let Some(agent) = private::ssh_agent()
+            {
+                variables.push(("SSH_AUTH_SOCK".into(), agent.clone().into_os_string()));
+                sockets.push(agent);
+            }
+            let homes: Vec<_> = private::homes().into_iter().collect();
+            let mut hidden = private::private_places();
+            hidden.extend_from_slice(unreadable);
+            // No session can look into the folder of another.
+            hidden.push(temporary.shared.clone());
+            let mut shown = private::shown(grants);
+            shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
+            let ours = [temporary.own.clone(), cache];
+            let environment = environment(&request.env, &request.cwd, Some(variables));
+
+            let mut why = String::new();
+            for _ in 0..TRIES {
+                let (ends, theirs) = Ends::new(request.terminal).map_err(|error| error.to_string())?;
+                let confined = Confined {
+                    command: shell_command(&request.command),
+                    environment: environment.clone(),
+                    cwd: &request.cwd,
+                    writable,
+                    hidden: &hidden,
+                    shown: &shown,
+                    ours: &ours,
+                    homes: &homes,
+                    sockets: &sockets,
+                    terminal: request.terminal.is_some().then_some(&theirs[0]),
+                    temporary: &temporary,
+                    session: &self.session.here,
+                };
+                let (launch, setup) = system::launch(&confined)?;
+                match enter(launch, setup, theirs).await {
+                    Ok((child, walls)) => return Ok(Running::new(child, ends, Some((walls, temporary)))),
+                    Err(error) => why = error,
+                }
+            }
+            Err(why)
+        }
+
+        fn temporary(&self) -> Result<Arc<Temporary>, String> {
+            if let Some(temporary) = self.session.temporary.get() {
+                return Ok(Arc::clone(temporary));
+            }
+            let new = Temporary::new().map_err(|error| format!("there is no temporary folder: {error}"))?;
+            Ok(Arc::clone(self.session.temporary.get_or_init(|| Arc::new(new))))
+        }
+    }
+
+    fn shell_command(command: &str) -> Vec<OsString> {
+        let (shell, options) = shell();
+        let options = options.iter().map(OsString::from);
+        std::iter::once(shell.into_os_string()).chain(options).chain([command.into()]).collect()
+    }
+
+    /// Without walls.
+    fn plain(request: &CommandRequest) -> std::io::Result<Running> {
+        let (ends, theirs) = Ends::new(request.terminal)?;
+        let mut command = shell_command(&request.command).into_iter();
+        let launch = Launch {
+            program: command.next().unwrap_or_default().into(),
+            args: command.collect(),
+            environment: environment(&request.env, &request.cwd, None),
+            folder: request.cwd.clone(),
+            keep: vec![],
+            terminal: request.terminal.map(|_| 0),
+        };
+        Ok(Running::new(launch.start(theirs)?, ends, None))
+    }
+
+    /// Builds the walls and waits until the command starts behind them. What goes wrong before
+    /// that is told as a failure of the sandbox, and the command has not run.
+    async fn enter(
+        mut launch: Launch,
+        mut setup: system::Setup,
+        theirs: [OwnedFd; 3],
+    ) -> Result<(tokio::process::Child, system::Walls), String> {
+        let system = |error: std::io::Error| error.to_string();
+        let (ready, ready_theirs) = spawn::pipe().map_err(system)?;
+        let (said, said_theirs) = spawn::pipe().map_err(system)?;
+        let numbers = STATUS..;
+        launch.keep.extend(std::iter::once(ready_theirs).chain(theirs).zip(numbers));
+        let nothing = File::options().read(true).write(true).open("/dev/null").map_err(system)?;
+        let stdio = [nothing.try_clone().map_err(system)?.into(), nothing.into(), said_theirs];
+        let mut ready = pipe::Receiver::from_owned_fd(ready).map_err(system)?;
+        let mut said = pipe::Receiver::from_owned_fd(said).map_err(system)?;
+
+        let child = launch.start(stdio).map_err(system)?;
+        let first = child.id().and_then(|id| i32::try_from(id).ok());
+        let slow = |_| Err(std::io::Error::other("it was not ready in time"));
+        let entered = timeout(LONGEST_SETUP, setup.enter(first)).await.unwrap_or_else(slow);
+        let failure = match entered {
+            Ok(Some(walls)) => match timeout(LONGEST_SETUP, ready.read_u8()).await {
+                Ok(Ok(_)) => return Ok((child, walls)),
+                _ => {
+                    walls.kill();
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(first) = first {
+            // SAFETY: a signal to a group we made, whose leader is not cleared away yet.
+            unsafe { libc::kill(-first, libc::SIGKILL) };
+        }
+        // Not earlier: this lets go of a command that waits behind walls we don't watch.
+        drop(setup);
+        let mut words = Vec::new();
+        // Nothing holds this pipe once all of them are dead.
+        let _ = timeout(Duration::from_secs(1), said.read_to_end(&mut words)).await;
+        Err(failure.unwrap_or_else(|| system::explain(&String::from_utf8_lossy(&words))))
+    }
+}
