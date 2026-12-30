@@ -9,7 +9,7 @@ use std::{
 
 use super::{Options, sockets};
 use crate::{
-    plan::{Filler, Plan, Rule, real},
+    plan::{Filler, Lookup, Plan, Rule},
     runner::Confined,
 };
 
@@ -27,6 +27,7 @@ pub fn add(
     plan: &Plan,
     made: &[(PathBuf, Filler)],
     confined: &Confined<'_>,
+    lookup: &Lookup,
 ) -> Result<(), String> {
     let base = if plan.rules.iter().any(|(path, rule)| path == Path::new("/") && *rule <= Rule::Pinned) {
         "--bind"
@@ -35,8 +36,11 @@ pub fn add(
     };
     // Order matters: `/` brings the computer's own `/dev`, `/proc` and `/run` along.
     options.add([base, "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-    let runs: BTreeSet<PathBuf> =
-        ["/run", "/var/run"].iter().map(|run| real(Path::new(run))).filter(|run| run.is_dir()).collect();
+    let runs: BTreeSet<PathBuf> = ["/run", "/var/run"]
+        .iter()
+        .map(|run| lookup.real(Path::new(run)))
+        .filter(|run| run.is_dir())
+        .collect();
     for run in &runs {
         cover(options, run, "0555");
     }
@@ -68,7 +72,7 @@ pub fn add(
             && plan.rule(place) != Some(Rule::Hidden)
             && !confined.sockets.iter().any(|opened| opened == place)
     };
-    let outside = sockets::outside(Path::new("/proc"))?;
+    let outside = sockets::outside(Path::new("/proc"), lookup)?;
     let sockets: Vec<_> = outside.into_iter().filter(|socket| is_open(socket)).collect();
     // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those that
     // are made there later.

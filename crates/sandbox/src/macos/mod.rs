@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    plan::{Plan, Rule, Wanted},
+    plan::{Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -80,6 +80,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         at_home: confined.at_home,
         kept: confined.kept,
         is_placeholder: &|_| false,
+        lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
     policy.folders(&plan);

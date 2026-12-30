@@ -226,8 +226,13 @@ pub(crate) fn homes() -> BTreeSet<PathBuf> {
     [folder("HOME"), home_on_file()].into_iter().flatten().collect()
 }
 
-/// What the system has in its list of users.
+/// What the system has in its list of users. It stays the same while we run.
 fn home_on_file() -> Option<PathBuf> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(find_home_on_file).clone()
+}
+
+fn find_home_on_file() -> Option<PathBuf> {
     let mut space = vec![0; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: the entry points into `space`, which is as long as we say and outlives the copy.
