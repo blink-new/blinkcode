@@ -1,5 +1,7 @@
 //! `blinkcode usage`: plan, balance, limits, and what was spent.
 
+mod spent;
+
 use blinkcode_account::{AccountError, KeyInfo, KeyRequest, Standing, choose_key};
 use blinkcode_store::{SessionSummary, Store};
 use serde_json::{Value, json};
@@ -15,9 +17,23 @@ pub struct Arguments {
     /// For scripts: one JSON object
     #[arg(long)]
     json: bool,
+    /// What was spent on this computer in so many days, today included. Needs no network
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=3650))]
+    days: Option<u32>,
+    /// The same, grouped. Without --days it is about the last 7
+    #[arg(long, value_enum, value_name = "GROUP")]
+    by: Option<spent::By>,
 }
 
 pub fn run(arguments: &Arguments) -> Exit {
+    if arguments.days.is_some() || arguments.by.is_some() {
+        return spent::run(arguments.days.unwrap_or(7), arguments.by, arguments.json).unwrap_or_else(
+            |failure| {
+                out::error(&failure.words);
+                failure.exit
+            },
+        );
+    }
     account::run(|here| usage(here, arguments.json))
 }
 
