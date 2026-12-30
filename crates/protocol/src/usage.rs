@@ -22,7 +22,7 @@ impl Usage {
     }
 
     pub fn cache_hit_rate(&self) -> Option<f64> {
-        (self.input > 0).then(|| self.cache_read as f64 / self.input as f64)
+        (self.input > 0).then_some(self.cache_read as f64 / self.input as f64)
     }
 }
 
