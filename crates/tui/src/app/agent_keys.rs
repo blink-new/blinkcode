@@ -1,0 +1,92 @@
+//! The list of agents, and the way into one of them and back.
+
+use super::{draw::Place, *};
+
+impl App {
+    pub(super) fn open_agents(&mut self) {
+        if self.agents.is_empty() {
+            return self.say("No other agents have worked here");
+        }
+        let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
+        self.agents.step(&mut list, &self.questions.agents(), 0);
+        self.agent_list = Some(list);
+    }
+
+    pub(super) fn agents_key(&mut self, key: Key) {
+        let waiting = self.questions.agents();
+        let Some(list) = &mut self.agent_list else { return };
+        let stopping = list.stopping.take();
+        match key.code {
+            // First the filter goes, then the list.
+            Code::Escape if !list.filter.is_empty() => {
+                list.filter.clear();
+                self.agents.step(list, &waiting, 0);
+            }
+            Code::Escape => self.agent_list = None,
+            Code::Up => self.agents.step(list, &waiting, -1),
+            Code::Down => self.agents.step(list, &waiting, 1),
+            Code::PageUp => self.agents.step(list, &waiting, -10),
+            Code::PageDown => self.agents.step(list, &waiting, 10),
+            Code::Enter => {
+                if let Some(id) = list.marked.clone() {
+                    self.agent_list = None;
+                    self.show_agent(Some(id));
+                }
+            }
+            Code::Char('x') if key.ctrl => {
+                let Some(id) = list.marked.clone() else { return };
+                let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
+                    return self.say("It has already ended");
+                };
+                if stopping.as_ref() == Some(&id) {
+                    self.commands.push(Command::AgentStop { agent_id: id });
+                } else {
+                    let name = agent.name.clone();
+                    list.stopping = Some(id);
+                    self.say(&format!("ctrl+x again stops {name}. What it did stays"));
+                }
+            }
+            _ => {
+                list.filter.key(key);
+                self.agents.step(list, &waiting, 0);
+            }
+        }
+    }
+
+    /// Put another conversation on the screen. Each keeps its place and its draft.
+    pub(super) fn show_agent(&mut self, id: Option<String>) {
+        if id == self.shown_agent {
+            return;
+        }
+        // The one on screen goes back to where it is kept.
+        let (transcript, draft) = (std::mem::take(&mut self.transcript), std::mem::take(&mut self.draft));
+        match self.shown_agent.take().and_then(|id| self.agents.get(&id)) {
+            Some(agent) => (agent.transcript, agent.draft) = (transcript, draft),
+            None => self.parked = (transcript, draft),
+        }
+        let next = match id.as_deref().and_then(|id| self.agents.get(id)) {
+            Some(agent) => {
+                self.shown_agent = id;
+                (std::mem::take(&mut agent.transcript), std::mem::take(&mut agent.draft))
+            }
+            None => std::mem::take(&mut self.parked),
+        };
+        (self.transcript, self.draft) = next;
+        (self.menu, self.reading, self.is_command) = (None, None, false);
+    }
+
+    pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, height: usize) {
+        let waiting = self.questions.agents();
+        let Some(list) = &self.agent_list else { return };
+        let rows = self.agents.rows(list, &waiting, place.width, height.saturating_sub(1), self.now);
+        for (at, line) in rows.rows.iter().enumerate() {
+            screen.put_line(place.left, 1 + at, place.right, line);
+        }
+        for (at, (mark, style)) in rows.marks {
+            screen.put(place.mark, 1 + at, place.left, mark, style);
+        }
+        if let Some(at) = rows.marked {
+            screen.highlight(place.mark, 1 + at, place.right, Paper::Selected);
+        }
+    }
+}

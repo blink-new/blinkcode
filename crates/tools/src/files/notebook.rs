@@ -51,7 +51,7 @@ pub fn show(name: &str, bytes: &[u8], side: u32) -> Option<ToolOutput> {
         }
     }
     let content = std::iter::once(ToolContent::Text { text }).chain(pictures).collect();
-    Some(ToolOutput { content, display: None })
+    Some(ToolOutput { content, ..ToolOutput::default() })
 }
 
 fn id(cell: &Value, index: usize) -> String {

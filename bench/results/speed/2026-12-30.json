@@ -1,0 +1,1127 @@
+{
+ "schema": 1,
+ "measured_at": "2026-12-30T16:44:38+00:00",
+ "commit": "f45b99f349862432d4cd7306c110dbbb0353a993",
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz",
+  "cores": 4,
+  "memory_gb": 23,
+  "virtual_machine": "kvm",
+  "kernel": "6.1.158+",
+  "docker": "29.10.2",
+  "load_before": 0.33056640625
+ },
+ "repeats": 5,
+ "idle_seconds": 15,
+ "terminal": "120x40",
+ "model": "deepseek/deepseek-v4.1-flash-1214",
+ "tokenizer": "deepseek-ai/DeepSeek-V4.1-Flash-1214@1589eba",
+ "programs": {
+  "blinkcode": {
+   "label": "Blink Code",
+   "version": "0.1.0, main at 3fa0dd3",
+   "note": "",
+   "download_bytes": null,
+   "summary": {
+    "version_ms": {
+     "median": 1.03828,
+     "low": 0.95358,
+     "high": 1.305107,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 0.997136
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 1.305107
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 1.070836
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 0.95358
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 1.03828
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "problem": "the program ended during start. It said: \"The screen is not part of this version yet. Run `blinkcode --help` to see what is.\""
+    }
+   ]
+  },
+  "claude-code": {
+   "label": "Claude Code",
+   "version": "2.1.358",
+   "note": "",
+   "download_bytes": 165747343,
+   "summary": {
+    "version_ms": {
+     "median": 9.513229,
+     "low": 9.206348,
+     "high": 11.212634,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 126.262934,
+     "low": 124.95526,
+     "high": 139.929499,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 178.772021,
+     "low": 174.357743,
+     "high": 207.029676,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 138.958984375,
+     "low": 138.634765625,
+     "high": 140.32421875,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 161.36328125,
+     "low": 160.412109375,
+     "high": 165.498046875,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.5213883146816273,
+     "low": 0.4901834653746831,
+     "high": 0.5674921031164213,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 251.99382008675659,
+     "low": 251.99173606541132,
+     "high": 379.9890245490105,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 42.94492450026155,
+     "low": 40.52484700014247,
+     "high": 50.32874749986149,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 12783,
+     "low": 12783,
+     "high": 12783,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 140.14453125,
+     "low": 139.8203125,
+     "high": 141.46484375,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 162.5078125,
+     "low": 161.72265625,
+     "high": 166.68359375,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 2,
+     "low": 2,
+     "high": 2,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 6.507053854653047,
+     "low": 6.3243448230230745,
+     "high": 6.76580491331418,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 16.294256354596587,
+     "low": 16.092125392705363,
+     "high": 16.460772080047654,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 59.204339,
+     "low": 56.43278,
+     "high": 61.363947,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 9.206348
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 129.127803,
+     "prompt_takes_key_ms": 178.772021,
+     "memory_after_start_mb": 138.634765625,
+     "memory_after_calls_mb": 160.412109375,
+     "idle_cpu_percent": 0.5213883146816273,
+     "idle_bytes_per_minute": 251.99173606541132,
+     "step_ms": 50.32874749986149,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 139.89453125,
+     "rss_after_calls_mb": 161.72265625,
+     "side_requests": 2
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 6.505111235761468,
+     "stream_kb_per_second": 16.294256354596587,
+     "shown_after_ms": 56.43278
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 10.49477
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 139.929499,
+     "prompt_takes_key_ms": 207.029676,
+     "memory_after_start_mb": 138.697265625,
+     "memory_after_calls_mb": 161.283203125,
+     "idle_cpu_percent": 0.5674921031164213,
+     "idle_bytes_per_minute": 251.99345020304187,
+     "step_ms": 43.67415399974561,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 139.8203125,
+     "rss_after_calls_mb": 162.4375,
+     "side_requests": 2
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 6.604189246663977,
+     "stream_kb_per_second": 16.33118851821137,
+     "shown_after_ms": 57.840198
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 9.390528
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 124.95526,
+     "prompt_takes_key_ms": 181.46443,
+     "memory_after_start_mb": 139.328125,
+     "memory_after_calls_mb": 161.36328125,
+     "idle_cpu_percent": 0.4917847495440543,
+     "idle_bytes_per_minute": 251.99490471342568,
+     "step_ms": 42.25546750012654,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 140.44140625,
+     "rss_after_calls_mb": 162.5078125,
+     "side_requests": 2
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 6.3243448230230745,
+     "stream_kb_per_second": 16.092125392705363,
+     "shown_after_ms": 61.363947
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 9.513229
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 126.262934,
+     "prompt_takes_key_ms": 174.357743,
+     "memory_after_start_mb": 140.32421875,
+     "memory_after_calls_mb": 165.498046875,
+     "idle_cpu_percent": 0.5377237086034901,
+     "idle_bytes_per_minute": 379.9890245490105,
+     "step_ms": 40.52484700014247,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 141.46484375,
+     "rss_after_calls_mb": 166.68359375,
+     "side_requests": 2
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 6.76580491331418,
+     "stream_kb_per_second": 16.460772080047654,
+     "shown_after_ms": 61.218261
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 11.212634
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 125.165683,
+     "prompt_takes_key_ms": 174.404779,
+     "memory_after_start_mb": 138.958984375,
+     "memory_after_calls_mb": 164.162109375,
+     "idle_cpu_percent": 0.4901834653746831,
+     "idle_bytes_per_minute": 251.99382008675659,
+     "step_ms": 42.94492450026155,
+     "tokens_before_first_word": 12783,
+     "processes": [
+      "claude"
+     ],
+     "rss_after_start_mb": 140.14453125,
+     "rss_after_calls_mb": 165.37890625,
+     "side_requests": 2
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 6.507053854653047,
+     "stream_kb_per_second": 16.173733997419742,
+     "shown_after_ms": 59.204339
+    }
+   ]
+  },
+  "codex": {
+   "label": "Codex CLI",
+   "version": "0.180.0",
+   "note": "",
+   "download_bytes": 163489578,
+   "summary": {
+    "version_ms": {
+     "median": 8.223652,
+     "low": 7.730885,
+     "high": 9.706506,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 13.520356,
+     "low": 12.239581,
+     "high": 13.707963,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 44.863404,
+     "low": 34.622323,
+     "high": 45.548337,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 289.77734375,
+     "low": 289.1015625,
+     "high": 290.12890625,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 325.0390625,
+     "low": 324.29296875,
+     "high": 325.1796875,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.26412122364297835,
+     "low": 0.24768184139470267,
+     "high": 0.30126727833645406,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 31.34177050060316,
+     "low": 30.53427700069733,
+     "high": 31.384237999645848,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 8656,
+     "low": 8656,
+     "high": 8656,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 324.75,
+     "low": 323.5859375,
+     "high": 325.7578125,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 360.81640625,
+     "low": 359.75390625,
+     "high": 362.12890625,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 50.15300426345634,
+     "low": 49.594397834048536,
+     "high": 52.901644795825206,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 232.1545919431109,
+     "low": 230.24587552468742,
+     "high": 236.03459847561757,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 46.208977,
+     "low": 44.169753,
+     "high": 47.918023,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 8.082549
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 13.520356,
+     "prompt_takes_key_ms": 44.863404,
+     "memory_after_start_mb": 289.77734375,
+     "memory_after_calls_mb": 325.0390625,
+     "idle_cpu_percent": 0.30126727833645406,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 30.53427700069733,
+     "tokens_before_first_word": 8656,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 324.55078125,
+     "rss_after_calls_mb": 360.81640625,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 52.901644795825206,
+     "stream_kb_per_second": 231.43097387185918,
+     "shown_after_ms": 46.310146
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 9.706506
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 13.707963,
+     "prompt_takes_key_ms": 45.454039,
+     "memory_after_start_mb": 290.12890625,
+     "memory_after_calls_mb": 324.29296875,
+     "idle_cpu_percent": 0.2842137455221146,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 31.34177050060316,
+     "tokens_before_first_word": 8656,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 324.81640625,
+     "rss_after_calls_mb": 360.10546875,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 50.15300426345634,
+     "stream_kb_per_second": 235.80998116063907,
+     "shown_after_ms": 46.208977
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 8.223652
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 12.239581,
+     "prompt_takes_key_ms": 44.410479,
+     "memory_after_start_mb": 289.1015625,
+     "memory_after_calls_mb": 324.3046875,
+     "idle_cpu_percent": 0.24768184139470267,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 31.369284500215144,
+     "tokens_before_first_word": 8656,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 323.5859375,
+     "rss_after_calls_mb": 359.75390625,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 49.594397834048536,
+     "stream_kb_per_second": 232.1545919431109,
+     "shown_after_ms": 44.169753
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 7.730885
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 13.276226,
+     "prompt_takes_key_ms": 34.622323,
+     "memory_after_start_mb": 289.52734375,
+     "memory_after_calls_mb": 325.0859375,
+     "idle_cpu_percent": 0.24792628763082536,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 31.384237999645848,
+     "tokens_before_first_word": 8656,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 325.7578125,
+     "rss_after_calls_mb": 362.12890625,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 52.18126901858944,
+     "stream_kb_per_second": 230.24587552468742,
+     "shown_after_ms": 45.536635
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 9.60368
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 13.600536,
+     "prompt_takes_key_ms": 45.548337,
+     "memory_after_start_mb": 290.1171875,
+     "memory_after_calls_mb": 325.1796875,
+     "idle_cpu_percent": 0.26412122364297835,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 31.318447499870672,
+     "tokens_before_first_word": 8656,
+     "processes": [
+      "codex",
+      "codex",
+      "codex"
+     ],
+     "rss_after_start_mb": 324.75,
+     "rss_after_calls_mb": 360.8515625,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 49.67605637670394,
+     "stream_kb_per_second": 236.03459847561757,
+     "shown_after_ms": 47.918023
+    }
+   ]
+  },
+  "opencode": {
+   "label": "OpenCode",
+   "version": "2.7.0",
+   "note": "",
+   "download_bytes": 130519586,
+   "summary": {
+    "version_ms": {
+     "median": 111.660048,
+     "low": 106.719932,
+     "high": 122.152117,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 135.947852,
+     "low": 134.932587,
+     "high": 151.205676,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 891.813814,
+     "low": 861.841792,
+     "high": 908.502905,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 385.677734375,
+     "low": 380.82421875,
+     "high": 393.14453125,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 475.1083984375,
+     "low": 473.439453125,
+     "high": 478.0654296875,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 2.9087422201296405,
+     "low": 2.8652711584093145,
+     "high": 3.11371565434132,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 50.10994350004694,
+     "low": 47.74161450040992,
+     "high": 51.70781149945469,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 4586,
+     "low": 4586,
+     "high": 4586,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 438.71484375,
+     "low": 433.890625,
+     "high": 446.0546875,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 530.484375,
+     "low": 528.85546875,
+     "high": 533.3671875,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 1,
+     "low": 1,
+     "high": 1,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 38.1361376440215,
+     "low": 36.30458765543215,
+     "high": 41.24570957544115,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 59.710225113707956,
+     "low": 59.160162491796854,
+     "high": 61.398065092528014,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 72.414348,
+     "low": 68.617908,
+     "high": 75.287648,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 106.719932
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 151.205676,
+     "prompt_takes_key_ms": 878.216249,
+     "memory_after_start_mb": 390.873046875,
+     "memory_after_calls_mb": 474.666015625,
+     "idle_cpu_percent": 3.11371565434132,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 47.74161450040992,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 443.984375,
+     "rss_after_calls_mb": 530.16015625,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 41.24570957544115,
+     "stream_kb_per_second": 61.398065092528014,
+     "shown_after_ms": 72.86975000048828
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 115.826549
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 149.252672,
+     "prompt_takes_key_ms": 900.50512,
+     "memory_after_start_mb": 385.677734375,
+     "memory_after_calls_mb": 477.0419921875,
+     "idle_cpu_percent": 2.893783286349717,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 50.10994350004694,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 438.71484375,
+     "rss_after_calls_mb": 532.42578125,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 37.370155156636706,
+     "stream_kb_per_second": 60.20390136355552,
+     "shown_after_ms": 72.414348
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 108.32875
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 135.027606,
+     "prompt_takes_key_ms": 891.813814,
+     "memory_after_start_mb": 383.236328125,
+     "memory_after_calls_mb": 475.1083984375,
+     "idle_cpu_percent": 2.936587661066713,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 51.70781149945469,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 436.34375,
+     "rss_after_calls_mb": 530.484375,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 38.1361376440215,
+     "stream_kb_per_second": 59.710225113707956,
+     "shown_after_ms": 68.989108
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 122.152117
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 134.932587,
+     "prompt_takes_key_ms": 908.502905,
+     "memory_after_start_mb": 393.14453125,
+     "memory_after_calls_mb": 478.0654296875,
+     "idle_cpu_percent": 2.9087422201296405,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 51.04242349989363,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 446.0546875,
+     "rss_after_calls_mb": 533.3671875,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 36.30458765543215,
+     "stream_kb_per_second": 59.160162491796854,
+     "shown_after_ms": 68.617908
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 111.660048
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 135.947852,
+     "prompt_takes_key_ms": 861.841792,
+     "memory_after_start_mb": 380.82421875,
+     "memory_after_calls_mb": 473.439453125,
+     "idle_cpu_percent": 2.8652711584093145,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 48.64081950017862,
+     "tokens_before_first_word": 4586,
+     "processes": [
+      "opencode.exe",
+      "opencode.exe"
+     ],
+     "rss_after_start_mb": 433.890625,
+     "rss_after_calls_mb": 528.85546875,
+     "side_requests": 1
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 39.986610714937044,
+     "stream_kb_per_second": 59.69501903255087,
+     "shown_after_ms": 75.287648
+    }
+   ]
+  },
+  "pi": {
+   "label": "Pi",
+   "version": "1.12.0",
+   "note": "Needs Node.js 22.19 or newer, which is not part of the download size.",
+   "download_bytes": 26859676,
+   "summary": {
+    "version_ms": {
+     "median": 380.999498,
+     "low": 352.376938,
+     "high": 386.606284,
+     "runs": 5
+    },
+    "first_output_ms": {
+     "median": 442.243777,
+     "low": 418.577533,
+     "high": 492.254483,
+     "runs": 5
+    },
+    "prompt_takes_key_ms": {
+     "median": 459.255769,
+     "low": 435.798107,
+     "high": 510.80113,
+     "runs": 5
+    },
+    "memory_after_start_mb": {
+     "median": 110.828125,
+     "low": 110.51953125,
+     "high": 111.845703125,
+     "runs": 5
+    },
+    "memory_after_calls_mb": {
+     "median": 116.001953125,
+     "low": 114.73046875,
+     "high": 117.412109375,
+     "runs": 5
+    },
+    "idle_cpu_percent": {
+     "median": 0.8562080723353743,
+     "low": 0.7951422514456503,
+     "high": 0.9359276058348532,
+     "runs": 5
+    },
+    "idle_bytes_per_minute": {
+     "median": 0.0,
+     "low": 0.0,
+     "high": 0.0,
+     "runs": 5
+    },
+    "step_ms": {
+     "median": 11.652059000425652,
+     "low": 11.173531000167714,
+     "high": 12.539679499695922,
+     "runs": 5
+    },
+    "tokens_before_first_word": {
+     "median": 1176,
+     "low": 1176,
+     "high": 1176,
+     "runs": 5
+    },
+    "rss_after_start_mb": {
+     "median": 111.77734375,
+     "low": 111.421875,
+     "high": 112.859375,
+     "runs": 5
+    },
+    "rss_after_calls_mb": {
+     "median": 117.046875,
+     "low": 115.7109375,
+     "high": 118.3671875,
+     "runs": 5
+    },
+    "side_requests": {
+     "median": 0,
+     "low": 0,
+     "high": 0,
+     "runs": 5
+    },
+    "stream_cpu_percent": {
+     "median": 25.39389955711897,
+     "low": 24.317651567895552,
+     "high": 27.19670859235526,
+     "runs": 5
+    },
+    "stream_kb_per_second": {
+     "median": 295.2482999367483,
+     "low": 294.94423794081166,
+     "high": 296.48113823953196,
+     "runs": 5
+    },
+    "shown_after_ms": {
+     "median": 8.34022,
+     "low": 7.220251,
+     "high": 9.608678,
+     "runs": 5
+    }
+   },
+   "samples": [
+    {
+     "kind": "version",
+     "repeat": 0,
+     "version_ms": 352.376938
+    },
+    {
+     "kind": "session",
+     "repeat": 0,
+     "first_output_ms": 443.753258,
+     "prompt_takes_key_ms": 463.025661,
+     "memory_after_start_mb": 110.822265625,
+     "memory_after_calls_mb": 117.412109375,
+     "idle_cpu_percent": 0.7951422514456503,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 12.268884499917476,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.74609375,
+     "rss_after_calls_mb": 118.3671875,
+     "side_requests": 0
+    },
+    {
+     "kind": "stream",
+     "repeat": 0,
+     "stream_cpu_percent": 27.19670859235526,
+     "stream_kb_per_second": 296.48113823953196,
+     "shown_after_ms": 9.608678
+    },
+    {
+     "kind": "version",
+     "repeat": 1,
+     "version_ms": 386.606284
+    },
+    {
+     "kind": "session",
+     "repeat": 1,
+     "first_output_ms": 418.577533,
+     "prompt_takes_key_ms": 435.798107,
+     "memory_after_start_mb": 111.021484375,
+     "memory_after_calls_mb": 115.232421875,
+     "idle_cpu_percent": 0.8065195184324602,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 11.332537500038597,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.95703125,
+     "rss_after_calls_mb": 116.20703125,
+     "side_requests": 0
+    },
+    {
+     "kind": "stream",
+     "repeat": 1,
+     "stream_cpu_percent": 24.317651567895552,
+     "stream_kb_per_second": 295.1556548693322,
+     "shown_after_ms": 8.34022
+    },
+    {
+     "kind": "version",
+     "repeat": 2,
+     "version_ms": 366.791943
+    },
+    {
+     "kind": "session",
+     "repeat": 2,
+     "first_output_ms": 492.254483,
+     "prompt_takes_key_ms": 510.80113,
+     "memory_after_start_mb": 110.51953125,
+     "memory_after_calls_mb": 117.33984375,
+     "idle_cpu_percent": 0.8562080723353743,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 11.173531000167714,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.421875,
+     "rss_after_calls_mb": 118.2734375,
+     "side_requests": 0
+    },
+    {
+     "kind": "stream",
+     "repeat": 2,
+     "stream_cpu_percent": 25.39389955711897,
+     "stream_kb_per_second": 294.94423794081166,
+     "shown_after_ms": 7.500837
+    },
+    {
+     "kind": "version",
+     "repeat": 3,
+     "version_ms": 380.999498
+    },
+    {
+     "kind": "session",
+     "repeat": 3,
+     "first_output_ms": 432.550271,
+     "prompt_takes_key_ms": 450.090482,
+     "memory_after_start_mb": 110.828125,
+     "memory_after_calls_mb": 114.73046875,
+     "idle_cpu_percent": 0.9061355544765035,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 11.652059000425652,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 111.77734375,
+     "rss_after_calls_mb": 115.7109375,
+     "side_requests": 0
+    },
+    {
+     "kind": "stream",
+     "repeat": 3,
+     "stream_cpu_percent": 25.421744717638344,
+     "stream_kb_per_second": 295.2482999367483,
+     "shown_after_ms": 7.220251
+    },
+    {
+     "kind": "version",
+     "repeat": 4,
+     "version_ms": 382.198319
+    },
+    {
+     "kind": "session",
+     "repeat": 4,
+     "first_output_ms": 442.243777,
+     "prompt_takes_key_ms": 459.255769,
+     "memory_after_start_mb": 111.845703125,
+     "memory_after_calls_mb": 116.001953125,
+     "idle_cpu_percent": 0.9359276058348532,
+     "idle_bytes_per_minute": 0.0,
+     "step_ms": 12.539679499695922,
+     "tokens_before_first_word": 1176,
+     "processes": [
+      "pi"
+     ],
+     "rss_after_start_mb": 112.859375,
+     "rss_after_calls_mb": 117.046875,
+     "side_requests": 0
+    },
+    {
+     "kind": "stream",
+     "repeat": 4,
+     "stream_cpu_percent": 25.338429168626085,
+     "stream_kb_per_second": 295.6997042711926,
+     "shown_after_ms": 8.462702
+    }
+   ]
+  }
+ }
+}

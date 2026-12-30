@@ -927,6 +927,7 @@ impl Reader {
                 what: format!("{} gives this file outside the project to the model", by.display()),
                 origin: Origin { file: by, ..entry.origin.clone() },
                 fingerprint: import_fingerprint(path),
+                ..HeldBack::default()
             });
         }
         if login {

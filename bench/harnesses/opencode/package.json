@@ -1,0 +1,8 @@
+{
+  "name": "bench-opencode",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@opencode/cli": "2.7.0"
+  }
+}
