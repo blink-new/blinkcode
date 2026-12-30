@@ -12,7 +12,8 @@ use support::*;
 
 /// A hook that keeps what it is told in the home folder, and then does `then`.
 fn saving(event: &str, then: &str) -> Value {
-    let keep = format!("mkdir -p $HOME/seen; cat >> $HOME/seen/{event}; echo >> $HOME/seen/{event}");
+    // In one write, because hooks for two calls run at the same time.
+    let keep = format!("mkdir -p $HOME/seen; printf '%s\\n' \"$(cat)\" >> $HOME/seen/{event}");
     json!([{"hooks": [{"type": "command", "command": format!("{keep}; {then}")}]}])
 }
 
