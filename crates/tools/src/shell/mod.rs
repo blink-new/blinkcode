@@ -212,14 +212,9 @@ impl Bash {
         }
         let id = shells.next_id(&options.output_folder);
         let file = options.output_folder.join(format!("{id}.txt"));
-        // A pipe to us breaks when we end. What must outlive us writes to a file. In the sandbox
-        // there is no place for it that both sides reach.
+        // A pipe to us breaks when we end. What must outlive us writes to a file.
         let outlives = shells.keep_running && args.run_in_background && !args.tty;
-        let writes_to = (outlives && context.confinement == Confinement::None)
-            .then(|| options.output_folder.join(format!("{id}-{:08x}.log", random() as u32)));
-        if let Some(folder) = writes_to.as_ref().and_then(|path| path.parent()) {
-            std::fs::create_dir_all(folder).map_err(|error| ToolError::Failed(error.to_string()))?;
-        }
+        let writes_to = if outlives { self.own_log(&id, &context.confinement)? } else { None };
         let mark = format!("7773;{:016x};", random());
         let request = CommandRequest {
             command: wrapped(&args.command, &mark, args.tty, writes_to.as_deref()),
@@ -249,6 +244,33 @@ impl Bash {
         let running = Running::start(command, start, shells.token());
         shells.keep(Arc::clone(&running));
         Ok(running)
+    }
+
+    /// A new file only the person can read, in a place the command may write to. Without such a
+    /// place the command keeps the pipe, and may end with us.
+    fn own_log(&self, id: &str, confinement: &Confinement) -> Result<Option<PathBuf>, ToolError> {
+        let shared_folder = Path::new("/tmp");
+        let folder = match confinement {
+            Confinement::None => self.shared.options.output_folder.as_path(),
+            Confinement::Sandbox { writable, .. }
+                if writable
+                    .iter()
+                    .any(|open| crate::paths::real(shared_folder).starts_with(crate::paths::real(open))) =>
+            {
+                shared_folder
+            }
+            Confinement::Sandbox { .. } => return Ok(None),
+        };
+        let path = folder.join(format!("blinkcode-{id}-{:016x}.log", random()));
+        let mut options = std::fs::OpenOptions::new();
+        // New, so that nobody can put a link there first.
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        std::fs::create_dir_all(folder)
+            .and_then(|()| options.open(&path))
+            .map_err(|error| ToolError::Failed(format!("{}: {error}", path.display())))?;
+        Ok(Some(path))
     }
 
     /// A background command. Its first words are worth a moment: most mistakes show there.
@@ -347,7 +369,7 @@ fn wrapped(command: &str, mark: &str, terminal: bool, writes_to: Option<&Path>) 
         lines.push_str("exec </dev/null\n");
     }
     if let Some(path) = writes_to {
-        lines.push_str(&format!("exec >'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
+        lines.push_str(&format!("exec >>'{}' 2>&1\n", path.to_string_lossy().replace('\'', r"'\''")));
     }
     format!("{lines}trap 'printf \"\\033]{mark}%s\\007\" \"{place}\"' EXIT\n{command}")
 }

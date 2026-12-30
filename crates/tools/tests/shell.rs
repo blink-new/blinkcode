@@ -332,6 +332,53 @@ async fn the_end_of_the_session_ends_its_commands_unless_told_otherwise() {
     }
 }
 
+/// In the sandbox such a command writes to `/tmp`, which it may, into a file that is ours.
+#[tokio::test]
+async fn a_confined_command_that_stays_has_its_own_log() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut bench = Bench::with(|options| options.keep_running = true);
+    let blinkcode_api::Confinement::Sandbox { mut writable, unreadable, network } = bench.confined() else {
+        panic!()
+    };
+    writable.push("/tmp".into());
+    bench.confinement = blinkcode_api::Confinement::Sandbox { writable, unreadable, network };
+    let start =
+        json!({"command": "echo up; echo oops >&2; sleep 60", "run_in_background": true, "wake_on": "oops"});
+    let text = bench.ok("Bash", start).await;
+    assert!(text.starts_with("up\noops\n[shell_1 runs"), "{text}");
+    let logs: Vec<_> = std::fs::read_dir("/tmp")
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_string_lossy().starts_with("blinkcode-shell_1-")
+                && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == "up\noops\n")
+        })
+        .collect();
+    assert!(!logs.is_empty());
+    for log in logs {
+        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_file(log.path()).unwrap();
+    }
+    bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
+}
+
+/// Our data folder is hidden from commands. The model still reads what we point it to.
+#[tokio::test]
+async fn a_hidden_output_folder_is_open_to_read_and_grep() {
+    let mut bench = Bench::new();
+    bench.confinement = blinkcode_api::Confinement::Sandbox {
+        writable: vec![bench.root()],
+        unreadable: vec![bench.outputs().to_owned()],
+        network: false,
+    };
+    let text = bench.ok("Bash", json!({"command": "seq -f %.0f 1 20000"})).await;
+    let file = text.split("The whole output is in ").nth(1).unwrap().split(", for Read").next().unwrap();
+    assert!(bench.ok("Read", json!({"file_path": file, "offset": -1})).await.starts_with("20000\t20000\n"));
+    let found = json!({"pattern": "^12345$", "path": bench.outputs(), "output_mode": "content"});
+    assert!(bench.ok("Grep", found).await.ends_with("12345:12345"));
+    assert!(bench.err("Bash", json!({"command": format!("cat '{file}'")})).await.contains("[exit code"));
+}
+
 #[tokio::test]
 async fn an_unwatched_command_has_a_limit() {
     let bench = Bench::with(|options| options.background_limit = Some(Duration::from_secs(2)));

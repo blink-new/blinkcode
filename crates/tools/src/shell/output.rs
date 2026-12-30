@@ -222,7 +222,7 @@ impl WholeFile {
                 format!("The first {} are in {}", size(LARGEST_FILE), self.path.display())
             }
             FileState::Open(_) | FileState::Waiting => {
-                format!("The whole output is in {}", self.path.display())
+                format!("The whole output is in {}, for Read and Grep", self.path.display())
             }
             FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
         }
