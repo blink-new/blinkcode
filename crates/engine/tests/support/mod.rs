@@ -395,12 +395,25 @@ impl Permissions for Rules {
     }
 }
 
+/// A model that reads less at once than the others.
+pub const SMALL: &str = "small";
+
 pub struct Catalog(pub ModelInfo, pub std::collections::BTreeMap<String, Price>);
 
 impl ModelCatalog for Catalog {
     fn info(&self, model: &str) -> ModelInfo {
         let price = self.1.get(model).copied().or(self.0.price);
-        ModelInfo { price, ..self.0.clone() }
+        let context_window = if model == SMALL { 20_000 } else { self.0.context_window };
+        ModelInfo { price, context_window, ..self.0.clone() }
+    }
+
+    /// The small one works with patches and the others don't.
+    fn fits(&self, model: &str, tool: &str) -> bool {
+        match tool {
+            "Edit" => model != SMALL,
+            "apply_patch" => model == SMALL,
+            _ => true,
+        }
     }
 
     fn find(&self, name: &str) -> Result<String, String> {

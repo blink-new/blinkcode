@@ -635,7 +635,12 @@ impl Agent {
         loop {
             // Also between two tries, because changing the model is what a person does when a
             // provider is down.
+            let before = self.using.model.clone();
             self.take_over_settings();
+            if self.using.model != before {
+                // The new one may read less at once than the old one did.
+                self.make_room(cancel).await?;
+            }
             let info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =

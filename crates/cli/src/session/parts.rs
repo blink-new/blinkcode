@@ -73,10 +73,11 @@ impl ModelCatalog for Models {
 /// GPT models are trained on patches, the others replace a piece of text. Both ways at once only
 /// invite mistakes.
 pub fn fits(client: &Client, model: &str, tool: &str) -> bool {
-    match (client.profile(model).edit, tool) {
-        (EditForm::Patch, "Edit" | "Write") | (EditForm::Replace, "apply_patch") => false,
-        _ => true,
-    }
+    let is_for_others = match client.profile(model).edit {
+        EditForm::Patch => ["Edit", "Write"].contains(&tool),
+        EditForm::Replace => tool == "apply_patch",
+    };
+    !is_for_others
 }
 
 /// The session file.
