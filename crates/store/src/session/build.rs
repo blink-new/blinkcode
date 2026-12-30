@@ -1,0 +1,74 @@
+//! Writing a whole session at once, from events that already have their time: an import.
+
+use std::{
+    fs::{self, File},
+    io::{self, BufWriter, Write},
+    path::PathBuf,
+};
+
+use serde_json::Value;
+
+use super::{Header, Paths, line};
+use crate::{Result, StoreError, fsio};
+
+/// The session appears when it is finished, and not at all when something fails before.
+pub(crate) struct Builder {
+    paths: Paths,
+    temporary: PathBuf,
+    log: BufWriter<File>,
+    pack: File,
+    pack_end: u64,
+    seen: line::Seen,
+    finished: bool,
+}
+
+impl Builder {
+    pub fn new(paths: Paths, header: &Header) -> Result<Self> {
+        let failed = || StoreError::io(paths.log());
+        fsio::private_dir(paths.dir()).map_err(failed())?;
+        let temporary = fsio::temporary_beside(&paths.log()).map_err(failed())?;
+        let mut log = BufWriter::new(
+            fsio::private_file().write(true).create_new(true).open(&temporary).map_err(failed())?,
+        );
+        serde_json::to_writer(&mut log, header).map_err(|e| failed()(e.into()))?;
+        log.write_all(b"\n").map_err(failed())?;
+        let pack = fsio::private_file().write(true).create_new(true).open(paths.pack()).map_err(failed())?;
+        let seen = line::Seen::new();
+        Ok(Self { paths, temporary, log, pack, pack_end: 0, seen, finished: false })
+    }
+
+    /// Add an event of a session file, known to this version or not.
+    pub fn add_as_is(&mut self, event: Value) -> Result<()> {
+        let mut pack = Vec::new();
+        let write = || {
+            let line = line::write_value(event, &mut pack, self.pack_end, &mut self.seen)?;
+            fsio::write_at(&self.pack, &pack, self.pack_end)?;
+            self.log.write_all(&line)
+        };
+        write().map_err(StoreError::io(self.paths.log()))?;
+        self.pack_end += pack.len() as u64;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<Paths> {
+        let mut finish = || -> io::Result<()> {
+            self.pack.sync_all()?;
+            self.log.flush()?;
+            self.log.get_ref().sync_all()?;
+            fs::rename(&self.temporary, self.paths.log())
+        };
+        finish().map_err(StoreError::io(self.paths.log()))?;
+        self.finished = true;
+        fsio::sync_dir(&self.paths.log());
+        Ok(self.paths.clone())
+    }
+}
+
+impl Drop for Builder {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = fs::remove_file(&self.temporary);
+            let _ = fs::remove_file(self.paths.pack());
+        }
+    }
+}
