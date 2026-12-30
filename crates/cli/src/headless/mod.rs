@@ -151,7 +151,11 @@ async fn drive(
     match input {
         Input::Task(task) => {
             let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            session.send(prompt(task + &schema.unwrap_or_default())).await;
+            let command = match compact(&task) {
+                Some(instructions) => Command::Compact { instructions },
+                None => prompt(task + &schema.unwrap_or_default()),
+            };
+            session.send(command).await;
         }
         Input::Lines => lines = Some(read_lines()),
     }
@@ -223,6 +227,14 @@ async fn drive(
             }
         }
     }
+}
+
+/// `/compact` makes room, and what stands behind it says what matters.
+fn compact(task: &str) -> Option<Option<String>> {
+    let rest = task.trim().strip_prefix("/compact")?;
+    let wishes = rest.trim();
+    (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .then(|| (!wishes.is_empty()).then(|| wishes.to_owned()))
 }
 
 fn prompt(text: String) -> Command {
@@ -372,10 +384,21 @@ fn denial(call: &ToolCall, reason: &str) -> Value {
     json!({"tool_name": call.name, "tool_use_id": call.id, "tool_input": input, "reason": reason})
 }
 
+/// Parts of something that comes whole later.
+fn is_piece(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::TextDelta { .. }
+            | EventBody::ReasoningDelta { .. }
+            | EventBody::ToolCallDelta { .. }
+            | EventBody::ToolOutputDelta { .. }
+    )
+}
+
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
     if run.format == OutputFormat::StreamJson {
-        if (event.body.is_recorded() || run.partial_messages)
+        if (!is_piece(&event.body) || run.partial_messages)
             && let Ok(line) = serde_json::to_string(event)
         {
             printer.line(line).await;

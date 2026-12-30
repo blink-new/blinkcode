@@ -64,6 +64,10 @@ pub enum ToolContent {
     Image { media_type: String, data: String },
 }
 
+/// How texts of the program inside a message of the person begin: facts about the place, notices,
+/// and the instructions of a skill.
+pub const PROGRAM_MARKS: [&str; 3] = ["<environment>\n", "<program-note>\n", "<skill name="];
+
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self { role, parts: vec![Part::Text { text: text.into() }] }
@@ -101,6 +105,17 @@ impl Message {
                 result.content = vec![ToolContent::Text { text: CLEARED.into() }];
             }
         }
+    }
+
+    /// What the person wrote in it. The program puts texts of its own beside that, each a part
+    /// that begins with one of its marks.
+    pub fn words_of_person(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Text { text } if !PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)) => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
     }
 
     /// The visible text, without thinking, images or tool traffic.

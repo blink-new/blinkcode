@@ -259,7 +259,7 @@ impl Bench {
         self.run_live(tool, input, mpsc::unbounded_channel().0).await
     }
 
-    /// The way the engine does it.
+    /// The way the engine does it. No call in a test takes long, so one that hangs is found.
     pub async fn run_live(
         &self,
         tool: &Arc<dyn Tool>,
@@ -269,7 +269,7 @@ impl Bench {
         let context = context(self.cancel.clone(), live);
         let input = tool.prepare(input)?;
         assert!(matches!(tool.access(&input, &context)?, Access::Mcp { .. } | Access::None));
-        tool.run(input, context).await
+        tokio::time::timeout(PATIENCE, tool.run(input, context)).await.expect("the call ends")
     }
 
     pub async fn ok(&self, name: &str, input: Value) -> String {
