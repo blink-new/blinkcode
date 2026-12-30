@@ -38,7 +38,11 @@ pub struct SseReader {
 impl SseReader {
     /// Takes the next bytes and adds every event they complete to `events`.
     pub fn push(&mut self, mut bytes: &[u8], events: &mut Vec<SseEvent>) -> Result<(), EventTooLarge> {
-        if std::mem::take(&mut self.after_cr) && !bytes.is_empty() {
+        // An empty read says nothing, also not about what follows a CR.
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if std::mem::take(&mut self.after_cr) {
             bytes = bytes.strip_prefix(b"\n").unwrap_or(bytes);
         }
         while let Some(end) = memchr2(b'\n', b'\r', bytes) {
@@ -152,6 +156,22 @@ mod tests {
             assert_eq!(read(&[text.as_bytes()]), expected, "{text:?}");
         }
         assert_eq!(data("data:  {}\n\n"), [" {}"]);
+    }
+
+    /// MODEL-006: found by `cuts_change_nothing`. The LF was taken for an empty line, which
+    /// ended the event before its data and lost its name.
+    #[test]
+    fn an_empty_read_between_cr_and_lf_changes_nothing() {
+        let named = [("x".to_owned(), "1".to_owned())];
+        assert_eq!(read(&[b"event: x\r", b"", b"\ndata: 1\r", b"", b"", b"\n\r\n"]), named);
+
+        let text = "\u{feff}\rdata:{\"a\":1}\r\ndata:{\"a\":1}\r\n\u{feff}\r\n\r\nevent: x\r\ndata: 銀行送金 🧑\u{200d}💻 é\n";
+        let bytes = text.as_bytes();
+        let whole = read(&[bytes]);
+        assert_eq!(whole.last().map(|(name, _)| name.as_str()), Some("x"));
+        for cut in 0..=bytes.len() {
+            assert_eq!(read(&[&bytes[..cut], b"", &bytes[cut..]]), whole, "cut at {cut}");
+        }
     }
 
     /// MODEL-009, MODEL-010, MODEL-011
