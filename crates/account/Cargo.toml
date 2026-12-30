@@ -1,0 +1,25 @@
+[package]
+name = "blinkcode-account"
+description = "The Blink account, shared with the blink CLI: sign-in, keys, plan, balance and limits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+blinkcode-net.workspace = true
+blinkcode-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+blinkcode-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
