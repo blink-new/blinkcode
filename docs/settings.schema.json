@@ -831,6 +831,21 @@
       "additionalProperties": false,
       "description": "Limits and defaults for agents started by the agent."
     },
+    "review": {
+      "type": "object",
+      "properties": {
+        "auto": {
+          "type": "boolean",
+          "description": "Do it after every turn that changed files. Empty leaves it to the profile of the model. In a project's file it counts once you trust it."
+        },
+        "model": {
+          "type": "string",
+          "description": "The model that reviews. Empty is the one that did the work. In a project's file it counts once you trust it."
+        }
+      },
+      "additionalProperties": false,
+      "description": "A look at finished changes by an agent that hasn't seen the work."
+    },
     "sessions": {
       "type": "object",
       "properties": {

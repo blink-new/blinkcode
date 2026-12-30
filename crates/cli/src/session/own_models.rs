@@ -25,12 +25,13 @@ pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
     }
 }
 
-pub fn options(config: &Config) -> ClientOptions {
+pub fn options(cli: &RunArgs, config: &Config) -> ClientOptions {
     let settings = config.settings();
     let own: BTreeMap<String, Own> =
         settings.models.iter().map(|(name, model)| (name.clone(), own(model))).collect();
     ClientOptions {
-        cache_folder: Some(config.paths().data.join("cache")),
+        // A session that leaves nothing behind keeps no list of models either.
+        cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
         own: Arc::new(own),
         ..ClientOptions::default()
