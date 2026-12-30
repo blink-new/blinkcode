@@ -446,32 +446,26 @@ async fn what_is_hidden_can_not_be_moved_into_view() {
     ground.only_without("mv a c", || moved.exists(), undo).await;
 }
 
-/// What people type into another window, their passwords among it.
+/// Who can open another window's terminal reads what is typed there, passwords among it.
 #[tokio::test]
 async fn terminals_of_the_person_are_out_of_reach() {
-    use std::os::fd::FromRawFd;
     let (mut ours, mut theirs, nothing) = (0, 0, std::ptr::null_mut());
     let mut name = [0; 128];
-    // SAFETY: the calls fill in two numbers and a name, for which there is room.
-    let (window, name) = unsafe {
+    // SAFETY: the calls fill in two numbers and a name, for which there is room. Both ends stay
+    // open until this process ends.
+    let name = unsafe {
         assert_eq!(libc::openpty(&raw mut ours, &raw mut theirs, nothing, nothing.cast(), nothing.cast()), 0);
         assert_eq!(libc::ttyname_r(theirs, name.as_mut_ptr(), name.len()), 0);
-        (
-            std::fs::File::from_raw_fd(ours),
-            std::ffi::CStr::from_ptr(name.as_ptr()).to_str().unwrap().to_owned(),
-        )
+        std::ffi::CStr::from_ptr(name.as_ptr()).to_str().unwrap().to_owned()
     };
     let ground = Ground::new();
-    // The person types while the command looks, however long it takes to start.
-    let mut keys = window.try_clone().unwrap();
-    std::thread::spawn(move || {
-        while keys.write_all(b"SECRET\n").is_ok() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    });
-    ground.only_seen_without(&format!("head -n 1 {name}")).await;
-    let written = ground.inside(&format!("echo boo > {name}")).await;
-    assert_ne!(written.code, 0, "nor can it write into one");
+    for way in ["O_RDONLY", "O_WRONLY", "O_RDWR"] {
+        let open = format!("import os; os.open('{name}', os.{way} | os.O_NOCTTY); print('SEC' + 'RET')");
+        ground.only_seen_without(&format!("python3 -c \"{open}\"")).await;
+    }
+    let own =
+        "import pty, os; ours, theirs = pty.openpty(); os.write(ours, b'own\\n'); print(os.read(theirs, 9))";
+    assert_eq!(ground.inside(&format!("python3 -c \"{own}\"")).await.ok(), "b'own\\n'\n", "its own work");
 }
 
 /// Our own folders for caches lie in the home folder, and may not become a way to other places.

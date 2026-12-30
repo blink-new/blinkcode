@@ -138,12 +138,13 @@ impl Policy {
             self.hide(&std::mem::take(&mut hidden));
             let name = self.path(path);
             let _ = match rule {
-                // Reading is opened again, in case this lies in a hidden folder.
-                Rule::Writable => writeln!(self.rules, "(allow file-read* file-write* (subpath {name}))"),
-                // Moving a folder counts as removing its name.
-                Rule::Pinned => writeln!(
+                // Reading is opened again, in case this lies in a hidden folder. The folder itself
+                // stays where it is, or something else could be put in its place for the next
+                // command. Moving it counts as removing its name.
+                Rule::Writable | Rule::Pinned => writeln!(
                     self.rules,
-                    "(allow file-read* file-write* (subpath {name}))\n(deny file-write-unlink (literal {name}))"
+                    "(allow file-read* file-write* (subpath {name}))\n\
+                     (deny file-write-unlink (require-all (literal {name}) (vnode-type DIRECTORY)))"
                 ),
                 Rule::ReadOnly | Rule::Hidden => writeln!(
                     self.rules,
