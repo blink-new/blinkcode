@@ -11,17 +11,29 @@
     reason = "a test program"
 )]
 
+#[path = "../tests/support/nothing.rs"]
+mod nothing;
+
 use std::{
     io::{BufRead, Write},
     time::Duration,
 };
 
+use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_protocol::{Access, ToolSpec};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     note(&format!("start {}", std::process::id()));
     match mode.as_str() {
+        "ourselves" => {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(blinkcode_mcp::serve_stdio(std::sync::Arc::new(Ours))).unwrap();
+            note("ended");
+            return;
+        }
         // Holds its place in a process group until somebody ends it.
         "sleeper" => loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -342,4 +354,63 @@ fn read() -> Option<Value> {
     let message: Value = serde_json::from_str(&line).unwrap();
     note(&format!("{} {}", message["method"].as_str().unwrap_or("answer"), message["params"]));
     Some(message)
+}
+
+/// Stands for the tools of Blink Code behind `mcp serve`, and for rules that allow only `Look`
+/// and `Wait`.
+struct Ours;
+
+struct Named(ToolSpec);
+
+#[async_trait::async_trait]
+impl blinkcode_mcp::Toolbox for Ours {
+    fn tools(&self) -> Vec<std::sync::Arc<dyn Tool>> {
+        let schema =
+            json!({"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]});
+        let tool = |name: &str| {
+            let spec =
+                ToolSpec { name: name.into(), description: format!("{name}s"), input_schema: schema.clone() };
+            std::sync::Arc::new(Named(spec)) as std::sync::Arc<dyn Tool>
+        };
+        ["Look", "Change", "Wait"].map(tool).into()
+    }
+
+    fn context(&self, _call_id: &str, cancel: CancellationToken) -> ToolContext {
+        nothing::context(cancel, tokio::sync::mpsc::unbounded_channel().0)
+    }
+
+    async fn admit(&self, tool: &str, access: &Access, _context: &mut ToolContext) -> Result<(), String> {
+        note(&format!("admit {tool} {access:?}"));
+        if tool == "Change" { Err("no rule allows it".into()) } else { Ok(()) }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for Named {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    fn access(&self, input: &Value, _context: &ToolContext) -> Result<Access, ToolError> {
+        let paths = vec![input["path"].as_str().unwrap().into()];
+        Ok(if self.0.name == "Look" { Access::Read { paths } } else { Access::Write { paths } })
+    }
+
+    fn title(&self, _input: &Value) -> String {
+        String::new()
+    }
+
+    fn runs_in_parallel(&self, _input: &Value) -> bool {
+        self.0.name == "Look"
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        note(&format!("run {}", self.0.name));
+        if self.0.name == "Wait" {
+            context.cancel.cancelled().await;
+            note("stopped");
+            return Err(ToolError::Interrupted("stopped".into()));
+        }
+        Ok(ToolOutput::text(format!("looked at {}", input["path"].as_str().unwrap())))
+    }
 }
