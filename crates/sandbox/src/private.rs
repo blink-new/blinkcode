@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::Grant;
+use crate::{Grant, plan::Kept};
 
 /// Below the home folder, on every system.
 const HOME: &[&str] = &[
@@ -194,10 +194,13 @@ fn settings() -> Vec<PathBuf> {
     config.map(|config| config.join("blinkcode")).chain(folder("BLINKCODE_HOME")).collect()
 }
 
-/// The folders of our own that the sandbox relies on: with its locks, and with the settings. The
-/// scripts of skills lie there too, so commands can read them.
-pub(crate) fn kept() -> Vec<PathBuf> {
-    settings().into_iter().chain([crate::folders::cache()]).collect()
+/// The folders with what counts in every project: our settings, those of the person that all
+/// agents share, and our cache with the locks of the sandbox. Commands can read them, because the
+/// scripts of skills lie there too.
+pub(crate) fn kept() -> Vec<Kept> {
+    let shared = homes().into_iter().flat_map(|home| [".claude", ".agents"].map(|name| home.join(name)));
+    let folders = settings().into_iter().map(Kept::settings).chain(shared.map(Kept::shared));
+    folders.chain([Kept::cache(crate::folders::cache())]).collect()
 }
 
 /// The socket of the agent that holds the person's SSH keys.

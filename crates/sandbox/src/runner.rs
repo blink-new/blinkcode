@@ -147,7 +147,7 @@ mod unix {
         pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
         pub at_home: &'a [(PathBuf, &'static str)],
-        pub kept: &'a [PathBuf],
+        pub kept: &'a [plan::Kept],
         /// Sockets of programs outside that the person opened.
         pub sockets: &'a [PathBuf],
         /// The terminal of the command, if it has one.
