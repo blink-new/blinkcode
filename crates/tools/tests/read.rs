@@ -8,7 +8,9 @@ use std::io::Cursor;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use blinkcode_api::Confinement;
-use blinkcode_protocol::{Access, ToolContent};
+#[cfg(unix)]
+use blinkcode_protocol::Access;
+use blinkcode_protocol::ToolContent;
 use image::{DynamicImage, GenericImageView, ImageFormat, RgbImage, RgbaImage};
 use serde_json::{Value, json};
 use support::Bench;
@@ -65,8 +67,7 @@ async fn an_endless_line_is_cut() {
 async fn the_end_of_a_large_file_is_read_quickly() {
     let bench = Bench::new();
     let line = "x".repeat(99) + "\n";
-    let path = bench.write("big.log", line.repeat(2_000_000));
-    std::fs::OpenOptions::new().append(true).open(&path).unwrap().set_len(200_000_000).unwrap();
+    bench.write("big.log", line.repeat(2_000_000));
     let started = std::time::Instant::now();
     let text = bench.ok("Read", json!({"file_path": "big.log", "offset": -2})).await;
     assert!(text.ends_with("[lines 1999999-2000000 of 2000000]\n"), "{text}");
