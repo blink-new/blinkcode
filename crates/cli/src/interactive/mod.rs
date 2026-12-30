@@ -4,7 +4,7 @@
 //! before it is ready waits for it.
 
 mod earlier;
-mod folder;
+pub mod folder;
 mod look;
 mod trust;
 

@@ -1,6 +1,9 @@
 //! The folder the person works in, as the screen shows it and finds files in it.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
@@ -26,12 +29,7 @@ impl Folder {
 
     /// `~/code/orders`
     pub fn name(&self) -> String {
-        let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
-        match home.and_then(|home| Some(self.path.strip_prefix(home).ok()?.to_path_buf())) {
-            Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-            Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-            None => self.path.display().to_string(),
-        }
+        name_of(&self.path)
     }
 
     /// The Git branch, read from its file: no program is started before the first frame.
@@ -48,6 +46,16 @@ impl Folder {
             head.strip_prefix("ref: refs/heads/")
                 .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
         )
+    }
+}
+
+/// `~/code/orders`
+pub fn name_of(path: &Path) -> String {
+    let home = std::env::home_dir().filter(|home| !home.as_os_str().is_empty());
+    match home.and_then(|home| Some(path.strip_prefix(home).ok()?.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
     }
 }
 

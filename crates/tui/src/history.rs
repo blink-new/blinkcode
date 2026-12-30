@@ -77,6 +77,36 @@ pub fn add(path: &Path, folder: &str, text: &str) -> io::Result<()> {
     file.write_all(&line)
 }
 
+fn is_of(line: &[u8], folders: &[String]) -> bool {
+    serde_json::from_slice::<Entry>(line).is_ok_and(|entry| folders.contains(&entry.folder))
+}
+
+/// How many prompts of these folders are kept.
+pub fn count(path: &Path, folders: &[String]) -> usize {
+    let bytes = fs::read(path).unwrap_or_default();
+    bytes.split(|byte| *byte == b'\n').filter(|line| is_of(line, folders)).count()
+}
+
+/// Take the prompts of these folders out. Those of others stay as they are.
+pub fn forget(path: &Path, folders: &[String]) -> io::Result<()> {
+    if count(path, folders) == 0 {
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    let mut others = Vec::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|byte| *byte == b'\n').filter(|line| !is_of(line, folders)) {
+        others.extend_from_slice(line);
+    }
+    // In one step, so that a crash leaves the old file or the new one.
+    let half = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&half)?.write_all(&others)?;
+    fs::rename(&half, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

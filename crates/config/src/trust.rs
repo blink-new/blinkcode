@@ -85,6 +85,19 @@ impl Trust {
         }
     }
 
+    /// Whether something about this folder is written down.
+    pub fn is_kept(&self) -> bool {
+        self.trusted || !self.approved.is_empty() || !self.files.is_empty()
+    }
+
+    /// Takes back every yes to this project, for the next start.
+    pub fn forget(paths: &Paths, folder: &Path) -> io::Result<()> {
+        if !paths.trust().exists() {
+            return Ok(());
+        }
+        change(paths, folder, |folder| *folder = Folder::default())
+    }
+
     pub(crate) fn has_file(&self, file: &str, hash: &str) -> bool {
         self.files.get(file).is_some_and(|known| known.iter().any(|known| known == hash))
     }
@@ -128,7 +141,13 @@ pub(crate) fn change(paths: &Paths, folder: &Path, work: impl FnOnce(&mut Folder
             }
             Err(error) => return Err(error),
         };
-        work(file.folders.entry(folder.to_string_lossy().into_owned()).or_default());
+        let name = folder.to_string_lossy().into_owned();
+        let kept = file.folders.entry(name.clone()).or_default();
+        work(kept);
+        if *kept == Folder::default() {
+            // The name of a folder says something too.
+            file.folders.remove(&name);
+        }
         files::write(&path, &serde_json::to_vec_pretty(&file)?)
     })
 }

@@ -12,6 +12,7 @@ mod logout;
 mod models;
 mod out;
 mod provider_key;
+mod purge;
 mod secret_field;
 mod servers;
 mod session;
@@ -66,6 +67,8 @@ enum Command {
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
+    /// Delete what is saved about one project: sessions, undo, notes and earlier prompts
+    Purge(purge::Arguments),
     /// Remove Blink Code; your sessions and settings stay unless you say so
     Uninstall(uninstall::Arguments),
 }
@@ -90,6 +93,7 @@ fn main() -> Exit {
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
+        Some(Command::Purge(arguments)) => purge::run(&arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }

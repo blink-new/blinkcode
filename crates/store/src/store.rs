@@ -231,6 +231,40 @@ impl Store {
         self.change(id, |meta| meta.deleted_at = meta.deleted_at.or(Some(fsio::now_ms())))
     }
 
+    /// Every folder that has sessions, with the place it was in when it was last used.
+    pub fn projects(&self) -> Vec<(ProjectId, PathBuf)> {
+        let all = project::folders(&self.sessions()).into_iter();
+        all.filter_map(|id| Some((id.clone(), self.project_path(&id)?))).collect()
+    }
+
+    /// The sessions of a project, the archived and deleted ones too, by their files.
+    pub fn sessions_of(&self, project: &ProjectId) -> Vec<SessionId> {
+        let entries = fs::read_dir(self.sessions().join(project.as_str())).into_iter().flatten().flatten();
+        let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+        names.filter_map(|name| name.strip_suffix(".jsonl")?.parse().ok()).collect()
+    }
+
+    /// Remove every session of a project and what undo knows about it, now and for good. A session
+    /// that is open somewhere stops it before anything is removed.
+    pub fn erase_project(&self, project: &ProjectId) -> Result<()> {
+        let all = self.sessions_of(project);
+        for id in &all {
+            drop(Lock::take(&self.locate(id)?.lock())?);
+        }
+        for id in &all {
+            self.erase(id)?;
+        }
+        for folder in
+            [self.sessions().join(project.as_str()), self.data.join("changes").join(project.as_str())]
+        {
+            match fs::remove_dir_all(&folder) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(StoreError::io(folder)(e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Bring a deleted session back.
     pub fn undelete(&self, id: &SessionId) -> Result<()> {
         self.change(id, |meta| meta.deleted_at = None)

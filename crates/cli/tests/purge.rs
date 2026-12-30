@@ -1,0 +1,118 @@
+//! `blinkcode purge`: one project goes, and nothing else does.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+
+use blinkcode_testkit::Reply;
+use serde_json::json;
+use support::*;
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let mut all: Vec<_> =
+        paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect();
+    all.sort();
+    all
+}
+
+/// Every file of ours that holds these words, in its content or in its name.
+fn about(stage: &Stage, words: &str) -> Vec<PathBuf> {
+    let holds = |path: &PathBuf| {
+        let content = std::fs::read(path).unwrap();
+        path.to_string_lossy().contains(words) || String::from_utf8_lossy(&content).contains(words)
+    };
+    files(stage.home.path()).into_iter().filter(holds).collect()
+}
+
+/// Works in a folder: a session with an edit, a note, a yes, and a prompt in the history.
+async fn work_in(stage: &Stage, folder: &Path, word: &str) {
+    std::fs::create_dir_all(folder).unwrap();
+    let write = json!({"file_path": folder.join("a.txt"), "content": format!("{word}-content")});
+    stage.model.push(Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text(&format!("{word}-answer")));
+    let mut command = stage.command(&["-p", &format!("{word}-prompt"), "--permission-mode", "bypass"]);
+    command.current_dir(folder);
+    let ended = stage.end(command, None).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let history = data(stage).join("history.jsonl");
+    let mut text = std::fs::read_to_string(&history).unwrap_or_default();
+    text.push_str(&format!(
+        "{}\n",
+        json!({"text": format!("{word}-typed"), "folder": folder.canonicalize().unwrap()})
+    ));
+    std::fs::write(history, text).unwrap();
+}
+
+/// The folder that holds the sessions.
+fn data(stage: &Stage) -> PathBuf {
+    let is_log = |path: &PathBuf| {
+        path.extension().is_some_and(|ending| ending == "jsonl") && !path.ends_with("history.jsonl")
+    };
+    let log = files(stage.home.path()).into_iter().find(is_log);
+    log.unwrap().ancestors().nth(3).unwrap().into()
+}
+
+async fn purge(stage: &Stage, folder: &Path, more: &[&str]) -> Ended {
+    stage.run(&[&["purge", folder.to_str().unwrap()], more].concat()).await
+}
+
+/// F-0080
+#[tokio::test]
+async fn one_project_goes_and_the_others_stay() {
+    let stage = Stage::new([]).await;
+    let (mine, inside, other) = (
+        stage.project.path().join("mine"),
+        stage.project.path().join("mine/part"),
+        stage.project.path().join("other"),
+    );
+    std::fs::create_dir_all(mine.join(".git")).unwrap();
+    std::fs::write(mine.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    work_in(&stage, &mine, "mine").await;
+    work_in(&stage, &inside, "inside").await;
+    work_in(&stage, &other, "other").await;
+    let before = files(stage.home.path());
+    let of_other = about(&stage, "other-");
+    assert!(!about(&stage, "mine-prompt").is_empty() && !about(&stage, "inside-typed").is_empty());
+
+    for args in [&["--dry-run"][..], &[]] {
+        let ended = purge(&stage, &mine, args).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        assert!(
+            ended.stdout.contains("part") && ended.stdout.contains("Earlier prompts: 2"),
+            "{}",
+            ended.stdout
+        );
+        assert!(!ended.stdout.contains("other"), "{}", ended.stdout);
+        assert_eq!(files(stage.home.path()), before, "nothing goes without a yes");
+    }
+    let ended = purge(&stage, &mine, &["--yes"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    for word in
+        ["mine-prompt", "mine-typed", "mine-content", "inside-prompt", "inside-typed", "inside-content"]
+    {
+        assert_eq!(about(&stage, word), Vec::<PathBuf>::new(), "{word}");
+    }
+    assert_eq!(about(&stage, "other-"), of_other);
+    assert_eq!(std::fs::read_to_string(mine.join("a.txt")).unwrap(), "mine-content", "the project stays");
+    assert!(purge(&stage, &mine, &[]).await.stdout.contains("Nothing is saved"));
+}
+
+/// Most who want this have deleted the project already.
+#[tokio::test]
+async fn a_project_whose_folder_is_gone_can_be_purged() {
+    let stage = Stage::new([]).await;
+    let gone = stage.project.path().canonicalize().unwrap().join("gone");
+    work_in(&stage, &gone, "gone").await;
+    work_in(&stage, &stage.project.path().join("other"), "other").await;
+    std::fs::remove_dir_all(&gone).unwrap();
+    // Not by the way, with the folder around it.
+    assert!(!purge(&stage, stage.project.path(), &["--dry-run"]).await.stdout.contains("gone"));
+    let ended = purge(&stage, &gone, &["--yes"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(about(&stage, "gone-"), Vec::<PathBuf>::new());
+    assert!(!about(&stage, "other-").is_empty());
+}
