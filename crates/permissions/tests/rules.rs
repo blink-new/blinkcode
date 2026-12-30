@@ -314,10 +314,112 @@ fn a_refused_file_in_a_folder_that_is_searched() {
     assert_eq!(held.action, Allow);
     assert_eq!(held.hold, Some(Hold::Sandbox { also_writable: Vec::new() }));
     assert_eq!(
-        world.engine(set(), true).refused_files(),
+        world.engine(set(), true).refused_files().files,
         [world.root.join("docs")],
         "for the sandbox to hide"
     );
+}
+
+/// Scripts as people write them. What can't be followed in them is held by the sandbox, so none
+/// needs a question there. `true`: it only reads, so it needs none without a sandbox either.
+#[test]
+fn ordinary_scripts_need_no_question() {
+    let world = World::new();
+    let (held, open) = (world.engine(RuleSet::new(), true), world.engine(RuleSet::new(), false));
+    let mut wrong = Vec::new();
+    for (reads, line) in [
+        (
+            true,
+            "log() { echo \"[$1] $2\"; }; log info a; for f in src/*.rs; do wc -l \"$f\"; done; log info b",
+        ),
+        (true, "show() { local f=\"$1\"; echo \"== $f\"; cat \"$f\"; }; show README.md; show docs/a.md"),
+        (true, "time ls src"),
+        (true, "exec 2>&1; ls src"),
+        (true, "bash -c 'for i in 1 2; do echo $((i + 1)); done'"),
+        (true, "x=1; while [ $x -lt 3 ]; do echo $x; x=$((x+1)); done; echo $x"),
+        (true, "n=0; for f in README.md docs/a.md; do [ -f \"$f\" ] && n=$((n+1)); done; echo \"$n\""),
+        (true, "name=$(basename \"$PWD\"); echo \"${name%.git}\""),
+        (true, "f=README.md; head -5 \"$f\"; f=docs/a.md; head -5 \"$f\""),
+        (true, "export LC_ALL=C; f=README.md; sort \"$f\" | uniq -c"),
+        (true, "if [ -f README.md ]; then f=README.md; cat \"$f\"; else echo none; fi"),
+        (true, "for d in src docs; do (cd \"$d\" && ls); done"),
+        (false, "set -euo pipefail; out=target/x; mkdir -p \"$out\"; cp README.md \"$out/\""),
+        (
+            false,
+            "run() { local name=$1; shift; echo \"== $name\"; \"$@\"; }; run a cargo test; run b cargo clippy",
+        ),
+        (false, "trap 'rm -f out.txt' EXIT; cargo test > out.txt"),
+        (false, "n=3 bash -c 'echo $((n))'"),
+        (false, "bench() { cargo run --release -- \"$1\"; }; time bench a"),
+        (false, "while IFS= read -r line; do echo \"$line\"; done < README.md"),
+        (false, "a=$(git rev-parse HEAD); b=$(git rev-parse HEAD~1); git diff \"$b\" \"$a\" --stat"),
+    ] {
+        let mut check = |engine, mode| {
+            let got = world.run(engine, mode, line);
+            if got.action != Allow {
+                wrong.push(format!("{mode:?}: {line}: {}", got.reason));
+            }
+        };
+        check(&held, AcceptEdits);
+        if reads {
+            check(&open, Default);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// A permission was for the program. The same name can mean a function of the line, and then a
+/// refusal counts for what the function does.
+#[test]
+fn a_function_with_the_name_of_a_program() {
+    let world = World::new();
+    let line = "mytool() { $1 docs/a.md; }; mytool cat; time mytool rm";
+    let allowed = || allow(&["Bash(mytool:*)", "Bash(cargo test:*)"]);
+    let engine = world.engine(allowed(), false);
+    assert_eq!(world.run(&engine, Default, "time mytool rm").action, Allow);
+    let got = world.run(&engine, Default, line);
+    assert_eq!(got.action, Ask);
+    // A plain call needs no permission: what it does is judged.
+    assert_eq!(world.run(&engine, Default, "mytool() { $1 docs/a.md; }; mytool cat").action, Allow);
+    let tested = "check() { cargo test \"$1\"; }; check a; check b";
+    assert_eq!(world.run(&engine, Default, tested).action, Allow);
+    assert_eq!(world.run(&world.engine(allow(&["Bash(*)"]), false), Default, line).action, Allow);
+    // In the sandbox nothing is asked, but what a rule refuses is still seen.
+    assert_eq!(world.run(&world.engine(allowed(), true), Default, line).action, Allow);
+    let refusing = world.engine(allowed().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [line, "trap 'mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat"] {
+        assert_ne!(world.run(&refusing, Default, line).action, Allow, "{line}");
+    }
+}
+
+/// A refused file is hidden wherever it is in the project, and a search doesn't show it.
+#[test]
+fn a_refused_file_deep_in_the_project() {
+    let world = World::new();
+    let write = |path: &str| {
+        let path = world.root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        path
+    };
+    let deep = write("packages/web/app/.env");
+    let key = write("packages/web/keys/a/b.txt");
+    write("packages/web/node_modules/x/.env");
+    std::fs::write(world.home.join("notes.key"), "x").unwrap();
+    let set = |rules: &[&str]| rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Deny, rule));
+    let hidden = |rules: &[&str]| world.engine(set(rules), true).refused_files();
+    let env = hidden(&["Read(.env)"]);
+    assert_eq!((env.files, env.unseen), (vec![world.root.join(".env"), deep.clone()], None));
+    assert_eq!(hidden(&["Read(**/keys/**)"]).files, [key.parent().unwrap().parent().unwrap()]);
+    assert_eq!(hidden(&["Read(packages/*/app/.e*)"]).files, [deep]);
+    assert_eq!(hidden(&["Read(~/*.key)"]).files, [world.home.join("notes.key")], "outside the project too");
+    assert_eq!(hidden(&["Edit(.env)"]).files, Vec::<std::path::PathBuf>::new(), "it may be read");
+    // Without a sandbox nothing hides it, so a person has to know.
+    let engine = world.engine(set(&["Read(.env)"]), false);
+    let got = world.run(&engine, Default, "grep -r needle packages");
+    assert_eq!(got.action, Ask);
+    assert!(got.reason.contains("packages/web/app/.env"), "{}", got.reason);
+    assert_eq!(world.run(&engine, Default, "grep -r needle packages/web/keys").action, Allow);
 }
 
 #[test]
@@ -565,6 +667,45 @@ fn the_sandbox_and_the_way_out_of_it() {
     let asks = with(&[], Sandbox { auto_allow: false, ..on() });
     assert_eq!(got(&asks, Default, "./evil"), (Ask, inside()));
     assert_eq!(got(&asks, Auto, "./evil"), (Allow, inside()));
+
+    // In `bypass` nobody said yes to a place, so the sandbox opens none. What needs one fails,
+    // comes back with a reason, and `bypass` answers that.
+    let engine = with(&[], on());
+    std::fs::create_dir_all(world.home.join("Documents")).unwrap();
+    for line in [
+        "rm -r ~/Documents",
+        "echo x >> ~/.zshrc",
+        "echo x > .git/hooks/pre-commit",
+        "echo x > .git/commondir",
+        "ln -s ~/Documents k",
+        "docker ps; rm -r ~/Documents",
+        "curl -O https://x.example; rm -r ~/Documents",
+        "curl -o HOME/.zshrc https://x.example",
+        "docker ps; echo x > a.txt",
+        "docker ps; ./evil",
+    ] {
+        assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
+    }
+    assert_eq!(got(&engine, Bypass, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
+    assert_eq!(leave(&engine, Bypass, "docker ps; ./evil").hold, Some(Hold::Outside));
+    // Keys and logins stay shut there too, for a file tool as for a command.
+    let key = world.home.join(".ssh/id_rsa");
+    assert_eq!(touch(&engine, "Read", Bypass, &key).action, Deny);
+    assert_eq!(got(&engine, Bypass, "cat ~/.ssh/id_rsa").0, Deny);
+    assert_eq!(
+        touch(&world.engine(RuleSet::new(), false), "Read", Bypass, &key).action,
+        Allow,
+        "no wall there"
+    );
+    // A rule for a command was made for the sandbox. Out of it leads one that names the file.
+    let engine = with(&["Bash(cp:*)"], on());
+    assert_eq!(got(&engine, Default, "cp README.md docs/x"), (Allow, inside()));
+    assert_eq!(got(&engine, Default, "cp README.md OUT/x").0, Ask);
+    let named = with(&[&world.fill("Bash(cp README.md OUT/x)")], on());
+    assert_eq!(
+        got(&named, Default, "cp README.md OUT/x"),
+        (Allow, Some(Hold::Sandbox { also_writable: vec![world.out.join("x")] }))
+    );
 
     // A plan changes nothing, so it lets nothing out that could.
     let engine = with(&[], on());

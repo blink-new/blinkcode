@@ -134,7 +134,8 @@ def test_an_agent_without_a_shell_is_told_so(served):
             return reply.status, (await reply.json())["error"]["message"]
 
     status, message = served(body)
-    assert status == 500
+    # Not a 500, which clients take for a passing trouble and try again.
+    assert status == 400
     assert "no shell" in message and "look" in message
 
 
