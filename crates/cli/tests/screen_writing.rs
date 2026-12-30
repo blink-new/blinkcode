@@ -472,7 +472,7 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// F-0583: a picture is seen in the prompt and can be taken away. In the very first session, a
+/// A picture is named in the prompt and can be taken away. In the very first session, a
 /// model that can't see pictures says so before anything is sent, and then gets only the words.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_that_cannot_see_says_so_before_a_picture_is_sent() {
