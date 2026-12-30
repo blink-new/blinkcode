@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, Command, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -249,6 +249,12 @@ pub trait SessionLog: Send + Sync {
     /// Why some events are only in memory at the moment, after trying once more to save them.
     /// No paid call is made while there is a reason.
     fn unsaved(&self) -> Option<String>;
+
+    /// What the person said to this session from another window since the last time. Asked about
+    /// once a second.
+    fn messages(&self) -> Vec<Command> {
+        Vec::new()
+    }
 }
 
 /// Numbers events and keeps nothing, for a run that leaves no session behind.

@@ -18,6 +18,7 @@ use blinkcode_protocol::{
 use tokio::{
     sync::{Notify, mpsc, oneshot},
     task::{JoinHandle, spawn_blocking},
+    time::MissedTickBehavior,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +40,8 @@ use crate::{
 const COMMAND_QUEUE: usize = 64;
 /// Counting changes and writing the receipt takes less, unless something is wrong with the disk.
 const ENDING: Duration = Duration::from_secs(3);
+/// How often the session looks for words from another window.
+const OTHER_WINDOWS: Duration = Duration::from_secs(1);
 /// How long a session may take to end its running tools.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 
@@ -295,6 +298,8 @@ impl Drop for Running {
 
 impl Desk {
     async fn run(mut self) {
+        let mut other_windows = tokio::time::interval(OTHER_WINDOWS);
+        other_windows.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             if self.running.is_none() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
@@ -320,6 +325,11 @@ impl Desk {
                     }
                 },
                 done = finished(&mut self.running) => self.rest(done),
+                _ = other_windows.tick() => {
+                    let log = Arc::clone(&self.host.shared.parts.log);
+                    let said = spawn_blocking(move || log.messages()).await.unwrap_or_default();
+                    said.into_iter().for_each(|command| self.handle(command));
+                }
                 () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
                     self.start_if_needed();
                 }

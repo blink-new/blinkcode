@@ -30,6 +30,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
+    }
+
     /// Names and values for `/status` that the screen doesn't know itself. Must not wait for
     /// the network.
     fn status(&self) -> Vec<(String, String)> {

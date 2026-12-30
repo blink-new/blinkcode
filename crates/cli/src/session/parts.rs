@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Command, Event, EventBody};
 use blinkcode_store::SessionWriter;
 
 use crate::debug_log;
@@ -58,5 +58,9 @@ impl SessionLog for Log {
 
     fn unsaved(&self) -> Option<String> {
         self.0.unsaved().map(|problem| problem.reason)
+    }
+
+    fn messages(&self) -> Vec<Command> {
+        self.0.take_messages()
     }
 }

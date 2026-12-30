@@ -20,7 +20,7 @@ use crate::{
     ansi,
     ask::Ask,
     attach::{self, Dropped},
-    commands::{self, CustomCommand},
+    commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::Composer,
     diff::Diff,
     format, fuzzy,
@@ -218,6 +218,8 @@ pub enum Effect {
         key: &'static str,
         value: String,
     },
+    /// Do this with the session as a whole; answer with [`App::session_replied`].
+    Session(SessionWish),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// The person said yes to these things that the project would run.
@@ -712,6 +714,24 @@ impl App {
                 self.say(&said);
             }
             Err(why) => self.say(&format!("Still off: {why}")),
+        }
+    }
+
+    /// Leaves this session for another one, or for a new one.
+    pub(crate) fn go(&mut self, session: Option<String>) {
+        self.commands.push(Command::Shutdown);
+        self.effects.push(Effect::Switch(session));
+    }
+
+    /// What came of something about the session as a whole.
+    pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
+        match reply {
+            // The person began something in the meantime, and nothing takes them away from it.
+            Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
+            Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Said(words)) => self.say(&words),
+            Err(why) if why.contains('\n') => self.transcript.page(&why),
+            Err(why) => self.say(&why),
         }
     }
 

@@ -58,6 +58,8 @@ pub enum Message {
     Held(HeldBack),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
+    /// What came of something about the session as a whole.
+    Session(Result<SessionReply, String>),
     Copied {
         what: String,
         how: Copied,

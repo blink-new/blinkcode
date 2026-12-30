@@ -29,9 +29,7 @@ use blinkcode_engine::{
 use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
-use blinkcode_store::{
-    ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
-};
+use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use blinkcode_tools::{BlinkSearch, EditForm, SearchProvider, ToolOptions, searches_of_this_person};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -170,8 +168,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
 
     let mut opening = facts::opening(&cwd, attended);
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
-    let journal =
-        saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
+    let journal = saved
+        .store
+        .journal(&saved.writer, roots.clone(), files::change_limits(&settings.sessions))
+        .map_err(failed)?;
+    files::clean_in_background(&saved.store, &settings.sessions);
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
     let facts = opening.text();

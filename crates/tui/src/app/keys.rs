@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    commands::{Asked, BUILTINS},
+    commands::{Asked, BUILTINS, SessionWish},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
 };
@@ -408,13 +408,11 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(_) if self.turn.is_some() => {
+            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork) if self.turn.is_some() => {
                 self.say("It is still working. Esc stops it, and then you can go");
             }
-            Asked::Switch(session) => {
-                self.commands.push(Command::Shutdown);
-                self.effects.push(Effect::Switch(session));
-            }
+            Asked::New => self.go(None),
+            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
             Asked::Theme(name) => {
                 self.look.theme.clone_from(&name);
                 self.effects.push(Effect::Save { key: "screen.theme", value: name });

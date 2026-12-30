@@ -8,11 +8,11 @@ use std::{
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Trusted};
+use blinkcode_tui::{Choice, Host, SessionReply, SessionWish, Trusted};
 use ignore::WalkBuilder;
 
 use super::{look, trust::Waiting};
-use crate::{models, presence};
+use crate::{models, presence, sessions};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -106,6 +106,10 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
@@ -140,7 +144,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

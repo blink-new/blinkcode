@@ -56,6 +56,9 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
+    builtin("fork", &["branch"], "", "Go on in a copy. This session stays as it is"),
+    builtin("rename", &["name"], "name", "Give this session a name"),
+    builtin("export", &["save"], "file.md", "Save the conversation as Markdown, or as JSON in a .json file"),
     builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
 ];
@@ -93,6 +96,26 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What a person can want of the session as a whole. The program around the screen does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionWish {
+    /// Go on with another one: its id, the beginning of its id, its name, or its file.
+    Open(String),
+    /// Go on in a copy.
+    Fork,
+    Rename(String),
+    /// The file, or nothing for a name of our own.
+    Export(String),
+}
+
+/// What came of a [`SessionWish`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionReply {
+    /// Leave this session for that one.
+    Go(String),
+    Said(String),
+}
+
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
@@ -101,8 +124,10 @@ pub enum Asked {
     Usage,
     Trust,
     Theme(String),
-    /// Leave this session for that one, or for a new one.
-    Switch(Option<String>),
+    /// Leave this session for a new one.
+    New,
+    /// Something about this session that is done outside of it.
+    Session(SessionWish),
     Copy,
     Exit,
     Redo,
@@ -138,9 +163,13 @@ pub fn read(line: &str) -> Asked {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))
         }
-        "new" => Asked::Switch(None),
+        "new" => Asked::New,
+        "fork" => Asked::Session(SessionWish::Fork),
+        "rename" if rest.is_empty() => Asked::Wrong("Which name? /rename the refund bug".into()),
+        "rename" => Asked::Session(SessionWish::Rename(rest.to_owned())),
+        "export" => Asked::Session(SessionWish::Export(rest.to_owned())),
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
-        "resume" => Asked::Switch(Some(rest.to_owned())),
+        "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })

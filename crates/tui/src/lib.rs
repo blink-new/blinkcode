@@ -38,7 +38,7 @@ mod trust;
 mod undo;
 
 pub use app::{App, Effect, Look, Options};
-pub use commands::{Choice, CustomCommand};
+pub use commands::{Choice, CustomCommand, SessionReply, SessionWish};
 pub use input::{Code, Input, Key, Mouse, MouseKind};
 pub use plain::run_plain;
 pub use screen::{Abilities, Screen};

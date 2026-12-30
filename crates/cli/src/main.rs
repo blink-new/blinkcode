@@ -2,6 +2,7 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod agents;
 mod auth;
 mod debug_log;
 mod doctor;
@@ -18,6 +19,7 @@ mod provider_key;
 mod secret_field;
 mod servers;
 mod session;
+mod sessions;
 mod uninstall;
 mod update;
 
@@ -66,6 +68,10 @@ enum Command {
     /// Install, switch, update and remove plugins, and add places to get them from
     #[command(alias = "plugins")]
     Plugin(plugin::Arguments),
+    /// Your sessions: list, find, name, export, import, archive and delete them
+    Sessions(sessions::Arguments),
+    /// What is open right now, in every window: look in, answer, stop
+    Agents(agents::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -96,6 +102,8 @@ fn main() -> Exit {
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::Plugin(arguments)) => plugin::run(arguments),
+        Some(Command::Sessions(arguments)) => sessions::run(arguments),
+        Some(Command::Agents(arguments)) => agents::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }

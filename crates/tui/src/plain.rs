@@ -290,7 +290,8 @@ impl Plain {
                 | Asked::Redo
                 | Asked::Agents
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
                 | Asked::Theme(_)
                 | Asked::Status => {
                     return self.say("This needs the full screen.");

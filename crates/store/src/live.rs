@@ -181,7 +181,8 @@ impl Store {
 }
 
 impl LiveList {
-    /// As it is now: who needs the person first, then who works, then the rest by time.
+    /// As it is now: who needs the person first, then who works, then the rest by time. Besides
+    /// the open ones up to `limit` in all, those that ended; with 0 only the open ones.
     pub fn look(&mut self, limit: usize) -> Result<Vec<LiveSession>> {
         let mut list = Vec::new();
         let open = self.look_at_open();
@@ -194,9 +195,9 @@ impl LiveList {
             list.push(self.live(summary, followed.seen.clone(), true));
         }
         let query = ListQuery { project: self.project.clone(), limit, ..ListQuery::default() };
-        let page = self.store.list(&query)?;
+        let page = if limit == 0 { Vec::new() } else { self.store.list(&query)?.sessions };
         let mut ended = HashMap::new();
-        for summary in page.sessions.into_iter().filter(|summary| !open.contains(&summary.id)) {
+        for summary in page.into_iter().filter(|summary| !open.contains(&summary.id)) {
             let known = self.ended.remove(&summary.id).filter(|(used_at, _)| *used_at == summary.used_at);
             let seen = match known {
                 Some((_, seen)) => seen,
