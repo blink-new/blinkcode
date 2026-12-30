@@ -6,7 +6,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 | | In the sandbox |
 |---|---|
-| **Write** | In the project, in added folders, and in a temporary folder of its own (`$TMPDIR`), which goes when the session ends |
+| **Write** | In the project, in added folders, in `/tmp`, and in a temporary folder of its own (`$TMPDIR`), which goes when the session ends |
 | **Read** | Everything the person can read, except keys, logins, browsers, mail and what people typed into shells: [the list](../crates/sandbox/src/private.rs) and what the settings add |
 | **Connect** | To servers it started itself, on `localhost` and on Unix sockets |
 | **See** | Its own processes, and the person's variables without those that look like keys |
@@ -17,7 +17,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
 
-**A worktree** keeps its commits in another folder. `repository_of` finds it, for the caller to add to what may be written.
+**A worktree** keeps its commits in another folder. `repository_of` finds it, and the program adds it for the project itself, never for a folder that a command names.
 
 ## Where nothing can be confined
 
