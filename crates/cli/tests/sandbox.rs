@@ -115,10 +115,10 @@ async fn a_command_cannot_read_keys_and_logins() {
     for got in call(&stage, &all).await {
         assert!(got.contains("[exit code 1]") && !got.contains("SECRET"), "{got}");
     }
-    assert_eq!(call(&stage, &[run(&format!("cat '{note}'"))]).await, ["milk"]);
+    assert_eq!(call(&stage, &[run(&format!("cat '{note}'"))]).await, ["milk\n"]);
 
     let all: Vec<_> = secrets.iter().map(|path| outside(&format!("cat '{path}'"))).collect();
-    assert_eq!(call(&stage, &all).await, ["SECRET 1", "SECRET 2", "SECRET 3", "SECRET 4"]);
+    assert_eq!(call(&stage, &all).await, ["SECRET 1\n", "SECRET 2\n", "SECRET 3\n", "SECRET 4\n"]);
 }
 
 /// F-0466: what is confined runs unasked. What leaves the sandbox needs a yes, and with rules
@@ -317,7 +317,8 @@ async fn a_long_output_is_kept_whole() {
     let stage = stage().await;
     let make = "for i in $(seq 1 5000); do echo \"row $i\"; done";
     plan(&stage, &[run(make)]);
-    assert_eq!(stage.run(PLAIN).await.code, Some(0));
+    let args = [PLAIN, &["--session-id", "mine"]].concat();
+    assert_eq!(stage.run(&args).await.code, Some(0));
     let short = results(&stage).remove(0);
     assert!(short.len() < 31_000 && short.starts_with("row 1\n") && short.contains("row 5000\n"));
     let file = short.split("The whole output is in ").nth(1).unwrap().split(" …]").next().unwrap();
@@ -329,13 +330,13 @@ async fn a_long_output_is_kept_whole() {
     let more =
         |text: &str| stage.model.push(Reply::tool_calls(&[("again", "Bash", json!({"command": text}))]));
     more(&format!("tail -n 1 '{file}'"));
-    more(&format!("cat {}/blinkcode/sessions/*/*", stage.home.path().display()));
+    more(&format!("cat '{}'", at_home(&stage, "blinkcode/data/secret", "SECRET")));
     stage.model.push(Reply::text("Done."));
-    let ended = stage.run(&["-p", "go on", "--continue"]).await;
+    let ended = stage.run(&["-p", "go on", "--resume", "mine"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let got = results(&stage);
     assert_eq!(got[1], "row 5000\n");
-    assert!(got[2].contains("[exit code"), "{}", got[2]);
+    assert!(got[2].contains("[exit code") && !got[2].contains("SECRET"), "{}", got[2]);
 }
 
 /// F-0525
@@ -343,7 +344,6 @@ async fn a_long_output_is_kept_whole() {
 async fn a_background_command_reports_its_end() {
     let stage = stage().await;
     let start = |command: &str| ("Bash", json!({"command": command, "run_in_background": true}));
-    stage.write("index.html", "it answers");
     let (_, server) = start("exec sleep 30");
     let (_, build) = start("sleep 3; echo built; exit 4");
     stage.model.push(Reply::tool_calls(&[("a", "Bash", server), ("b", "Bash", build)]));
