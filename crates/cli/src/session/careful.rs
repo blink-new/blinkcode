@@ -35,7 +35,7 @@ impl Permissions for CarefulPermissions {
                 self.command(request.mode, unconfined_reason.as_deref())
             }
             Access::Write { .. } if request.mode == PermissionMode::Plan => Verdict::Deny {
-                reason: "Plan mode changes no file. Show your plan with ExitPlanMode first.".into(),
+                reason: "Plan mode changes no file. The person has to see your plan first.".into(),
             },
             _ if self.cautious => ask(NO_RULES.into()),
             _ if request.mode == PermissionMode::Bypass => allow("mode bypass"),

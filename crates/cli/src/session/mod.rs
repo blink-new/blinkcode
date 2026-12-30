@@ -574,6 +574,9 @@ fn choose_tools(
     tools.retain(|tool| {
         let name = tool.spec().name.as_str();
         (attended || name != "AskUserQuestion")
+            // The screen can't show a plan yet, and the session would wait for an answer that never
+            // comes. This line goes when the screen has that view.
+            && (!attended || name != "ExitPlanMode")
             && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });

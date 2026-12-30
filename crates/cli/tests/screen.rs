@@ -294,3 +294,19 @@ async fn effort_and_thinking_change_with_the_next_request() {
     assert_eq!(efforts, ["low", "none", "max"]);
     assert_eq!(leave(terminal), 0);
 }
+
+/// Until the screen can show a plan and take a yes, the plan is the answer, and nothing waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_told_as_the_answer() {
+    let stage = Stage::new([Reply::text("1. Read it. 2. Change it.")]).await;
+    let terminal = open(&stage, &["--permission-mode", "plan"], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "plan it");
+    terminal.wait_for("1. Read it.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    let first = stage.asked()[0].to_string();
+    assert!(
+        first.contains("end with the whole plan as your answer") && !first.contains("ExitPlanMode"),
+        "{first}"
+    );
+}
