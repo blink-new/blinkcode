@@ -13,6 +13,8 @@ pub const HEIGHT: usize = 8;
 pub enum Kind {
     File,
     Command,
+    /// What may follow a command.
+    Argument,
     History,
 }
 
@@ -107,6 +109,7 @@ impl Menu {
                 (true, _) => "Looking …",
                 (false, Kind::File) => "No file fits",
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
+                (false, Kind::Argument) => "Nothing known fits. Enter takes it as it is typed",
                 (false, Kind::History) => "Nothing like this in the history",
             };
             rows.push(Line::new(what, SOFT));

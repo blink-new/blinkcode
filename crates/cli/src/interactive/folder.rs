@@ -2,7 +2,9 @@
 
 use std::{fs, path::PathBuf};
 
-use blinkcode_tui::Host;
+use blinkcode_config::Paths;
+use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_tui::{Choice, Host};
 use ignore::WalkBuilder;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
@@ -73,4 +75,33 @@ impl Host for Folder {
         }
         found(piece);
     }
+
+    /// The models of the Blink gateway as this program knows them, without asking anybody.
+    fn models(&self) -> Vec<Choice> {
+        let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
+        let mut models = Catalog::new(&Endpoint::blink().id, cache).list();
+        // The newest are what people look for.
+        models.sort_by_key(|model| std::cmp::Reverse(model.released));
+        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+    }
+}
+
+/// `1M context   $0.25 in, $1.00 out`
+fn choice(model: &ModelInfo) -> Choice {
+    let mut detail = Vec::new();
+    if let Some(window) = model.context_window {
+        let window = if window >= 1_000_000 {
+            format!("{}M", window / 1_000_000)
+        } else {
+            format!("{}k", window / 1_000)
+        };
+        detail.push(format!("{window} context"));
+    }
+    if let Some(prices) = &model.prices {
+        detail.push(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output));
+    }
+    if let Some(why) = &model.unavailable {
+        detail.push(why.clone());
+    }
+    Choice { value: model.id.clone(), detail: detail.join("   ") }
 }

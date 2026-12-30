@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    commands::{self, Asked, BUILTINS},
+    commands::{Asked, BUILTINS},
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
 };
@@ -385,7 +385,10 @@ impl App {
         let before = &self.draft.text()[..self.draft.cursor()];
         let word = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
         let word_text = &before[word..];
-        let found = if self.is_command && word == 0 && word_text.starts_with('/') {
+        let argument = self.argument_start(before);
+        let found = if let Some(from) = argument {
+            Some((Kind::Argument, from))
+        } else if self.is_command && word == 0 && word_text.starts_with('/') {
             Some((Kind::Command, word + 1))
         } else {
             word_text.starts_with('@').then_some((Kind::File, word + 1))
@@ -397,12 +400,48 @@ impl App {
         let is_open = self.menu.as_ref().is_some_and(|menu| (menu.kind, menu.from) == (kind, from));
         if !is_open {
             // Only the sign itself, typed now, opens it: Esc keeps it closed for this word.
-            if !matches!(key.code, Code::Char('/' | '@')) || before.len() != from {
+            let is_sign = match kind {
+                Kind::Argument => key.code == Code::Char(' '),
+                _ => matches!(key.code, Code::Char('/' | '@')),
+            };
+            if !is_sign || before.len() != from {
                 return;
             }
             self.menu = Some(Menu::new(kind, from));
         }
         self.search(before[from..].to_owned());
+    }
+
+    /// Where the argument of a command begins, when we know what may stand there.
+    fn argument_start(&self, before: &str) -> Option<usize> {
+        let (name, rest) = before.strip_prefix('/').filter(|_| self.is_command)?.split_once(' ')?;
+        let is_one_word = !rest.contains(char::is_whitespace);
+        let is_known =
+            !commands::choices(name).is_empty() || (self.names_model(name) && !self.models.is_empty());
+        (is_one_word && is_known).then(|| before.len() - rest.len())
+    }
+
+    fn names_model(&self, name: &str) -> bool {
+        commands::find(name).is_some_and(|builtin| builtin.name == "model")
+    }
+
+    fn arguments(&self) -> Vec<Item> {
+        let text = self.draft.text();
+        let name = text.trim_start_matches('/').split(' ').next().unwrap_or("");
+        let item = |label: &str, detail: &str| Item {
+            label: label.to_owned(),
+            detail: detail.to_owned(),
+            wants_more: false,
+        };
+        if self.names_model(name) {
+            return self.models.iter().map(|model| item(&model.value, &model.detail)).collect();
+        }
+        commands::choices(name).iter().map(|(value, detail)| item(value, detail)).collect()
+    }
+
+    /// The models to choose from, best known first.
+    pub fn set_models(&mut self, models: Vec<commands::Choice>) {
+        self.models = models;
     }
 
     fn search(&mut self, query: String) {
@@ -418,6 +457,7 @@ impl App {
         }
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
+            Kind::Argument => self.arguments(),
             _ => self
                 .history
                 .iter()
@@ -475,7 +515,7 @@ impl App {
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 if menu.marked().is_none() {
                     // Nothing fits, so there is nothing to take.
-                    let is_command = menu.kind == Kind::Command;
+                    let is_command = matches!(menu.kind, Kind::Command | Kind::Argument);
                     self.menu = None;
                     if is_command {
                         self.send();
@@ -513,7 +553,14 @@ impl App {
                 if may_run && !item.wants_more {
                     self.send();
                 } else {
-                    self.draft.type_text(" ");
+                    // The list of what may follow opens at once.
+                    self.edit_draft(Code::Char(' ').into());
+                }
+            }
+            Kind::Argument => {
+                self.draft.complete(menu.from, &item.label);
+                if may_run {
+                    self.send();
                 }
             }
         }

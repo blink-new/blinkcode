@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Code, Depth, Ended, Ground, Host, Inbox, Input, Key, Options, Screen, Setup, Theme, end_by, picture,
-    run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, Host, Inbox, Input, Key, Options, Screen, Setup, Theme, end_by,
+    picture, run, run_plain,
 };
 
 struct Arguments {
@@ -186,6 +186,15 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn models(&self) -> Vec<Choice> {
+        let model = |value: &str, detail: &str| Choice { value: value.into(), detail: detail.into() };
+        vec![
+            model("deepseek/deepseek-v4.1-flash-1214", "1M context   $0.25 in, $1.00 out"),
+            model("moonshotai/kimi-k3.2-flash", "1M context   $0.30 in, $1.20 out"),
+            model("zai/glm-5.4", "1M context   $1.40 in, $4.40 out"),
+        ]
+    }
+
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut folders = vec![Path::new(".").to_path_buf()];
         while let Some(folder) = folders.pop() {

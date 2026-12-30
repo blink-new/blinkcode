@@ -143,6 +143,8 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         codes: Vec::new(),
     };
     window.read_history(&app);
+    let (host, models) = (Arc::clone(&setup.host), inbox.clone());
+    thread::spawn(move || models.system(Message::Models(host.models())));
     let result = window.run(&mut app, &mut send);
     window.writer.stop();
     system.close(inbox);
@@ -280,6 +282,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
+                Message::Models(models) => app.set_models(models),
                 Message::Codes(codes) => {
                     self.codes.extend(codes);
                     self.is_dirty = true;
