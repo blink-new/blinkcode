@@ -521,7 +521,17 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
     let change = format!("mkdir -p {} && echo new > {}", quoted(&own), quoted(&settings));
     let changed = || std::fs::read_to_string(&settings).is_ok_and(|text| text == "new\n");
     ground.only_without(&change, changed, || std::fs::remove_dir_all(&own).unwrap()).await;
-    assert!(!own.exists(), "nothing stays behind of what kept it away");
+    // Nothing of what kept them away, only our cache, which lies there too.
+    let there: Vec<_> = std::fs::read_dir(&own).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(there, ["data"]);
+    assert_eq!(ground.inside("mkdir -p $GOCACHE && echo x > $GOCACHE/x && cat $GOCACHE/x").await.ok(), "x\n");
+    write(&own.join("data/cache/sandbox/0123456789abcdef/go-build/x"), "SECRET");
+    ground.only_seen_without("cat own/data/cache/sandbox/0123456789abcdef/go-build/x").await;
+    for place in ["data/new", "data/cache/new", "data/cache/sandbox/0123456789abcdef/go-build/new"] {
+        let place = own.join(place);
+        let command = format!("echo x > {}", quoted(&place));
+        ground.only_without(&command, || place.exists(), || std::fs::remove_file(&place).unwrap()).await;
+    }
 
     write(&settings, "old");
     write(&own.join("skills/x/run.sh"), "echo works");

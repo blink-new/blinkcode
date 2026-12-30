@@ -29,7 +29,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
 
-**A worktree** keeps its commits in another folder. `repository_of` finds it, for the caller to add to what may be written.
+**A worktree** keeps its commits in another folder. `repository_of` finds it, and the program adds it for the project itself, never for a folder that a command names.
 
 **Grants** open one point: `docker` its socket, which takes most of the sandbox away, and `keychain-git` the SSH agent, so that a command can sign commits with a key it can't read.
 

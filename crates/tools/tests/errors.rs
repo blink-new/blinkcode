@@ -26,8 +26,11 @@ fn bench(mode: &str) -> Bench {
         must_be_asked: mode == "asked",
         settings: json!({"a": 1}),
     };
-    let servers = Servers::new(Confinement::None).with_server(server).with_wait(Duration::from_secs(5));
-    let bench = Bench::with(|options| options.language_servers = Some(Arc::new(servers)));
+    let servers = Servers::new().with_server(server).with_wait(Duration::from_secs(5));
+    let bench = Bench::with(|options| {
+        options.language_servers = Some(Arc::new(servers));
+        options.helpers = Arc::new(|_, _| Some(Confinement::None));
+    });
     bench.write("root.toml", "");
     bench
 }
@@ -110,8 +113,11 @@ async fn an_edit_works_without_a_server() {
 /// The servers people really have. Run them where they are installed:
 /// `cargo nextest run -p blinkcode-tools --run-ignored only -E 'test(finds_a_type_error)'`
 async fn finds(file: &str, content: &str, project: &[(&str, &str)], server: &str) {
-    let servers = Servers::new(Confinement::None).with_wait(Duration::from_secs(50));
-    let bench = Bench::with(|options| options.language_servers = Some(Arc::new(servers)));
+    let servers = Servers::new().with_wait(Duration::from_secs(50));
+    let bench = Bench::with(|options| {
+        options.language_servers = Some(Arc::new(servers));
+        options.helpers = Arc::new(|_, _| Some(Confinement::None));
+    });
     for (name, content) in project {
         bench.write(name, content);
     }
