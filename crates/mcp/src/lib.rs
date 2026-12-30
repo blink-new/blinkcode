@@ -1,0 +1,40 @@
+//! MCP: the tools, resources and prompts of other people's servers, and our own tools as a server.
+//!
+//! [`Mcp`] is the one owner of all connections of a program. Sessions and agents share it, so
+//! eleven servers are eleven processes, however many agents run. It connects after the first
+//! frame, side by side, and a server that hangs, crashes or floods is alone in its trouble.
+//!
+//! How the program uses it:
+//!
+//! 1. `Mcp::new` with [`Settings`] (what is configured, and what the person chose) and a
+//!    [`Host`] (who answers a server's questions). Nothing starts yet.
+//! 2. `Mcp::start` after the first frame.
+//! 3. One [`Toolset`] for each session or agent gives the tools for every request.
+//! 4. `Mcp::shutdown` at the end. No process of any server is left.
+//!
+//! Everything a server says is data: names, descriptions, results and questions are cleaned of
+//! hidden characters and limited in size, and none of it can grant a permission.
+
+mod admin;
+mod config;
+mod error;
+mod host;
+mod manager;
+mod serve;
+mod settings;
+mod sign_in;
+mod status;
+mod toolset;
+
+pub use admin::{NewServer, add, add_json, remove, reset};
+pub use config::{Launch, OAuthConfig, Remote, ServerConfig, ToolFilter, Transport};
+pub use error::Error;
+pub use host::{
+    Address, Answer, Choice, Field, FieldKind, Form, Host, LogLevel, NoHost, Sample, SampleRequest,
+};
+pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
+pub use serve::{Toolbox, serve_stdio};
+pub use settings::{Choices, Policy, PolicyRule, Scope, ServerEntry, Settings};
+pub use sign_in::SignIn;
+pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};
+pub use toolset::{ToolSearch, Toolset};
