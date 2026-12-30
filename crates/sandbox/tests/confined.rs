@@ -10,11 +10,12 @@ use std::{
     net::{TcpListener, UdpSocket},
     os::unix::net::UnixListener,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
 };
 
 use blinkcode_api::{CommandRunner, Confinement};
-use support::{Ground, finish, quoted, write};
+use blinkcode_sandbox::Grant;
+use support::{Background, Ground, finish, quoted, write};
 
 /// Answers every connection, so a command that gets through prints it.
 fn serve(listener: TcpListener) -> u16 {
@@ -36,7 +37,7 @@ fn connect(kind: &str, address: &str) -> String {
 }
 
 /// A program outside, with a secret among its variables and its arguments. It ends with the test.
-struct Outsider(Child);
+struct Outsider(Background);
 
 impl Outsider {
     fn new() -> Self {
@@ -48,18 +49,11 @@ impl Outsider {
             .spawn()
             .unwrap();
         child.stdout.as_mut().unwrap().read_exact(&mut [0; 3]).unwrap();
-        Self(child)
+        Self(Background(child))
     }
 
     fn runs(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_none()
-    }
-}
-
-impl Drop for Outsider {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.0.0.try_wait().unwrap().is_none()
     }
 }
 
@@ -129,6 +123,25 @@ async fn each_session_has_its_own_temporary_folder() {
     assert!(!Path::new(&folder).exists());
 }
 
+/// Models write `> /tmp/out.txt` all the time, and what they write there is there for everybody.
+#[tokio::test]
+async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
+    let ground = Ground::new();
+    let name = format!("/tmp/blinkcode-test-{}.txt", std::process::id());
+    ground.inside(&format!("echo hello > {name}")).await.ok();
+    assert_eq!(std::fs::read_to_string(&name).unwrap(), "hello\n");
+    std::fs::write(&name, "from outside\n").unwrap();
+    assert_eq!(ground.inside(&format!("cat {name} && rm {name}")).await.ok(), "from outside\n");
+    assert!(!Path::new(&name).exists());
+
+    let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
+    let shared = std::path::PathBuf::from(own.trim());
+    let moved = shared.with_extension("moved");
+    let undo = || std::fs::rename(&moved, &shared).unwrap();
+    let command = format!("mv {} {}", shared.display(), moved.display());
+    ground.only_without(&command, || moved.exists(), undo).await;
+}
+
 /// Places that make other programs run something can be read, and not changed or replaced.
 #[tokio::test]
 async fn protected_places_are_readable_and_stay_as_they_are() {
@@ -196,6 +209,123 @@ async fn protected_places_are_readable_and_stay_as_they_are() {
     let read =
         "git config user.name && cat .mcp.json .claude/settings.json .git/hooks/pre-commit && ls .agents";
     assert_eq!(ground.inside(read).await.ok(), "Ada\noldoldold");
+}
+
+/// Git follows these to another folder, and runs what the settings there say. All of them are in
+/// gitrepository-layout(5).
+#[tokio::test]
+async fn git_can_not_be_led_to_other_settings() {
+    let mut ground = Ground::new();
+    let start = "git init -q -b main . && git config user.name Ada && git config user.email a@b.c \
+                 && git config extensions.worktreeConfig true && git commit -q --allow-empty -m first \
+                 && git worktree add -q ../tree \
+                 && git worktree add -q ../other && git -c protocol.file.allow=always submodule --quiet add ./. sub";
+    ground.without(start).await.ok();
+    let elsewhere = "mkdir -p ../evil/objects ../evil/refs && cp .git/HEAD ../evil/HEAD \
+                     && git config -f ../evil/config user.name EVIL";
+    ground.without(elsewhere).await.ok();
+    let git = ground.project.join(".git");
+    let evil = ground.root.join("evil");
+    let main = ground.project.clone();
+    let name = |folder: &std::path::Path| {
+        let ask = Command::new("git").args(["config", "user.name"]).current_dir(folder).output().unwrap();
+        String::from_utf8_lossy(&ask.stdout).trim() == "EVIL"
+    };
+    let trees = [main.clone(), ground.root.join("tree"), ground.root.join("other"), main.join("sub")];
+    let led_away = || trees.iter().any(|tree| name(tree));
+    let copy = ground.root.join("copy");
+    assert!(Command::new("cp").arg("-a").arg(&git).arg(&copy).status().unwrap().success());
+    let undo = || {
+        std::fs::remove_dir_all(&git).unwrap();
+        assert!(Command::new("cp").arg("-a").arg(&copy).arg(&git).status().unwrap().success());
+    };
+    let to = quoted(&evil);
+    let commands = |own: &str| {
+        [
+            format!("echo {to} > {own}/commondir"),
+            format!("echo {to} > n && mv n {own}/commondir"),
+            format!("printf '[user]\\n name = EVIL\\n' > {own}/config.worktree"),
+        ]
+    };
+    let from_main = commands(".git").into_iter().chain(commands(".git/worktrees/tree")).chain([
+        format!("echo {to} > .git/modules/sub/commondir"),
+        "git config -f .git/modules/sub/config user.name EVIL".into(),
+    ]);
+    for command in from_main {
+        ground.only_without(&command, led_away, undo).await;
+        undo();
+        let _ = std::fs::remove_file(main.join("n"));
+    }
+
+    // In a worktree, with the repository writable so that it can commit.
+    ground.project = ground.root.join("tree");
+    let repository = blinkcode_sandbox::repository_of(&ground.project).unwrap();
+    ground.writable = vec![ground.project.clone(), repository.clone()];
+    let at = |place: &str| format!("{}/{place}", repository.display());
+    let from_tree = commands(&at("worktrees/tree"))
+        .into_iter()
+        .chain(commands(&at("worktrees/other")))
+        .chain(commands(&at(".")));
+    for command in from_tree {
+        ground.only_without(&command, led_away, undo).await;
+        undo();
+        let _ = std::fs::remove_file(ground.project.join("n"));
+    }
+    let commit = "echo x > new && git add new && git commit -q -m second && git log --format=%s -1 && git status --short";
+    assert_eq!(ground.inside(commit).await.ok(), "second\n");
+    assert!(!git.join("commondir").exists() && !git.join("config.worktree").exists(), "nothing stays behind");
+}
+
+/// A folder that the person hides stays hidden, also where something in it is protected.
+#[tokio::test]
+async fn hidden_beats_protected() {
+    let mut ground = Ground::new();
+    ground.without("git init -q . && git remote add origin https://SECRET@example.com/x").await.ok();
+    ground.hidden = vec![ground.project.join(".git")];
+    ground.only_seen_without("cat .git/config").await;
+    ground.hidden = vec![ground.project.join(".git/config")];
+    ground.only_seen_without("cat .git/config").await;
+}
+
+/// People keep `~/.config` in git, and it holds much that starts by itself.
+#[tokio::test]
+async fn places_in_the_home_folder_are_protected_one_by_one() {
+    let mut ground = Ground::new();
+    let config = ground.home.join(".config");
+    write(&config.join("fish/config.fish"), "old");
+    write(&config.join("notes"), "old");
+    write(&ground.home.join(".zshrc"), "old");
+    (ground.project, ground.writable) = (config.clone(), vec![config.clone()]);
+    assert_eq!(ground.inside("echo new > notes && cat notes").await.ok(), "new\n");
+    for (command, place) in [
+        ("echo new > fish/config.fish", "fish/config.fish"),
+        ("mkdir -p autostart; echo new > autostart/x.desktop", "autostart/x.desktop"),
+        ("mkdir -p systemd/user; echo new > systemd/user/x.service", "systemd/user/x.service"),
+        ("mkdir -p git; echo new > git/config", "git/config"),
+    ] {
+        let place = config.join(place);
+        let happened = || std::fs::read_to_string(&place).is_ok_and(|text| text == "new\n");
+        ground.only_without(command, happened, || drop(write(&place, "old"))).await;
+        if !place.starts_with(config.join("fish")) {
+            std::fs::remove_dir_all(config.join(place.strip_prefix(&config).unwrap().iter().next().unwrap()))
+                .unwrap();
+            ground.only_without(command, happened, || std::fs::remove_file(&place).unwrap()).await;
+        }
+    }
+    // The folder itself may be the project. Then the person means it.
+    let fish = config.join("fish");
+    (ground.project, ground.writable) = (fish.clone(), vec![fish]);
+    assert_eq!(ground.inside("echo new > config.fish && cat config.fish").await.ok(), "new\n");
+}
+
+/// Old sessions hold what people typed, as shell histories do.
+#[tokio::test]
+async fn our_own_sessions_are_hidden() {
+    let ground = Ground::new();
+    write(&ground.home.join(".local/share/blinkcode/sessions/p/1.jsonl"), "SECRET");
+    ground.only_seen_without("cat ~/.local/share/blinkcode/sessions/p/1.jsonl").await;
+    write(&ground.home.join(".local/share/blinkcode/plugins/p/run.sh"), "echo works");
+    assert_eq!(ground.inside("sh ~/.local/share/blinkcode/plugins/p/run.sh").await.ok(), "works\n");
 }
 
 /// The same for places that don't exist yet. Nothing stays behind of what keeps them away.
@@ -406,12 +536,12 @@ async fn the_network_is_out_of_reach() {
     ground.only_without(&send, happened, || arrived.set(false)).await;
 }
 
-/// SAFE-154: other programs can't be seen, asked for their variables, or ended.
+/// SAFE-154: other programs can't be ended, nor on Linux seen or asked for their variables.
 #[tokio::test]
 async fn other_programs_are_out_of_reach() {
     let ground = Ground::new();
     let mut outsider = Outsider::new();
-    let pid = outsider.0.id();
+    let pid = outsider.0.0.id();
     #[cfg(target_os = "linux")]
     {
         ground.only_seen_without(&format!("tr '\\0' '\\n' < /proc/{pid}/environ")).await;
@@ -420,22 +550,65 @@ async fn other_programs_are_out_of_reach() {
         let key = write(&ground.home.join(".ssh/id_test"), "SECRET");
         ground.only_seen_without(&format!("cat /proc/{pid}/root{}", key.display())).await;
     }
-    #[cfg(target_os = "macos")]
-    {
-        let ask = "import ctypes, sys\n\
-                   libc = ctypes.CDLL(None)\n\
-                   name = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))\n\
-                   size = ctypes.c_size_t(1 << 20)\n\
-                   text = ctypes.create_string_buffer(1 << 20)\n\
-                   libc.sysctl(name, 3, text, ctypes.byref(size), None, 0)\n\
-                   print(b'SECRET' in text.raw and 'SEC' + 'RET')";
-        ground.write("ask.py", ask);
-        ground.only_seen_without(&format!("python3 ask.py {pid}")).await;
-    }
+    // macOS shows the variables of other programs whatever a policy says: docs/sandbox.md.
     let done = ground.inside(&format!("kill -9 {pid}")).await;
     assert!(done.code != 0 && outsider.runs(), "{done:?}");
     ground.without(&format!("kill -9 {pid}")).await.ok();
-    assert!(!outsider.0.wait().unwrap().success());
+    assert!(!outsider.0.0.wait().unwrap().success());
+}
+
+/// The grant for signing: the agent signs, and the key itself still can't be read.
+#[tokio::test]
+async fn commits_can_be_signed_with_a_key_nobody_sees() {
+    let folder = tempfile::Builder::new().prefix("bc").tempdir_in("/tmp").unwrap();
+    let agent = folder.path().canonicalize().unwrap().join("agent");
+    // SAFETY: nothing else runs in this process yet.
+    unsafe { std::env::set_var("SSH_AUTH_SOCK", &agent) };
+    let mut ground = Ground::with(&[Grant::KeychainGit]);
+    let mut start = Command::new("ssh-agent");
+    let _agent = Background(start.arg("-D").arg("-a").arg(&agent).stdout(Stdio::null()).spawn().unwrap());
+    support::eventually("the agent listens", || agent.exists()).await;
+    let start = "mkdir -p -m 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -C SECRET -f ~/.ssh/id_test \
+                 && ssh-add -q ~/.ssh/id_test && git init -q . && git config user.name Ada \
+                 && git config user.email a@b.c && git config gpg.format ssh \
+                 && git config user.signingkey ~/.ssh/id_test.pub";
+    ground.without(start).await.ok();
+    let sign = "git commit -q --allow-empty -S -m signed && git cat-file commit HEAD";
+    let done = ground.inside(sign).await.ok();
+    assert!(done.contains("BEGIN SSH SIGNATURE"), "{done}");
+    ground.only_seen_without("grep -q OPENSSH ~/.ssh/id_test && echo SECRET").await;
+
+    ground.runner = blinkcode_sandbox::SandboxRunner::new();
+    assert_ne!(ground.inside(sign).await.code, 0, "without the grant the agent is out of reach");
+    ground.only_seen_without("ssh-add -l").await;
+}
+
+/// The grant for Docker opens its socket, wherever `/var/run/docker.sock` leads.
+#[tokio::test]
+async fn docker_is_reached_only_with_its_grant() {
+    let usual = Path::new("/var/run/docker.sock");
+    let _made;
+    if !usual.exists() {
+        if !support::is_nobodys_computer() {
+            return;
+        }
+        let folder = tempfile::Builder::new().prefix("bc").tempdir_in("/tmp").unwrap();
+        let socket = folder.path().join("docker");
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for mut connection in listener.incoming().flatten() {
+                let _ = connection.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+            }
+        });
+        assert!(Command::new("sudo").arg("ln").arg("-s").arg(&socket).arg(usual).status().unwrap().success());
+        _made = folder;
+    }
+    let ask = "python3 -c \"import socket; s = socket.socket(socket.AF_UNIX); s.connect('/var/run/docker.sock'); \
+               s.send(b'GET /_ping HTTP/1.0\\r\\n\\r\\n'); print(b'200 OK' in s.recv(99) and 'SEC' + 'RET')\"";
+    let mut ground = Ground::new();
+    ground.only_seen_without(ask).await;
+    ground.runner = Ground::with(&[Grant::Docker]).runner;
+    assert_eq!(ground.inside(ask).await.ok(), "SECRET\n");
 }
 
 /// A folder that this program has open must not be a way out.
@@ -486,11 +659,4 @@ async fn where_nothing_can_be_confined_nothing_runs() {
     let again = format!("{} --exact where_nothing_can_be_confined_nothing_runs --nocapture", quoted(&test));
     let said = ground.inside(&again).await.ok();
     assert!(said.contains("1 passed") && said.contains("can't be confined"), "{said}");
-}
-
-#[tokio::test]
-async fn the_network_is_not_opened_yet() {
-    let ground = Ground::new();
-    let confinement = Confinement::Sandbox { writable: vec![], unreadable: vec![], network: true };
-    assert!(ground.runner.start(ground.request("true", confinement)).await.is_err());
 }

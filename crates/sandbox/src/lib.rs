@@ -24,6 +24,8 @@ mod plan;
 mod private;
 #[cfg(unix)]
 mod proxy;
+#[cfg(all(test, unix))]
+mod proxy_tests;
 #[cfg(unix)]
 mod repository;
 #[cfg(unix)]

@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeSet,
-    io::{self, Error, ErrorKind},
+    io::{self, Error},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,

@@ -35,6 +35,10 @@ pub struct ServerEntry {
     /// The entry as it is written, in the form of `.mcp.json`. Variables are not filled in.
     pub definition: Value,
     pub file: Option<PathBuf>,
+    /// The settings hold the person's yes for exactly this entry, so it isn't asked about again.
+    /// Without it an entry from the project folder waits for
+    /// [`Mcp::approve_server`](crate::Mcp::approve_server).
+    pub approved: bool,
 }
 
 impl ServerEntry {

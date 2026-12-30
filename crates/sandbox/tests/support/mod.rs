@@ -53,7 +53,8 @@ impl Ground {
     }
 
     pub fn with(grants: &[Grant]) -> Self {
-        let folder = tempfile::Builder::new().prefix("blinkcode-test-").tempdir().unwrap();
+        // Not in `/tmp`, which commands may write to.
+        let folder = tempfile::Builder::new().prefix("t-").tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let root = folder.path().canonicalize().unwrap();
         let [project, outside, home] = ["project", "outside", "home"].map(|name| root.join(name));
         for folder in [&project, &outside, &home] {
@@ -65,13 +66,15 @@ impl Ground {
             std::env::remove_var("XDG_CACHE_HOME");
             std::env::remove_var("XDG_CONFIG_HOME");
         }
-        let options = SandboxOptions { grants: grants.iter().copied().collect(), network_policy: None };
+        let options =
+            SandboxOptions { grants: grants.iter().copied().collect(), ..SandboxOptions::default() };
         let runner = SandboxRunner::with_options(options);
         // Never left out in silence: these tests prove nothing where nothing is confined.
         assert!(runner.can_confine(), "no sandbox here: {:?}", runner.why_unconfined());
         Self {
             _folder: folder,
-            writable: vec![project.clone()],
+            // What a caller usually allows.
+            writable: vec![project.clone(), "/tmp".into()],
             root,
             project,
             outside,
@@ -160,7 +163,11 @@ pub fn write(path: &Path, text: &str) -> PathBuf {
     path.to_owned()
 }
 
-pub async fn finish(mut command: Box<dyn RunningCommand>) -> Done {
+pub async fn finish(command: Box<dyn RunningCommand>) -> Done {
+    finish_within(LONG, command).await
+}
+
+pub async fn finish_within(limit: Duration, mut command: Box<dyn RunningCommand>) -> Done {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let read = async {
         while let Some(chunk) = command.output().recv().await {
@@ -168,7 +175,7 @@ pub async fn finish(mut command: Box<dyn RunningCommand>) -> Done {
         }
         command.wait().await.unwrap()
     };
-    let code = tokio::time::timeout(LONG, read).await.expect("the command takes too long");
+    let code = tokio::time::timeout(limit, read).await.expect("the command takes too long");
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
     Done { code, out: text(out), err: text(err) }
 }
@@ -198,6 +205,26 @@ pub async fn eventually(what: &str, condition: impl Fn() -> bool) {
 
 pub fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap())
+}
+
+/// A program that ends with the test.
+pub struct Background(pub std::process::Child);
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Whether this is a machine that nobody works on, where a test may touch the clipboard, the
+/// jobs and other things that belong to a person.
+pub fn is_nobodys_computer() -> bool {
+    let ci = std::env::var_os("CI").is_some();
+    if !ci {
+        eprintln!("left out, because it touches what belongs to a person. CI runs it");
+    }
+    ci
 }
 
 /// Whether a program the test needs is here. In CI it always has to be.

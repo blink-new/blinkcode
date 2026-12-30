@@ -166,6 +166,52 @@ async fn a_broken_answer_fails_once_and_is_not_repeated() {
     }
 }
 
+/// SAFE-180, SAFE-206: what a server says about the size counts for nothing.
+#[tokio::test]
+async fn an_endless_answer_is_cut_off() {
+    let web = Web::new(|request| match request.json()["params"]["arguments"]["text"].as_str() {
+        Some("event") => Reply::Pieces(vec![vec![b'x'; 1024 * 1024]; 40]),
+        Some("json") => {
+            let headers = vec![("content-type", "application/json".into())];
+            Reply::Status(200, headers, "[".repeat(17 * 1024 * 1024))
+        }
+        _ => plain(request),
+    })
+    .await;
+    let bench = bench(json!({"type": "http", "url": web.url("/")})).await;
+    bench.connected("web").await;
+    for text in ["event", "json"] {
+        let start = Instant::now();
+        let error = bench.err("mcp__web__echo", json!({"text": text})).await;
+        assert!(start.elapsed() < Duration::from_secs(10), "{text}: {error}");
+        assert_eq!(bench.ok("mcp__web__echo", json!({"text": "hi"})).await, "hi", "after {text}");
+    }
+}
+
+/// SAFE-190: a server that no longer has tools doesn't get calls for them.
+#[tokio::test]
+async fn what_a_server_no_longer_offers_is_not_called() {
+    let bare = Arc::new(AtomicBool::new(false));
+    let now = bare.clone();
+    let web = Web::new(move |request| {
+        let message = request.json();
+        if now.load(Ordering::SeqCst) && message["method"] == "initialize" {
+            let result = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "w", "version": "2"}});
+            return Reply::Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}));
+        }
+        plain(request)
+    })
+    .await;
+    let bench = bench(json!({"type": "http", "url": web.url("/")})).await;
+    bench.connected("web").await;
+    let echo = bench.tool("mcp__web__echo");
+    bare.store(true, Ordering::SeqCst);
+    bench.mcp.restart("web").await.unwrap();
+    let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
+    assert!(error.contains("no longer offers this tool"), "{error}");
+    assert_eq!(web.calls("tools/call"), 0);
+}
+
 /// SAFE-201
 #[tokio::test]
 async fn a_forgotten_session_is_said_and_the_next_call_starts_a_new_one() {

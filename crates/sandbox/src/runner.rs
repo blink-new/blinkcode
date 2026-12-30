@@ -58,6 +58,11 @@ impl SandboxRunner {
         self.session.network.take_refused()
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn hosts(&self) -> &crate::proxy::Policy {
+        &self.session.network
+    }
+
     /// Why no command can be confined on this computer, as one sentence for the person. `None`
     /// when it can. The first call tries it out, which takes a few milliseconds.
     pub fn why_unconfined(&self) -> Option<&'static str> {
@@ -135,9 +140,11 @@ mod unix {
         pub cwd: &'a Path,
         pub writable: &'a [PathBuf],
         pub hidden: &'a [PathBuf],
+        pub shown: &'a [PathBuf],
         pub ours: &'a [PathBuf],
-        pub home: Option<PathBuf>,
-        pub grants: &'a BTreeSet<Grant>,
+        pub homes: &'a [PathBuf],
+        /// Sockets of programs outside that the person opened.
+        pub sockets: &'a [PathBuf],
         /// The terminal of the command, if it has one.
         pub terminal: Option<&'a OwnedFd>,
         #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
@@ -239,12 +246,24 @@ mod unix {
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 variables.push((name.into(), temporary.short.clone().into_os_string()));
             }
-            let options = &self.session.options;
-            let grants = &options.grants;
-            let mut hidden = private::places(grants);
+            let grants = &self.session.options.grants;
+            let mut sockets = Vec::new();
+            if grants.contains(&Grant::Docker) {
+                sockets.push(real(Path::new("/var/run/docker.sock")));
+            }
+            if grants.contains(&Grant::KeychainGit)
+                && let Some(agent) = private::ssh_agent()
+            {
+                variables.push(("SSH_AUTH_SOCK".into(), agent.clone().into_os_string()));
+                sockets.push(agent);
+            }
+            let homes: Vec<_> = private::homes().into_iter().collect();
+            let mut hidden = private::private_places();
             hidden.extend_from_slice(unreadable);
             // No session can look into the folder of another.
             hidden.push(temporary.shared.clone());
+            let mut shown = private::shown(grants);
+            shown.extend(sockets.iter().filter(|socket| socket.exists()).cloned());
             let ours = [temporary.own.clone(), cache];
             let environment = environment(&request.env, &request.cwd, Some(variables));
 
@@ -257,9 +276,10 @@ mod unix {
                     cwd: &request.cwd,
                     writable,
                     hidden: &hidden,
+                    shown: &shown,
                     ours: &ours,
-                    home: private::home(),
-                    grants,
+                    homes: &homes,
+                    sockets: &sockets,
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
                     session: &self.session.here,
@@ -298,8 +318,8 @@ mod unix {
             args: command.collect(),
             environment: environment(&request.env, &request.cwd, None),
             folder: request.cwd.clone(),
-            keep: vec![],
             terminal: request.terminal.map(|_| 0),
+            ..Launch::default()
         };
         Ok(Running::new(launch.start(theirs)?, ends, None))
     }

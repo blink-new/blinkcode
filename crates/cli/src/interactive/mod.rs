@@ -16,6 +16,7 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
+use tempfile::TempDir;
 use tokio::sync::mpsc;
 use trust::Waiting;
 
@@ -111,10 +112,12 @@ struct Started {
     before: Vec<Event>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    /// Temporary files of a session that leaves none behind.
+    _scratch: Option<TempDir>,
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -130,7 +133,9 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         // A fact that isn't there, such as no effort, is no event.
         before.extend(serde_json::from_value::<Event>(event).ok());
     }
-    Ok(Started { session, id, before, held: waiting.hold(config, held) })
+    let notes = notes.into_iter().map(|text| EventBody::Notice { text });
+    before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
+    Ok(Started { session, id, before, held: waiting.hold(config, held), _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -202,7 +207,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held } = match start.await {
+    let Started { session, id, before, held, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };

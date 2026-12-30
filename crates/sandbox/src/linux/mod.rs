@@ -81,15 +81,17 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let locks = crate::folders::cache().join("locks");
     let mut hidden = confined.hidden.to_vec();
     hidden.push(locks.clone());
-    hidden.extend(sockets::other_ways(&hidden));
+    hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden)?);
     // Which places are missing, and that they stay so, is settled in one go.
     let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
+    turn.sweep();
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
         hidden: &hidden,
+        shown: confined.shown,
         ours: confined.ours,
-        home: confined.home.as_deref(),
+        homes: confined.homes,
         is_placeholder: &|place| turn.is_placeholder(place),
     })?;
     let placeholders = turn.hold(&plan.missing)?;
@@ -98,7 +100,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts"]);
     // Root keeps its powers otherwise.
     options.add(["--unshare-cgroup-try", "--cap-drop", "ALL", "--new-session"]);
-    mounts::add(&mut options, &plan, &placeholders.places, confined);
+    mounts::add(&mut options, &plan, &placeholders.places, confined)?;
     options.add([OsStr::new("--chdir"), confined.cwd.as_os_str()]);
     for (name, value) in &confined.environment {
         options.add([OsStr::new("--setenv"), name, value]);
