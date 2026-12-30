@@ -1,0 +1,151 @@
+"""Real Harbor runs that cost nothing: harnesses, containers and graders are real, the model is a script.
+
+    uv run --group harbor python -m blinkcode_bench.prove --arms claude-code pi --out /tmp/proof
+
+The script gives the task's own reference solution to the shell of each harness, which must earn the full
+reward, or a command that does nothing, which must earn none. So a pass shows that the whole way works, from
+the prompt to the grade, and says nothing about how good a harness is.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import json
+import secrets
+import sys
+from pathlib import Path
+from typing import Any
+
+from . import harbor_job, prices, sets, trials
+from .model_server import ModelServer
+from .prices import Model
+from .proxy import Proxy
+from .script import Scene
+from .wire import Format
+
+#: Small tasks of the development set whose graders don't measure time: a busy machine must not fail them.
+TASKS = ("cancel-async-tasks", "sanitize-git-repo")
+MODEL = "deepseek-v4.1-flash-1214"
+#: Where containers reach this machine in a default Docker installation.
+DOCKER_HOST = "172.17.0.1"
+
+
+def scripted(model: Model, port: int) -> Model:
+    """The same model and price, served by the script."""
+    ends: dict[Format, str] = {
+        "chat": "/chat/completions",
+        "responses": "/responses",
+        "messages": "/v1/messages",
+    }
+    addresses = {form: f"http://127.0.0.1:{port}{end}" for form, end in ends.items()}
+    return dataclasses.replace(model, provider=dataclasses.replace(model.provider, addresses=addresses))
+
+
+def scene(task: Path, solve: bool) -> Scene:
+    """Recognised by the first words of the task. It begins by showing all the harness was given."""
+    words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
+    look = "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'"
+    if not solve:
+        return Scene(when=words, commands=(look,), say="Done.")
+    solution = (task / "solution" / "solve.sh").read_text()
+    write = f"cat > /tmp/solve.sh <<'END-OF-SOLUTION'\n{solution}\nEND-OF-SOLUTION\nbash /tmp/solve.sh"
+    return Scene(when=words, commands=(look, write), say="Done.")
+
+
+def holding(folder: Path, secret: str) -> list[Path]:
+    """The files in which a secret can be read."""
+    return [file for file in folder.rglob("*") if file.is_file() and secret.encode() in file.read_bytes()]
+
+
+def invalid_trajectories(folder: Path) -> list[str]:
+    """What Harbor's own validator says about the trajectories the adapters wrote."""
+    from harbor.utils.trajectory_validator import TrajectoryValidator
+
+    problems = []
+    for file in folder.glob("jobs/*/*/agent/trajectory.json"):
+        validator = TrajectoryValidator()
+        if not validator.validate(file):
+            problems.append(f"{file}: {validator.get_errors()}")
+        if "HOME=" not in file.read_text():
+            problems.append(
+                f"{file} doesn't show what the harness was given, so nothing is known about leaks"
+            )
+    return problems
+
+
+async def prove(
+    arms: list[harbor_job.Arm], names: list[str], out: Path, solve: bool, key: str
+) -> list[dict[str, Any]]:
+    listed = {task.name: task for task in sets.tasks("development")}
+    chosen = [listed[name] for name in names]
+    # The script needs to read them. They stay out of this repository.
+    for task in chosen:
+        await harbor_job.fetch(task.package, out / "home", out / "tasks")
+    scenes = [scene(out / "tasks" / task.name, solve) for task in chosen]
+    server = ModelServer(scenes, out / "model.jsonl")
+    await server.start()
+    model = scripted(prices.model(MODEL), server.port)
+    proxy = Proxy(model, "high", key, limit=5.0, log=out / "calls.jsonl")
+    await proxy.start(DOCKER_HOST)
+    bench = trials.Bench(
+        folder=out,
+        proxy=proxy,
+        address=f"http://{DOCKER_HOST}:{proxy.port}",
+        model=MODEL,
+        effort="high",
+        trial_limit=1.0,
+        pause=5,
+    )
+    try:
+        await bench.run(trials.plan(arms, chosen, 1), at_once=4, hours=0.5)
+    finally:
+        await proxy.stop()
+        await server.stop()
+    if bench.halted:
+        sys.exit(f"Stopped: {bench.halted}")
+    return [line for ended in bench.ledger.ended.values() for line in ended]
+
+
+def main() -> None:
+    known = harbor_job.arms()
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--arms", nargs="+", choices=sorted(known), default=sorted(known))
+    parser.add_argument("--tasks", nargs="+", default=list(TASKS))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--do-nothing", action="store_true", help="the script doesn't solve the tasks")
+    options = parser.parse_args()
+    harbor_job.harbor()
+    wanted = "failed" if options.do_nothing else "solved"
+    chosen = [known[key] for key in options.arms]
+    out = options.out.resolve()
+    key = f"sk-{secrets.token_hex(24)}"
+    found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key))
+    for line in found:
+        shown = (
+            "arm",
+            "task",
+            "outcome",
+            "why",
+            "calls",
+            "input_tokens",
+            "cost_usd",
+            "agent_seconds",
+            "trial_seconds",
+        )
+        print(json.dumps({key: line.get(key) for key in (*shown, "has_trajectory")}))
+    if leaks := holding(out, key):
+        sys.exit(f"The key of the provider can be read in {leaks[0]}")
+    if problems := invalid_trajectories(out):
+        sys.exit("\n".join(problems))
+    good = [line for line in found if line["outcome"] == wanted and line["has_trajectory"]]
+    # A machine that failed is tried again, and only the last word on a trial counts.
+    if len(good) != len(chosen) * len(options.tasks):
+        sys.exit(f"{len(good)} of {len(chosen) * len(options.tasks)} trials were {wanted}")
+
+
+if __name__ == "__main__":
+    main()
