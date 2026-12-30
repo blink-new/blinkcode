@@ -459,15 +459,27 @@ pub(crate) fn reason_name(reason: UncoveredReason) -> &'static str {
         NoSpace => "no_space",
         NotReady => "not_ready",
         Forgotten => "forgotten",
+        OnlyOnline => "only_online",
     }
 }
 
 fn reason_of(name: &str) -> UncoveredReason {
     use UncoveredReason::*;
-    [Ignored, Excluded, VersionControl, TooLarge, TooManyFiles, Busy, NoSpace, NotReady, Forgotten]
-        .into_iter()
-        .find(|reason| reason_name(*reason) == name)
-        .unwrap_or(Unreadable)
+    [
+        Ignored,
+        Excluded,
+        VersionControl,
+        TooLarge,
+        TooManyFiles,
+        Busy,
+        NoSpace,
+        NotReady,
+        Forgotten,
+        OnlyOnline,
+    ]
+    .into_iter()
+    .find(|reason| reason_name(*reason) == name)
+    .unwrap_or(Unreadable)
 }
 
 fn is_clone(id: &str) -> bool {
