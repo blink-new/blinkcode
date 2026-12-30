@@ -1,0 +1,27 @@
+[package]
+name = "blinkcode-tui"
+description = "The screen of Blink Code: reads session events, sends commands, and draws."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+blinkcode-protocol.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+insta = "1"
+
+[[bin]]
+name = "blinkcode-play"
+path = "src/bin/play.rs"
+
+[lints]
+workspace = true
