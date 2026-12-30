@@ -210,11 +210,17 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
-    let permissions =
-        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
+    let limits_of = Arc::new(config.clone());
+    let permissions = CarefulPermissions { config: Arc::clone(&limits_of), roots, cautious };
     let parts = Parts {
         model: Arc::new(client.clone()),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models {
+            client,
+            settings: settings.models.clone(),
+            config: limits_of,
+            provider: provider.name,
+        }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),

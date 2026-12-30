@@ -40,10 +40,9 @@ pub trait ModelCatalog: Send + Sync {
     fn info(&self, model: &str) -> ModelInfo;
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +166,10 @@ pub trait Permissions: Send + Sync {
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
     }
+
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
     /// Keep a rule the person chose with "always allow".
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String>;

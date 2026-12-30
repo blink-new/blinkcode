@@ -365,6 +365,8 @@ impl Tool for FakeTool {
 pub struct Rules {
     pub asks: Mutex<Vec<String>>,
     pub denies: Vec<String>,
+    /// Modes the company doesn't allow.
+    pub forbidden: Vec<PermissionMode>,
     /// The mode of each check, in order.
     pub modes: Mutex<Vec<PermissionMode>>,
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
@@ -386,6 +388,10 @@ impl Permissions for Rules {
             };
         }
         Verdict::Allow { by: "test".into(), confinement: Confinement::None }
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        if self.forbidden.contains(&mode) { Err("Your company forbids it.".into()) } else { Ok(()) }
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {

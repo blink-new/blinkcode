@@ -119,6 +119,8 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
+        let refused = parts.permissions.may_use(options.permission_mode).err();
+        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
         let resume = options.resume;
         let spent = resume.as_ref().map_or_else(Spent::default, |resume| resume.spent);
         let shared = Arc::new(Shared {
@@ -139,7 +141,8 @@ impl Session {
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),
             attended: options.attended,
-            mode: Mutex::new(options.permission_mode),
+            mode: Mutex::new(mode),
+            may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             last_request: AtomicU64::new(0),
@@ -152,11 +155,15 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: options.permission_mode,
+                    permission_mode: mode,
                     version: options.version,
                     forked_from: None,
                 },
             );
+        }
+        if let Some(reason) = refused {
+            let text = format!("This session asks before each change. {reason}");
+            shared.outbox.emit(None, EventBody::Notice { text });
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
@@ -309,13 +316,21 @@ impl Desk {
             Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
-            Command::SetPermissionMode { mode } => shared.set_mode(mode),
-            Command::SetModel { model } => {
-                lock(&self.host.wanted).model = model;
-                self.take_over_settings();
-                // A call that waits to be sent again goes to the new model now.
-                self.host.shared.try_now();
+            Command::SetPermissionMode { mode } => {
+                shared.set_mode(mode);
             }
+            Command::SetModel { model } => match shared.parts.catalog.find(&model) {
+                Ok(model) => {
+                    lock(&self.host.wanted).model = model;
+                    self.take_over_settings();
+                    // A call that waits to be sent again goes to the new model now.
+                    self.host.shared.try_now();
+                }
+                Err(reason) => {
+                    let text = format!("The model stays as it was. {reason}");
+                    self.host.emit(EventBody::Notice { text });
+                }
+            },
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();
