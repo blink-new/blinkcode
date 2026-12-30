@@ -172,6 +172,11 @@ impl Transcript {
         self.items.is_empty()
     }
 
+    /// Nothing was said yet. What the program has to say about the start doesn't count.
+    pub fn has_not_begun(&self) -> bool {
+        self.items.iter().all(|item| matches!(item.body, Body::Note { .. }))
+    }
+
     fn push(&mut self, body: Body) {
         self.items.push(Item { seq: self.seq, body, rows: None });
     }

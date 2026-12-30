@@ -284,6 +284,7 @@ impl App {
             draw_rows(screen, place, height + 1, (rows, mark));
             return;
         }
+        let mut is_welcome = self.transcript.has_not_begun();
         if self.transcript.is_empty() {
             return self.draw_welcome(screen, place, height);
         }
@@ -294,6 +295,8 @@ impl App {
         let top = height - rows.len();
         self.places.transcript = (top, rows.len());
         self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
+        // With no room left above the notes, they matter more.
+        is_welcome &= top > 8;
         let marked = self.reading.as_ref().map(|reading| reading.item);
         let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
         for (at, row) in rows.iter().enumerate() {
@@ -316,6 +319,9 @@ impl App {
                 let col = place.right.saturating_sub(clock.len());
                 screen.put(col, top + at, place.right, &clock, SOFT);
             }
+        }
+        if is_welcome {
+            self.draw_welcome(screen, place, top - 1);
         }
     }
 

@@ -14,10 +14,11 @@ async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {
     (stage, terminal)
 }
 
-/// What the model was asked last, once it answered with `answer`.
-fn asked(stage: &Stage, terminal: &Terminal, answer: &str) -> String {
+/// The model was asked exactly this last, once it answered with `answer`.
+#[track_caller]
+fn assert_asked(stage: &Stage, terminal: &Terminal, answer: &str, words: &str) {
     terminal.wait_for(answer).unwrap();
-    own_words(stage.asked().last().unwrap())
+    assert_said(stage.asked().last().unwrap(), words);
 }
 
 /// Alt with a letter, as a terminal says it that can tell it from Esc.
@@ -35,7 +36,7 @@ async fn nothing_typed_during_the_start_is_lost() {
     terminal.wait_for("Asks first").unwrap();
     assert!(stage.asked().is_empty(), "nothing was sent");
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), "fix the bug");
+    assert_asked(&stage, &terminal, "Done.", "fix the bug");
 }
 
 /// F-0579: Shift+Enter, Alt+Enter and Ctrl+J as new and as old terminals say them, and a
@@ -72,7 +73,7 @@ async fn a_new_line_in_every_terminal() {
         assert!(stage.asked().is_empty(), "nothing was sent");
         moment();
         terminal.press(Key::Enter).unwrap();
-        assert_eq!(asked(&stage, &terminal, "Done."), text);
+        assert_asked(&stage, &terminal, "Done.", &text);
     }
 }
 
@@ -86,7 +87,7 @@ async fn a_long_paste_is_one_block_and_stays_whole() {
     terminal.wait_for("explain [pasted 200 lines]").unwrap();
     assert!(stage.asked().is_empty(), "a line break in a paste sends nothing");
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), format!("explain {lines}"));
+    assert_asked(&stage, &terminal, "Done.", &format!("explain {lines}"));
 }
 
 /// F-0593: also after a restart, and the draft waits below.
@@ -108,7 +109,7 @@ async fn earlier_prompts_come_back_with_up() {
     terminal.press(Key::Up).unwrap();
     terminal.wait_for("› rename the module").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Again."), "rename the module");
+    assert_asked(&stage, &terminal, "Again.", "rename the module");
 }
 
 /// F-0594
@@ -152,7 +153,7 @@ async fn the_draft_is_written_in_an_editor() {
     terminal.press(Key::Ctrl('g')).unwrap();
     terminal.wait_for("explain [pasted 30 lines] and be brief").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), format!("explain {pasted} and be brief"));
+    assert_asked(&stage, &terminal, "Done.", &format!("explain {pasted} and be brief"));
 }
 
 /// F-0597, F-0598: cut and put back, by word in every script, and a paste that was deleted.
@@ -182,7 +183,7 @@ async fn what_was_cut_or_deleted_comes_back() {
     terminal.send(b"\x1f").unwrap();
     terminal.wait_for("[pasted 30 lines]").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), format!("first second {pasted}"));
+    assert_asked(&stage, &terminal, "Done.", &format!("first second {pasted}"));
 }
 
 /// F-0648
@@ -220,7 +221,7 @@ async fn a_click_places_the_cursor() {
     terminal.type_text("two ").unwrap();
     terminal.wait_for("› one two three").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), "one two three");
+    assert_asked(&stage, &terminal, "Done.", "one two three");
 }
 
 /// F-0592, F-0649: one key for every command, and keys for model, effort and mode. What was
@@ -257,7 +258,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.type_text("ught").unwrap();
     terminal.wait_for("› half a thought").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Done."), "half a thought");
+    assert_asked(&stage, &terminal, "Done.", "half a thought");
 }
 
 /// F-0416: around once, and the line under the prompt says each.
@@ -319,9 +320,9 @@ async fn a_draft_is_put_aside_and_comes_back() {
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("Put aside").unwrap();
     say(&terminal, "something else first");
-    assert_eq!(asked(&stage, &terminal, "One."), "something else first");
+    assert_asked(&stage, &terminal, "One.", "something else first");
     terminal.press(Key::Ctrl('s')).unwrap();
     terminal.wait_for("explain [pasted 30 lines]").unwrap();
     terminal.press(Key::Enter).unwrap();
-    assert_eq!(asked(&stage, &terminal, "Two."), format!("explain {pasted}"));
+    assert_asked(&stage, &terminal, "Two.", &format!("explain {pasted}"));
 }

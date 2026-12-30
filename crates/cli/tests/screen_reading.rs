@@ -64,12 +64,14 @@ async fn a_folded_result_opens_and_is_complete() {
     terminal.wait_for("I read it.").unwrap();
     assert!(!terminal.screen().contains("row 30 of the file"), "folded\n{}", terminal.screen());
     terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("▸ I read it.").unwrap();
-    terminal.press(Key::Up).unwrap();
-    terminal.wait_until("the mark to move", |screen| !screen.contains("▸ I read it.")).unwrap();
-    if !terminal.screen().contains("▸ Read") {
-        // What the program says about the scripted count of tokens stands between the two.
+    terminal.wait_for("▸").unwrap();
+    // The answer comes after it, and what the program says about the turn.
+    for _ in 0..5 {
+        if terminal.screen().contains("▸ Read") {
+            break;
+        }
         terminal.press(Key::Up).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
     }
     terminal.wait_for("▸ Read").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -406,7 +408,7 @@ async fn a_status_line_of_ones_own() {
     std::fs::create_dir_all(&folder).unwrap();
     let script = "cat > \"$HOME/told.json\"; printf '\\033[32mmine %s\\033[0m \\033]8;;https://example.com/7\\033\\\\#7\\033]8;;\\033\\\\\\nsecond row' \
                   \"$(grep -o '\"turns\":[0-9]*' \"$HOME/told.json\")\"; [ -z \"$BLINK_API_KEY\" ] || printf ' key!'";
-    let settings = json!({"statusLine": {"type": "command", "command": script}});
+    let settings = json!({"statusLine": {"command": script}});
     std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
     let terminal = ready(&stage, &[]);
     terminal.wait_for("mine \"turns\":0 #7").unwrap();

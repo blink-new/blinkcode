@@ -37,11 +37,14 @@ pub fn say(terminal: &Terminal, text: &str) {
     terminal.press(Key::Enter).unwrap();
 }
 
-/// The person's own words in the last message of a request. In front of the first ones stands
-/// what the program says about the computer.
-pub fn own_words(request: &serde_json::Value) -> String {
+/// The last message of a request holds these words of the person and nothing else, apart from
+/// what the program puts in front of the first ones: the state of the computer and what is at hand.
+#[track_caller]
+pub fn assert_said(request: &serde_json::Value, words: &str) {
     let text = super::last_text(request);
-    text.rsplit_once("</environment>\n\n").map_or(text.clone(), |(_, words)| words.to_owned())
+    let before = text.strip_suffix(words).unwrap_or_else(|| panic!("{words:?} doesn't end {text:?}"));
+    let is_ours = before.starts_with("<environment>\n") && before.ends_with("\n\n");
+    assert!(before.is_empty() || is_ours, "{before:?} stands before {words:?}");
 }
 
 pub fn leave(mut terminal: Terminal) -> u32 {
