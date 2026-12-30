@@ -12,5 +12,6 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | CPU, idle | 0.1% of one core ([benchmark](benchmarks.md)) |
 | Binary, compressed download | 20 MB ([benchmark](benchmarks.md)) |
 | Time our own code adds to each model call | 5 ms ([benchmark](benchmarks.md)) |
+| Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
