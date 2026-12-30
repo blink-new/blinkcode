@@ -111,7 +111,7 @@ pub fn caches_in(folder: &Path) -> io::Result<(PathBuf, Variables)> {
 /// Go keeps more beside its caches. It gets a folder of its own for that in front of the
 /// person's, and takes the modules they have already as from a server, so it checks them as such.
 fn go(own: &Path) -> [(OsString, OsString); 2] {
-    let variable = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let variable = crate::environment::passed_on;
     let theirs = variable("GOPATH").or_else(|| Some(crate::private::home()?.join("go").into()));
     let theirs = theirs.unwrap_or_default();
     let modules = variable("GOMODCACHE").map(PathBuf::from).or_else(|| {
@@ -123,7 +123,14 @@ fn go(own: &Path) -> [(OsString, OsString); 2] {
         proxy.push(modules.join("cache/download"));
         proxy.push(",");
     }
-    proxy.push(variable("GOPROXY").unwrap_or_else(|| "https://proxy.golang.org,direct".into()));
+    // When theirs has a password in it, the public one is no stand-in: it would be asked for the
+    // names of their own modules.
+    let usual = if std::env::var_os("GOPROXY").is_some_and(|value| !value.is_empty()) {
+        "off"
+    } else {
+        "https://proxy.golang.org,direct"
+    };
+    proxy.push(variable("GOPROXY").unwrap_or_else(|| usual.into()));
     let mut path = own.join("go").into_os_string();
     if !theirs.is_empty() {
         path.push(":");
@@ -139,4 +146,23 @@ pub fn number(path: &Path) -> u64 {
         .as_bytes()
         .iter()
         .fold(0xcbf2_9ce4_8422_2325, |sum, byte| (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alone in its process, so it may set variables.
+    #[test]
+    fn go_gets_no_password_and_asks_nobody_else() {
+        let proxy = |value: &str| {
+            // SAFETY: nothing else runs in this process.
+            unsafe { std::env::set_var("GOPROXY", value) };
+            go(Path::new("/own"))[1].1.clone().into_string().unwrap()
+        };
+        assert!(proxy("").ends_with(",https://proxy.golang.org,direct"));
+        assert!(proxy("https://go.example.com").ends_with(",https://go.example.com"));
+        let without = proxy("https://user:token0123@go.example.com,direct");
+        assert!(without.ends_with(",off") && !without.contains("token0123"), "{without}");
+    }
 }

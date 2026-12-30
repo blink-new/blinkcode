@@ -111,8 +111,9 @@ impl Net {
     fn listener(&self) -> io::Result<tokio::net::TcpListener> {
         let (ours, theirs) = UnixDatagram::pair()?;
         let (user, net) = (self.user.as_raw_fd(), self.net.as_raw_fd());
-        let mut errand = Command::new("/bin/true");
-        errand.env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // The one program that is at the same place on every system.
+        let mut errand = Command::new("/bin/sh");
+        errand.args(["-c", ":"]).env_clear().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // SAFETY: between fork and exec only calls that are allowed there, and no allocation.
         unsafe {
             errand.pre_exec(move || {

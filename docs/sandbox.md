@@ -9,7 +9,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 | **Write** | In the folders the caller names, usually the project, added folders and `/tmp`, and in a temporary folder of its own (`$TMPDIR`), which goes when the session ends |
 | **Read** | Everything the person can read, except keys, logins, browsers, mail, what people typed into shells and our own sessions: [the list](../crates/sandbox/src/private.rs) and what the settings add |
 | **Connect** | To servers that commands of the same session started, on `localhost`, and to its own Unix sockets. With the network allowed also to the hosts of the policy, through our proxy |
-| **See** | The person's variables without those that look like keys, and on Linux only its own processes |
+| **See** | The person's variables without those that hold a key, and on Linux only its own processes |
 
 **Places that make other programs run something stay as they are**, also inside the project: `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, and in `.git` everything that holds or leads to settings and hooks: `config`, `config.worktree`, `commondir`, `hooks`, `modules` and `worktrees`. They can be read. They can't be changed, moved away, or made where there are none, and folders around something protected or hidden stay where they are. So `git init` in the project, `git worktree add` and commits in a submodule ask to run outside. Start-up files such as `.zshrc` and `~/.config/fish` are protected in the same way when they lie in a writable folder. Where `XDG_CONFIG_HOME` or `ZDOTDIR` has moved them, they are protected there too.
 
@@ -22,6 +22,8 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 **`/tmp`** is shared with every program, so what a command writes there is there for all. Closed in it are the sockets of other programs and the temporary folders of other sessions.
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
+
+**Variables** that hold a key stay behind, also for a command without a sandbox: by their name, as `GITHUB_TOKEN`, or by what they say, as an address with a password in it (`postgres://user:password@db.example.com`). An address on this computer comes along. What the caller adds to a command is taken as it is, so the person can name one that has to go through. When a `GOPROXY` stays behind, Go fetches nothing instead of asking the public server for the names of private modules.
 
 **A worktree** keeps its commits in another folder. `repository_of` finds it, for the caller to add to what may be written.
 
