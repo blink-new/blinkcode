@@ -74,14 +74,17 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     {
         return exit;
     }
-    let look = config.as_ref().map(look::of).unwrap_or_default();
-    let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
-    let forbidden = config.as_ref().map(look::forbidden_modes).unwrap_or_default();
+    let wanted = Wanted {
+        inline: screen.inline || config.as_ref().is_some_and(look::is_inline),
+        no_mouse: config.as_ref().is_some_and(look::is_without_mouse),
+        look: config.as_ref().map(look::of).unwrap_or_default(),
+        forbidden: config.as_ref().map(look::forbidden_modes).unwrap_or_default(),
+    };
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, inline, &look, &forbidden, waits.take()) {
+        match one_session(&args, screen, &wanted, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -99,14 +102,16 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(
-    args: &RunArgs,
-    screen: &ScreenArgs,
+/// What the settings say about the screen, read once.
+struct Wanted {
     inline: bool,
-    look: &Look,
-    forbidden: &[PermissionMode],
-    waits: Option<String>,
-) -> Next {
+    no_mouse: bool,
+    look: Look,
+    /// Modes that are not allowed here.
+    forbidden: Vec<PermissionMode>,
+}
+
+fn one_session(args: &RunArgs, screen: &ScreenArgs, wanted: &Wanted, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let (waiting, paying) = (Waiting::default(), Paying::default());
@@ -117,10 +122,10 @@ fn one_session(
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
         can_undo: true,
-        forbidden_modes: forbidden.to_vec(),
+        forbidden_modes: wanted.forbidden.clone(),
         ..Options::default()
     });
-    app.set_look(look.clone());
+    app.set_look(wanted.look.clone());
     if let Some(text) = waits {
         app.input(Input::Paste(text));
     }
@@ -132,10 +137,10 @@ fn one_session(
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
     setup.host = Arc::new(folder);
-    setup.inline = inline;
+    (setup.inline, setup.no_mouse) = (wanted.inline, wanted.no_mouse);
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
-    let plain = plain.then(|| forbidden.to_vec());
+    let plain = plain.then(|| wanted.forbidden.clone());
     show(app, &setup, &inbox, plain, first, start(args.clone(), waiting, paying))
 }
 

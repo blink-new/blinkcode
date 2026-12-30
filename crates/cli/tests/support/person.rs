@@ -82,3 +82,15 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for_exit().unwrap()
 }
+
+/// Press the button of the mouse on these words, where they stand first, and let it go.
+#[track_caller]
+pub fn click(terminal: &Terminal, words: &str) {
+    let screen = terminal.screen();
+    let place = screen.lines().enumerate().find_map(|(row, line)| Some((row, line.find(words)?, line)));
+    let (row, at, line) = place.unwrap_or_else(|| panic!("{words:?} is not on the screen:\n{screen}"));
+    let col = line[..at].chars().count();
+    for end in ["M", "m"] {
+        terminal.send(format!("\x1b[<0;{};{}{end}", col + 1, row + 1).as_bytes()).unwrap();
+    }
+}

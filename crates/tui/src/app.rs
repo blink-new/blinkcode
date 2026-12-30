@@ -8,10 +8,12 @@ use blinkcode_protocol::{
 use serde::Deserialize;
 
 mod agent_keys;
+mod clicking;
 mod draw;
 mod keys;
 mod paying;
 mod reading;
+mod selecting;
 
 pub use keys::RESULTS;
 use reading::Reading;
@@ -19,6 +21,7 @@ use reading::Reading;
 use crate::{
     agents::{Agent, AgentList, Agents},
     ansi,
+    areas::Area,
     ask::Ask,
     attach::{self, Dropped},
     changes::{self, Since},
@@ -39,7 +42,7 @@ use crate::{
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
-    transcript::{Doing, Transcript, VERBS},
+    transcript::{Doing, Point, Transcript, VERBS},
     trust::{self, HeldBack},
     undo,
 };
@@ -95,6 +98,8 @@ pub struct Look {
     pub still: bool,
     /// The widest a line of an answer gets.
     pub text_width: Option<usize>,
+    /// Marking text with the mouse doesn't copy it. Ctrl+C does.
+    pub copies_by_key: bool,
 }
 
 #[derive(Debug)]
@@ -150,6 +155,10 @@ pub struct App {
     plan: Option<String>,
     proposed: Option<String>,
     is_editing_plan: bool,
+    selecting: selecting::Selecting,
+    clicked: Option<clicking::Clicked>,
+    /// Column and row of the pointer, until a key is pressed.
+    pointer: Option<(usize, usize)>,
     confirmed_message: Option<String>,
     custom: Vec<CustomCommand>,
     models: Vec<commands::Choice>,
@@ -275,8 +284,12 @@ struct Places {
     prompt_skipped: usize,
     /// First row and count of rows.
     transcript: (usize, usize),
-    /// The item on each row of the conversation, and whether the row is its first.
-    items: Vec<(usize, bool)>,
+    /// What stands on each row of the conversation, and where its first column and its last are.
+    spots: Vec<Point>,
+    /// What can be clicked in the last frame.
+    areas: Vec<Area>,
+    left: usize,
+    width: usize,
 }
 
 /// A screen that asks for a decision, in the place of the prompt or above it.
@@ -292,6 +305,18 @@ enum What {
     Undo(RewindPlan),
     Trust(trust::Question),
     Payer(payer::Question),
+}
+
+impl What {
+    /// How many answers it has.
+    fn count(&self) -> usize {
+        match self {
+            Self::Takeover(_) => 3,
+            Self::Undo(plan) => undo::choices(plan).len(),
+            Self::Trust(question) => question.choices().len(),
+            Self::Payer(question) => question.answers().len(),
+        }
+    }
 }
 
 impl App {
@@ -322,6 +347,9 @@ impl App {
             plan: None,
             proposed: None,
             is_editing_plan: false,
+            selecting: selecting::Selecting::default(),
+            clicked: None,
+            pointer: None,
             confirmed_message: None,
             custom: Vec::new(),
             models: Vec::new(),
@@ -375,7 +403,8 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.spent.add(cost);
+                    agent.meter.add(None, &model, usage, cost);
+                    (agent.meter.context, agent.meter.window) = (usage.context(), context_window);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -475,6 +504,9 @@ impl App {
     /// What an agent beside the main one does goes into its own conversation.
     fn agent_event(&mut self, id: &str, body: EventBody) {
         let now = self.now;
+        if let Some(agent) = self.agents.get(id) {
+            agent.heard = now;
+        }
         let transcript = self.transcript_of(Some(id));
         match body {
             EventBody::MessageAdded { message } => transcript.message(&message, now),
@@ -625,7 +657,12 @@ impl App {
 
     fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         if outcome == TurnOutcome::Done && self.queue.is_empty() {
-            self.notify(format!("Done after {}", format::took(ms)));
+            let more = match self.agents.running() {
+                0 => String::new(),
+                1 => ". 1 agent still works".to_owned(),
+                count => format!(". {count} agents still work"),
+            };
+            self.notify(format!("Done after {}{more}", format::took(ms)));
         } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
             self.notify("Stopped before the work was done".to_owned());
         }
@@ -641,7 +678,7 @@ impl App {
         let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
         let state = if !self.questions.is_empty() {
             "needs you: "
-        } else if self.turn.is_some() {
+        } else if self.turn.is_some() || self.agents.running() > 0 {
             "working: "
         } else {
             ""
@@ -830,6 +867,10 @@ impl App {
         if let Some((left, _)) = self.waits_for_money() {
             // The minutes that are left.
             times.push(after(self.now + (left % 60_000).max(1_000)));
+        }
+        times.push(self.selecting_wakes_at());
+        if (self.agent_list.is_some() || self.shown_agent.is_some()) && self.agents.running() > 0 {
+            times.push(after(self.now + 1_000 - self.now % 1_000));
         }
         if self.is_searching() {
             times.push(Some(self.now));

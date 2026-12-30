@@ -334,3 +334,64 @@ async fn effort_and_thinking_change_with_the_next_request() {
     assert_eq!(efforts, ["low", "none", "max"]);
     assert_eq!(leave(terminal), 0);
 }
+
+/// Back to any prompt, with what each would change, and for the files, the conversation or both.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_goes_back_as_far_as_somebody_wants() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("count.txt", "one\n");
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
+    for (id, old, new) in [("a", "one", "two"), ("b", "two", "three"), ("c", "three", "four")] {
+        let edit = json!({"file_path": path, "old_string": old, "new_string": new});
+        stage.model.push(Reply::tool_calls(&[(id, "Edit", edit)]));
+        stage.model.push(Reply::text(&format!("It is {new}.")));
+    }
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    for (prompt, new) in [("first", "two"), ("second", "three"), ("third", "four")] {
+        say(&terminal, prompt);
+        terminal.wait_for(&format!("It is {new}.")).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    }
+    let take = |label: &str| {
+        let row = |screen: &str| screen.lines().find(|row| row.contains(label)).map(str::to_owned);
+        terminal.wait_until(label, |screen| row(screen).is_some()).unwrap();
+        let is_ready = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+        terminal.wait_until("the plan to take an answer", is_ready).unwrap();
+        let row = row(&terminal.screen()).unwrap();
+        let number = row.trim_start_matches(['›', ' ']).split_whitespace().next().unwrap().to_owned();
+        terminal.type_text(&number).unwrap();
+    };
+
+    say(&terminal, "/undo");
+    take("Go back further");
+    // Each prompt says what changed after it.
+    let marked = |prompt: &str| {
+        let is_marked = |row: &str| row.contains(&format!("› {prompt}")) && row.contains("1 changed");
+        terminal.wait_until(prompt, |screen| screen.lines().any(is_marked)).unwrap();
+    };
+    marked("third");
+    let screen = terminal.screen();
+    for prompt in ["third", "second", "first"] {
+        let says_it = |row: &str| row.contains(prompt) && row.contains("1 changed  +1  −1");
+        assert!(screen.lines().any(says_it), "{prompt}\n{screen}");
+    }
+    terminal.type_text("seco").unwrap();
+    marked("second");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Back to before “second”").unwrap();
+    take("Undo only the files");
+    terminal.wait_for("1 file is back").unwrap();
+    assert_eq!(stage.read("count.txt"), "two\n");
+    assert!(terminal.screen().contains("It is four."), "the conversation stays: {}", terminal.screen());
+
+    say(&terminal, "/undo");
+    take("Go back further");
+    marked("third");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Back to before “third”").unwrap();
+    take("Undo only the conversation");
+    terminal.wait_until("the last turn to go", |screen| !screen.contains("It is four.")).unwrap();
+    assert!(terminal.screen().contains("It is three."), "{}", terminal.screen());
+    assert_eq!(stage.read("count.txt"), "two\n");
+}

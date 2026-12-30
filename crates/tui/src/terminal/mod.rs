@@ -64,6 +64,8 @@ pub struct Setup {
     pub history: Option<PathBuf>,
     /// Keep to the terminal's own scrollback instead of using the whole window.
     pub inline: bool,
+    /// The mouse belongs to the terminal.
+    pub no_mouse: bool,
     pub host: Arc<dyn Host>,
 }
 
@@ -99,7 +101,16 @@ impl Setup {
         // Old versions of the terminal in GNOME print the codes of a link.
         let old_vte = variable("VTE_VERSION").parse::<u32>().is_ok_and(|version| version < 5_000);
         let links = !is_old && !old_vte && program != "Apple_Terminal";
-        Self { term, depth, links, log: None, history: None, inline: false, host: Arc::new(Nobody) }
+        Self {
+            term,
+            depth,
+            links,
+            log: None,
+            history: None,
+            inline: false,
+            no_mouse: false,
+            host: Arc::new(Nobody),
+        }
     }
 }
 
@@ -132,6 +143,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         Kind::Modern if setup.inline => Kind::Inline,
         kind => kind,
     };
+    modes::leave_out_mouse(setup.no_mouse);
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
     let mut window = Window {
@@ -542,7 +554,7 @@ impl Window<'_> {
     /// Ask for the colors again, and set the modes again that others may have reset.
     fn refresh(&mut self) {
         if self.kind.is_modern() {
-            self.codes.extend_from_slice(self.kind.refresh());
+            self.codes.extend_from_slice(&self.kind.refresh());
             self.codes.extend_from_slice(modes::COLOR_QUESTIONS);
             self.is_dirty = true;
         }
