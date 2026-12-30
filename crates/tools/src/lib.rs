@@ -12,6 +12,7 @@ mod files;
 mod options;
 mod paths;
 mod session_tools;
+mod shell;
 mod tool;
 mod walk;
 
@@ -29,7 +30,10 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(files::Read::new(Arc::clone(&shared))),
         Arc::new(files::Edit::new(Arc::clone(&shared))),
         Arc::new(files::Write::new(Arc::clone(&shared))),
-        Arc::new(files::NotebookEdit::new(shared)),
+        Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
+        Arc::new(shell::Bash::new(Arc::clone(&shared))),
+        Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
+        Arc::new(shell::KillShell::new(shared)),
     ];
     tools.extend(session_tools::all());
     tools

@@ -1,0 +1,369 @@
+//! What a model gets to read of a long output: its start, its end, and where the whole is.
+
+use std::{
+    collections::VecDeque,
+    fs::{File, OpenOptions},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+};
+
+use crate::tool::{floor, size};
+
+/// The file with the whole output stops growing here.
+const LARGEST_FILE: u64 = 512 * 1024 * 1024;
+const PIECE: usize = 1024;
+
+/// Keeps the first third and the last two thirds of `limit` bytes. Errors are at the end,
+/// what was run is at the start, and the middle is rarely missed.
+pub struct Output {
+    limit: usize,
+    head: String,
+    head_full: bool,
+    tail: VecDeque<String>,
+    tail_bytes: usize,
+    left_out_bytes: u64,
+    left_out_lines: u64,
+    folder: Folder,
+    file: WholeFile,
+}
+
+impl Output {
+    /// `path` is written only when something has to be left out, or after [`save`](Self::save).
+    pub fn new(limit: usize, path: PathBuf) -> Self {
+        Self {
+            limit,
+            head: String::new(),
+            head_full: false,
+            tail: VecDeque::new(),
+            tail_bytes: 0,
+            left_out_bytes: 0,
+            left_out_lines: 0,
+            folder: Folder::default(),
+            file: WholeFile { path, early: String::new(), state: FileState::Waiting, bytes: 0 },
+        }
+    }
+
+    pub fn line(&mut self, line: &str) {
+        self.file.write(line, true, self.limit);
+        for shown in self.folder.next(line) {
+            self.keep(&shown);
+            self.keep("\n");
+        }
+        // Repeats can be told in a few words. Dropped steps of a progress display can't.
+        if self.folder.steps > 0 {
+            self.save();
+        }
+    }
+
+    /// Part of a line that is too long to hold.
+    pub fn piece(&mut self, piece: &str) {
+        self.settle();
+        self.file.write(piece, false, self.limit);
+        self.keep(piece);
+    }
+
+    /// Everything so far, as the model should see it. More may follow.
+    pub fn text(&mut self) -> String {
+        self.settle();
+        let mut text = self.head.clone();
+        if self.left_out_bytes > 0 {
+            let start = text.rfind('\n').filter(|at| text.len() - at < 500).map_or(text.len(), |at| at + 1);
+            text.truncate(start);
+            text.push_str(&format!(
+                "\n[… {} lines, {} left out. {} …]\n\n",
+                self.left_out_lines,
+                size(self.left_out_bytes),
+                self.file.note()
+            ));
+        }
+        let mut tail: String = self.tail.iter().map(String::as_str).collect();
+        if self.left_out_bytes > 0
+            && let Some(at) = tail.find('\n').filter(|at| *at < 500)
+        {
+            tail.drain(..=at);
+        }
+        text.push_str(&tail);
+        if self.left_out_bytes == 0 && self.folder.steps > 0 {
+            text.push_str(&format!("[{} progress lines folded. {}]\n", self.folder.steps, self.file.note()));
+        }
+        text
+    }
+
+    /// Write the file from now on, also while everything fits.
+    pub fn save(&mut self) {
+        if matches!(self.file.state, FileState::Waiting) {
+            self.file.open();
+        }
+    }
+
+    pub fn file(&self) -> Option<&Path> {
+        matches!(self.file.state, FileState::Open(_)).then_some(&*self.file.path)
+    }
+
+    pub fn flush(&mut self) {
+        if let FileState::Open(file) = &mut self.file.state
+            && let Err(error) = file.flush()
+        {
+            self.file.state = FileState::Failed(error.to_string());
+        }
+    }
+
+    fn settle(&mut self) {
+        for shown in self.folder.settle() {
+            self.keep(&shown);
+            self.keep("\n");
+        }
+    }
+
+    fn keep(&mut self, mut text: &str) {
+        if !self.head_full {
+            let room = self.limit / 3 - self.head.len();
+            let end = floor(text, room);
+            self.head.push_str(&text[..end]);
+            text = &text[end..];
+            self.head_full = !text.is_empty();
+        }
+        while !text.is_empty() {
+            let end = floor(text, PIECE).max(text.chars().next().map_or(1, char::len_utf8));
+            self.tail_bytes += end;
+            // Lines are short: filling the last piece keeps the queue small.
+            match self.tail.back_mut() {
+                Some(last) if last.len() + end <= PIECE => last.push_str(&text[..end]),
+                _ => self.tail.push_back(text[..end].to_owned()),
+            }
+            text = &text[end..];
+        }
+        while self.tail_bytes > self.limit * 2 / 3 {
+            let Some(dropped) = self.tail.pop_front() else { break };
+            self.tail_bytes -= dropped.len();
+            self.left_out_bytes += dropped.len() as u64;
+            self.left_out_lines += dropped.matches('\n').count() as u64;
+        }
+    }
+}
+
+struct WholeFile {
+    path: PathBuf,
+    /// What came before we knew that a file is needed.
+    early: String,
+    state: FileState,
+    bytes: u64,
+}
+
+enum FileState {
+    Waiting,
+    Open(BufWriter<File>),
+    Failed(String),
+}
+
+impl WholeFile {
+    fn write(&mut self, text: &str, line_end: bool, limit: usize) {
+        if matches!(self.state, FileState::Waiting) {
+            self.early.push_str(text);
+            if line_end {
+                self.early.push('\n');
+            }
+            if self.early.len() > limit {
+                self.open();
+            }
+            return;
+        }
+        if self.bytes < LARGEST_FILE {
+            self.append(text);
+            if line_end {
+                self.append("\n");
+            }
+        }
+    }
+
+    fn open(&mut self) {
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        // Outputs hold secrets. Only the person may read them.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let opened = match self.path.parent() {
+            Some(folder) => std::fs::create_dir_all(folder).and_then(|()| options.open(&self.path)),
+            None => options.open(&self.path),
+        };
+        self.state = match opened {
+            Ok(file) => FileState::Open(BufWriter::new(file)),
+            Err(error) => FileState::Failed(error.to_string()),
+        };
+        let early = std::mem::take(&mut self.early);
+        self.append(&early);
+    }
+
+    fn append(&mut self, text: &str) {
+        if let FileState::Open(file) = &mut self.state {
+            match file.write_all(text.as_bytes()) {
+                Ok(()) => self.bytes += text.len() as u64,
+                Err(error) => self.state = FileState::Failed(error.to_string()),
+            }
+        }
+    }
+
+    fn note(&self) -> String {
+        match &self.state {
+            FileState::Open(_) if self.bytes >= LARGEST_FILE => {
+                format!("The first {} are in {}", size(LARGEST_FILE), self.path.display())
+            }
+            FileState::Open(_) | FileState::Waiting => {
+                format!("The whole output is in {}", self.path.display())
+            }
+            FileState::Failed(reason) => format!("The whole output could not be saved: {reason}"),
+        }
+    }
+}
+
+/// Folds what a person would skip: equal lines in a row, and a progress display that prints
+/// a new line for every step.
+#[derive(Default)]
+struct Folder {
+    held: Option<Held>,
+    /// Lines of a progress display that were dropped.
+    steps: u64,
+}
+
+struct Held {
+    line: String,
+    /// The line without its numbers and bars, when it shows progress.
+    shape: Option<String>,
+    repeats: u64,
+}
+
+impl Folder {
+    fn next(&mut self, line: &str) -> Vec<String> {
+        let shape = progress_shape(line);
+        if let Some(held) = &mut self.held {
+            if held.line == line {
+                held.repeats += 1;
+                return Vec::new();
+            }
+            if shape.is_some() && held.shape == shape {
+                line.clone_into(&mut held.line);
+                self.steps += 1;
+                return Vec::new();
+            }
+        }
+        let done = self.settle();
+        self.held = Some(Held { line: line.to_owned(), shape, repeats: 0 });
+        done
+    }
+
+    fn settle(&mut self) -> Vec<String> {
+        let Some(held) = self.held.take() else { return Vec::new() };
+        match held.repeats {
+            0 => vec![held.line],
+            1 => vec![held.line.clone(), held.line],
+            _ if held.line.trim().is_empty() => vec![held.line],
+            more => vec![held.line, format!("[the line above {more} more times]")],
+        }
+    }
+}
+
+/// `Downloading 12% [==>   ]` and `Downloading 97% [=====>]` have one shape. A list of
+/// numbers has none: it is data, not progress.
+fn progress_shape(line: &str) -> Option<String> {
+    let has_percent = line.bytes().zip(line.bytes().skip(1)).any(|(a, b)| a.is_ascii_digit() && b == b'%');
+    let has_bar = ["===", "###", "███", "━━━", "...."].iter().any(|bar| line.contains(bar))
+        && line.bytes().any(|b| b.is_ascii_digit());
+    let words: String = line
+        .chars()
+        .filter(|c| c.is_alphabetic() && !matches!(c, 'k' | 'K' | 'M' | 'G' | 'B' | 'i' | 's'))
+        .collect();
+    (has_bar || (has_percent && !words.is_empty())).then_some(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn output(limit: usize) -> (tempfile::TempDir, Output) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("deep/out.txt");
+        (folder, Output::new(limit, path))
+    }
+
+    #[test]
+    fn a_short_output_is_whole_and_touches_no_disk() {
+        let (folder, mut output) = output(300);
+        output.line("one");
+        output.line("two");
+        assert_eq!(output.text(), "one\ntwo\n");
+        output.line("three");
+        assert_eq!(output.text(), "one\ntwo\nthree\n");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    /// CC-252, CX-126: one third from the start, two thirds from the end, the whole in a file.
+    #[test]
+    fn a_long_output_keeps_start_and_end() {
+        let (_folder, mut output) = output(30_000);
+        for n in 0..200_000 {
+            output.line(&format!("line {n}"));
+        }
+        let text = output.text();
+        assert!(text.len() < 30_500, "{}", text.len());
+        assert!(text.starts_with("line 0\n") && text.ends_with("line 199999\n"));
+        let gap = text.find("[…").unwrap();
+        assert!((9_000..=10_001).contains(&gap), "{gap}");
+        output.flush();
+        let whole = std::fs::read_to_string(output.file().unwrap()).unwrap();
+        assert_eq!(whole.lines().count(), 200_000);
+        assert!(text.contains(output.file().unwrap().to_str().unwrap()));
+        let shown = text.lines().filter(|l| l.starts_with("line ")).count();
+        let left_out: usize = text.split("[… ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert!(shown + left_out <= 200_001 && shown + left_out > 199_990, "{shown} + {left_out}");
+    }
+
+    #[test]
+    fn a_line_without_end_is_cut_like_the_rest() {
+        let (_folder, mut output) = output(3_000);
+        for _ in 0..100 {
+            output.piece(&"é".repeat(5_000));
+        }
+        let text = output.text();
+        assert!(text.len() < 3_300);
+        output.flush();
+        assert_eq!(std::fs::metadata(output.file().unwrap()).unwrap().len(), 1_000_000);
+    }
+
+    #[test]
+    fn repeats_and_progress_are_folded_but_data_is_not() {
+        let (_folder, mut output) = output(30_000);
+        output.line("start");
+        for n in 0..=100 {
+            output.line(&format!("Downloading {n}% of 12.{n}MB"));
+        }
+        for _ in 0..50 {
+            output.line("retrying");
+        }
+        for n in 0..20 {
+            output.line(&format!("{n}%"));
+        }
+        let text = output.text();
+        assert!(
+            text.contains(
+                "start\nDownloading 100% of 12.100MB\nretrying\n[the line above 49 more times]\n0%\n1%\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("\n19%\n[100 progress lines folded. The whole output is in "), "{text}");
+    }
+
+    /// SAFE-167: a full or read-only disk costs the file, never the result.
+    #[test]
+    fn a_disk_that_refuses_is_said_and_survived() {
+        let folder = tempfile::tempdir().unwrap();
+        let in_the_way = folder.path().join("file");
+        std::fs::write(&in_the_way, "").unwrap();
+        let mut output = Output::new(300, in_the_way.join("out.txt"));
+        for n in 0..1000 {
+            output.line(&format!("line {n}"));
+        }
+        let text = output.text();
+        assert!(text.contains("could not be saved") && text.ends_with("line 999\n"));
+        assert!(output.file().is_none());
+    }
+}
