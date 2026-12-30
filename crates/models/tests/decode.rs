@@ -208,6 +208,7 @@ fn usage_and_price_count_once_and_the_last_one_wins() {
     assert_eq!(answer.into_message().plain_text(), "a");
 }
 
+/// MODEL-183
 #[test]
 fn without_a_reported_price_the_list_is_used_and_said_so() {
     let base = Rates { input: 1.0, output: 2.0, ..Rates::default() };
@@ -570,7 +571,7 @@ fn a_messages_answer_keeps_every_block_in_its_place() {
     assert_eq!((call.id.as_str(), call.arguments.as_str()), ("t2", "{\"p\":2}"));
 }
 
-/// MODEL-030, MODEL-103, MODEL-159, MODEL-331
+/// MODEL-030, MODEL-103, MODEL-159, MODEL-330, MODEL-331
 #[test]
 fn a_messages_answer_that_must_not_be_used_runs_nothing() {
     let end = |reason: &str| {

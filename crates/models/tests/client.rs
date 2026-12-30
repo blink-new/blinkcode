@@ -203,7 +203,7 @@ async fn deepseek_gets_a_reasoning_field_on_every_answer() {
     assert!(!body.to_string().contains("secret"));
 }
 
-/// MODEL-216, MODEL-333, MODEL-339, and what Claude wants to be told.
+/// MODEL-216, MODEL-333, and what Claude wants to be told.
 #[tokio::test]
 async fn claude_gets_its_own_form_with_marks_for_the_cache() {
     let end =
@@ -495,10 +495,44 @@ async fn a_connection_that_breaks_can_be_tried_again() {
     assert!(error.may_retry() && error.to_string().contains("broke off"), "{error}");
     assert_eq!(events.iter().filter(|event| matches!(event, ModelEvent::TextDelta { .. })).count(), 6);
 
-    let gone = server.url().to_owned();
-    drop(server);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
     let error = fail(&client(preset("ollama", &gone)), hello("m")).await;
     assert!(error.may_retry() && error.to_string().contains("Is the server running?"), "{error}");
+}
+
+/// MODEL-066: the refusal is told, not that the line went dead while we were still sending.
+/// Only here does the system keep what arrived before the line was cut.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_refusal_in_the_middle_of_a_long_upload_is_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut start = [0; 1024];
+            if stream.read(&mut start).await.is_err() {
+                continue;
+            }
+            let body = json!({"error": {"message": "Too large", "code": "PAYLOAD_TOO_LARGE"}}).to_string();
+            let head = format!(
+                "HTTP/1.1 413 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all((head + &body).as_bytes()).await.ok();
+            stream.shutdown().await.ok();
+            // Take a little more and go, with most of the body still on its way.
+            for _ in 0..20 {
+                if stream.read(&mut start).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let long = request("m", vec![Message::user("x".repeat(20_000_000))]);
+    let error = fail(&client(preset("blink", &url)), long).await;
+    assert!(matches!(error, ModelError::ContextTooLong { .. }), "{error:?}");
 }
 
 /// MODEL-033, MODEL-034, MODEL-077
@@ -732,6 +766,32 @@ async fn the_model_list_is_fetched_kept_and_not_needed() {
     assert_eq!(second.catalog().list().len(), 2, "the old list stays");
 }
 
+/// A model that was pulled in Ollama appears without any setting.
+#[tokio::test]
+async fn servers_on_this_machine_are_found_with_their_models() {
+    let ollama = FakeModel::start([]).await.unwrap();
+    ollama.route(
+        "/v1/models",
+        Reply::error(200, json!({"object": "list", "data": [{"id": "qwen4:30b", "object": "model"}]})),
+    );
+    let empty = FakeModel::start([]).await.unwrap();
+    empty.route("/v1/models", Reply::error(200, json!({"data": []})));
+    let silent = silent_after("").await;
+    let endpoints = vec![
+        preset("lmstudio", "http://127.0.0.1:9"),
+        preset("llamacpp", empty.url()),
+        preset("vllm", &silent),
+        preset("ollama", ollama.url()),
+    ];
+    assert!(endpoints.iter().all(Endpoint::is_local));
+    let started = Instant::now();
+    let found = Client::find_running(endpoints, &Net::new(Settings::default()), &options(&[])).await;
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    assert_eq!(found.iter().map(|client| client.endpoint().id.as_str()).collect::<Vec<_>>(), ["ollama"]);
+    assert_eq!(found[0].catalog().list()[0].id, "qwen4:30b");
+    assert_eq!(found[0].profile("qwen4:30b").family, "qwen");
+}
+
 /// MODEL-260
 #[tokio::test]
 async fn the_price_of_an_interrupted_call_can_be_asked_for() {
@@ -747,7 +807,7 @@ async fn the_price_of_an_interrupted_call_can_be_asked_for() {
     assert_eq!(server.requests().len(), 1);
 }
 
-/// MODEL-067, MODEL-175: many agents share one client.
+/// MODEL-067: many agents share one client.
 #[tokio::test]
 async fn fifty_calls_at_once_get_their_own_answers() {
     let server = FakeModel::start([]).await.unwrap();

@@ -38,6 +38,8 @@ const WAIT_FOR_PRICE: Duration = Duration::from_secs(10);
 const WAIT_FOR_END: Duration = Duration::from_secs(2);
 /// A connection that says nothing this long after the computer woke up is dead.
 const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
+/// How long a server on this machine may take to list its models.
+const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
 const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
 
 /// Where values of the environment come from.
@@ -124,6 +126,41 @@ impl Client {
             learned: Mutex::default(),
             command_key: tokio::sync::Mutex::default(),
         }))
+    }
+
+    /// The model servers that run on this machine right now, each with the models it has.
+    /// Ollama, LM Studio, llama.cpp and vLLM are found at their usual addresses. Somebody who
+    /// has none waits for nothing: a closed port answers at once.
+    pub async fn find_local(net: &Net, options: &ClientOptions) -> Vec<Self> {
+        Self::find_running(
+            Endpoint::presets().iter().filter(|preset| preset.is_local()).cloned(),
+            net,
+            options,
+        )
+        .await
+    }
+
+    /// Those of the given endpoints that answer within a second and have a model.
+    pub async fn find_running(
+        endpoints: impl IntoIterator<Item = Endpoint>,
+        net: &Net,
+        options: &ClientOptions,
+    ) -> Vec<Self> {
+        let asked: Vec<_> = endpoints
+            .into_iter()
+            .map(|endpoint| {
+                let client = Self::new(endpoint, net.clone(), options.clone());
+                tokio::spawn(async move {
+                    let answer = tokio::time::timeout(LOCAL_PATIENCE, client.refresh_models()).await;
+                    matches!(answer, Ok(Ok(count)) if count > 0).then_some(client)
+                })
+            })
+            .collect();
+        let mut found = Vec::new();
+        for answer in asked {
+            found.extend(answer.await.ok().flatten());
+        }
+        found
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -490,8 +527,7 @@ impl Client {
         let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
         // Only servers people run themselves cut a prompt without a word.
-        let local =
-            self.0.endpoint.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"));
+        let local = self.0.endpoint.is_local();
         let live = Live {
             reading: Reading::new(format, &profile, to, place.clone()),
             response,

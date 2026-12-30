@@ -986,6 +986,10 @@
             "latest"
           ],
           "description": "Which versions to follow: stable or latest. Ignored in a project's file."
+        },
+        "version": {
+          "type": "string",
+          "description": "Stay on exactly this version, such as `0.4.2`. Ignored in a project's file."
         }
       },
       "additionalProperties": false,
