@@ -183,11 +183,13 @@ pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::R
     result
 }
 
-/// The true path of a file that may not be there yet. It must not change when the file appears,
-/// or two programs would hold two locks for one file.
+/// The name of a file for its lock: the true path of its folder, and the name as it is written.
+///
+/// The file itself is never asked. It may not be there yet, and on Windows a file that is being
+/// replaced has another true path for a moment. Two names would be two locks for one file.
 fn settled(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    for folder in path.ancestors() {
+    let mut missing: Vec<_> = path.file_name().into_iter().collect();
+    for folder in path.ancestors().skip(1) {
         if let Ok(real) = canonical(folder) {
             return missing.iter().rev().fold(real, |at, name| at.join(name));
         }
@@ -261,6 +263,37 @@ mod tests {
         let after: Vec<_> = paths.iter().map(|path| settled(path)).collect();
         assert_eq!(before, after);
         assert!(after.iter().all(|path| *path == canonical(&paths[0]).unwrap()), "{after:?}");
+    }
+
+    /// The lock keeps its name while another program replaces the file. On Windows a file that is
+    /// being replaced has another true path for a moment.
+    #[test]
+    fn a_file_that_is_replaced_keeps_its_lock() {
+        use std::sync::atomic::AtomicBool;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        write(&path, b"x").unwrap();
+        let name = settled(&path);
+        let done = AtomicBool::new(false);
+        let others: std::collections::BTreeSet<PathBuf> = std::thread::scope(|scope| {
+            let lookers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut seen = std::collections::BTreeSet::new();
+                        while !done.load(Ordering::Relaxed) {
+                            seen.insert(settled(&path));
+                        }
+                        seen
+                    })
+                })
+                .collect();
+            for _ in 0..300 {
+                write(&path, b"y").unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            lookers.into_iter().flat_map(|looker| looker.join().unwrap()).collect()
+        });
+        assert_eq!(others.into_iter().collect::<Vec<_>>(), [name]);
     }
 
     /// AGENT-459, AGENT-282: writing through links keeps them, and the file's rights.
