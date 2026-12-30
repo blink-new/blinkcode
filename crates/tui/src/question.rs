@@ -465,7 +465,7 @@ mod tests {
         questions.ask(question);
         let shown = text(&questions.rows(60, 30, 0));
         assert!(shown.contains("Change a.rs?"), "{shown}");
-        assert!(shown.contains("     − let a = 1;\n     + let a = 2;\n"), "{shown}");
+        assert!(shown.contains("    − let a = 1;\n    + let a = 2;\n"), "{shown}");
     }
 
     /// TUI-276
