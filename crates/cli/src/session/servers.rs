@@ -1,6 +1,6 @@
 //! The MCP servers of a session, in the form the engine asks for.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use blinkcode_api::Tool;
 use blinkcode_config::Config;
@@ -38,8 +38,10 @@ impl SessionServers {
 
     /// Begins to start them and waits for none. `None` when there are none, not even one that
     /// waits for a yes.
-    pub fn start(config: &Config) -> Option<Arc<Self>> {
-        let servers = servers::start(&ServerFiles::new(config.clone()));
+    ///
+    /// What is too long for the model goes into `results`, where no other session looks.
+    pub fn start(config: &Config, results: PathBuf) -> Option<Arc<Self>> {
+        let servers = servers::start_for(&ServerFiles::new(config.clone()), Some(results));
         (!servers.list().is_empty()).then(|| Arc::new(Self(servers)))
     }
 }

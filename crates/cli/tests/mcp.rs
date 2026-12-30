@@ -147,10 +147,69 @@ async fn large_results_and_pictures_reach_the_model() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let result = last_text(&stage.asked()[1]);
     assert!(result.len() < 55_000, "{} characters", result.len());
-    let path = result.split_whitespace().find(|word| word.contains("results")).unwrap();
-    let path = path.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '\\'));
+    let path = file_in(&result);
     assert_eq!(std::fs::read_to_string(path).unwrap().trim_end().len(), 60_000, "{path}");
     assert!(stage.asked()[2]["messages"].to_string().contains("data:image/png;base64,"));
+}
+
+/// The file a long result was written to.
+fn file_in(result: &str) -> &str {
+    let path =
+        result.split_whitespace().find(|word| word.contains("servers") && word.contains(".txt")).unwrap();
+    path.trim_matches(|c: char| !(c.is_alphanumeric() || c == '/' || c == '\\'))
+}
+
+/// What a server answered in one project is no business of another. The session that asked reads
+/// it without a question, and it goes with that session.
+#[tokio::test]
+async fn a_long_result_stays_in_its_session() {
+    let stage = Stage::new([]).await;
+    stage.model.push(call("c1", "mcp__office__big", json!({"size": 60_000})));
+    stage.model.push(Reply::text("Seen."));
+    let config = servers(&[("office", "good")]);
+    let args =
+        ["-p", "go", "--permission-mode", "bypass", "--mcp-config", &config, "--output-format", "json"];
+    let id = stage.run(&args).await.result()["session_id"].as_str().unwrap().to_owned();
+    let path = file_in(&last_text(&stage.asked()[1])).to_owned();
+    let folder = std::path::Path::new(&path).parent().unwrap().to_owned();
+    let look = || {
+        Reply::tool_calls(&[
+            ("r", "Read", json!({"file_path": path, "limit": 1})),
+            ("g", "Glob", json!({"pattern": "**/*.txt", "path": folder})),
+            ("h", "Glob", json!({"pattern": "**/*.txt"})),
+        ])
+    };
+    // Whether what came back holds the name or the content of the file.
+    let name = std::path::Path::new(&path).file_name().unwrap().to_str().unwrap();
+    let found = |request: &Value| {
+        let results = request["messages"].as_array().unwrap().iter().rev().take(3).rev();
+        results
+            .map(|result| {
+                let text = text_of(result);
+                text.contains(name) && !text.contains("needs") || text.contains("xxxx")
+            })
+            .collect::<Vec<_>>()
+    };
+
+    stage.model.push(look());
+    stage.model.push(Reply::text("Read."));
+    stage.run(&["-p", "read it", "--resume", &id, "--permission-mode", "default"]).await;
+    assert_eq!(
+        found(stage.asked().last().unwrap()),
+        [true, true, false],
+        "{}",
+        stage.asked().last().unwrap()
+    );
+
+    let other = tempfile::tempdir().unwrap();
+    for mode in ["default", "acceptEdits"] {
+        stage.model.push(look());
+        stage.model.push(Reply::text("No."));
+        let args = ["-C", other.path().to_str().unwrap(), "-p", "read it", "--permission-mode", mode];
+        let result = stage.run(&[&args[..], &["--output-format", "json"]].concat()).await.result();
+        assert_eq!(result["permission_denials"].as_array().unwrap().len(), 2, "both look outside: {result}");
+        assert_eq!(found(stage.asked().last().unwrap()), [false; 3]);
+    }
 }
 
 /// Agents share the connections: one process for a server, whoever calls it.

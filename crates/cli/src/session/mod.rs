@@ -165,7 +165,7 @@ pub async fn assemble(
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
-    let servers = if cli.bare { None } else { SessionServers::start(&config) };
+    let servers = if cli.bare { None } else { SessionServers::start(&config, outputs.join("servers")) };
     let live = servers.as_ref().map(|servers| servers.0.clone());
     let has_skills = !found.skill_list(0).0.is_empty();
     let mut search = provider.search;
@@ -206,7 +206,6 @@ pub async fn assemble(
         saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
-    roots.push(config.paths().data.join("mcp").join("results"));
     let facts = opening.text();
     // Two of a hundred tokens for the list, however many skills there are.
     let room = client.model(&model).window().0 / 50 * 4;
