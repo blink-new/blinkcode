@@ -78,9 +78,11 @@ impl Work {
         self.journal.apply("call", changes).map_err(|e| e.to_string())
     }
 
-    /// Something else than the journal does something, as a command of the agent.
+    /// Something else than the journal does something, as a command of the agent. Nobody else is
+    /// at work: a slow disk would look like the person's hands.
     fn command(&self, run: impl FnOnce()) -> blinkcode_store::CommandChanges {
         let watch = self.journal.watch_command("call", "make", LONG).unwrap();
+        watch.nobody_else().unwrap();
         run();
         watch.finish().unwrap()
     }
@@ -185,6 +187,7 @@ fn what_subagents_changed_is_taken_back_too() {
     let changes = {
         let agent = work.journal.for_agent(Some("agent-3"));
         let watch = agent.watch_command("c", "make", LONG).unwrap();
+        watch.nobody_else().unwrap();
         work.put("made.txt", "by a command of an agent");
         watch.finish().unwrap()
     };
@@ -531,6 +534,7 @@ fn edits_and_commands_are_one_history() {
     work.edit("a.txt", "3").unwrap();
     work.put("person.txt", "1");
     let watch = work.journal.watch_command("x", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     work.edit("b.txt", "made while a command ran").unwrap();
     work.put("b.txt", "and changed by it");
     let changes = watch.finish().unwrap();
@@ -549,6 +553,7 @@ fn changes_of_a_command_that_outlived_the_program_are_still_covered() {
     work.put("a.txt", "0");
     let prompt = work.prompt();
     let watch = work.journal.watch_command("x", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     work.put("a.txt", "1");
     let id = work.session.id().clone();
     let Work { place, session, journal, root } = work;
@@ -580,6 +585,7 @@ fn what_is_left_out_is_named() {
     });
     let prompt = work.prompt();
     let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     let names = |list: &[blinkcode_store::Uncovered]| -> Vec<(String, UncoveredReason, bool)> {
         list.iter()
             .map(|u| (u.path.file_name().unwrap().to_str().unwrap().into(), u.reason, u.changed))
@@ -632,6 +638,7 @@ fn undo_never_deletes_what_the_command_did_not_make() {
     // More files fit under the limit now, the ignored folder is small enough, and a folder
     // was added while the command ran.
     let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+    watch.nobody_else().unwrap();
     for i in (0..100).filter(|i| i % 10 < 6) {
         fs::remove_file(work.root.join(format!("d{}/{i}", i % 10))).unwrap();
     }
@@ -756,6 +763,7 @@ mod shell {
             let before = work.picture();
             let prompt = work.prompt();
             let watch = work.journal.watch_command("c", "make", LONG).unwrap();
+            watch.nobody_else().unwrap();
             let done = Command::new("sh").args(["-c", command]).current_dir(&work.root).output().unwrap();
             let changes = watch.finish().unwrap();
             // Some take away the right to look.
