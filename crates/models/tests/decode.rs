@@ -1,10 +1,13 @@
 //! What each wire format turns into, for good answers, odd ones and broken ones.
 
+mod support;
+
 use blinkcode_api::ModelError;
-use blinkcode_models::{Answer, Format, Prices, Rates, decode, decode_pieces};
+use blinkcode_models::{Format, Prices, Rates, decode, decode_pieces};
 use blinkcode_protocol::{FinishReason, Message, ModelEvent, Part, Usage};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use support::Answer;
 
 type Items = Vec<Result<ModelEvent, ModelError>>;
 

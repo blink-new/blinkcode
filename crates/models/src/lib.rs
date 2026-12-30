@@ -4,9 +4,7 @@
 //! - [`Endpoint`]: where models are and how to sign in there. Blink's gateway is the default.
 //! - [`Profile`]: what a model family wants, one data file per family.
 //! - [`Catalog`]: the models of an endpoint, their sizes and [`Prices`].
-//! - [`Answer`]: puts the events of a stream together into a message.
 
-mod answer;
 mod catalog;
 mod client;
 mod endpoint;
@@ -21,7 +19,6 @@ mod reading;
 mod sse;
 mod wire;
 
-pub use answer::Answer;
 pub use catalog::{Catalog, CatalogError, GUESSED_WINDOW, ModelInfo};
 pub use client::{Client, ClientOptions, Variables};
 pub use endpoint::{Dialect, Endpoint, Format, Key, ReasoningStyle};
