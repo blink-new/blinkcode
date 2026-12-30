@@ -5,6 +5,7 @@
 mod support;
 
 use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use serde_json::json;
 use support::{person::*, *};
 
 async fn ready(replies: impl IntoIterator<Item = Reply>) -> (Stage, Terminal) {

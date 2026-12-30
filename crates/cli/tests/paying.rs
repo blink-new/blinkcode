@@ -37,7 +37,12 @@ async fn signed_in() -> Stage {
     stage
 }
 
-const OVER_SSH: [(&str, &str); 2] = [("BLINK_API_KEY", ""), ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")];
+/// Over SSH, and with no page that a browser of this computer could open.
+const OVER_SSH: [(&str, &str); 3] = [
+    ("BLINK_API_KEY", ""),
+    ("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22"),
+    ("BLINKCODE_CONSOLE_URL", "http://127.0.0.1:9"),
+];
 
 /// An edit and then the refusal, so that going on has something it must not do twice.
 fn edits_and_then(stage: &Stage, refused: Reply) {
@@ -73,9 +78,19 @@ fn keys_of(stage: &Stage) -> Vec<String> {
 /// from before is not made again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_that_ended_is_renewed_and_the_turn_goes_on() {
+    renew(&[]).await;
+}
+
+/// The same where the window isn't ours alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_is_renewed_between_the_lines_of_a_shell() {
+    renew(&["--inline"]).await;
+}
+
+async fn renew(more: &[&str]) {
     let stage = signed_in().await;
     edits_and_then(&stage, refusal(401, "invalid_api_key"));
-    let terminal = open(&stage, &["--permission-mode", "bypass"], &OVER_SSH);
+    let terminal = open(&stage, &[&["--permission-mode", "bypass"], more].concat(), &OVER_SSH);
     say(&terminal, "count");
     terminal.wait_for("Your sign-in has ended").unwrap();
     terminal.wait_for("enter").unwrap();
@@ -137,6 +152,7 @@ async fn when_the_money_is_there_the_turn_goes_on() {
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Waiting for the money").unwrap();
+    terminal.wait_for("/ai/balance").unwrap();
 
     // Esc ends the wait and nothing else.
     terminal.press(Key::Escape).unwrap();

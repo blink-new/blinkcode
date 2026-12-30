@@ -141,7 +141,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
-    let payer = Payer::of(&client, &stand_ins, &provider.net, &config, cli.profile.as_deref())?;
+    let payer = Payer::of(&client, &stand_ins.clients, &provider.net, &config, cli.profile.as_deref())?;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.

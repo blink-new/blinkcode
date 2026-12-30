@@ -235,6 +235,7 @@ impl App {
 
     fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        let row = self.draw_waiting(screen, place, row);
         let width = place.right - place.mark;
         screen.put_line(place.mark, row, place.right, &self.meter.rule(width));
         row
@@ -254,16 +255,6 @@ impl App {
                 screen.put_line(place.left, top + at, place.right, line);
             }
             return top;
-        }
-        if let Some(left) = self.waits_for_money() {
-            screen.put(place.mark, row, place.left, "▍", ACCENT);
-            let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
-            let hint = "esc stops waiting";
-            let hint_at = place.right.saturating_sub(hint.len());
-            if hint_at > end + 2 {
-                screen.put(hint_at, row, place.right, hint, SOFT);
-            }
-            return row;
         }
         let Some(turn) = &self.turn else {
             // A row less than while it works: nothing is said here when nothing goes on.
@@ -288,6 +279,22 @@ impl App {
             screen.put(hint_at, row, place.right, hint, SOFT);
         }
         row
+    }
+
+    /// The address stays while money is waited for: over SSH a person has to copy it. Returns the
+    /// row above.
+    fn draw_waiting(&self, screen: &mut Screen, place: &Place, row: usize) -> usize {
+        let Some((left, page)) = self.waits_for_money().filter(|_| row > 2) else { return row };
+        screen.put(place.mark, row, place.left, "▍", ACCENT);
+        let end = screen.put_line(place.left, row, place.right, &payer::waiting(left));
+        let hint = "esc stops waiting";
+        let hint_at = place.right.saturating_sub(hint.len());
+        if hint_at > end + 2 {
+            screen.put(hint_at, row, place.right, hint, SOFT);
+        }
+        let page = Line::new(&text::shorten(page, place.width), TEXT.underline());
+        screen.put_line(place.left, row - 1, place.right, &page);
+        row - 2
     }
 
     fn doing(&self, turn: &Turn) -> (String, Option<u64>) {

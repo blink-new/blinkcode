@@ -1,6 +1,9 @@
 //! The screen's questions about who pays, put to the session.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use blinkcode_account::AccountError;
 use blinkcode_protocol::ErrorKind;
@@ -10,11 +13,26 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{account::Here, exit::Exit, login, logout, session::payer::Payer};
 
-const NOT_BLINK: &str = "Nothing in this session runs on a Blink account";
+/// A session starts in much less. Only a question that comes before waits at all.
+const START: Duration = Duration::from_secs(20);
 
-/// Empty until the session has started, and when nothing in it runs on a Blink account.
 #[derive(Clone, Default)]
-pub struct Paying(Arc<Mutex<Option<Held>>>);
+pub struct Paying(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    now: Mutex<State>,
+    has_started: Condvar,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Starting,
+    /// Nothing in this session runs on a Blink account, or it could not start.
+    NotBlink,
+    Blink(Held),
+}
 
 #[derive(Clone)]
 struct Held {
@@ -27,23 +45,37 @@ struct Held {
 impl Paying {
     /// Call it on the runtime of the session.
     pub fn hold(&self, payer: Option<Payer>) {
-        *self.lock() = payer.map(|payer| Held {
-            payer: Arc::new(payer),
-            runtime: Handle::current(),
-            waits: CancellationToken::new(),
+        *self.lock() = payer.map_or(State::NotBlink, |payer| {
+            State::Blink(Held {
+                payer: Arc::new(payer),
+                runtime: Handle::current(),
+                waits: CancellationToken::new(),
+            })
         });
+        self.0.has_started.notify_all();
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Held>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn held(&self) -> Result<Held, String> {
-        self.lock().clone().ok_or_else(|| NOT_BLINK.into())
+    /// Waits for the start of the session: somebody may be quicker than that.
+    fn held(&self) -> Option<Held> {
+        let is_starting = |state: &mut State| matches!(state, State::Starting);
+        let waited = self.0.has_started.wait_timeout_while(self.lock(), START, is_starting);
+        match &*waited.unwrap_or_else(PoisonError::into_inner).0 {
+            State::Blink(held) => Some(held.clone()),
+            _ => None,
+        }
     }
 
     pub fn sign_in(&self) -> Result<Option<SignedIn>, String> {
-        let Held { payer, runtime, .. } = self.held()?;
+        let Some(Held { payer, runtime, .. }) = self.held() else {
+            return match login::run(login::Arguments::default()) {
+                Exit::Done => Err("You are signed in. The next session can use it".into()),
+                _ => Ok(None),
+            };
+        };
         runtime.block_on(async {
             match login::again(payer.profile(), payer.is_ai_only()).await {
                 Ok(Exit::Done) => payer.renew().await.map(Some),
@@ -54,31 +86,33 @@ impl Paying {
     }
 
     pub fn accept(&self) {
-        if let Ok(held) = self.held() {
+        if let Some(held) = self.held() {
             held.payer.accept();
         }
     }
 
     pub fn sign_out(&self) -> Result<String, String> {
-        let Held { payer, .. } = self.held()?;
-        if payer.is_from_variable() {
+        let payer = self.held().map(|held| held.payer);
+        if payer.as_ref().is_some_and(|payer| payer.is_from_variable()) {
             return Err("This session uses the key in BLINK_API_KEY. Leave, and unset it to sign out".into());
         }
         // First, so that nothing goes out while the files are written.
-        payer.sign_out();
-        let said = Here::find()
-            .and_then(|here| logout::forget(&here, payer.profile()))
-            .map_err(|failure| failure.words)?;
+        let profile = payer.and_then(|payer| {
+            payer.sign_out();
+            payer.profile()
+        });
+        let said =
+            Here::find().and_then(|here| logout::forget(&here, profile)).map_err(|failure| failure.words)?;
         Ok([said.done, said.notes].concat().join(" "))
     }
 
     pub fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
-        let Held { payer, runtime, .. } = self.held().ok()?;
+        let Held { payer, runtime, .. } = self.held()?;
         Some(runtime.block_on(payer.help(kind, page)))
     }
 
     pub fn money(&self) -> Option<Result<(), String>> {
-        let Held { payer, runtime, waits } = self.held().ok()?;
+        let Held { payer, runtime, waits } = self.held()?;
         runtime.block_on(async {
             tokio::select! {
                 () = waits.cancelled() => None,
@@ -94,7 +128,7 @@ impl Paying {
     }
 
     pub fn stop_waiting(&self) {
-        if let Some(held) = &mut *self.lock() {
+        if let State::Blink(held) = &mut *self.lock() {
             std::mem::take(&mut held.waits).cancel();
         }
     }

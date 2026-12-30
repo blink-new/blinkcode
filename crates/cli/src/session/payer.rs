@@ -12,7 +12,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::ErrorKind;
 use blinkcode_tui::{Help, SignedIn};
 
-use super::{Failure, StandIns, usage};
+use super::{Failure, usage};
 
 /// The sign-in to Blink that a session runs on.
 pub struct Payer {
@@ -33,12 +33,12 @@ impl Payer {
     /// `None` when nothing in this session runs on a Blink account.
     pub fn of(
         client: &Client,
-        stand_ins: &StandIns,
+        stand_ins: &[(Client, String)],
         net: &Net,
         config: &Config,
         named: Option<&str>,
     ) -> Result<Option<Self>, Failure> {
-        let all = std::iter::once(client).chain(stand_ins.clients.iter().map(|(client, _)| client));
+        let all = std::iter::once(client).chain(stand_ins.iter().map(|(client, _)| client));
         let clients: Vec<Client> = all.filter(|client| client.endpoint().id == "blink").cloned().collect();
         if clients.is_empty() {
             return Ok(None);

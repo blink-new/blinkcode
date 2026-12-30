@@ -424,7 +424,7 @@ impl App {
     }
 
     fn model_name(&self) -> String {
-        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model))
+        text::exact(self.model.rsplit('/').next().unwrap_or(&self.model)).into_owned()
     }
 
     fn is_model_blind(&self) -> bool {

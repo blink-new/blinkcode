@@ -12,8 +12,8 @@ const PATIENCE_MS: u64 = 10 * 60 * 1_000;
 pub struct Paying {
     /// The last turn of the main agent stopped for this, and nothing has gone on since.
     stopped: Option<(ErrorKind, Option<String>)>,
-    /// The program looks for money until then.
-    waits_until: Option<u64>,
+    /// The program looks for money until then, and this is where it can be added.
+    waits: Option<(u64, String)>,
 }
 
 impl App {
@@ -61,7 +61,7 @@ impl App {
 
     /// There is money, or the reason why nobody looks for it any more.
     pub fn money(&mut self, result: Result<(), String>) {
-        if self.paying.waits_until.take().is_none() {
+        if self.paying.waits.take().is_none() {
             return;
         }
         match result {
@@ -85,9 +85,9 @@ impl App {
         match question.answers().get(choice) {
             Some(Answer::SignIn) => self.effects.push(Effect::SignIn),
             Some(Answer::OpenAndWait) => {
-                self.effects.extend(page.map(Effect::Open));
-                self.effects.push(Effect::AwaitMoney);
-                self.paying.waits_until = Some(self.now + PATIENCE_MS);
+                let page = page.unwrap_or_default();
+                self.effects.extend([Effect::Open(page.clone()), Effect::AwaitMoney]);
+                self.paying.waits = Some((self.now + PATIENCE_MS, page));
             }
             Some(Answer::Open) => self.effects.extend(page.map(Effect::Open)),
             Some(Answer::Accept) => {
@@ -98,13 +98,15 @@ impl App {
         }
     }
 
-    pub(super) fn waits_for_money(&self) -> Option<u64> {
-        self.paying.waits_until.map(|until| until.saturating_sub(self.now))
+    /// How long still, and the address.
+    pub(super) fn waits_for_money(&self) -> Option<(u64, &str)> {
+        let (until, page) = self.paying.waits.as_ref()?;
+        Some((until.saturating_sub(self.now), page))
     }
 
     /// True when there was something to stop.
     pub(super) fn stop_waiting(&mut self) -> bool {
-        let waited = self.paying.waits_until.take().is_some();
+        let waited = self.paying.waits.take().is_some();
         if waited {
             self.effects.push(Effect::StopWaiting);
         }

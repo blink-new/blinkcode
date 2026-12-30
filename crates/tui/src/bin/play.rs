@@ -221,6 +221,7 @@ impl Host for ThisFolder {
             value: value.into(),
             label: Some(title.into()),
             detail: detail.into(),
+            is_blind: false,
         };
         let all = [
             session("0198f0a0", "Retry payments that time out", "2 hours ago   $0.41"),
