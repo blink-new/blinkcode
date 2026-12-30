@@ -56,7 +56,7 @@ impl Call<'_> {
     }
 
     pub fn may_send(&self, field: &str) -> bool {
-        !self.refused.contains(field)
+        !self.refused.contains(field) && !self.endpoint.dialect.refuses.iter().any(|name| name == field)
     }
 
     fn turns(&self) -> Vec<Turn<'_>> {

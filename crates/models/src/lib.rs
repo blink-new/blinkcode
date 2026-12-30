@@ -4,6 +4,7 @@
 //! - [`Fallback`]: a client, and others that answer when its model can't.
 //! - [`Endpoint`]: where models are and how to sign in there. Blink's gateway is the default.
 //! - [`Profile`]: what a model family wants, one data file per family.
+//! - [`look`]: what is behind an address somebody typed.
 //! - [`Catalog`]: the models of an endpoint, their sizes and [`Prices`].
 
 mod catalog;
@@ -14,6 +15,7 @@ mod failure;
 mod fallback;
 mod history;
 mod json;
+pub mod look;
 mod names;
 mod own;
 mod pictures;
@@ -26,7 +28,7 @@ mod wire;
 
 pub use catalog::{Catalog, CatalogError, GUESSED_WINDOW, ModelInfo};
 pub use client::{Client, ClientOptions, Variables};
-pub use endpoint::{Dialect, Endpoint, Format, Key, ReasoningStyle};
+pub use endpoint::{Dialect, Endpoint, Format, Key, Marks, ReasoningStyle};
 pub use estimate::{estimate_message, estimate_request, estimate_tokens};
 pub use fallback::Fallback;
 pub use own::Own;

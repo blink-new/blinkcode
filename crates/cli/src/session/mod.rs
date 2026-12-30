@@ -54,8 +54,9 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
-/// The model list is asked for again when it is older than this.
-const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model list is asked for again when it is older than this. It holds the prices, and those are
+/// the gateway's to say.
+const MODELS_FRESH: Duration = Duration::from_secs(10 * 60);
 
 /// Why a session can't start, in words for the person.
 #[derive(Debug)]

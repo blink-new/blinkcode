@@ -231,9 +231,12 @@ impl Client {
     /// What is known about a model, with the person's own settings before all else.
     pub fn model(&self, id: &str) -> Arc<ModelInfo> {
         let mut known = self.0.catalog.get(self.name_there(id));
-        if let Some(own) = self.own(id).filter(|own| own.context_window.is_some() || own.prices.is_some()) {
+        if let Some(own) = self.own(id) {
             let model = Arc::make_mut(&mut known);
             model.context_window = own.context_window.or(model.context_window);
+            model.max_output = own.max_output.or(model.max_output);
+            model.images = own.images.or(model.images);
+            model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
         if known.prices.is_none() && self.0.is_ones_own {
@@ -731,8 +734,10 @@ impl Client {
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
         // Only servers people run themselves cut a prompt without a word.
         let local = self.0.endpoint.is_local();
+        let mut reading = Reading::new(format, &profile, to, place.clone());
+        reading.ends_without_reason = self.0.endpoint.dialect.ends_without_reason;
         let live = Live {
-            reading: Reading::new(format, &profile, to, place.clone()),
+            reading,
             response,
             place,
             idle: Duration::from_secs(self.0.endpoint.idle_seconds.max(1)),
