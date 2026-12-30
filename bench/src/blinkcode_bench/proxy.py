@@ -28,6 +28,9 @@ from . import prices, tokens, wire
 from .prices import Model, Tokens
 from .usage import StreamReader, from_block
 
+#: What could make a call dearer than its longest answer, or let it live on at the provider.
+_NOT_PASSED_ON = ("n", "best_of", "service_tier", "speed", "background")
+
 #: Tools a provider runs on its own side, such as a web search. They would reach the open internet, where
 #: the tasks and their answers are, from a container that has none.
 _CLIENT_TOOLS = {"function", "custom", "local_shell", "shell", "apply_patch", "namespace", None}
@@ -69,23 +72,25 @@ class Purse:
         self.spent += cost
 
 
-def spent_before(log: Path) -> float:
-    """What earlier runs with this log have cost, so that a restart doesn't start again from zero."""
+def read_log(log: Path) -> list[dict[str, Any]]:
+    """Every call of earlier runs with this log, so that a restart goes on counting where it stopped."""
     if not log.exists():
-        return 0.0
-    total = 0.0
+        return []
+    calls = []
     for number, line in enumerate(log.read_text(encoding="utf-8").splitlines(), 1):
         try:
-            total += json.loads(line)["cost_usd"]
+            call = json.loads(line)
+            float(call["cost_usd"])
         except (ValueError, KeyError) as error:
             raise RuntimeError(
                 f"{log}:{number} can't be read, so what was spent is unknown: {error}"
             ) from error
-    return total
+        calls.append(call)
+    return calls
 
 
 class Proxy:
-    def __init__(self, model: Model, effort: str, key: str, limit: float, log: Path, timeout: float = 1800):
+    def __init__(self, model: Model, effort: str, key: str, limit: float, log: Path, timeout: float = 600):
         if effort not in model.provider.efforts:
             raise ValueError(f"{model.provider.name} takes the efforts {', '.join(model.provider.efforts)}")
         if not key:
@@ -93,7 +98,10 @@ class Proxy:
         self.model = model
         self.effort = effort
         self.log = log
-        self.purse = Purse(limit, spent_before(log))
+        self._calls: dict[str, list[dict[str, Any]]] = {}
+        for call in read_log(log):
+            self._calls.setdefault(call["trial"], []).append(call)
+        self.purse = Purse(limit, sum(call["cost_usd"] for calls in self._calls.values() for call in calls))
         self.trials: dict[str, Trial] = {}
         self.port = 0
         self._key = key
@@ -110,6 +118,10 @@ class Proxy:
     def dismiss(self, token: str) -> None:
         """After its trial a token opens nothing, so a process left behind can't spend."""
         self.trials.pop(token, None)
+
+    def calls(self, trial: str) -> list[dict[str, Any]]:
+        """Everything this trial asked of the model, in the order it ended."""
+        return self._calls.get(trial, [])
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> None:
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -137,8 +149,9 @@ class Proxy:
             return _refuse(form, 401, "This address needs the token of a running trial.")
         if form is None:
             return self._not_a_call(request)
+        raw = await request.read()
         try:
-            body = json.loads(await request.read())
+            body = json.loads(raw)
             asked = wire.read(form, body)
         except (ValueError, AttributeError, TypeError) as error:
             self._write(trial, form, 400, note=f"the harness sent a request that can't be read: {error}")
@@ -150,7 +163,7 @@ class Proxy:
         if address is None:
             self._write(trial, form, 501, asked=asked, note="the provider doesn't speak this format")
             return _refuse(form, 501, f"{self.model.provider.name} doesn't speak the {form} format.")
-        return await self._forward(request, trial, form, address, body, asked)
+        return await self._forward(request, trial, form, address, body, asked, len(raw))
 
     def _not_a_call(self, request: web.Request) -> web.Response:
         if request.method == "GET" and request.path.rstrip("/").endswith("/models"):
@@ -165,13 +178,12 @@ class Proxy:
         address: str,
         body: dict[str, Any],
         asked: wire.Request,
+        size: int,
     ) -> web.StreamResponse:
-        assert self._http is not None
         usage_wanted = bool((body.get("stream_options") or {}).get("include_usage"))
         removed = self._same_terms(form, body)
-        # Counting is slow for a long conversation, so it must not hold up the other trials.
-        size = await asyncio.to_thread(tokens.count_request, wire.read(form, body))
-        most = self.model.dollars(Tokens(input=size * 2 + 1000, output=self._longest_answer(asked)))
+        # No token is shorter than a byte, so a request can't cost more than this.
+        most = self.model.dollars(Tokens(input=size, output=self._longest_answer(asked)))
         try:
             if trial.spent >= trial.limit:
                 raise LimitReached(f"this trial has used its ${trial.limit:.2f}")
@@ -180,7 +192,7 @@ class Proxy:
             whose = "trial_limit" if trial.spent >= trial.limit else "run_limit"
             self._write(trial, form, 402, asked=asked, note=str(reason), stopped=whose)
             return _refuse(form, 402, "The spending limit of this run is reached.")
-        call = _Call(self, trial, form, asked, size, removed)
+        call = _Call(self, trial, form, asked, removed)
         try:
             return await call.run(request, address, body, usage_wanted)
         finally:
@@ -193,6 +205,8 @@ class Proxy:
     def _same_terms(self, form: wire.Format, body: dict[str, Any]) -> list[str]:
         """The same model, effort and tools for every arm, whatever it wrote. Returns what was removed."""
         body["model"] = self.model.upstream_model
+        for name in _NOT_PASSED_ON:
+            body.pop(name, None)
         if form == "chat":
             body.pop("reasoning", None)
             body["reasoning_effort"] = self.effort
@@ -250,6 +264,7 @@ class Proxy:
             "cost_usd": self.model.dollars(used),
             **more,
         }
+        self._calls.setdefault(trial.key, []).append(line)
         with self.log.open("a", encoding="utf-8") as file:
             file.write(json.dumps(line) + "\n")
             file.flush()
@@ -265,14 +280,12 @@ class _Call:
         trial: Trial,
         form: wire.Format,
         asked: wire.Request,
-        size: int,
         removed: list[str],
     ):
         self.proxy = proxy
         self.trial = trial
         self.form = form
         self.asked = asked
-        self.size = size
         self.removed = removed
         self.cost = 0.0
         self.started = time.monotonic()
@@ -291,19 +304,25 @@ class _Call:
                     return await self._whole(upstream)
                 return await self._stream(request, upstream, usage_wanted)
         except (aiohttp.ClientError, TimeoutError) as error:
-            self._done(502, None, provider_error=f"{type(error).__name__}: {error}"[:500])
+            await self._done(502, None, provider_error=f"{type(error).__name__}: {error}"[:500])
             return _refuse(self.form, 502, "The provider could not be reached.")
 
     async def _whole(self, upstream: aiohttp.ClientResponse) -> web.Response:
         data = self.proxy.without_key(await upstream.read())
-        used = None
+        used, note = None, {}
         with contextlib.suppress(ValueError, AttributeError):
-            if usage := json.loads(data).get("usage"):
+            answer = json.loads(data)
+            note["served_model"] = answer.get("model")
+            if usage := answer.get("usage"):
                 used = from_block(self.form, usage)
         if upstream.status >= 400:
-            self._done(upstream.status, used or Tokens(), **{_whose(upstream.status): _short(data)})
+            note = {_whose(upstream.status): _short(data)}
+            if upstream.status in (401, 402, 403):
+                # Our key, not a passing trouble: every further trial would fail the same way.
+                note["stopped"] = "provider_refused"
+            await self._done(upstream.status, used or Tokens(), **note)
         else:
-            self._done(upstream.status, used, answer=data.decode(errors="replace"))
+            await self._done(upstream.status, used, answer=data.decode(errors="replace"), **note)
         kept = {
             name: upstream.headers[name]
             for name in ("content-type", "retry-after")
@@ -334,13 +353,15 @@ class _Call:
             else:
                 note["provider_error"] = f"{type(error).__name__}: {error}"[:500]
         except (ConnectionError, asyncio.CancelledError) as error:
-            self._done(upstream.status, reader.used, answer="".join(reader.text), harness_left=True)
+            await self._done(upstream.status, reader.used, answer="".join(reader.text), harness_left=True)
             if isinstance(error, asyncio.CancelledError):
                 raise
             return response
         if reader.error:
             note["provider_error"] = reader.error
-        self._done(upstream.status, reader.used, answer="".join(reader.text), **note)
+        await self._done(
+            upstream.status, reader.used, answer="".join(reader.text), served_model=reader.model, **note
+        )
         if "provider_error" in note and not reader.error and request.transport:
             # The harness must see a cut stream as a cut stream, not as a clean end.
             request.transport.abort()
@@ -349,14 +370,14 @@ class _Call:
             await response.write_eof()
         return response
 
-    def _done(self, status: int, used: Tokens | None, answer: str = "", **note: Any) -> None:
+    async def _done(self, status: int, used: Tokens | None, answer: str = "", **note: Any) -> None:
         """Writes the call down. Without the provider's own count we count ourselves, and say so."""
         counted_by = "provider"
         if used is None or (used.input == 0 and used.output == 0 and status < 400):
             counted_by = "us"
-            written = tokens.count(answer) if answer else 0
-            reached = status < 400
-            used = Tokens(input=self.size if reached else 0, output=written)
+            # Slow for a long conversation, so it must not hold up the other trials.
+            sent = await asyncio.to_thread(tokens.count_request, self.asked) if status < 400 else 0
+            used = Tokens(input=sent, output=await asyncio.to_thread(tokens.count, answer))
         self.cost = self.proxy.model.dollars(used)
         now = time.monotonic()
         self.proxy._write(

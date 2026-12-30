@@ -14,7 +14,7 @@ from aiohttp import web
 from blinkcode_bench import prices, wire
 from blinkcode_bench.model_server import ModelServer
 from blinkcode_bench.prices import Model, Provider, Tokens
-from blinkcode_bench.proxy import Proxy, Purse, spent_before
+from blinkcode_bench.proxy import Proxy, Purse, read_log
 from blinkcode_bench.script import Scene
 from blinkcode_bench.wire import Answer
 
@@ -145,6 +145,7 @@ def test_every_format_gives_the_same_count(through, ask, stream):
     assert (line["arm"], line["trial"]) == ("arm-a", "task-1")
     assert purse.spent == pytest.approx(COST)
     assert purse.promised == pytest.approx(0)
+    assert line["served_model"] == "open-model-v1"
     [(request, sent)] = seen
     assert sent["model"] == "open-model-v1"
     assert wire.read(wire.format_of(request.path), sent).effort == "high"
@@ -196,6 +197,27 @@ def test_what_the_harness_wrote_about_effort_is_replaced_and_kept_in_the_log(thr
     assert responses["reasoning"] == {"effort": "high", "summary": "auto"}
     assert messages["thinking"] == {"type": "enabled"} and messages["output_config"] == {"effort": "high"}
     assert [line["asked_effort"] for line in written] == ["low", "minimal", None]
+
+
+def test_nothing_that_makes_a_call_dearer_is_passed_on(through):
+    async def body(proxy, upstream, url, token):
+        await post(url, token, {**ASK, "n": 8, "service_tier": "priority", "temperature": 1})
+        return upstream.seen[0][1]
+
+    sent = through(body)
+    assert "n" not in sent and "service_tier" not in sent and sent["temperature"] == 1
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_key_the_provider_refuses_stops_the_run(through, status):
+    async def refusing(request, _):
+        return web.json_response({"error": {"message": "no"}}, status=status)
+
+    async def body(proxy, upstream, url, token):
+        await post(url, token, ASK)
+        return lines(proxy)
+
+    assert through(body, refusing)[0]["stopped"] == "provider_refused"
 
 
 def test_another_model_is_refused(through):
@@ -284,7 +306,7 @@ def test_a_restart_goes_on_counting_where_it_stopped(through, tmp_path):
     assert through(body) == pytest.approx(2 * COST)
     (tmp_path / "calls.jsonl").write_text('{"cost_usd": 1}\n{"cost_')
     with pytest.raises(RuntimeError, match=r"calls.jsonl:2 can't be read"):
-        spent_before(tmp_path / "calls.jsonl")
+        read_log(tmp_path / "calls.jsonl")
 
 
 def test_a_cut_stream_reaches_the_harness_as_cut_and_is_the_providers_doing(through):
