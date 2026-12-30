@@ -81,7 +81,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
 | `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
-| `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
+| `swarm` | What a swarm may do next, its copies of the project, joining and proving their work | `protocol`, `config` |
+| `engine` | The loop, subagents, compaction, hooks, budgets, and the agents of a swarm | all of the above |
 | `tui` | The screen | `protocol` |
 | `cli` | The program: arguments, headless output, update, doctor | everything |
 
@@ -115,7 +116,7 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
-**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context fills up three times within ten calls, the turn stops and names what fills it.
+**Compaction** first clears old tool results, all but those in the newest fifth, when that brings the conversation below 60% of the limit. Otherwise the model writes a summary. The limit is 90% of the context window, or the size the model's profile or the person sets, and always leaves room for an answer. The summary is asked for at 85% of the limit, while the work goes on. The conversation then begins with one message: the instructions whole, the person's own messages word for word, the summary, the to-do list and what still runs in the background. The screen shows the summary, and the session file keeps the full history. A summary that fails changes nothing. When the context is full again within two calls of making room, three times in a row, the turn stops and names what fills it.
 
 **A loop** (the same call with the same result three times) changes what the model is told. It never ends the turn by itself.
 
@@ -145,8 +146,8 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
 - **Web search** goes through the Blink account. With a key in `TAVILY_API_KEY` or `BRAVE_API_KEY` that service answers when Blink's is at its limit, or when no Blink account is used. A Blink key is never sent to another service.
-- After an edit the model gets a short diff and, in a folder the person trusts, the new errors a language server finds. Only servers the person has installed are used, and they are confined like commands.
-- **An edit is laid out before the model reads it again**, in a folder the person trusts: with `gofmt`, `rustfmt` in a Cargo project, and `ruff`, `black`, `prettier` or `biome` where the project has settings for them. `formatters` in the person's settings names another by the ending of the file, or switches one off. A file that wasn't laid out before stays as it is, because a change of one line should not touch all others. Nothing is ever downloaded.
+- After an edit the model gets a short diff and, in a folder where nothing waits for a yes, the new errors a language server finds. Only servers the person has installed are used, and they are confined like commands.
+- **An edit is laid out before the model reads it again**, in a folder where nothing waits for a yes: with `gofmt`, `rustfmt` in a Cargo project, and `ruff`, `black`, `prettier` or `biome` where the project has settings for them. `formatters` in the person's settings names another by the ending of the file, or switches one off. A file that wasn't laid out before stays as it is, because a change of one line should not touch all others. Nothing is ever downloaded. One that takes more than 5 seconds is off for the rest of the session, and the result says so once.
 
 ## Permissions
 
@@ -164,7 +165,9 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **One function decides it:** `Walls::confinement` in `crates/cli/src/session/walls.rs` makes every `Confinement` from the mode, the folders and the settings. Nothing else does. A sandbox that can't be built ends the call, and nothing is tried without it.
 - **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link.
 
-**The mode a session starts in** is `acceptEdits` when three things are true: the person trusts the folder, commands are confined here, and undo is on. Then an edit can't run anything outside the sandbox and can be taken back, and a question at each one would only teach people to say yes. Otherwise it is `default`. The command line, the settings and the company's limits come first. The screen shows no mode until it is known.
+**The mode a session starts in** is `acceptEdits` when three things are true: nothing in the folder waits for a yes, commands are confined here, and undo is on. Then an edit can't run anything outside the sandbox and can be taken back, and a question at each one would only teach people to say yes. Otherwise it is `default`, and always in the home folder, in one above it and at the root of the disk. The command line, the settings and the company's limits come first. The screen shows no mode until it is known.
+
+**Programs that run by themselves after an edit,** language servers and formatters, run where nothing waits for a yes, and in the sandbox. Where there is none, only those run that the person named in their settings; in `bypass` all of them do.
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 
@@ -184,7 +187,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - Names, descriptions and results are cleaned of hidden characters. A long result keeps its start and end, and the whole goes to `mcp/results` in the data folder, for a week.
 - When the descriptions would fill a tenth of the context window, the model gets names in a message and loads tools with `ToolSearch`. The list of loaded tools only grows at its end.
 - A call has no total time limit unless its entry has one. It ends after five minutes of silence, and goes on in the background after two minutes. It is never sent twice by itself.
-- Tokens are in the system's keychain, or in private files where there is none, each for one server at one address. No request follows a redirect to another host.
+- Tokens are in the system's keychain, each for one server at one address. A computer without a keychain gets a private file, and `mcp login` names it. A keychain that refuses is never passed by. No request follows a redirect to another host.
 - `blinkcode mcp` adds, lists, tries, removes and signs in to servers, and takes over those of other tools. It starts each server for `list`, so the state is the real one, and `get` exits with 1 for one that doesn't work.
 - `blinkcode mcp serve` offers our own tools. Every call goes through the permission rules.
 

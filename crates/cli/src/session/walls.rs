@@ -7,10 +7,10 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::Config;
+use blinkcode_config::{Config, ProjectFiles, SandboxNetwork};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_sandbox::SandboxRunner;
-use blinkcode_tools::{Formatters, lsp::Servers};
+use blinkcode_tools::{Formatters, Helper, HoldHelpers, lsp::Servers};
 
 /// Where a command is to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub struct Walls {
     may_leave: bool,
     sandbox: Sandbox,
     cautious: bool,
+    trusted: bool,
 }
 
 /// Whether commands can be confined here. The answer takes the time of a trial, so nobody waits
@@ -101,7 +102,17 @@ impl Walls {
             may_leave,
             sandbox: Sandbox::Ours(runner.clone()),
             cautious,
+            trusted: false,
         }
+    }
+
+    /// A folder that brings nothing to say yes to is as good as one the person trusts. Never the
+    /// home folder, one above it or the whole disk: a mistake there would reach everything. The
+    /// build of a pull request brings what its author wants, so there it takes a yes.
+    pub fn trusting(self, config: &Config, brings_nothing: bool) -> Self {
+        let trust = config.trust();
+        let nothing_to_ask = brings_nothing && config.project_files() == ProjectFiles::Folder;
+        Self { trusted: trust.can_be_kept && (trust.trusted || nothing_to_ask), ..self }
     }
 
     /// Where the whole output of a command goes.
@@ -115,29 +126,40 @@ impl Walls {
     pub fn start_mode(&self, config: &Config) -> PermissionMode {
         let (edits, settings) = (PermissionMode::AcceptEdits, config.settings());
         let is_free = settings.permissions.default_mode.is_none() && config.may_use_mode(edits).is_ok();
-        let is_safe = config.trust().trusted && settings.sessions.undo != Some(false) && !self.cautious;
+        let is_safe = self.trusted && settings.sessions.undo != Some(false) && !self.cautious;
         if is_free && is_safe && self.is_on && self.sandbox.why_unconfined().is_none() {
             return edits;
         }
         config.start_mode()
     }
 
-    /// They run code of the project, so only in one the person trusts, and confined like commands.
-    pub fn language_servers(&self, config: &Config) -> Option<Arc<Servers>> {
-        self.of_project(config).map(|confinement| Arc::new(Servers::new(confinement)))
+    /// They run code of the project, so only in one the person trusts.
+    pub fn language_servers(&self) -> Option<Arc<Servers>> {
+        self.trusted.then(|| Arc::new(Servers::new()))
     }
 
     /// They read the settings of the project, and some run what stands there. The same holds.
     pub fn formatters(&self, config: &Config) -> Option<Arc<Formatters>> {
-        let named = &config.settings().formatters;
-        self.of_project(config).map(|confinement| Arc::new(Formatters::new(confinement, named.clone())))
+        self.trusted.then(|| Arc::new(Formatters::new(config.settings().formatters.clone())))
     }
 
-    fn of_project(&self, config: &Config) -> Option<Confinement> {
-        if !config.trust().trusted {
-            return None;
+    /// What holds for programs that run by themselves after an edit.
+    pub fn helpers(&self) -> HoldHelpers {
+        let walls = self.clone();
+        Arc::new(move |mode, helper| walls.helper(mode, helper))
+    }
+
+    /// Nobody is asked about a helper. So without walls only those run that the person named, or
+    /// all of them in the mode that asks about nothing.
+    fn helper(&self, mode: PermissionMode, helper: Helper) -> Option<Confinement> {
+        match self.confinement(mode, &Hold::sandbox(), &[]) {
+            Ok(Confinement::None) | Err(Refused::NeedsYes(_)) => {
+                let runs = helper == Helper::Named || mode == PermissionMode::Bypass;
+                (runs && !self.cautious).then_some(Confinement::None)
+            }
+            Ok(confined) => Some(confined),
+            Err(Refused::Never(_)) => None,
         }
-        self.confinement(PermissionMode::Default, &Hold::sandbox(), &[]).ok()
     }
 
     /// `refused_files` are those a rule keeps from being read.
@@ -176,6 +198,19 @@ impl Walls {
     }
 }
 
+/// Settings that only open something, and can't yet. The person must not count on them.
+pub fn without_effect(config: &Config) -> Vec<&'static str> {
+    let sandbox = &config.settings().sandbox;
+    [
+        ("sandbox.excludedCommands", !sandbox.excluded_commands.is_empty()),
+        ("sandbox.readable", !sandbox.readable.is_empty()),
+        ("sandbox.network", sandbox.network != SandboxNetwork::default()),
+    ]
+    .into_iter()
+    .filter_map(|(name, is_set)| is_set.then_some(name))
+    .collect()
+}
+
 /// A linked worktree keeps its commits in the repository it belongs to.
 #[cfg(unix)]
 fn repository_of(project: &Path) -> Option<PathBuf> {
@@ -203,6 +238,7 @@ pub mod tests {
             may_leave: true,
             sandbox: Sandbox::Known(None),
             cautious: false,
+            trusted: true,
         }
     }
 
@@ -249,6 +285,24 @@ pub mod tests {
             assert!(is_never(what(&nothing_leaves(none), &Hold::Outside)), "{mode:?}");
 
             assert_eq!(what(&switched_off(walls()), &inside), open);
+        }
+    }
+
+    /// A helper runs without a question, so it never leaves the walls by itself.
+    #[test]
+    fn what_holds_for_a_helper() {
+        use Helper::{Found, Named};
+        for mode in [Default, AcceptEdits, Auto, DontAsk, Bypass] {
+            for helper in [Found, Named] {
+                let inside = walls().confinement(mode, &Hold::sandbox(), &[]).ok();
+                assert_eq!(walls().helper(mode, helper), inside, "{mode:?}");
+                let open = (helper == Named || mode == Bypass).then_some(Confinement::None);
+                for none in [without_a_sandbox(walls()), switched_off(walls())] {
+                    assert_eq!(none.helper(mode, helper), open, "{mode:?} {helper:?}");
+                    assert_eq!(Walls { cautious: true, ..none }.helper(mode, helper), None, "{mode:?}");
+                }
+                assert_eq!(nothing_leaves(without_a_sandbox(walls())).helper(mode, helper), None);
+            }
         }
     }
 }

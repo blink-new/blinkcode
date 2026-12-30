@@ -1,8 +1,9 @@
 //! The layout of a file after an edit, made by the project's own formatter.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -13,42 +14,50 @@ use blinkcode_protocol::ToolContent;
 use tokio::{sync::mpsc, time::timeout};
 
 use super::{diff::Diff, edit::with_anchors, errors::Changed, open};
-use crate::{EditForm, tool::Shared};
+use crate::{
+    EditForm, Helper,
+    tool::{Shared, lock},
+};
 
 /// An edit never waits longer for its layout.
 const LONGEST: Duration = Duration::from_secs(5);
 const SHORT_DIFF: usize = 2_000;
 
 /// The formatters of one session. They read the settings of the project and some run code of
-/// it, so make one only for a project the person trusts.
+/// it, so make this only for a project the person trusts.
 pub struct Formatters {
-    confinement: Confinement,
     named: BTreeMap<String, String>,
+    /// Those that took too long once. No later edit waits for them.
+    too_slow: Mutex<HashSet<String>>,
 }
 
 struct Formatter {
     name: String,
     /// Gets the text on its input and prints it laid out. `$FILE` is the path.
     command: String,
+    helper: Helper,
 }
+
+struct TooSlow;
 
 impl Formatters {
     /// `named` are the person's own, by the ending of a file. An empty one switches it off.
-    pub fn new(confinement: Confinement, named: BTreeMap<String, String>) -> Self {
-        Self { confinement, named }
+    pub fn new(named: BTreeMap<String, String>) -> Self {
+        Self { named, too_slow: Mutex::default() }
     }
 
     fn find(&self, file: &Path, project: &Path) -> Option<Formatter> {
         let ending = file.extension()?.to_str()?;
         if let Some(command) = self.named.get(ending) {
             let name = command.split_whitespace().next()?.to_owned();
-            return Some(Formatter { name, command: command.clone() });
+            return Some(Formatter { name, command: command.clone(), helper: Helper::Named });
         }
         let around = Around { file, project };
         let with = |name: &str, args: &str| {
             let program = around.program(name)?;
             let program = program.to_str()?.replace('\'', r"'\''");
-            Some(Formatter { name: name.to_owned(), command: format!("'{program}' {args}") })
+            let command = format!("'{program}' {args}");
+            Some(Formatter { name: name.to_owned(), command, helper: Helper::Found })
         };
         match ending {
             "go" => with("gofmt", ""),
@@ -81,24 +90,26 @@ impl Formatters {
         }
     }
 
-    /// `None` when it fails, is too slow or can't be started. The edit stays as it is then.
+    /// `None` when it fails or can't be started. The edit stays as it is then.
     async fn run(
         &self,
         formatter: &Formatter,
         file: &Path,
         text: &str,
         commands: &dyn CommandRunner,
-    ) -> Option<String> {
+        confinement: &Confinement,
+    ) -> Result<Option<String>, TooSlow> {
+        let (Some(folder), Some(name)) = (file.parent(), file.to_str()) else { return Ok(None) };
         let request = CommandRequest {
             // It has to see the end of its input, and only a pipe inside the shell has one.
             command: format!("head -c {} | {}", text.len(), formatter.command),
-            cwd: file.parent()?.to_owned(),
+            cwd: folder.to_owned(),
             env: vec![
-                ("FILE".into(), file.to_str()?.to_owned()),
+                ("FILE".into(), name.to_owned()),
                 // The stand-in that rustup puts on PATH must not fetch a toolchain.
                 ("RUSTUP_AUTO_INSTALL".into(), "0".into()),
             ],
-            confinement: self.confinement.clone(),
+            confinement: confinement.clone(),
             terminal: None,
         };
         let work = async {
@@ -118,7 +129,7 @@ impl Formatters {
             let is_done = command.wait().await == Ok(0);
             String::from_utf8(all).ok().filter(|new| is_done && !new.trim().is_empty())
         };
-        timeout(LONGEST, work).await.ok()?
+        timeout(LONGEST, work).await.map_err(|_| TooSlow)
     }
 }
 
@@ -195,22 +206,40 @@ pub async fn after(shared: &Shared, context: &ToolContext, output: &mut ToolOutp
     let is_one = changed.len() == 1;
     for file in changed.iter_mut().filter(|file| !file.is_moved) {
         let Some(formatter) = formatters.find(&file.path, &context.cwd) else { continue };
-        let run = |text| formatters.run(&formatter, &file.path, text, &*context.commands);
+        if lock(&formatters.too_slow).contains(&formatter.command) {
+            continue;
+        }
+        let mode = context.session.permission_mode();
+        let Some(confinement) = (shared.options.helpers)(mode, formatter.helper) else { continue };
+        let run = |text| formatters.run(&formatter, &file.path, text, &*context.commands, &confinement);
         let new = async {
             if let Some(before) = &file.before
                 && !before.is_empty()
-                && run(before).await.as_ref() != Some(before)
+                && run(before).await?.as_ref() != Some(before)
             {
-                return None;
+                return Ok(None);
             }
-            run(&file.after).await.filter(|new| *new != file.after)
+            Ok(run(&file.after).await?.filter(|new| *new != file.after))
         };
         let new = tokio::select! {
             new = new => new,
             // The edit is made. Only its layout is left as it is.
             () = context.cancel.cancelled() => return,
         };
-        let Some(new) = new else { continue };
+        let new = match new {
+            Ok(Some(new)) => new,
+            Ok(None) => continue,
+            Err(TooSlow) => {
+                lock(&formatters.too_slow).insert(formatter.command);
+                let text = format!(
+                    "[{} took more than {} s, so it lays out nothing more in this session.]",
+                    formatter.name,
+                    LONGEST.as_secs()
+                );
+                output.content.push(ToolContent::Text { text });
+                continue;
+            }
+        };
         let name = shared.shown(&file.path, context);
         if write(context, &file.path, &new).await.is_none() {
             continue;

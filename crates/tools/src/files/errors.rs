@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use blinkcode_api::{ToolContext, ToolOutput};
 use blinkcode_protocol::ToolContent;
 
-use crate::tool::Shared;
+use crate::{Helper, tool::Shared};
 
 pub struct Changed {
     pub path: PathBuf,
@@ -28,11 +28,15 @@ pub async fn after(
     let mut changed: Vec<Changed> = changed.into_iter().collect();
     super::format::after(shared, context, &mut output, &mut changed).await;
     let Some(servers) = &shared.options.language_servers else { return output };
+    let mode = context.session.permission_mode();
+    let Some(confinement) = (shared.options.helpers)(mode, Helper::Found) else { return output };
     let mut found = Vec::new();
     for file in changed.into_iter().take(MOST_FILES) {
         let before = file.before.as_deref();
         tokio::select! {
-            more = servers.errors_after(&context.commands, &context.cwd, &file.path, before, &file.after) => {
+            more = servers.errors_after(
+                &context.commands, &confinement, &context.cwd, &file.path, before, &file.after,
+            ) => {
                 found.extend(more);
             }
             // The edit is made. Only the look at its errors is cut short.

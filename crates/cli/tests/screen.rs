@@ -40,6 +40,8 @@ fn say(terminal: &Terminal, text: &str) {
 }
 
 fn leave(mut terminal: Terminal) -> u32 {
+    // While it works, Ctrl+C stops the work and doesn't leave.
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for("ctrl+c again leaves").unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
@@ -56,7 +58,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
     stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
     stage.model.push(Reply::text("Fixed the **typo**."));
-    let terminal = open(&stage, &[], &[]);
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "fix the typo");

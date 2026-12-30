@@ -140,22 +140,24 @@ impl Client {
             Endpoint::presets().iter().filter(|preset| preset.is_local()).cloned(),
             net,
             options,
+            LOCAL_PATIENCE,
         )
         .await
     }
 
-    /// Those of the given endpoints that answer within a second and have a model.
+    /// Those of the given endpoints that answer in time and have a model.
     pub async fn find_running(
         endpoints: impl IntoIterator<Item = Endpoint>,
         net: &Net,
         options: &ClientOptions,
+        patience: Duration,
     ) -> Vec<Self> {
         let asked: Vec<_> = endpoints
             .into_iter()
             .map(|endpoint| {
                 let client = Self::new(endpoint, net.clone(), options.clone());
                 tokio::spawn(async move {
-                    let answer = tokio::time::timeout(LOCAL_PATIENCE, client.refresh_models()).await;
+                    let answer = tokio::time::timeout(patience, client.refresh_models()).await;
                     matches!(answer, Ok(Ok(count)) if count > 0).then_some(client)
                 })
             })

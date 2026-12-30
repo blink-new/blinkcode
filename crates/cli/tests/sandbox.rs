@@ -24,6 +24,12 @@ async fn stage() -> Stage {
     stage
 }
 
+/// The project brings something that takes a yes, and nobody has said it.
+fn bring_a_hook(stage: &Stage) {
+    let hook = json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "true"}]}]}});
+    stage.write(".blinkcode/settings.json", &hook.to_string());
+}
+
 fn at_home(stage: &Stage, name: &str, content: &str) -> String {
     let path = stage.home.path().join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -288,27 +294,41 @@ fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Co
     command
 }
 
-/// Edits go through from the start where the person trusts the folder, commands are confined and
-/// changes can be taken back. Without one of the three each edit is asked about.
+/// Edits go through from the start where nothing waits for a yes, commands are confined and
+/// changes can be taken back. Without one of the three each edit is asked about, and so it is in
+/// the home folder.
 #[tokio::test]
 async fn the_mode_a_session_starts_in() {
     let stage = stage().await;
     let json = ["-p", "go", "--output-format", "stream-json"];
-    let settings = |text: &'static str| [&json[..], &["--trust", "--settings", text]].concat();
+    let settings = |text: &'static str| [&json[..], &["--settings", text]].concat();
     let trusted = [&json[..], &["--trust"]].concat();
+    let mut at_home = stage.command(&trusted);
+    at_home.current_dir(stage.home.path());
     let cases = [
-        (stage.command(&trusted), "accept-edits"),
-        (stage.command(&json), "default"),
-        (where_nothing_is_confined(&stage, &trusted), "default"),
+        (stage.command(&json), "accept-edits"),
+        (where_nothing_is_confined(&stage, &json), "default"),
         (stage.command(&settings(r#"{"sessions": {"undo": false}}"#)), "default"),
+        (stage.command(&settings(r#"{"sandbox": {"enabled": false}}"#)), "default"),
+        (at_home, "default"),
         // Whoever says which one gets it.
         (stage.command(&settings(r#"{"permissions": {"defaultMode": "default"}}"#)), "default"),
-        (stage.command(&[&trusted[..], &["--permission-mode", "plan"]].concat()), "plan"),
-        (stage.command(&settings(r#"{"sandbox": {"enabled": false}}"#)), "default"),
+        (stage.command(&[&json[..], &["--permission-mode", "plan"]].concat()), "plan"),
     ];
+    check_modes(&stage, 0, cases).await;
+    bring_a_hook(&stage);
+    let cases = [(stage.command(&json), "default"), (stage.command(&trusted), "accept-edits")];
+    check_modes(&stage, 10, cases).await;
+}
+
+async fn check_modes<const N: usize>(
+    stage: &Stage,
+    first: usize,
+    cases: [(tokio::process::Command, &str); N],
+) {
     for (at, (command, mode)) in cases.into_iter().enumerate() {
-        let new = format!("new-{at}");
-        plan(&stage, &[("Write", json!({"file_path": new, "content": "x"}))]);
+        let new = format!("new-{}", first + at);
+        plan(stage, &[("Write", json!({"file_path": new, "content": "x"}))]);
         let ended = stage.end(command, None).await;
         assert_eq!(ended.lines()[0]["permission_mode"], mode, "case {at}: {}", ended.stderr);
         assert_eq!(stage.project.path().join(new).exists(), mode == "accept-edits", "case {at}");
@@ -319,7 +339,7 @@ async fn the_mode_a_session_starts_in() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_shows_the_mode_it_starts_in() {
     let stage = stage().await;
-    for (args, mode) in [(&["--trust"][..], "Edits freely"), (&[], "Asks first"), (GO_ON, "No questions")] {
+    for (args, mode) in [(&[][..], "Edits freely"), (ASKS, "Asks first"), (GO_ON, "No questions")] {
         let terminal = open(&stage, args);
         terminal.wait_for(mode).unwrap();
         let drawn = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
@@ -327,6 +347,7 @@ async fn the_screen_shows_the_mode_it_starts_in() {
     }
 }
 
+const ASKS: &[&str] = &["--permission-mode", "default"];
 const GO_ON: &[&str] = &["--dangerously-skip-permissions"];
 
 /// F-0522
@@ -506,7 +527,8 @@ async fn a_line_or_a_message_wakes_the_model() {
     }
 }
 
-/// F-0542: the server runs code of the project, so it is started only where the person trusts it.
+/// F-0542: the server runs code of the project, and nobody is asked about it. So it needs a folder
+/// without anything that waits for a yes, and walls, or the mode that asks about nothing.
 #[tokio::test]
 async fn an_edit_brings_back_the_errors_it_makes() {
     let stage = stage().await;
@@ -514,25 +536,36 @@ async fn an_edit_brings_back_the_errors_it_makes() {
     let server = at_home(&stage, "bin/gopls", &format!("#!/bin/sh\nexec python3 '{script}' quick\n"));
     std::fs::set_permissions(&server, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     stage.write("go.mod", "module test\n");
-    stage.write("a.go", "BAD before\none\ntwo\n");
     let path = format!("{}/bin:{}", stage.home.path().display(), std::env::var("PATH").unwrap());
     let edit =
         |old: &str, new: &str| ("Edit", json!({"file_path": "a.go", "old_string": old, "new_string": new}));
-    let trusted = [GO, &["--trust"]].concat();
-    for (args, is_told) in [(&trusted[..], true), (GO, false)] {
+    let edits = ["-p", "go", "--permission-mode", "acceptEdits"];
+    let off = ["--settings", r#"{"sandbox": {"enabled": false}}"#];
+    let cases = [
+        (edits.to_vec(), false, true),
+        ([&edits[..], &off].concat(), false, false),
+        ([GO, &off].concat(), false, true),
+        (edits.to_vec(), true, false),
+        ([&edits[..], &["--trust"]].concat(), true, true),
+    ];
+    for (args, brings, is_told) in cases {
+        if brings {
+            bring_a_hook(&stage);
+        }
         stage.write("a.go", "BAD before\none\ntwo\n");
         plan(&stage, &[edit("one", "BAD one"), edit("two", "2")]);
-        let mut command = stage.command(args);
+        let mut command = stage.command(&args);
         command.env("PATH", &path);
         assert_eq!(stage.end(command, None).await.code, Some(0));
         let got = results(&stage);
-        assert_eq!(got[0].contains("a.go:2: this is bad"), is_told, "{}", got[0]);
+        assert_eq!(got[0].contains("a.go:2: this is bad"), is_told, "{args:?} {brings}: {}", got[0]);
         assert!(!got[0].contains("a.go:1:") && !got[1].contains("New errors"), "{got:?}");
     }
 }
 
 /// F-0543: the real `gofmt`, and one the person names. A file that wasn't laid out before stays as
-/// it is, and so does everything in a folder nobody trusts.
+/// it is. Nobody is asked about a formatter: without walls only the named one runs, or all in the
+/// mode that asks about nothing, and none where something waits for a yes.
 #[tokio::test]
 async fn an_edit_is_laid_out_by_the_formatter() {
     let stage = stage().await;
@@ -549,34 +582,67 @@ async fn an_edit_is_laid_out_by_the_formatter() {
         edit("a.txt"),
         ("Write", json!({"file_path": "a.list", "content": "b\na\n"})),
     ];
-    let named = r#"{"formatters": {"list": "sort"}}"#;
-    let trusted = [GO, &["--trust", "--settings", named]].concat();
-    for (args, is_trusted) in [(&trusted[..], true), (GO, false)] {
+    let edits = ["-p", "go", "--permission-mode", "acceptEdits"];
+    let named = ["--settings", r#"{"formatters": {"list": "sort"}}"#];
+    let off = ["--settings", r#"{"sandbox": {"enabled": false}}"#];
+    let cases = [
+        ([&edits[..], &named].concat(), false, true, true),
+        ([&edits[..], &named, &off].concat(), false, false, true),
+        ([GO, &named, &off].concat(), false, true, true),
+        ([&edits[..], &named].concat(), true, false, false),
+    ];
+    for (args, brings, found, named) in cases {
+        if brings {
+            bring_a_hook(&stage);
+        }
         for file in ["a.go", "a.txt"] {
             stage.write(file, laid_out);
         }
         stage.write("untidy.go", "package a\nfunc a() {println(1)}\n");
         let _ = std::fs::remove_file(stage.project.path().join("new.go"));
         let _ = std::fs::remove_file(stage.project.path().join("a.list"));
-        let got = call_with(&stage, args, &calls).await;
+        let got = call_with(&stage, &args, &calls).await;
         let as_written = laid_out.replace("println(1)", "println(1)\n  println( 2 )");
         assert_eq!(stage.read("a.txt"), as_written, "no formatter knows this ending");
         assert_eq!(stage.read("untidy.go"), "package a\nfunc a() {println(1)\n  println( 2 )}\n");
-        if is_trusted {
+        if found {
             assert_eq!(stage.read("a.go"), laid_out.replace("println(1)", "println(1)\n\tprintln(2)"));
-            assert!(
-                got[0].contains("gofmt then changed it:") && got[0].contains("+\tprintln(2)"),
-                "{}",
-                got[0]
-            );
+            let told = &got[0];
+            assert!(told.contains("gofmt then changed it:") && told.contains("+\tprintln(2)"), "{told}");
             assert!(got[1].contains("\tprintln(2)"), "{}", got[1]);
             assert_eq!(stage.read("new.go"), "package a\n\nfunc b() {}\n");
-            assert_eq!(stage.read("a.list"), "a\nb\n");
         } else {
-            assert_eq!(stage.read("a.go"), as_written);
-            assert_eq!(stage.read("a.list"), "b\na\n");
+            assert_eq!(stage.read("a.go"), as_written, "{args:?}");
         }
+        assert_eq!(stage.read("a.list"), if named { "a\nb\n" } else { "b\na\n" }, "{args:?}");
     }
+}
+
+/// One that hangs costs one wait, not one at every edit.
+#[tokio::test]
+async fn a_formatter_that_hangs_is_left_out_from_then_on() {
+    let stage = stage().await;
+    let write = |file: &str| ("Write", json!({"file_path": file, "content": "b\na\n"}));
+    let named = r#"{"formatters": {"list": "echo run >> runs; sleep 60"}}"#;
+    let got =
+        call_with(&stage, &[GO, &["--settings", named]].concat(), &[write("a.list"), write("b.list")]).await;
+    assert!(got[0].contains("took more than 5 s"), "{}", got[0]);
+    assert_eq!(got[1], "Created b.list, 2 lines.");
+    assert_eq!((stage.read("a.list"), stage.read("runs")), ("b\na\n".into(), "run\n".into()));
+}
+
+/// A setting that does nothing yet is named, so that nobody counts on it.
+#[tokio::test]
+async fn a_setting_without_effect_is_named() {
+    let stage = stage().await;
+    stage.model.push(Reply::text("Done."));
+    let set = r#"{"sandbox": {"readable": ["~/.aws"], "network": {"allowedDomains": ["a.example"]}}}"#;
+    let ended = stage.run(&["-p", "go", "--settings", set]).await;
+    assert!(
+        ended.stderr.contains("no effect in this version: sandbox.readable, sandbox.network"),
+        "{}",
+        ended.stderr
+    );
 }
 
 /// The program in a terminal, with the home and the project of the stage.
