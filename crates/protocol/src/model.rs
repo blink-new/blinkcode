@@ -1,5 +1,7 @@
 //! One request to a model and the stream that answers it.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -36,7 +38,8 @@ pub struct ModelRequest {
     /// Kept apart from `messages` so it stays byte-for-byte the same between turns, which
     /// is what makes a provider's prompt cache hit.
     pub system: String,
-    pub messages: Vec<Message>,
+    /// Shared, not copied: a long conversation is megabytes, and it is sent on every call.
+    pub messages: Vec<Arc<Message>>,
     pub tools: Vec<ToolSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
