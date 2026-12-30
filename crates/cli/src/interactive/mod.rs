@@ -107,6 +107,7 @@ fn one_session(
         branch: folder.branch(),
         budget_usd: args.max_budget_usd,
         still: screen.no_motion,
+        can_undo: true,
         ..Options::default()
     });
     app.set_look(look.clone());

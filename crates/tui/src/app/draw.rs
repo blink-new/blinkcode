@@ -368,7 +368,7 @@ impl App {
             fact("Trust", &trust::notice(&self.held), None);
         }
         if self.options.can_undo {
-            fact("Undo", "/undo takes back every change, also what commands did", None);
+            fact("Undo", "/undo takes back changes to files, also those a command made", None);
         }
         for (index, idea) in self.options.ideas.iter().enumerate() {
             fact(if index == 0 { "Try" } else { "" }, idea, None);

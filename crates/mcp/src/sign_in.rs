@@ -24,7 +24,7 @@ use crate::{
     oauth_http::{OAuthHttp, is_safe},
     server::Server,
     text::one_line,
-    tokens::Tokens,
+    tokens::{Kept, Tokens},
 };
 
 /// Longer than any page takes, and short enough not to leave a port open for ever.
@@ -39,6 +39,7 @@ pub struct SignIn {
     server: Arc<Server>,
     session: AuthorizationSession,
     metadata: AuthorizationMetadata,
+    tokens: Tokens,
     callback: Url,
     state: String,
     answers: tokio::sync::Mutex<mpsc::Receiver<Url>>,
@@ -119,6 +120,7 @@ impl SignIn {
             server: start.server,
             session,
             metadata,
+            tokens: start.tokens,
             callback,
             state,
             answers: tokio::sync::Mutex::new(answers),
@@ -157,7 +159,8 @@ impl SignIn {
     }
 
     /// Wait until the browser comes back or an address is pasted, then get and save the tokens.
-    pub async fn finish(&self) -> Result<(), Error> {
+    /// Says where they are: a file is something the person must hear about.
+    pub async fn finish(&self) -> Result<Kept, Error> {
         let mut answers = self.answers.lock().await;
         let answer = tokio::time::timeout(WAIT, answers.recv()).await;
         let Ok(Some(answer)) = answer else {
@@ -174,7 +177,8 @@ impl SignIn {
         }
         let exchanged = self.session.handle_callback_url(answer.as_str()).await;
         exchanged.map_err(|error| self.failed(explain(&error)))?;
-        self.server.restart().await
+        let kept = self.tokens.kept().unwrap_or(Kept::Keychain);
+        self.server.restart().await.map(|()| kept)
     }
 
     fn failed(&self, reason: String) -> Error {

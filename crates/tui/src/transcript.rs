@@ -6,6 +6,7 @@
 use blinkcode_protocol::{
     Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult,
     event::{Todo, TodoStatus},
+    message::PROGRAM_MARKS,
     report::FileCount,
 };
 use serde_json::Value;
@@ -1035,12 +1036,10 @@ impl Body {
     }
 }
 
-/// The parts of a prompt that the person wrote. The program adds parts of its own, each
-/// beginning with one of these tags: the state of the machine in front of the first prompt,
-/// and notes such as the output of a hook.
+/// The parts of a prompt that the person wrote, without those the program puts beside them.
 fn own_parts(parts: &[Part]) -> Vec<&Part> {
     let is_ours = |part: &&Part| match part {
-        Part::Text { text } => text.starts_with("<environment>\n") || text.starts_with(PROGRAM_NOTE),
+        Part::Text { text } => PROGRAM_MARKS.iter().any(|mark| text.starts_with(mark)),
         _ => false,
     };
     // A message of one part is somebody's words, also when they begin like that.
@@ -1360,7 +1359,8 @@ mod tests {
         let mut transcript = Transcript::default();
         transcript.set_folder("/work/shop");
         let part = |text: &str| Part::Text { text: text.into() };
-        let parts = vec![part("<environment>\nDate: x\n</environment>"), part("fix it")];
+        let skill = part("<skill name=\"fix\" folder=\"/s\">\nBe careful\n</skill>");
+        let parts = vec![part("<environment>\nDate: x\n</environment>"), part("fix it"), skill];
         transcript.message(&Message { role: Role::User, parts }, 0);
         transcript.message(&Message::user("<environment>\nmine"), 0);
         for (id, path) in [("a", "/work/shop/src/a.rs"), ("b", "/work/shopping/b.rs")] {
@@ -1374,6 +1374,7 @@ mod tests {
         let shown = text(&mut transcript);
         assert_eq!(shown.matches("Told the model: The hook said no …").count(), 2, "{shown}");
         assert!(shown.contains("\ngo on\n") && !shown.contains("program-note"), "{shown}");
+        assert!(!shown.contains("Be careful"), "{shown}");
         assert!(shown.starts_with("fix it\n") && shown.contains("<environment>\nmine"), "{shown}");
         assert!(shown.contains("Read     src/a.rs\n") && shown.contains("/work/shopping/b.rs"), "{shown}");
     }
