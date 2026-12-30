@@ -3,8 +3,8 @@
 use std::path::{Component, Path, PathBuf};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
-use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
-use blinkcode_protocol::{Access, PermissionMode, RuleScope};
+use blinkcode_engine::{PermissionCheck, Verdict};
+use blinkcode_protocol::{Access, PermissionMode};
 
 /// Runs nothing, whoever asks.
 pub struct NoCommands;
@@ -25,12 +25,12 @@ impl CommandRunner for NoCommands {
 /// command runs, in no mode**: without the sandbox there would be nothing around it.
 pub struct CarefulPermissions {
     pub roots: Vec<PathBuf>,
-    /// Something that protects the person can't be honoured, so everything is asked about.
-    pub cautious: bool,
 }
 
-impl Permissions for CarefulPermissions {
-    fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+impl CarefulPermissions {
+    /// `cautious`: something that protects the person can't be honoured, so everything is asked
+    /// about.
+    pub fn check(&self, request: &PermissionCheck<'_>, cautious: bool) -> Verdict {
         let allow = |by: &str| Verdict::Allow { by: by.into(), confinement: Confinement::None };
         let ask = |reason: String| Verdict::Ask {
             reason,
@@ -45,7 +45,7 @@ impl Permissions for CarefulPermissions {
                          ready. Do what you can with the file tools, and say which command is left to run."
                         .into(),
             },
-            _ if self.cautious => ask("Your rules can't be applied, so every call is asked about.".into()),
+            _ if cautious => ask("Your rules can't be applied, so every call is asked about.".into()),
             _ if request.mode == PermissionMode::Bypass => allow("mode bypass"),
             Access::None => allow("touches nothing"),
             Access::Read { paths } if paths.iter().all(|path| self.is_inside(path)) => {
@@ -61,12 +61,6 @@ impl Permissions for CarefulPermissions {
         }
     }
 
-    fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
-        Err("rules are not part of this version yet".into())
-    }
-}
-
-impl CarefulPermissions {
     /// Follows links in the part of the path that exists, so a link can't lead outside.
     fn is_inside(&self, path: &Path) -> bool {
         if path.components().any(|part| part == Component::ParentDir) {
@@ -97,10 +91,10 @@ mod tests {
     }
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
-        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()], cautious };
+        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()] };
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
-        matches!(permissions.check(&check), Verdict::Allow { .. })
+        matches!(permissions.check(&check, cautious), Verdict::Allow { .. })
     }
 
     #[test]
