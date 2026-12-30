@@ -20,8 +20,9 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// What is shown, and for a file or a command also what is put into the prompt.
+    /// What is shown, and what is put into the prompt unless `value` says otherwise.
     pub label: String,
+    pub value: Option<String>,
     pub detail: String,
     /// More has to follow it, so choosing it doesn't send anything yet.
     pub wants_more: bool,
@@ -42,6 +43,17 @@ pub struct Menu {
     pub is_searching: bool,
     /// Stays the same while the list is open, so that nothing jumps while it changes.
     height: usize,
+}
+
+impl Item {
+    pub fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self { label: label.into(), value: None, detail: detail.into(), wants_more: false }
+    }
+
+    /// Choosing it doesn't send anything yet.
+    pub fn that_wants_more(self, wants_more: bool) -> Self {
+        Self { wants_more, ..self }
+    }
 }
 
 impl Menu {

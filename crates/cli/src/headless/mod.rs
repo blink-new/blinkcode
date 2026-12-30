@@ -25,7 +25,7 @@ use crate::{
 
 pub mod args;
 mod schema;
-mod stdin;
+pub mod stdin;
 
 use args::{InputFormat, OutputFormat, RunArgs};
 use schema::{CORRECTIONS, Schema};
