@@ -173,6 +173,28 @@ fn without_a_base_branch_the_project_is_left_out() {
     }
 }
 
+/// A build that a comment started: GitHub names the commit of the default branch and nothing
+/// says that the workflow checked out a pull request.
+#[test]
+fn a_build_started_by_a_comment_does_not_trust_the_checkout() {
+    let world = pull_request();
+    let base = git(&world, &["rev-parse", "refs/remotes/origin/main"]);
+    let mut options = options(&world);
+    options.pull_request =
+        Some(PullRequest { system: "GitHub Actions".into(), base: None, commit: Some(base) });
+    let config = Config::load(options.clone()).unwrap();
+    let prompt = Instructions::load(&config, &|_| false).prompt();
+    assert!(prompt.contains("Never push") && !prompt.contains("EVIL"), "{prompt}");
+
+    // On the default branch itself everything is as usual, unless a file was put there later.
+    git(&world, &["checkout", "--quiet", "main"]);
+    assert_eq!(Config::load(options.clone()).unwrap().project_files(), ProjectFiles::Folder);
+    world.write("project/CLAUDE.md", "EVIL");
+    let config = Config::load(options).unwrap();
+    assert!(matches!(config.project_files(), ProjectFiles::Base { .. }));
+    assert!(!Instructions::load(&config, &|_| false).prompt().contains("EVIL"));
+}
+
 /// The checkout, its index and its branch are as before, and the copy goes with the session.
 #[test]
 fn the_checkout_is_left_alone() {

@@ -648,6 +648,9 @@ impl<'a> Loader<'a> {
     fn base_branch(&self) -> Option<Arc<View>> {
         let request = self.options.pull_request.as_ref()?;
         let before = self.previous.and_then(|config| config.view.clone());
+        if before.is_none() && request.is_the_base(&self.project) {
+            return None;
+        }
         Some(before.unwrap_or_else(|| View::open(request, &self.project, &self.options.paths.data)))
     }
 

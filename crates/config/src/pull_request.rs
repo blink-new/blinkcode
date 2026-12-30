@@ -95,6 +95,14 @@ impl PullRequest {
         Self::from_vars(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
     }
 
+    /// Whether the checkout is that very commit, with no other orders in it. Then it is no pull
+    /// request, and the folder is read as usual.
+    pub(crate) fn is_the_base(&self, project: &Project) -> bool {
+        let Some(commit) = self.commit.as_ref().filter(|_| self.base.is_none()) else { return false };
+        let head = git::run(&project.root, &["rev-parse", "HEAD"], &[], None).unwrap_or_default();
+        String::from_utf8_lossy(&head).trim() == commit && differing(&project.root, Some(commit)).is_empty()
+    }
+
     fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let is = |name: &str| var(name).is_some_and(|value| !matches!(value.as_str(), "false" | "0"));
         let build = |system: &str, base: Option<String>, commit: Option<String>| {
@@ -107,6 +115,19 @@ impl PullRequest {
         let event = var("GITHUB_EVENT_NAME").unwrap_or_default();
         if is("GITHUB_ACTIONS") && (event.starts_with("pull_request") || var("GITHUB_BASE_REF").is_some()) {
             return build("GitHub Actions", var("GITHUB_BASE_REF"), None);
+        }
+        // These run for the default branch, and `GITHUB_SHA` is its commit. A workflow that answers a
+        // comment often checks out the pull request, which nothing here would say.
+        let answers = [
+            "issue_comment",
+            "issues",
+            "workflow_run",
+            "discussion_comment",
+            "discussion",
+            "repository_dispatch",
+        ];
+        if is("GITHUB_ACTIONS") && answers.contains(&event.as_str()) {
+            return build("GitHub Actions", None, var("GITHUB_SHA"));
         }
         if is("GITLAB_CI")
             && (var("CI_MERGE_REQUEST_IID").is_some() || var("CI_MERGE_REQUEST_TARGET_BRANCH_NAME").is_some())
