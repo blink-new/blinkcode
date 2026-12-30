@@ -6,8 +6,10 @@ mod common;
 
 use std::{fs, path::PathBuf};
 
-use blinkcode_protocol::{Access, Command, Decision, EventBody, Part, Question, TurnOutcome};
-use blinkcode_store::{LiveSession, SessionState, SessionWriter, Store, StoreError, WaitsFor};
+use blinkcode_protocol::{
+    Access, Command, Decision, EventBody, Part, PermissionMode, PlanAnswer, Question, TurnOutcome,
+};
+use blinkcode_store::{ForkPoint, LiveSession, SessionState, SessionWriter, Store, StoreError, WaitsFor};
 use common::*;
 
 fn turn(session: &SessionWriter, prompt: &str) {
@@ -97,11 +99,26 @@ fn another_window_sees_every_session_and_can_answer() {
     let now = short(&list.look(50).unwrap());
     assert!(now.contains(&("build it".into(), Stopped, "Which one?".into())), "{now:?}");
 
+    // A plan waits for its answer as well.
+    add(&builds, EventBody::TurnStarted { turn: 2 });
+    let plan = EventBody::PlanProposed { request_id: "p1".into(), plan: "1. Build".into() };
+    add(&builds, plan);
+    let now = list.look(50).unwrap();
+    assert!(matches!(now[0].waits_for.as_slice(), [WaitsFor::Plan { .. }]) && now[0].since.is_some());
+    let approve =
+        |mode| Command::AnswerPlan { request_id: "p1".into(), answer: PlanAnswer::Approve { mode } };
+    assert!(elsewhere.tell(builds.id(), &approve(PermissionMode::Bypass)).is_err());
+    elsewhere.tell(builds.id(), &approve(PermissionMode::Default)).unwrap();
+    add(&builds, EventBody::PlanAnswered { request_id: "p1".into(), approved: true });
+    let now = list.look(50).unwrap();
+    assert!(now.iter().all(|one| one.waits_for.is_empty()));
+
     // Its program goes away in the middle of the work.
     drop(asking);
     let now = list.look(50).unwrap();
     let gone = now.iter().find(|one| one.summary.title == "clean up").unwrap();
     assert_eq!((gone.state, gone.is_open, gone.waits_for.len()), (Stopped, false, 0));
+    assert_eq!(gone.since, None);
     let id = &gone.summary.id;
     let refused = elsewhere.tell(id, &Command::Interrupt).unwrap_err();
     assert!(matches!(refused, StoreError::NotOpen(_)), "{refused}");
@@ -113,7 +130,7 @@ fn only_words_and_answers_go_from_window_to_window() {
     let place = Place::new();
     let session = place.start();
     turn(&session, "go");
-    let bypass = Command::SetPermissionMode { mode: blinkcode_protocol::PermissionMode::Bypass };
+    let bypass = Command::SetPermissionMode { mode: PermissionMode::Bypass };
     assert!(place.store.tell(session.id(), &bypass).is_err());
     let entry = place.store.data().join("sessions/.open").join(session.id().to_string());
     fs::write(entry.join("1.json"), serde_json::to_vec(&bypass).unwrap()).unwrap();
@@ -141,5 +158,33 @@ fn a_killed_program_leaves_no_ghost() {
         let list = place.store.live(None).look(50).unwrap();
         assert_eq!((list.len(), list[0].is_open, list[0].state), (1, false, SessionState::Stopped));
         assert!(!entry.exists());
+    }
+}
+
+/// F-0495: the copies of a session, and where each began.
+#[test]
+fn the_copies_of_a_session_are_known() {
+    let place = Place::new();
+    let session = place.start();
+    add(&session, user("one"));
+    let second = add(&session, user("two"));
+    let copy = |at| place.store.fork(session.id(), at, new_in(&place.project)).unwrap();
+    let (whole, half) = (copy(ForkPoint::End), copy(ForkPoint::Before(second)));
+    add(&whole, user("all of it"));
+    add(&half, user("half of it"));
+    for with_index in [false, true] {
+        if with_index {
+            place.store.refresh_index().unwrap();
+        }
+        let mut forks: Vec<_> = place
+            .store
+            .forks(session.id())
+            .unwrap()
+            .into_iter()
+            .map(|fork| (fork.at, fork.session.id))
+            .collect();
+        forks.sort_by_key(|(at, _)| *at);
+        assert_eq!(forks, [(second - 1, half.id().clone()), (second, whole.id().clone())]);
+        assert!(place.store.forks(half.id()).unwrap().is_empty());
     }
 }

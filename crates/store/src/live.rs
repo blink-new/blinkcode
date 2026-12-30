@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
 };
 
-use blinkcode_protocol::{Command, EventBody, Part, Question, Role, TurnOutcome};
+use blinkcode_protocol::{Command, EventBody, Part, PermissionMode, PlanAnswer, Question, Role, TurnOutcome};
 use serde::Serialize;
 
 use crate::{
@@ -54,6 +54,11 @@ pub enum WaitsFor {
         request_id: String,
         questions: Vec<Question>,
     },
+    /// What it wants to do, in Markdown.
+    Plan {
+        request_id: String,
+        plan: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +69,8 @@ pub struct LiveSession {
     pub line: String,
     /// The oldest one first.
     pub waits_for: Vec<WaitsFor>,
+    /// When the turn began that works or waits.
+    pub since: Option<u64>,
     /// A program has it open.
     pub is_open: bool,
     pub folder: PathBuf,
@@ -109,11 +116,19 @@ impl Drop for Registered {
     }
 }
 
-/// What one window may say to another: what a person there could type, and no settings.
+/// What one window may say to another: what a person there could type, and no settings. The mode
+/// without limits is never one message away.
 fn may_be_told(command: &Command) -> bool {
+    if let Command::AnswerPlan { answer: PlanAnswer::Approve { mode }, .. } = command {
+        return *mode != PermissionMode::Bypass;
+    }
     matches!(
         command,
-        Command::Prompt { .. } | Command::Permission { .. } | Command::Answer { .. } | Command::Interrupt
+        Command::Prompt { .. }
+            | Command::Permission { .. }
+            | Command::Answer { .. }
+            | Command::AnswerPlan { .. }
+            | Command::Interrupt
     )
 }
 
@@ -136,6 +151,7 @@ struct Followed {
 
 #[derive(Debug, Clone)]
 struct Seen {
+    since: Option<u64>,
     state: SessionState,
     line: String,
     waits_for: Vec<WaitsFor>,
@@ -226,6 +242,7 @@ impl LiveList {
             state: seen.state,
             line: seen.line,
             waits_for: seen.waits_for,
+            since: seen.since,
             is_open,
             folder,
         }
@@ -265,7 +282,7 @@ impl LiveList {
 
 impl Seen {
     fn nothing() -> Self {
-        Self { state: SessionState::Done, line: String::new(), waits_for: Vec::new() }
+        Self { since: None, state: SessionState::Done, line: String::new(), waits_for: Vec::new() }
     }
 
     /// From the end back to where the last turn of the main agent began or ended.
@@ -289,9 +306,13 @@ impl Seen {
                 }
                 match body {
                     EventBody::TurnFinished { outcome, .. } if of_main => turn = Some(Some(*outcome)),
-                    EventBody::TurnStarted { .. } if of_main => turn = Some(None),
+                    EventBody::TurnStarted { .. } if of_main => {
+                        turn = Some(None);
+                        seen.since = Some(record.at);
+                    }
                     EventBody::PermissionResolved { request_id, .. }
-                    | EventBody::QuestionAnswered { request_id, .. } => {
+                    | EventBody::QuestionAnswered { request_id, .. }
+                    | EventBody::PlanAnswered { request_id, .. } => {
                         answered.insert(request_id.clone());
                     }
                     body => {
@@ -312,6 +333,9 @@ impl Seen {
         if seen.state != SessionState::NeedsYou {
             seen.waits_for.clear();
         }
+        if !matches!(seen.state, SessionState::NeedsYou | SessionState::Works) {
+            seen.since = None;
+        }
         seen
     }
 }
@@ -319,7 +343,9 @@ impl Seen {
 impl WaitsFor {
     pub fn request_id(&self) -> &str {
         match self {
-            Self::Permission { request_id, .. } | Self::Questions { request_id, .. } => request_id,
+            Self::Permission { request_id, .. }
+            | Self::Questions { request_id, .. }
+            | Self::Plan { request_id, .. } => request_id,
         }
     }
 }
@@ -340,6 +366,9 @@ fn waits_for(body: &EventBody) -> Option<WaitsFor> {
         }
         EventBody::QuestionAsked { request_id, questions } => {
             Some(WaitsFor::Questions { request_id: request_id.clone(), questions: questions.clone() })
+        }
+        EventBody::PlanProposed { request_id, plan } => {
+            Some(WaitsFor::Plan { request_id: request_id.clone(), plan: plan.clone() })
         }
         _ => None,
     }

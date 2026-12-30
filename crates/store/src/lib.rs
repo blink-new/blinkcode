@@ -52,4 +52,4 @@ pub use session::{
     Appended, BrokenLine, EventKind, ForkPoint, LongText, NewSession, OutputFile, Prompt, Record, RecordBody,
     Recovery, Replay, SaveProblem, SessionId, SessionReader, SessionWriter, Spent,
 };
-pub use store::{CleanReport, CleanRules, Store};
+pub use store::{CleanReport, CleanRules, Fork, Store};

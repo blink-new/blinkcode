@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_protocol::{Command, Decision, Part};
+use blinkcode_protocol::{Command, Decision, Part, PermissionMode, PlanAnswer};
 use blinkcode_store::{ExportOptions, LiveSession, SessionId, SessionState, Store, WaitsFor};
 use serde_json::{Value, json};
 
@@ -142,6 +142,19 @@ fn read_answer(waits_for: &WaitsFor, answer: &str) -> Result<Command, Failure> {
             };
             Ok(Command::Permission { request_id, decision })
         }
+        WaitsFor::Plan { plan, .. } => {
+            let answer = match answer.trim() {
+                "" => {
+                    return Err((Exit::Usage, format!("{plan}\n\nAnswer yes, or what should be different.")));
+                }
+                yes if yes.eq_ignore_ascii_case("yes") => {
+                    PlanAnswer::Approve { mode: PermissionMode::Default }
+                }
+                no if no.eq_ignore_ascii_case("no") => PlanAnswer::Revise { feedback: None },
+                words => PlanAnswer::Revise { feedback: Some(words.to_owned()) },
+            };
+            Ok(Command::AnswerPlan { request_id, answer })
+        }
         WaitsFor::Questions { questions, .. } => {
             let [question] = questions.as_slice() else {
                 return Err((
@@ -183,6 +196,7 @@ fn row(one: &LiveSession) {
         let asks = match waits_for {
             WaitsFor::Permission { title, .. } => title.as_str(),
             WaitsFor::Questions { questions, .. } => questions.first().map_or("", |one| &one.question),
+            WaitsFor::Plan { .. } => "whether to do this plan",
         };
         out::line(&format!("    asks: {asks}"));
     }
