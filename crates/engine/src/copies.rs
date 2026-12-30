@@ -11,6 +11,7 @@ use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 #[cfg(test)]
 use blinkcode_swarm::Claim;
 use blinkcode_swarm::{CopyFiles, Place as Copy};
+use serde_json::json;
 
 use crate::{PermissionCheck, Permissions, Verdict, host::AgentHost, meter::Meter, place::Place};
 
@@ -85,9 +86,10 @@ impl InCopy {
                 };
                 let access = Access::Write { paths: self.all_in_project(paths) };
                 match self.as_in_project(request, &access, mode) {
-                    Verdict::Allow { confinement, .. } => {
-                        Verdict::Allow { by: "its own copy of the project".into(), confinement }
-                    }
+                    Verdict::Allow { .. } => Verdict::Allow {
+                        by: "its own copy of the project".into(),
+                        confinement: self.of_a_command(request),
+                    },
                     other => other,
                 }
             }
@@ -118,6 +120,22 @@ impl InCopy {
     fn as_in_project(&self, request: &PermissionCheck<'_>, access: &Access, mode: PermissionMode) -> Verdict {
         let cwd = self.in_project(request.cwd).swap_remove(0);
         self.held(self.rules.check(&PermissionCheck { access, mode, cwd: &cwd, ..*request }))
+    }
+
+    /// What a command is held to here. It comes with an edit for what runs by itself after one, such
+    /// as a formatter: the worker may have changed what that program reads, so it is held to the
+    /// copy like any command of the worker.
+    fn of_a_command(&self, request: &PermissionCheck<'_>) -> Confinement {
+        let command = "true".to_owned();
+        let access = Access::Execute { command, cwd: self.project.clone(), unconfined_reason: None };
+        let input = json!({"command": "true"});
+        let check = PermissionCheck { tool: "Bash", input: &input, access: &access, ..*request };
+        match self.as_in_project(&check, &access, request.mode) {
+            Verdict::Allow { confinement, .. } | Verdict::Ask { confinement, .. } => confinement,
+            Verdict::Deny { .. } => {
+                Confinement::Sandbox { writable: Vec::new(), unreadable: Vec::new(), network: false }
+            }
+        }
     }
 
     /// The names a file of the copy has in the project: where it really is comes first, then what
@@ -187,8 +205,6 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
 #[cfg(test)]
 mod tests {
     use std::fs;
-
-    use serde_json::json;
 
     use super::*;
 
@@ -356,6 +372,20 @@ mod tests {
         assert!(is_no(&write(PermissionMode::DontAsk, "ci/run.yml")), "nobody is asked, so it is a no");
         assert!(matches!(write(PermissionMode::Plan, "app/new.rs"), Verdict::Ask { .. }));
         assert!(is_no(&write(PermissionMode::Default, "other/new.rs")));
+    }
+
+    /// A formatter runs after an edit, and a worker can change its settings in its copy. So what it
+    /// may write goes with the edit, and is the copy alone.
+    #[test]
+    fn what_runs_after_an_edit_is_held_to_the_copy() {
+        let folders = folders();
+        let edit = || Access::Write { paths: vec![folders.root.join("app/new.rs")] };
+        let Verdict::Allow { confinement, .. } = folders.say(edit()) else { panic!("it is its own file") };
+        let Confinement::Sandbox { writable, unreadable, .. } = confinement else { panic!("no walls") };
+        assert_eq!(writable, [folders.root.clone()]);
+        assert!(unreadable.contains(&folders.root.join("secrets")));
+        let free = folders.say_in(PermissionMode::Default, false, edit());
+        assert!(matches!(free, Verdict::Allow { confinement: Confinement::None, .. }), "{free:?}");
     }
 
     /// Without walls the rules are all there is, so they see the real folder as well.
