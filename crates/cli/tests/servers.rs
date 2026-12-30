@@ -298,7 +298,7 @@ async fn a_sign_in_is_kept_in_the_keychain_of_gnome() {
 }
 
 async fn lasts(stage: &Stage, keychain: &Keychain) {
-    let office = Office::new(Manners { lasts: 1, ..Manners::default() }).await;
+    let office = Office::new(Manners { lasts: 1, padding: 3_000, ..Manners::default() }).await;
     let run = async |args: &[&str]| {
         let ended = stage.end(keychain.command(stage, args), None).await;
         assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
