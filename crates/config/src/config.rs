@@ -17,8 +17,8 @@ use crate::{
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Member, Node},
-    merge::{force, from_claude, merge, take},
-    origin::{Level, Origin, Problem, Severity},
+    merge::{force, from_claude, merge, put, take},
+    origin::{Level, Levels, Origin, Problem, Severity},
     policy::{Policies, PolicyError, PolicySource, Refused},
     project::Project,
     pull_request::View,
@@ -47,6 +47,8 @@ pub struct Options {
     pub company: Vec<ExtraPolicy>,
     /// Folders to use as plugins for this session.
     pub plugin_folders: Vec<PathBuf>,
+    /// Whose files count. All of them, unless somebody leaves some out for a run.
+    pub levels: Levels,
     /// Set in CI with [`PullRequest::detect`]. The project's settings, instructions and skills are
     /// then read from the base branch, and [`Config::project_files`] says what was used.
     pub pull_request: Option<PullRequest>,
@@ -69,6 +71,7 @@ impl Options {
                 .collect(),
             company: Vec::new(),
             plugin_folders: Vec::new(),
+            levels: Levels::ALL,
             pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
@@ -187,6 +190,11 @@ impl Config {
     /// All levels together.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Whose files count in this session.
+    pub fn levels(&self) -> Levels {
+        self.options.levels
     }
 
     pub fn paths(&self) -> &Paths {
@@ -815,6 +823,10 @@ impl<'a> Loader<'a> {
 
     /// `.mcp.json` holds what `mcpServers` holds in the settings.
     fn mcp_json(&mut self, file: &Path) {
+        // Nothing in it only protects.
+        if !self.options.levels.has(Level::Project) {
+            return;
+        }
         self.stamps.push((file.into(), Stamp::of(file)));
         match self.text(Level::Project, file) {
             Ok(text) => self.document(
@@ -873,12 +885,22 @@ impl<'a> Loader<'a> {
         }
         let node = match parsed.root {
             Some(root) => {
-                let mut check = Check::new(Origin { level, file: file.into(), line: 0 }, Some(&self.trust));
+                // What is kept of a file that is left out only protects, so it waits for no yes.
+                let trust = self.options.levels.has(level).then_some(&self.trust);
+                let mut check = Check::new(Origin { level, file: file.into(), line: 0 }, trust);
                 check.foreign = foreign;
                 let node = check.settings(read(root));
-                self.problems.append(&mut check.problems);
-                self.held.append(&mut check.held);
-                node
+                if self.options.levels.has(level) {
+                    self.problems.append(&mut check.problems);
+                    self.held.append(&mut check.held);
+                    node
+                } else {
+                    // A refusal that can't be read makes the session careful here too. The rest of
+                    // the file is nobody's concern now.
+                    let is_unsafe = |problem: &Problem| problem.severity == Severity::Unsafe;
+                    self.problems.extend(check.problems.into_iter().filter(is_unsafe));
+                    kept_of(node, level)
+                }
             }
             None => Node::new(Kind::Object(Vec::new())),
         };
@@ -1072,6 +1094,20 @@ impl<'a> Loader<'a> {
 fn limits_of(node: Node) -> (Node, Node) {
     let fields = fields_of(&Settings::SHAPE);
     split(node, fields, |field| crate::check::GUARDS.contains(&field.key))
+}
+
+/// What a file still says when its level is left out: all that only protects, and which servers and
+/// plugins the person switched off. That is also how a no to a project's server is remembered.
+fn kept_of(node: Node, level: Level) -> Node {
+    let (mut kept, rest) = limits_of(node);
+    for kind in ["mcpServers", "plugins"].into_iter().filter(|_| level != Level::Project) {
+        let Some(mut switches) = rest.at(&["enabled", kind]).cloned() else { continue };
+        if let Kind::Object(members) = &mut switches.kind {
+            members.retain(|member| member.value.kind == Kind::Text("off".into()));
+        }
+        put(&mut kept, &format!("enabled.{kind}"), switches);
+    }
+    kept
 }
 
 fn split(node: Node, fields: &'static [Field], protects: fn(&Field) -> bool) -> (Node, Node) {
