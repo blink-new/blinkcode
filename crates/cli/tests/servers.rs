@@ -341,3 +341,60 @@ async fn lasts(stage: &Stage, keychain: &Keychain) {
     let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
     assert_eq!(listed[0]["state"], "needs_sign_in");
 }
+
+/// F-0357, SAFE-186: another program lists our tools and calls them, inside the same rules.
+#[tokio::test]
+async fn another_program_uses_our_tools() {
+    let stage = Stage::new([]).await;
+    let inside = stage.write("a.txt", "hello from the project");
+    let outside = stage.home.path().join("secret.txt");
+    std::fs::write(&outside, "nobody may read this").unwrap();
+    let client = async |options: &[&str], calls: &[(&str, Value)]| {
+        let mut child =
+            stage.command(&[&["mcp", "serve"], options].concat()).stdin(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut ask = async |id: usize, method: &str, params: Value| {
+            let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+            input.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(20), output.next_line()).await.unwrap();
+            let answer: Value = serde_json::from_str(&line.unwrap().unwrap()).unwrap();
+            assert_eq!(answer["id"], id, "{answer}");
+            answer["result"].clone()
+        };
+        let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "another program", "version": "1"}});
+        assert_eq!(ask(0, "initialize", hello).await["serverInfo"]["name"], "blinkcode");
+        let mut results = vec![ask(1, "tools/list", json!({})).await];
+        for (at, (name, input)) in calls.iter().enumerate() {
+            results.push(ask(at + 2, "tools/call", json!({"name": name, "arguments": input})).await);
+        }
+        drop(input);
+        let ended = ended(child).await;
+        assert_eq!(ended.code, Some(0), "it ends with its client: {}", ended.stderr);
+        results
+    };
+    let write = ("Write", json!({"file_path": stage.project.path().join("new.txt"), "content": "new"}));
+    let calls = [("Read", json!({"file_path": inside})), ("Read", json!({"file_path": outside})), write];
+    let results = client(&[], &calls).await;
+    let names: Vec<&str> =
+        results[0]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+    for name in ["Read", "Edit", "Write", "Grep", "Glob"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    assert!(!names.contains(&"Bash") && !names.contains(&"Task"), "only what works here: {names:?}");
+    let said = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+    assert!(said(&results[1]).contains("hello from the project"));
+    for refused in &results[2..] {
+        assert_eq!(refused["isError"], true);
+        assert!(said(refused).contains("nobody is here to give it"), "{refused}");
+    }
+    assert!(!stage.project.path().join("new.txt").exists());
+
+    let results = client(&["--permission-mode", "acceptEdits"], &calls).await;
+    assert_eq!(results[2]["isError"], true, "still nothing outside the project");
+    assert_ne!(results[3]["isError"], true, "{}", results[3]);
+    assert_eq!(stage.read("new.txt"), "new");
+    let sessions = stage.run(&["-p", "--continue", "go on"]).await;
+    assert!(sessions.stderr.contains("no session in this folder"), "it leaves none: {}", sessions.stderr);
+}

@@ -440,7 +440,13 @@ impl blinkcode_mcp::Toolbox for Ours {
         nothing::context(cancel, tokio::sync::mpsc::unbounded_channel().0)
     }
 
-    async fn admit(&self, tool: &str, access: &Access, _context: &mut ToolContext) -> Result<(), String> {
+    async fn admit(
+        &self,
+        tool: &str,
+        _input: &Value,
+        access: &Access,
+        _context: &mut ToolContext,
+    ) -> Result<(), String> {
         note(&format!("admit {tool} {access:?}"));
         if tool == "Change" { Err("no rule allows it".into()) } else { Ok(()) }
     }

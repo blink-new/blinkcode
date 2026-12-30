@@ -34,7 +34,13 @@ pub trait Toolbox: Send + Sync {
     /// Decide on a call. Every one comes through here with what it needs, and an `Err` refuses it
     /// with the reason, so a program that connects to us has no more rights than the person's
     /// rules give. The context may be changed, for example to confine a command.
-    async fn admit(&self, tool: &str, access: &Access, context: &mut ToolContext) -> Result<(), String>;
+    async fn admit(
+        &self,
+        tool: &str,
+        input: &Value,
+        access: &Access,
+        context: &mut ToolContext,
+    ) -> Result<(), String>;
 }
 
 /// Speak MCP on standard input and output until the other side hangs up. Nothing else in the
@@ -105,7 +111,7 @@ impl BoxServer {
             Ok(access) => access,
             Err(error) => return refused(error.to_string()),
         };
-        if let Err(reason) = self.toolbox.admit(name, &access, &mut context).await {
+        if let Err(reason) = self.toolbox.admit(name, &input, &access, &mut context).await {
             return refused(format!("not allowed: {reason}"));
         }
         Ok(match tool.run(input, context).await {

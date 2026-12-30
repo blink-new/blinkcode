@@ -6,6 +6,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+pub mod serve;
 
 use std::{
     path::{Path, PathBuf},
