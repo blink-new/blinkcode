@@ -47,6 +47,13 @@ pub trait RunningCommand: Send {
     async fn stop(&mut self, grace: Duration) -> Result<(), CommandError>;
     /// The exit code, or 128 plus the signal that ended it.
     async fn wait(&mut self) -> Result<i32, CommandError>;
+    /// Whether anything it started still runs, the shell itself included. When that can't be
+    /// told, it counts as alive.
+    fn is_alive(&mut self) -> bool {
+        true
+    }
+    /// Let go of it without ending it, for a server that must outlive the program.
+    fn detach(self: Box<Self>);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
