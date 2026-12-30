@@ -64,7 +64,7 @@ What works differently:
 
 - **Only HTTP and HTTPS go through the proxy**, and what else speaks to it. SSH, and with it `git push` to an address like `git@…`, runs outside, and so do databases elsewhere.
 - **A new crate** has to be fetched outside: Cargo has one folder for all projects, and a command that could write there could change what other projects build. Go, npm, pip and uv fetch into their own cache.
-- **On macOS, Go and other programs that let the system check a certificate** can't connect to HTTPS, because the service that does it would open a way around the proxy.
+- **On macOS, Go can't check certificates**, so `go get` and programs written in Go reach no HTTPS host, and `curl` misses a few. They ask a service of the system, which would load any address that a certificate names, around the proxy.
 
 - **On macOS, `ps` and `top`** don't start, because they run as root. **Java** reaches its own servers on `localhost` only with `-Djava.net.preferIPv4Stack=true`. A program that starts a session of its own is confined, but isn't ended with its command.
 - **Signing with GPG** needs to run outside.
