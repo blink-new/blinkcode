@@ -78,7 +78,8 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `permissions` | Rules, shell parsing, the decision | `protocol` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
-| `tools` | Built-in tools | `api` |
+| `tools` | Built-in tools | `api`, `lsp`, `net` |
+| `lsp` | New errors after an edit, from the language servers a person has | `api` |
 | `mcp` | MCP client, its sign-in, and our own MCP server | `api` |
 | `engine` | The loop, subagents, swarm, compaction, hooks, budgets | all of the above |
 | `tui` | The screen | `protocol` |
@@ -126,18 +127,18 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
 | `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason` |
 | `BashOutput`, `KillShell` | `shell_id`, `filter`, `input`, `timeout`; `shell_id` |
-| `WebFetch`, `WebSearch` | `url`, `prompt`; `query`, `allowed_domains`, `blocked_domains` |
+| `WebFetch`, `WebSearch` | `url`, `offset`; `query`, `allowed_domains`, `blocked_domains` |
 | `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
 | `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation`, `resume` |
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
-- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them.
+- **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them, or to `EditForm::Patch`, where GPT models get `apply_patch` instead of `Edit`.
 - **An error teaches.** It says what was wrong, what the arguments are, and what to do next.
 - **Results are limited.** The start and the end are kept, the whole goes to a file, and the result says where.
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
-- After an edit the model gets a short diff, and the errors a language server reports, when one is there.
+- After an edit the model gets a short diff and, when `ToolOptions::language_servers` is set, the errors that are new. Only servers the person has installed are used.
 
 ## Permissions
 
