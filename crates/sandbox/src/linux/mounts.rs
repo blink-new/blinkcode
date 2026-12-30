@@ -9,7 +9,7 @@ use std::{
 
 use super::{Options, sockets};
 use crate::{
-    plan::{Filler, Plan, Rule, real},
+    plan::{Filler, Lookup, Plan, Rule},
     runner::Confined,
 };
 
@@ -27,6 +27,7 @@ pub fn add(
     plan: &Plan,
     made: &[(PathBuf, Filler)],
     confined: &Confined<'_>,
+    lookup: &Lookup,
 ) -> Result<(), String> {
     let base = if plan.rules.iter().any(|(path, rule)| path == Path::new("/") && *rule <= Rule::Pinned) {
         "--bind"
@@ -35,8 +36,11 @@ pub fn add(
     };
     // Order matters: `/` brings the computer's own `/dev`, `/proc` and `/run` along.
     options.add([base, "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-    let runs: BTreeSet<PathBuf> =
-        ["/run", "/var/run"].iter().map(|run| real(Path::new(run))).filter(|run| run.is_dir()).collect();
+    let runs: BTreeSet<PathBuf> = ["/run", "/var/run"]
+        .iter()
+        .map(|run| lookup.real(Path::new(run)))
+        .filter(|run| run.is_dir())
+        .collect();
     for run in &runs {
         cover(options, run, "0555");
     }
@@ -68,18 +72,20 @@ pub fn add(
             && plan.rule(place) != Some(Rule::Hidden)
             && !confined.sockets.iter().any(|opened| opened == place)
     };
-    let outside = sockets::outside(Path::new("/proc"))?;
+    let outside = sockets::outside(Path::new("/proc"), lookup)?;
     let sockets: Vec<_> = outside.into_iter().filter(|socket| is_open(socket)).collect();
-    let mut covered = BTreeSet::new();
+    // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those that
+    // are made there later.
+    let is_named = |folder: &Path| plan.rules.iter().any(|(path, _)| path == folder);
+    let folders: BTreeSet<_> = sockets.iter().filter_map(|socket| socket.parent()).collect();
+    let covered: BTreeSet<_> =
+        folders.into_iter().filter(|folder| !is_named(folder) && has_only(folder, &sockets)).collect();
+    for folder in &covered {
+        cover(options, folder, "0555");
+    }
     for socket in &sockets {
-        // One cover for all of a folder like `/tmp/.X11-unix` is quicker, and it also hides those
-        // that are made there later.
-        let is_named = |folder: &Path| plan.rules.iter().any(|(path, _)| path == folder);
-        let folder = socket.parent().filter(|folder| !is_named(folder) && has_only(folder, &sockets));
-        match folder {
-            Some(folder) if !covered.insert(folder) => {}
-            Some(folder) => cover(options, folder, "0555"),
-            None => options.add([OsStr::new("--ro-bind"), OsStr::new("/dev/null"), socket.as_os_str()]),
+        if !socket.parent().is_some_and(|folder| covered.contains(folder)) {
+            options.add([OsStr::new("--ro-bind"), OsStr::new("/dev/null"), socket.as_os_str()]);
         }
     }
     Ok(())

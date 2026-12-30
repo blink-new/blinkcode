@@ -10,10 +10,11 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use crate::{
-    plan::{Plan, Rule, Wanted},
+    plan::{Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
 };
@@ -61,6 +62,10 @@ impl Walls {
         None
     }
 
+    pub fn pause(&self, longest: Duration) {
+        std::thread::sleep(crate::running::PAUSE.min(longest));
+    }
+
     pub fn kill(&self) {}
 }
 
@@ -81,6 +86,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         at_home: confined.at_home,
         kept: confined.kept,
         is_placeholder: &|_| false,
+        lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
     policy.folders(&plan);

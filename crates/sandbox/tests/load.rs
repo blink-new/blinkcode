@@ -12,8 +12,9 @@ use support::Ground;
 
 /// The virtual Mac of GitHub takes three to four times as long as a real one for each part of it:
 /// `sandbox-exec` alone, without a rule of ours, is most of the time. Its Linux machines differ
-/// too: the same program adds 8 ms on those with an Intel processor, and 12 to 16 ms on AMD.
-const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 50 } else { 20 });
+/// too: the same program adds 6 to 9 ms on those with an Intel processor, and 11 to 14 ms on AMD,
+/// where each place that bubblewrap binds takes three times as long.
+const LIMIT: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 50 } else { 15 });
 
 /// In a project with the usual files, and with everything there is to hide and to protect.
 #[tokio::test]
