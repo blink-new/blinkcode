@@ -12,17 +12,18 @@ use blinkcode_protocol::PermissionMode;
 use serde_json::Value;
 
 use crate::{
-    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, McpServer, Paths, PermissionRule,
-    Settings, Switch,
+    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
+    PermissionRule, ProjectFiles, PullRequest, Settings, Switch,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
-    jsonc::{self, Edit, Kind, Node},
+    jsonc::{self, Edit, Kind, Member, Node},
     merge::{force, from_claude, merge, take},
     origin::{Level, Origin, Problem, Severity},
     policy::{Policies, PolicyError, PolicySource, Refused},
     project::Project,
+    pull_request::View,
     secrets::has_secret,
-    shape::Shaped,
+    shape::{Field, Shape, Shaped, Who},
     start::{Checker, Item, approve_files, keep_contents},
     trust::{self, Folder, Trust},
 };
@@ -41,10 +42,14 @@ pub struct Options {
     pub command_line: Vec<(String, String)>,
     /// `BLINKCODE_MODEL` and the like. See [`Options::new`].
     pub environment: Vec<(String, String)>,
-    /// Rules from the account service or from a program that starts us. They only add limits.
+    /// Rules from the account service or from a program that starts us. They only add limits;
+    /// other settings in them count like environment variables.
     pub company: Vec<ExtraPolicy>,
     /// Folders to use as plugins for this session.
     pub plugin_folders: Vec<PathBuf>,
+    /// Set in CI with [`PullRequest::detect`]. The project's settings, instructions and skills are
+    /// then read from the base branch, and [`Config::project_files`] says what was used.
+    pub pull_request: Option<PullRequest>,
     pub(crate) session: Folder,
     pub(crate) session_edits: Vec<Edit>,
 }
@@ -64,6 +69,7 @@ impl Options {
                 .collect(),
             company: Vec::new(),
             plugin_folders: Vec::new(),
+            pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
         }
@@ -105,6 +111,10 @@ pub struct Config {
     held: Vec<HeldBack>,
     cautious: bool,
     stamps: Vec<(PathBuf, Option<Stamp>)>,
+    /// What device management had, to notice a change.
+    managed: Vec<Option<String>>,
+    /// What is read in place of the checkout, in the build of a pull request.
+    view: Option<Arc<View>>,
 }
 
 /// Settings can hold keys, for example in `env`, so a printed `Config` shows none of them.
@@ -151,7 +161,9 @@ impl Config {
     ///
     /// Cheap enough to call before every model call: it looks at file dates only.
     pub fn reload(&self) -> Result<Option<Self>, PolicyError> {
-        if self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp) {
+        let managed = self.options.paths.managed.iter().map(Managed::read);
+        let same = managed.eq(self.managed.iter().cloned().map(Ok));
+        if same && self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp) {
             return Ok(None);
         }
         let new = Loader::new(self.options.clone(), Some(self)).load()?;
@@ -183,6 +195,21 @@ impl Config {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Where the project's settings, instructions and skills were read from. Show it at the start
+    /// of a build when it isn't [`ProjectFiles::Folder`].
+    pub fn project_files(&self) -> ProjectFiles {
+        self.view.as_ref().map(|view| view.origin.clone()).unwrap_or_default()
+    }
+
+    /// The project as its settings, instructions and skills are read.
+    pub(crate) fn read_project(&self) -> Project {
+        self.view.as_ref().map_or_else(|| self.project.clone(), |view| view.project(&self.project))
+    }
+
+    pub(crate) fn view(&self) -> Option<&Arc<View>> {
+        self.view.as_ref()
     }
 
     pub fn policy(&self) -> &Policies {
@@ -571,6 +598,8 @@ struct Loader<'a> {
     problems: Vec<Problem>,
     held: Vec<HeldBack>,
     stamps: Vec<(PathBuf, Option<Stamp>)>,
+    managed: Vec<Option<String>>,
+    view: Option<Arc<View>>,
 }
 
 impl<'a> Loader<'a> {
@@ -596,12 +625,15 @@ impl<'a> Loader<'a> {
             sources: Vec::new(),
             policies: Policies::default(),
             held: Vec::new(),
+            managed: Vec::new(),
+            view: None,
         }
     }
 
     fn load(mut self) -> Result<Config, PolicyError> {
         // The company comes first: nothing else is read before its rules are known.
         self.company()?;
+        self.view = self.base_branch();
         let user = self.options.paths.user_settings();
         let claude = self.person(&user);
         self.project(claude);
@@ -611,9 +643,30 @@ impl<'a> Loader<'a> {
         Ok(self.finish())
     }
 
+    /// In the build of a pull request, the files of its base branch. It stays the same as long as
+    /// the session lives.
+    fn base_branch(&self) -> Option<Arc<View>> {
+        let request = self.options.pull_request.as_ref()?;
+        let before = self.previous.and_then(|config| config.view.clone());
+        if before.is_none() && request.is_the_base(&self.project) {
+            return None;
+        }
+        Some(before.unwrap_or_else(|| View::open(request, &self.project, &self.options.paths.data)))
+    }
+
+    fn seen(&self, file: &Path) -> PathBuf {
+        self.view.as_ref().map_or_else(|| file.to_owned(), |view| view.seen(file))
+    }
+
     fn company(&mut self) -> Result<(), PolicyError> {
-        let mut texts: Vec<(PathBuf, String)> = Vec::new();
-        for folder in self.options.paths.company.clone() {
+        // Each with its text and whether everything in it is the company's word.
+        let mut texts: Vec<(PathBuf, String, bool)> = Vec::new();
+        for place in self.options.paths.managed.clone() {
+            let text = place.read().map_err(|message| PolicyError { file: place.name(), message })?;
+            texts.extend(text.clone().map(|text| (place.name(), text, place.has_authority())));
+            self.managed.push(text);
+        }
+        for (index, folder) in self.options.paths.company.clone().into_iter().enumerate() {
             let mut files = vec![folder.join("managed.json")];
             let more = folder.join("managed.d");
             self.stamps.push((more.clone(), Stamp::of(&more)));
@@ -634,22 +687,22 @@ impl<'a> Loader<'a> {
             for file in files {
                 self.stamps.push((file.clone(), Stamp::of(&file)));
                 match read_text(&file) {
-                    Ok(text) => texts.push((file, text)),
+                    Ok(text) => texts.push((file, text, index == 0)),
                     Err(Unread::Missing) => {}
                     Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
                 }
             }
         }
         for extra in &self.options.company {
-            texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string()));
+            texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string(), false));
         }
-        for (file, text) in texts {
-            self.company_file(file, &text)?;
+        for (file, text, authority) in texts {
+            self.company_file(file, &text, authority)?;
         }
         Ok(())
     }
 
-    fn company_file(&mut self, file: PathBuf, text: &str) -> Result<(), PolicyError> {
+    fn company_file(&mut self, file: PathBuf, text: &str, authority: bool) -> Result<(), PolicyError> {
         let refuse = |line: u32, message: &str| PolicyError {
             file: file.clone(),
             message: if line > 0 {
@@ -675,6 +728,11 @@ impl<'a> Loader<'a> {
             self.policies.sources.push(PolicySource { name: file.display().to_string(), policy });
         }
         take(&mut node, "policy");
+        if !authority {
+            let (limits, rest) = limits_of(node);
+            self.add(Level::Environment, file.clone(), text.into(), rest);
+            node = limits;
+        }
         self.add(Level::Company, file, text.into(), node);
         Ok(())
     }
@@ -702,7 +760,8 @@ impl<'a> Loader<'a> {
             }
             self.file(Level::Project, &folder.join(".blinkcode/settings.json"), false);
         }
-        if self.project.main != self.project.root {
+        // A pull request doesn't bring anybody's own settings.
+        if self.project.main != self.project.root && self.view.is_none() {
             folders.insert(0, self.project.main.clone());
         }
         for folder in &folders {
@@ -737,8 +796,14 @@ impl<'a> Loader<'a> {
     }
 
     fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
-        let text = read_text(file)?;
-        if level.is_project() && !self.project.holds(file) {
+        if !level.is_project() {
+            return read_text(file);
+        }
+        let file = self.seen(file);
+        let text = read_text(&file)?;
+        let project =
+            self.view.as_ref().map_or_else(|| self.project.clone(), |view| view.project(&self.project));
+        if !project.holds(&file) {
             return Err(Unread::Unusable("it is a link that leads out of the project".into()));
         }
         Ok(text)
@@ -874,7 +939,12 @@ impl<'a> Loader<'a> {
     /// Takes out every command whose files are not the approved ones, and says which files those
     /// are. True when something was taken out.
     fn hold_changed(&mut self, merged: &mut Node, settings: &Settings) -> bool {
-        let checker = Checker { project: &self.project, trust: &self.trust, data: &self.options.paths.data };
+        let checker = Checker {
+            project: &self.project,
+            trust: &self.trust,
+            data: &self.options.paths.data,
+            view: self.view.as_deref(),
+        };
         let folders = [self.project.cwd.clone(), self.project.root.clone()];
         for held in self.held.iter_mut().filter(|held| !held.lines.is_empty()) {
             for file in checker.complete(held, &folders) {
@@ -988,8 +1058,41 @@ impl<'a> Loader<'a> {
             held: self.held,
             cautious,
             stamps: self.stamps,
+            managed: self.managed,
+            view: self.view,
         }
     }
+}
+
+/// Splits settings into those that only ever protect, and all others.
+fn limits_of(node: Node) -> (Node, Node) {
+    let fields = fields_of(&Settings::SHAPE);
+    split(node, fields, |field| crate::check::GUARDS.contains(&field.key))
+}
+
+fn split(node: Node, fields: &'static [Field], protects: fn(&Field) -> bool) -> (Node, Node) {
+    let empty = Node { kind: Kind::Object(Vec::new()), ..node.clone() };
+    let (mut limits, mut rest) = (empty.clone(), empty);
+    let Kind::Object(members) = node.kind else { return (limits, rest) };
+    let push = |to: &mut Node, member: Member| {
+        if let Kind::Object(members) = &mut to.kind {
+            members.push(member);
+        }
+    };
+    for member in members {
+        let field = fields.iter().find(|field| field.key == member.key);
+        match field.filter(|field| protects(field)) {
+            Some(Field { shape: Shape::Object(inner), .. }) => {
+                let (inner_limits, inner_rest) =
+                    split(member.value.clone(), inner, |field| field.who == Who::Anyone);
+                push(&mut limits, Member { value: inner_limits, ..member.clone() });
+                push(&mut rest, Member { value: inner_rest, ..member });
+            }
+            Some(_) => push(&mut limits, member),
+            None => push(&mut rest, member),
+        }
+    }
+    (limits, rest)
 }
 
 fn remove_at(root: &mut Node, path: &[String]) {
