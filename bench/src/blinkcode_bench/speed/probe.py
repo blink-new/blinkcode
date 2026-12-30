@@ -63,6 +63,8 @@ QUESTIONS = [
     ),
 ]
 LONGEST_QUESTION = 32
+#: Seconds without a request after which Enter is pressed again.
+ENTER_AGAIN = 0.5
 
 
 class Failed(Exception):
@@ -326,11 +328,28 @@ def stream(job: dict, result: dict) -> None:
 
 
 def ask(job: dict, result: dict) -> None:
-    """One question, for the server to record what comes with it."""
+    """One question right after start, for the server to record what comes with it.
+
+    A program that shows letters before it is ready can swallow the Enter. A person sees the words still
+    standing there and presses it again, so this does too, and the time runs from the first one.
+    """
     terminal = _open(job, result)
     result["asked_at"] = time.monotonic_ns()
     _ask(job, terminal, result)
+    result["enters"] = 1
+    while not _heard(job, ENTER_AGAIN) and result["enters"] * ENTER_AGAIN < 15:
+        terminal.send(b"\r")
+        result["enters"] += 1
     wait_for_turn(job, terminal, 60, "answered_at")
+
+
+def _heard(job: dict, limit: float) -> bool:
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        if server_turns(job["server"]):
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def version(job: dict, result: dict) -> None:

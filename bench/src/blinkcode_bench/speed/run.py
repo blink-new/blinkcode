@@ -292,6 +292,7 @@ def read_empty(result: dict[str, Any], _: Program) -> dict[str, Any]:
     return {
         "tokens_in_an_empty_folder": tokens.count_request(_asked(record)) - tokens.count(HELLO.when),
         "first_request_after_ms": record["at"] * 1000 - result["entered_at"] / 1e6,
+        "enters": result["enters"],
     }
 
 

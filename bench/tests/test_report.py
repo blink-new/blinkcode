@@ -30,7 +30,10 @@ def program(label, samples, **more):
 
 def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
     lost = [{"problem": "it ended during start"}] * 2
-    ran = {"version_ms": {"median": 12.3, "low": 11.0, "high": 20.0, "runs": 3}}
+    ran = {
+        "version_ms": {"median": 12.3, "low": 11.0, "high": 20.0, "runs": 3},
+        "enters": {"median": 2, "low": 1, "high": 3, "runs": 3},
+    }
     text = "\n".join(
         report.speed_section(
             result(
@@ -45,6 +48,7 @@ def test_an_empty_cell_stays_empty_and_the_reason_is_printed_once():
     assert "| Download for 64-bit Linux, MB | — | 5 |" in text
     assert text.count("it ended during start") == 1
     assert "**A:** It is young." in text
+    assert "**B** ignored Enter right after start, up to 2 times" in text and "**A** ignored" not in text
     assert "**A, 2 of 3 runs incomplete:**" in text
 
 

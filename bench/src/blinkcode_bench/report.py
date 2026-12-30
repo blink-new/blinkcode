@@ -82,6 +82,12 @@ def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]
     for program in programs:
         if note := notes.get(program["label"]):
             lines += [f"**{program['label']}:** {note}", ""]
+        if (enters := program["summary"].get("enters")) and enters["high"] > 1:
+            lines += [
+                f"**{program['label']}** ignored Enter right after start, up to {enters['high'] - 1:.0f} "
+                "times in a run. The words stayed in the prompt until it was pressed again.",
+                "",
+            ]
         reasons = Counter(sample["problem"] for sample in program["samples"] if "problem" in sample)
         for reason, times in reasons.items():
             runs = f"{times} of {len(program['samples'])} runs"
