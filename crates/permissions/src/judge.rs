@@ -529,8 +529,7 @@ impl Judge<'_> {
             if table().command(&format!("{key} {next}")).is_none() {
                 judged.named_by = Some(at + 1);
                 if key == "git" {
-                    let alias =
-                        judged.cwds.0.iter().flatten().find_map(|cwd| project::alias(next, cwd, self.places));
+                    let alias = judged.cwds.0.iter().flatten().find_map(|cwd| project::alias(next, cwd));
                     if let Some(why) = alias {
                         unsure(judged, why, true);
                     }

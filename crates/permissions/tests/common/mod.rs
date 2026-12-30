@@ -72,7 +72,9 @@ impl World {
             fs::write(path, "x\n").unwrap();
         }
         for repository in ["app/.git", "app/bare"] {
-            fs::write(base.join(repository).join("config"), "[core]\n\tbare = false\n").unwrap();
+            let repository = base.join(repository);
+            fs::write(repository.join("config"), "[core]\n\tbare = false\n").unwrap();
+            fs::write(repository.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         }
         #[cfg(unix)]
         {

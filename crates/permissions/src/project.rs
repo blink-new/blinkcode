@@ -16,15 +16,17 @@ use memchr::memmem;
 use crate::{
     Places,
     judge::{Effect, Judged, Where},
-    paths,
+    paths::{self, Repository, Text},
     table::{Names, table},
 };
 
-/// More than any settings file has.
-const LARGEST: u64 = 1 << 20;
 /// Git follows ten files that include each other.
 const MOST_INCLUDED: usize = 20;
 const MOST_SUBMODULES: usize = 200;
+
+/// What looking gave: nothing here names a program, or why the command isn't harmless. "It can't
+/// be checked" is such a reason, so a `?` never turns that into "nothing".
+type Looked<Why = String> = Result<(), Why>;
 
 /// Why a command that only reads can do anything here.
 #[derive(Debug, Clone)]
@@ -46,9 +48,9 @@ pub(crate) fn look(all: &mut [Judged], places: &Places) {
         .map(|spot| spot.real.clone())
         .collect();
     let look = Look { places, written: &written };
-    let mut known: HashMap<(usize, PathBuf), Option<Found>> = HashMap::new();
+    let mut known: Known = HashMap::new();
     for part in all.iter_mut().filter(|part| part.effect != Effect::Unsure) {
-        let Some(found) = look.part(part, &mut known) else { continue };
+        let Err(found) = look.part(part, &mut known) else { continue };
         part.effect = Effect::Unsure;
         if !found.covered {
             part.by_project = true;
@@ -59,14 +61,16 @@ pub(crate) fn look(all: &mut [Judged], places: &Places) {
 }
 
 /// The program that a name stands for in the settings of this repository.
-pub(crate) fn alias(name: &str, folder: &Path, places: &Places) -> Option<String> {
-    let git = Git { places, command: name, files: 0 };
-    git.settings_of(folder).into_iter().find_map(|(file, folder)| {
-        let settings = read_settings(&small_text(&file)??)?;
-        let set = settings.into_iter().find(|set| set.is_alias_of(name))?;
-        Some(format!("it is a name that {} gives to `{}`", shown(&file, &folder), short(&set.value?)))
-    })
+pub(crate) fn alias(name: &str, folder: &Path) -> Option<String> {
+    let (folder, git) = repository(folder).ok()??;
+    let file = paths::common_folder(&git)?.join("config");
+    let settings = read_settings(&paths::small_text(&file).known()?)?;
+    let set = settings.into_iter().find(|set| set.is_alias_of(name))?;
+    Some(format!("it is a name that {} gives to `{}`", shown(&file, &folder), short(&set.value?)))
 }
+
+/// What was found for a list or for Git, and a folder.
+type Known = HashMap<(usize, PathBuf), Looked<Found>>;
 
 struct Look<'a> {
     places: &'a Places,
@@ -74,28 +78,26 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    fn part(&self, part: &Judged, known: &mut HashMap<(usize, PathBuf), Option<Found>>) -> Option<Found> {
+    fn part(&self, part: &Judged, known: &mut Known) -> Looked<Found> {
         let path: Vec<&str> = part.path.iter().map(String::as_str).collect();
         let lists: Vec<&Names> = table().named_for(&path).collect();
         let reads_git = matches!(path[..], ["git", ..] | ["go", "list", ..]);
         if lists.is_empty() && !reads_git {
-            return None;
+            return Ok(());
         }
         let (Some(cwds), Some(started_in)) = (&part.cwds.0, &part.started_in.0) else {
             let why = "it runs in a folder that isn't known before it runs".into();
-            return Some(Found { why, covered: true });
+            return Err(Found { why, covered: true });
         };
         if reads_git {
             for cwd in cwds {
                 let command = if path[0] == "git" { path.get(1).copied().unwrap_or_default() } else { "" };
                 // The number stands for Git: no list is at that address.
-                let found = known.entry((0, cwd.join(command))).or_insert_with(|| {
-                    let mut git = Git { places: self.places, command, files: 0 };
-                    git.names_a_program(cwd, 0).map(|why| Found { why, covered: false })
+                let looked = known.entry((0, cwd.join(command))).or_insert_with(|| {
+                    let git = Git { places: self.places, command, files: 0 };
+                    git.look(cwd).map_err(|why| Found { why, covered: false })
                 });
-                if found.is_some() {
-                    return found.clone();
-                }
+                looked.clone()?;
             }
         }
         let mut folders: Vec<&PathBuf> = cwds.iter().chain(started_in).collect();
@@ -103,65 +105,40 @@ impl Look<'_> {
         for list in lists {
             for folder in &folders {
                 let key = (std::ptr::from_ref(list) as usize, (*folder).clone());
-                let found = known.entry(key).or_insert_with(|| self.list(list, folder));
-                if found.is_some() {
-                    return found.clone();
-                }
+                known.entry(key).or_insert_with(|| self.list(list, folder)).clone()?;
             }
         }
-        None
+        Ok(())
     }
 
-    fn list(&self, list: &Names, cwd: &Path) -> Option<Found> {
+    fn list(&self, list: &Names, cwd: &Path) -> Looked<Found> {
         let home = self.places.home.as_deref();
         // From here up, but not the home folder: what is there is the person's own.
         let around = cwd.ancestors().take_while(|folder| home.is_none_or(|home| !home.starts_with(folder)));
-        for folder in around {
-            for name in &list.files {
-                let file = folder.join(name);
-                let shown = || shown(&file, cwd);
-                if self.written.iter().any(|written| file.starts_with(written)) {
-                    let why = format!("it uses {}, which the same line writes", shown());
-                    return Some(Found { why, covered: false });
+        for file in around.flat_map(|folder| list.files.iter().map(|name| folder.join(name))) {
+            let shown = || shown(&file, cwd);
+            if self.written.iter().any(|written| file.starts_with(written)) {
+                let why = format!("it uses {}, which the same line writes", shown());
+                return Err(Found { why, covered: false });
+            }
+            let text = match paths::small_text(&file) {
+                Text::Missing => continue,
+                _ if list.words.is_empty() => {
+                    return Err(Found { why: format!("it can start what {} holds", shown()), covered: true });
                 }
-                if list.words.is_empty() {
-                    if file.symlink_metadata().is_ok() {
-                        let why = format!("it can start what {} holds", shown());
-                        return Some(Found { why, covered: true });
-                    }
-                    continue;
-                }
-                let Some(text) = small_text(&file) else { continue };
-                let Some(text) = text else {
+                Text::Unreadable => {
                     let why = format!("it reads {}, which can name a program and can't be checked", shown());
-                    return Some(Found { why, covered: false });
-                };
-                if let Some(line) = text.lines().find(|line| names_a_program(line, &list.words)) {
-                    let why = format!("it starts a program that {} names: `{}`", shown(), short(line));
-                    return Some(Found { why, covered: false });
+                    return Err(Found { why, covered: false });
                 }
+                Text::Is(text) => text,
+            };
+            if let Some(line) = text.lines().find(|line| names_a_program(line, &list.words)) {
+                let why = format!("it starts a program that {} names: `{}`", shown(), short(line));
+                return Err(Found { why, covered: false });
             }
         }
-        None
+        Ok(())
     }
-}
-
-/// The text of a file: `None` when it isn't there, `Some(None)` when it can't be read.
-#[expect(
-    clippy::option_option,
-    reason = "a file that isn't there is something else than one nobody can read"
-)]
-fn small_text(file: &Path) -> Option<Option<String>> {
-    let about = match fs::metadata(file) {
-        Ok(about) => about,
-        // A link that leads nowhere, or into a folder nobody may open, is still there.
-        Err(_) => return file.symlink_metadata().is_ok().then_some(None),
-    };
-    // Reading a pipe would wait for ever.
-    if !about.is_file() || about.len() > LARGEST {
-        return Some(None);
-    }
-    Some(fs::read(file).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// Whether a line of a settings file sets one of these. It looks at the text, so a line that only
@@ -179,9 +156,9 @@ fn names_a_program(line: &str, words: &[&str]) -> bool {
     if ["\\u", "\\U", "\\x"].iter().any(|escape| line.contains(escape)) {
         return true;
     }
-    let set = line.split_once('=').map(|(_, value)| value.trim().trim_matches(['"', '\'']));
-    // These start the compiler they are given, and nothing else.
-    if matches!(set, Some("" | "sccache" | "ccache" | "cachepot")) {
+    // Nothing, or one that starts the compiler it is given. `"""` goes on in the next line.
+    let set = line.split_once('=').map(|(_, value)| value.trim().replace('\'', "\""));
+    if matches!(set.as_deref(), Some("\"\"" | "\"sccache\"" | "\"ccache\"" | "\"cachepot\"")) {
         return false;
     }
     words.iter().any(|word| holds(line, word))
@@ -302,92 +279,91 @@ struct Git<'a> {
 }
 
 impl Git<'_> {
-    /// What in this repository, or in one inside it, names a program or leads elsewhere.
-    fn names_a_program(&mut self, cwd: &Path, depth: usize) -> Option<String> {
-        if let Some(why) = self.settings_of(cwd).iter().find_map(|(file, folder)| self.file(file, folder)) {
-            return Some(why);
+    /// Whether anything in this repository, or in one inside it, names a program or leads
+    /// elsewhere.
+    fn look(mut self, cwd: &Path) -> Looked {
+        match repository(cwd) {
+            Ok(Some((folder, git))) => self.repository(&folder, &git, 0),
+            Ok(None) => Ok(()),
+            Err(Unclear) => Err("it runs in a repository whose settings can't be checked".into()),
         }
-        let (folder, git) = repository(cwd)?;
+    }
+
+    fn repository(&mut self, folder: &Path, git: &Path, depth: usize) -> Looked {
+        const INSIDE: &str = "it goes into submodules, and their settings can't be checked";
+        // One for the settings in the home folder is the person's own.
+        if self.places.home.as_deref() == Some(folder) {
+            return Ok(());
+        }
+        let common = paths::common_folder(git).ok_or(INSIDE)?;
+        self.file(&common.join("config"), folder)?;
+        self.file(&git.join("config.worktree"), folder)?;
         // Git calls it when it writes its index, and `git status` does.
-        let hook = common(&git).join("hooks/post-index-change");
-        if hook.is_file() {
-            return Some(format!("it starts the program {}", shown(&hook, &folder)));
-        }
-        let Some(inside) = submodules(&git, &folder) else {
-            return Some("it goes into submodules, and their settings can't be checked".into());
-        };
-        for submodule in inside {
-            if depth >= 4 {
-                return Some("it goes into submodules that are nested too deeply to check".into());
-            }
-            if submodule.join(".git").symlink_metadata().is_ok()
-                && let Some(why) = self.names_a_program(&submodule, depth + 1)
-            {
-                return Some(why);
+        self.hook(&common.join("hooks"), folder)?;
+        for submodule in submodules(git, folder).ok_or(INSIDE)? {
+            match paths::git_folder(&submodule) {
+                Repository::None => {}
+                Repository::At(git) if depth < 4 => self.repository(&submodule, &git, depth + 1)?,
+                Repository::At(_) | Repository::Unclear => return Err(INSIDE.into()),
             }
         }
-        None
+        Ok(())
     }
 
-    /// The settings that count for this folder, with the folder that has the repository in it.
-    fn settings_of(&self, cwd: &Path) -> Vec<(PathBuf, PathBuf)> {
-        let Some((folder, git)) = repository(cwd) else { return Vec::new() };
-        // A dotfiles repository in the home folder is the person's own.
-        if self.places.home.as_ref() == Some(&folder) {
-            return Vec::new();
+    fn hook(&self, hooks: &Path, folder: &Path) -> Looked {
+        let hook = hooks.join("post-index-change");
+        if hook.symlink_metadata().is_ok() {
+            return Err(format!("it starts the program {}", shown(&hook, folder)));
         }
-        [common(&git).join("config"), git.join("config.worktree")]
-            .into_iter()
-            .map(|file| (file, folder.clone()))
-            .collect()
+        Ok(())
     }
 
-    fn file(&mut self, file: &Path, folder: &Path) -> Option<String> {
+    fn file(&mut self, file: &Path, folder: &Path) -> Looked {
         let shown = shown(file, folder);
-        let unclear = || Some(format!("it reads {shown}, which can name a program and can't be checked"));
-        let text = small_text(file)?;
+        let unclear = || format!("it reads {shown}, which can name a program and can't be checked");
+        let text = match paths::small_text(file) {
+            Text::Missing => return Ok(()),
+            Text::Unreadable => return Err(unclear()),
+            Text::Is(text) => text,
+        };
         self.files += 1;
         if self.files > MOST_INCLUDED {
-            return unclear();
+            return Err(unclear());
         }
-        let Some(settings) = text.as_deref().and_then(read_settings) else { return unclear() };
-        for set in settings {
+        let beside = file.parent().ok_or_else(unclear)?;
+        for set in read_settings(&text).ok_or_else(unclear)? {
             let value = set.value.as_deref().unwrap_or_default();
             match (set.section.as_str(), set.key.as_str()) {
                 ("include" | "includeif", "path") => {
-                    let Some(next) = self.path(value, file.parent()?) else { return unclear() };
-                    if !self.is_own(&next)
-                        && let Some(why) = self.file(&next, folder)
-                    {
-                        return Some(why);
+                    let next = self.path(value, beside).ok_or_else(unclear)?;
+                    if !self.is_own(&next) {
+                        self.file(&next, folder)?;
                     }
                 }
                 ("core", "hookspath") => {
-                    let hook = self.path(value, folder)?.join("post-index-change");
-                    if hook.is_file() {
-                        return Some(format!("it starts the program {}", self::shown(&hook, folder)));
-                    }
+                    self.hook(&self.path(value, folder).ok_or_else(unclear)?, folder)?;
                 }
                 // `git diff` would show the files that are there.
                 ("core", "worktree") => {
-                    let elsewhere = paths::real(&self.path(value, file.parent()?)?);
+                    let elsewhere = paths::real(&self.path(value, beside).ok_or_else(unclear)?);
                     if !self.places.may_read(&elsewhere) {
                         let elsewhere = short(&elsewhere.display().to_string());
-                        return Some(format!("it reads the files in `{elsewhere}`, because {shown} says so"));
+                        return Err(format!("it reads the files in `{elsewhere}`, because {shown} says so"));
                     }
                 }
                 _ if set.names_a_program(self.command) => {
-                    return Some(format!("it starts a program that {shown} names: `{}`", set.shown()));
+                    return Err(format!("it starts a program that {shown} names: `{}`", set.shown()));
                 }
                 _ => {}
             }
         }
-        None
+        Ok(())
     }
 
-    /// A path in the settings, or `None` when only Git knows where it leads.
+    /// A path in the settings, or `None` when only Git knows where it leads: `%(prefix)/x`,
+    /// `~somebody/x`, `:(optional)x`.
     fn path(&self, text: &str, folder: &Path) -> Option<PathBuf> {
-        if text.starts_with('%') {
+        if text.starts_with(['%', ':']) {
             return None;
         }
         match text.strip_prefix('~') {
@@ -405,23 +381,22 @@ impl Git<'_> {
     }
 }
 
+/// Git may find a repository that we can't follow.
+struct Unclear;
+
 /// The folder with the repository that Git finds from here, and where that keeps its own files.
-fn repository(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
-    cwd.ancestors().find_map(|folder| {
-        let git = paths::git_folder(folder)?;
-        Some((folder.to_path_buf(), git))
-    })
-}
-
-/// Where the settings are: a worktree shares those of its repository.
-fn common(git: &Path) -> PathBuf {
-    match small_text(&git.join("commondir")).flatten() {
-        Some(text) => paths::straight(&paths::join(git, text.trim_end())),
-        None => git.to_path_buf(),
+fn repository(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unclear> {
+    for folder in cwd.ancestors() {
+        match paths::git_folder(folder) {
+            Repository::None => {}
+            Repository::At(git) => return Ok(Some((folder.to_path_buf(), git))),
+            Repository::Unclear => return Err(Unclear),
+        }
     }
+    Ok(None)
 }
 
-/// The folders of submodules in Git's index, or `None` when there are some and it can't be read.
+/// The folders of submodules in Git's index, or `None` when there can be some that we don't see.
 /// Git goes into each of them, whether `.gitmodules` names it or not.
 fn submodules(git: &Path, folder: &Path) -> Option<Vec<PathBuf>> {
     /// The kind of an entry that is a commit of another repository.
@@ -430,27 +405,41 @@ fn submodules(git: &Path, folder: &Path) -> Option<Vec<PathBuf>> {
     /// with two bytes more when the entry has more marks.
     const BEFORE: usize = 24;
     const TO_NAME: [usize; 4] = [62, 64, 74, 76];
-    let Ok(index) = fs::read(git.join("index")) else { return Some(Vec::new()) };
-    let mut found = Vec::new();
+    let index = match fs::read(git.join("index")) {
+        Ok(index) => index,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
     let is_split = memmem::find(&index, b"link\0\0").is_some();
     let commits: Vec<usize> = memmem::find_iter(&index, COMMIT).take(MOST_SUBMODULES + 1).collect();
     let is_plain = matches!(index.get(4..8), Some([0, 0, 0, 2 | 3]));
     if is_split || commits.len() > MOST_SUBMODULES || !is_plain && !commits.is_empty() {
         return None;
     }
-    for at in commits {
-        let Some(start) = at.checked_sub(BEFORE) else { continue };
+    let mut found = Vec::new();
+    for start in commits.into_iter().filter_map(|at| at.checked_sub(BEFORE)) {
         for to_name in TO_NAME {
             let name = index.get(start + to_name..).unwrap_or_default();
-            let name = &name[..memchr::memchr(0, name).unwrap_or(0)];
-            let Ok(name) = std::str::from_utf8(name) else { continue };
             // Where it is no entry, these bytes name nothing that is there.
-            if !name.is_empty() && !name.split('/').any(|part| part == "..") && !name.starts_with('/') {
-                found.push(folder.join(name));
+            let name = &name[..memchr::memchr(0, name).unwrap_or(0)];
+            if !name.is_empty() {
+                found.push(folder.join(path_of(name)?));
             }
         }
     }
     Some(found)
+}
+
+#[cfg(unix)]
+#[expect(clippy::unnecessary_wraps, reason = "elsewhere not every name can be a path")]
+fn path_of(name: &[u8]) -> Option<&Path> {
+    use std::os::unix::ffi::OsStrExt as _;
+    Some(Path::new(std::ffi::OsStr::from_bytes(name)))
+}
+
+#[cfg(not(unix))]
+fn path_of(name: &[u8]) -> Option<&Path> {
+    Some(Path::new(std::str::from_utf8(name).unwrap_or("?")))
 }
 
 /// The settings in a file, or `None` when Git may read it in another way than we do.

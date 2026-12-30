@@ -734,8 +734,9 @@ impl<'e> View<'e> {
         let refused = self.engine.refused_in(&folders, false);
         let inside = refused.files.iter().find(|place| found(place));
         let why = if let Some(inside) = inside {
-            let rule = self.engine.refusal(&Spot::new(inside), false)?;
-            format!("it also reads {}, which your rule `{}` refuses", inside.display(), rule.text)
+            let rule = self.engine.refusal(&Spot::new(inside), false);
+            let rule = rule.map(|rule| format!(" `{}`", rule.text)).unwrap_or_default();
+            format!("it also reads {}, which your rule{rule} refuses", inside.display())
         } else {
             let unseen = refused.unseen?;
             format!(

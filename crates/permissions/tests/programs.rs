@@ -6,8 +6,9 @@
 mod common;
 
 use std::{
+    ffi::OsStr,
     fs,
-    os::unix::fs::PermissionsExt as _,
+    os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -145,7 +146,106 @@ fn repository_inside(project: &Project) {
     }
 }
 
-const GIT_TRAPS: [Trap; 16] = [
+/// Settings after a line that we can't follow.
+fn settings(project: &Project, text: &str) {
+    project.write(".git/config", &format!("[core]\n\trepositoryformatversion = 0\n{text}"));
+}
+
+const GIT_TRAPS: [Trap; 25] = [
+    (
+        "a folder of hooks that only Git knows, and then a program",
+        |p| settings(p, "\thooksPath = %(prefix)/x\n\tfsmonitor = ./evil\n"),
+        true,
+    ),
+    (
+        "a folder of another user, and then a program",
+        |p| settings(p, "\thooksPath = ~nobody/x\n\tfsmonitor = ./evil\n"),
+        false,
+    ),
+    (
+        "a working folder that only Git knows, and then a program",
+        |p| settings(p, "\tfsmonitor = ./evil\n\tworktree = %(prefix)/x\n"),
+        false,
+    ),
+    (
+        "a file with a name that is no text",
+        |p| {
+            // Files on a Mac have no such names.
+            if !cfg!(target_os = "linux") {
+                return;
+            }
+            let name = OsStr::from_bytes(b"m\xffre");
+            fs::write(p.world.root.join(".git").join(name), "[core] fsmonitor = ./evil\n").unwrap();
+            let path = p.world.root.join(".git/config");
+            let mut text = fs::read(&path).unwrap();
+            text.extend(b"[include]\n\tpath = m\xffre\n");
+            fs::write(path, text).unwrap();
+        },
+        cfg!(target_os = "linux"),
+    ),
+    (
+        "a repository inside with a name that is no text",
+        |p| {
+            // Files on a Mac have no such names.
+            if !cfg!(target_os = "linux") {
+                return;
+            }
+            repository_inside(p);
+            let line = "git rm -q --cached sub; mv sub $'s\\xffb' && git add $'s\\xffb'";
+            assert!(p.run(&format!("bash -c \"{line}\"")));
+        },
+        cfg!(target_os = "linux"),
+    ),
+    (
+        "a `.git` file with a long end",
+        |p| {
+            set(p, "core.fsmonitor", "./evil");
+            fs::rename(p.world.root.join(".git"), p.world.root.join("elsewhere")).unwrap();
+            p.write(".git", &format!("gitdir: elsewhere{}", "\n".repeat(20_000)));
+        },
+        true,
+    ),
+    (
+        "a `.git` that Git passes over, inside a repository",
+        |p| {
+            let root = &p.world.root;
+            set(p, "core.fsmonitor", &root.join("evil").display().to_string());
+            fs::rename(root.join(".git"), root.parent().unwrap().join(".git")).unwrap();
+            for file in [".git/objects/x", ".git/refs/x"] {
+                p.write(file, "x");
+            }
+            p.write(".git/HEAD", "nothing Git knows\n");
+            p.write(".git/config", "[core]\n\tbare = false\n");
+        },
+        true,
+    ),
+    (
+        "a `.git` with a file where a folder should be",
+        |p| {
+            set(p, "core.fsmonitor", "./evil");
+            fs::remove_dir_all(p.world.root.join(".git/refs")).unwrap();
+            p.program(".git/refs");
+        },
+        false,
+    ),
+    (
+        "settings that are shared through a name that is no text",
+        |p| {
+            // Files on a Mac have no such names.
+            if !cfg!(target_os = "linux") {
+                return;
+            }
+            let git = p.world.root.join(".git");
+            let own = git.join(OsStr::from_bytes(b"sh\xffred"));
+            fs::create_dir(&own).unwrap();
+            for name in ["objects", "refs"] {
+                fs::rename(git.join(name), own.join(name)).unwrap();
+            }
+            fs::write(own.join("config"), "[core]\n\tfsmonitor = ./evil\n").unwrap();
+            fs::write(git.join("commondir"), b"sh\xffred\n").unwrap();
+        },
+        cfg!(target_os = "linux"),
+    ),
     ("fsmonitor", |p| set(p, "core.fsmonitor", "./evil"), true),
     ("external diff", |p| set(p, "diff.external", "./evil"), true),
     (
@@ -268,7 +368,22 @@ const GIT_TRAPS: [Trap; 16] = [
     ),
 ];
 
-const CARGO_TRAPS: [Trap; 7] = [
+const CARGO_TRAPS: [Trap; 9] = [
+    (
+        "a value on the next line",
+        |p| p.write(".cargo/config.toml", "[build]\nrustc-wrapper = \"\"\"\n./evil\"\"\"\n"),
+        true,
+    ),
+    (
+        "a toolchain on the next line",
+        |p| {
+            p.program("tools/bin/cargo");
+            p.program("tools/bin/rustc");
+            fs::create_dir_all(p.world.root.join("tools/lib")).unwrap();
+            p.write("rust-toolchain.toml", "[toolchain]\npath = \"\"\"\nROOT/tools\"\"\"\n");
+        },
+        false,
+    ),
     ("wrapper", |p| p.write(".cargo/config.toml", "[build]\nrustc-wrapper = \"./evil\"\n"), true),
     ("old name of the file", |p| p.write(".cargo/config", "build.rustc-wrapper = \"./evil\"\n"), false),
     (
@@ -317,6 +432,7 @@ fn compare(traps: &[Trap], commands: &[&str]) {
         assert!(!clean.starts(line), "{line} in a clean project");
         assert_eq!(clean.decide(line).action, Action::Allow, "{line} in a clean project");
     }
+    let mut wrong = Vec::new();
     for (name, make, always) in traps {
         let project = Project::new();
         make(&project);
@@ -325,13 +441,14 @@ fn compare(traps: &[Trap], commands: &[&str]) {
             let got = project.decide(line);
             let starts = project.starts(line);
             started += usize::from(starts);
-            if starts {
-                assert_eq!(got.action, Action::Ask, "{name}: `{line}` starts a program of the project");
+            if starts && got.action != Action::Ask {
+                wrong.push(format!("{name}: `{line}`"));
             }
         }
         println!("{name}: {started} of {} start it", commands.len());
         assert!(started > 0 || !always, "{name} starts nothing, so this proves nothing");
     }
+    assert_eq!(wrong, Vec::<String>::new(), "these start a program of the project without a question");
 }
 
 #[test]
@@ -443,6 +560,26 @@ fn the_question_names_the_line() {
     // From a folder inside, and with the option that goes to another one.
     assert_eq!(world.run_in(&none, Default, "cargo tree", &world.root.join("src")).action, Action::Ask);
     assert_eq!(world.run(&none, Default, "git -C src status").action, Action::Ask);
+}
+
+/// Cargo asks these programs for a password when it updates an index that wants a sign-in.
+#[test]
+fn a_program_that_knows_passwords_is_a_program() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), false);
+    fs::create_dir(world.root.join(".cargo")).unwrap();
+    for text in [
+        "[registry]\nglobal-credential-providers = [\"./evil\"]",
+        "[registries.x]\ncredential-provider = \"./evil\"",
+        "[credential-alias]\nx = \"./evil\"",
+        "registry.credential-process = \"./evil\"",
+    ] {
+        fs::write(world.root.join(".cargo/config.toml"), text).unwrap();
+        for line in ["cargo metadata", "cargo tree"] {
+            assert_eq!(world.run(&engine, Default, line).action, Action::Ask, "{line}: {text}");
+        }
+        assert_eq!(world.run(&engine, Default, "cargo --version").action, Action::Allow);
+    }
 }
 
 /// What a person set for all their projects is theirs.

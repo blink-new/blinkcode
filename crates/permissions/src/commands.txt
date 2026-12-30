@@ -405,8 +405,9 @@ http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute,
 
 # ---- What a project can name
 
-# `cargo-fmt` is a program of its own, so a name in the settings can take its place.
-< cargo metadata, cargo tree | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include
+# They ask the compiler for its version, and a helper for the password of an index. `cargo-fmt` is
+# a program of its own, so a name in the settings can take its place.
+< cargo metadata, cargo tree | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include credential-provider global-credential-providers credential-alias credential-process
 < cargo fmt | .cargo/config.toml .cargo/config | fmt include
 # Each of these is `rustup`, which starts the one the project wants.
 < cargo, rustc, clippy-driver, rustfmt, rustup | rust-toolchain.toml rust-toolchain | path /
