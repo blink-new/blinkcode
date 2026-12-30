@@ -90,7 +90,7 @@ How to read this list: [parity.md](../parity.md).
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
 | F-0150 | A Markdown file in `agents/` defines an agent with its own instructions, for you, the project or a plugin | A new file is offered to the model as a type without a restart; the project's beats yours | core | CC-685 CC-686 CX-188 OC-111 AG-021 |
-| F-0151 | An agent has only the tools its file names; a name that doesn't exist is a mistake with its line | With `tools: Read` the request has one tool; `Raed` is named and the agent isn't loaded | core | CC-691 AG-022 |
+| F-0151 | An agent has only the tools its file names, and you are told about a name that doesn't exist | With `tools: Read` the request has one tool; `Raed` is named with the right spelling, and the agent runs with the others it has | core | CC-691 AG-022 |
 | F-0152 | An agent can have its own model and effort | Its request has them, and the main one the session's | core | CC-692 |
 | F-0153 | Limit an agent's steps, context and mode in its file; it never gets more rights than the session | With three steps it ends with what it has; a file that asks for `bypass` changes nothing | common | CC-693 CC-694 |
 | F-0154 | Give an agent skills from the start | Its first request has their text | common | CC-695 |
