@@ -156,6 +156,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **Files in a command are judged like those of the file tools**: arguments, options, `>` and `tee`. Symlinks, `..`, `~`, patterns, capital letters and Unicode are resolved first.
 - **Reading** is free in the project, in the temporary folder, and where nothing personal is: the system, toolchains, and the sources that package managers keep. Anything else of a person is a question, for every tool alike. Keys and logins are refused unless a rule names the file, and in the project files such as `.env` are a question.
 - **Always a question, whatever a rule says:** changing `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, shell start-up files and others that decide what runs; and deleting a disk, a home folder or a project, in `bypass` too.
+- **A project can name programs for commands that only read**, and it can come from anybody: `core.fsmonitor` or `diff.external` in `.git/config`, a `rustc-wrapper` in `.cargo/config.toml`, a `path:` in `.tool-versions`. We read these files first. When one names a program, `git status` or `cargo tree` can do anything, and the question names the line. Settings of yours in the home folder don't count, and neither does a rule you gave for all projects.
 - **What destroys a lot asks**, unless a rule names just that: `Bash(git push --force:*)` does, `Bash(git:*)` doesn't.
 - **A rule for a command** covers its words. It doesn't cover another program that an option starts, a variable such as `PATH` before it, where its output goes, or a word nobody can know before it runs.
 - **"Don't ask again"** offers one rule, and only when that rule would have allowed exactly this call. Never for an interpreter or a program that starts others.
@@ -172,9 +173,13 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
 | `auto` | runs in the project | runs | asks | asks |
 | `dont-ask` | refused | runs | refused | refused |
-| `bypass` | runs | runs, still in the sandbox | runs | runs |
+| `bypass` | runs, where the sandbox lets it | runs, still in the sandbox | runs | runs, unless another part of the line would go with it |
 
 Commands that only read run in every mode. **Nothing leaves the sandbox without your yes.** Only a rule that names a command which can't work inside answers for you, such as `Bash(docker ps:*)`, or `bypass`.
+
+**`bypass` takes away the questions, not the sandbox.** Nobody said yes to a place there, so none is opened: `rm -rf ~/Documents` fails, and keys and logins stay shut for `Read` as they do for `cat`. The model can then ask to run it outside with a reason, which `bypass` answers with yes. Without a sandbox, as in a container, nothing holds it.
+
+**Files that your rules refuse are hidden from every program**, wherever they are in the project. We look through 20,000 files for them, without `node_modules` and `.git`, and say so once when there are more.
 
 **What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
 

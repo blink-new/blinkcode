@@ -153,6 +153,8 @@ pub struct PermissionEngine {
 struct Ready {
     rule: Rule,
     path: Option<ReadyPath>,
+    /// It was given for this project or this session, not for all projects.
+    here: bool,
 }
 
 impl Ready {
@@ -161,7 +163,11 @@ impl Ready {
             Covers::File { path, .. } => Some(path.ready(rule.behavior, &rule.origin, places)),
             _ => None,
         };
-        Self { rule, path }
+        Self { here: rule.origin.level > Level::User, rule, path }
+    }
+
+    fn given_here(rule: Rule, places: &Places) -> Self {
+        Self { here: true, ..Self::new(rule, places) }
     }
 }
 
@@ -246,7 +252,8 @@ impl PermissionEngine {
     #[must_use]
     pub fn in_folder(&self, folder: impl Into<PathBuf>) -> Self {
         let places = self.places.clone().with_folder(folder);
-        let rules = self.rules.iter().map(|ready| Ready::new(ready.rule.clone(), &places)).collect();
+        let same = |ready: &Ready| Ready { here: ready.here, ..Ready::new(ready.rule.clone(), &places) };
+        let rules = self.rules.iter().map(same).collect();
         Self { rules, places, ..self.clone() }
     }
 
@@ -258,7 +265,7 @@ impl PermissionEngine {
         if let Some(problem) = set.problems().first() {
             return Err(problem.message.clone());
         }
-        self.rules.extend(set.rules.into_iter().map(|rule| Ready::new(rule, &self.places)));
+        self.rules.extend(set.rules.into_iter().map(|rule| Ready::given_here(rule, &self.places)));
         Ok(())
     }
 
@@ -279,59 +286,86 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
-        View { engine: self, extra }
+        View { engine: self, extra, leaves: false }
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
         self.view(None).file_rule(Behavior::Deny, spot, writes, false)
     }
 
-    /// Files that rules refuse to read and that are there now, for the sandbox to hide. Where a
-    /// rule has a pattern, those at the top of the project.
-    pub fn refused_files(&self) -> Vec<PathBuf> {
-        let refusals = self.rules.iter().filter(|ready| ready.rule.behavior == Behavior::Deny);
-        let mut files: Vec<PathBuf> = refusals
+    /// Files that rules refuse to read and that are there now, for the sandbox to hide: a command
+    /// can open more than its line says.
+    pub fn refused_files(&self) -> RefusedFiles {
+        self.refused_in(&self.places.roots, true)
+    }
+
+    /// The refused files below these folders, and with `outside` those that a rule names by
+    /// their place anywhere else.
+    fn refused_in(&self, folders: &[PathBuf], outside: bool) -> RefusedFiles {
+        let counts = |path: &Path| outside || folders.iter().any(|folder| path.starts_with(folder));
+        let patterns = self
+            .rules
+            .iter()
+            .filter(|ready| ready.rule.behavior == Behavior::Deny)
             .filter(|ready| matches!(ready.rule.covers, Covers::File { changes: false, .. }))
             .filter_map(|ready| ready.path.as_ref())
-            .flat_map(|path| refused_places(path, &self.places.roots))
-            .collect();
+            .filter(|path| !path.except)
+            .flat_map(|path| &path.patterns);
+        let mut files = Vec::new();
+        let mut tops: Vec<PathBuf> = Vec::new();
+        for pattern in patterns {
+            let start = start_of(&pattern.fixed.exact);
+            match pattern.rest.0.as_slice() {
+                // `/work/secrets/**` or a single file.
+                [] | [None] if pattern.fixed.exact.len() > 1 => files.extend(counts(&start).then_some(start)),
+                // `.env` in any folder: not on the whole disk, only here.
+                _ => {
+                    tops.extend(folders.iter().filter(|folder| folder.starts_with(&start)).cloned());
+                    tops.extend((start.parent().is_some() && counts(&start)).then_some(start));
+                }
+            }
+        }
+        // The project first, and no folder twice.
+        tops.sort_by_key(|top| !self.places.in_project(top));
+        let mut apart: Vec<PathBuf> = Vec::new();
+        for top in tops {
+            if !apart.iter().any(|before| top.starts_with(before)) {
+                apart.push(top);
+            }
+        }
+        let is_refused = |path: &Path| {
+            self.refusal(&Spot::from_both(path.to_path_buf(), path.to_path_buf()), false).is_some()
+        };
+        let (found, unseen) = paths::walk(&apart, MOST_SEEN, is_refused);
+        files.extend(found);
+        files.retain(|path| {
+            path.symlink_metadata().is_ok() && !folders.iter().any(|folder| folder.starts_with(path))
+        });
         files.sort();
         files.dedup();
-        files
+        RefusedFiles { files, unseen }
     }
 }
 
-/// The files and folders a refusal names that are there now, as far as its text says where.
-fn refused_places(path: &ReadyPath, folders: &[PathBuf]) -> Vec<PathBuf> {
-    if path.except {
-        return Vec::new();
+/// How many files are looked at for those that rules refuse.
+const MOST_SEEN: usize = 20_000;
+
+/// What the sandbox hides because a rule refuses to read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefusedFiles {
+    pub files: Vec<PathBuf>,
+    /// The first folder that wasn't looked through, because there are too many files. A program
+    /// could read a refused file there, so the person should hear of it once.
+    pub unseen: Option<PathBuf>,
+}
+
+/// The folder at the beginning of a pattern, before its first star.
+fn start_of(names: &[String]) -> PathBuf {
+    let mut path = if cfg!(windows) { PathBuf::new() } else { PathBuf::from("/") };
+    for (index, name) in names.iter().enumerate() {
+        if cfg!(windows) && index == 0 { path.push(format!("{name}\\")) } else { path.push(name) }
     }
-    let mut found = Vec::new();
-    for pattern in &path.patterns {
-        let fixed = &pattern.fixed.exact;
-        let start = |names: &[String]| {
-            let mut path = if cfg!(windows) { PathBuf::new() } else { PathBuf::from("/") };
-            for (index, name) in names.iter().enumerate() {
-                if cfg!(windows) && index == 0 { path.push(format!("{name}\\")) } else { path.push(name) }
-            }
-            path
-        };
-        match pattern.rest.0.as_slice() {
-            // `/work/secrets/**` or a single file.
-            [] | [None] if fixed.len() > 1 => found.push(start(fixed)),
-            // `.env` in any folder: the ones at the top.
-            [None, Some(name)] => {
-                if let Some(name) = name.text() {
-                    found.extend(folders.iter().map(|folder| folder.join(&name)));
-                }
-            }
-            _ => {}
-        }
-    }
-    found.retain(|path| {
-        path.symlink_metadata().is_ok() && !folders.iter().any(|folder| folder.starts_with(path))
-    });
-    found
+    path
 }
 
 /// The engine with one more permission, to try a rule before it is offered.
@@ -339,6 +373,8 @@ fn refused_places(path: &ReadyPath, folders: &[PathBuf]) -> Vec<PathBuf> {
 struct View<'e> {
     engine: &'e PermissionEngine,
     extra: Option<&'e Ready>,
+    /// The line gives a reason to run outside the sandbox.
+    leaves: bool,
 }
 
 impl<'e> View<'e> {
@@ -568,7 +604,9 @@ impl<'e> View<'e> {
 
     /// Keys and logins, which the sandbox hides too. Only a rule that names the file opens one.
     fn private(self, mode: PermissionMode, file: &FileUse) -> Option<Finding> {
-        if mode == PermissionMode::Bypass {
+        // `bypass` leaves the sandbox on, and that hides them. Where nothing holds a command, or
+        // when it gave a reason to leave, there is no wall to go round.
+        if mode == PermissionMode::Bypass && (!self.engine.sandbox.works || self.leaves) {
             return None;
         }
         let private = &self.engine.places.private;
@@ -689,28 +727,23 @@ impl<'e> View<'e> {
                 || place.is_dir()
                 || names.iter().any(|wanted| Pattern::read(wanted).matches(&name, true))
         };
-        let mut folders = None;
-        for ready in self.rules(Behavior::Deny) {
-            let (Covers::File { changes: false, .. }, Some(path)) = (&ready.rule.covers, &ready.path) else {
-                continue;
-            };
-            let folders: &Vec<PathBuf> = folders
-                .get_or_insert_with(|| searched.iter().filter(|path| path.is_dir()).cloned().collect());
-            let inside = refused_places(path, folders)
-                .into_iter()
-                .find(|place| folders.iter().any(|folder| place.starts_with(folder)) && found(place));
-            if let Some(inside) = inside {
-                return Some(Finding::new(
-                    Answer::Ask,
-                    format!(
-                        "it also reads {}, which your rule `{}` refuses",
-                        inside.display(),
-                        ready.rule.text
-                    ),
-                ));
-            }
+        let folders: Vec<PathBuf> = searched.into_iter().filter(|path| path.is_dir()).collect();
+        if folders.is_empty() {
+            return None;
         }
-        None
+        let refused = self.engine.refused_in(&folders, false);
+        let inside = refused.files.iter().find(|place| found(place));
+        let why = if let Some(inside) = inside {
+            let rule = self.engine.refusal(&Spot::new(inside), false)?;
+            format!("it also reads {}, which your rule `{}` refuses", inside.display(), rule.text)
+        } else {
+            let unseen = refused.unseen?;
+            format!(
+                "it reads more files than can be checked against your rules, such as those in {}",
+                unseen.display()
+            )
+        };
+        Some(Finding::new(Answer::Ask, why))
     }
 
     /// A folder whose files are shown, or searched for keys, with a file of keys at its top.
@@ -832,8 +865,9 @@ impl<'e> View<'e> {
             Err(why) => return self.unreadable(call, line, leaves, &why),
         };
         let leaves = leaves.filter(|_| sandbox.works);
-        let finding = stricter(for_tool, self.line(call.mode, line, &judged, leaves));
-        let hold = self.hold(call.mode, &judged, leaves.is_some());
+        let view = Self { leaves: leaves.is_some(), ..self };
+        let finding = stricter(for_tool, view.line(call.mode, line, &judged, leaves));
+        let hold = view.hold(call.mode, &judged);
         let can_offer = finding.level == Answer::Ask
             && !finding.destructive
             && leaves.is_none()
@@ -846,7 +880,8 @@ impl<'e> View<'e> {
     /// The worst of all parts of a line.
     fn line(self, mode: PermissionMode, line: &str, judged: &[Judged], leaves: Option<&str>) -> Finding {
         let mut worst: Option<Finding> = None;
-        let whole = self.whole_line(line);
+        // What someone allowed in all projects says nothing about a program that this one names.
+        let whole = self.whole_line(line, judged.iter().any(|part| part.by_project));
         for (index, part) in judged.iter().enumerate() {
             let finding = self.part(mode, judged, index, whole);
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
@@ -882,11 +917,10 @@ impl<'e> View<'e> {
             return Finding { destructive, ..Finding::new(level, why) };
         }
         // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
-        let goes_along = |part: &Judged| part.effect == Effect::Unsure && !self.leaves(part);
         if finding.level == Answer::Fine
             && mode != PermissionMode::Bypass
             && judged.iter().any(|part| self.leaves(part))
-            && judged.iter().any(goes_along)
+            && judged.iter().any(|part| self.goes_along(part))
         {
             let why = "one part of it has to run outside the sandbox, and the rest would go with it";
             return Finding::new(Answer::Ask, why);
@@ -913,25 +947,45 @@ impl<'e> View<'e> {
     }
 
     /// Where the line runs, now or after a yes.
-    fn hold(self, mode: PermissionMode, judged: &[Judged], leaves: bool) -> Hold {
+    fn hold(self, mode: PermissionMode, judged: &[Judged]) -> Hold {
         let sandbox = &self.engine.sandbox;
-        if !sandbox.works || leaves || judged.iter().any(|part| self.leaves(part)) {
+        if !sandbox.works || self.leaves {
             return Hold::Outside;
         }
-        let places = &self.engine.places;
-        let mut also_writable: Vec<PathBuf> = Vec::new();
-        if mode != PermissionMode::Plan {
-            for file in judged.iter().flat_map(|part| &part.files).filter(|file| file.writes) {
-                let Where::At(spots) = &file.place else { continue };
-                let closed = spots.iter().filter(|spot| {
-                    !self.can_write(&spot.real) || paths::guarded(spot, places) == Some(Guard::Always)
-                });
-                also_writable.extend(closed.map(|spot| spot.real.clone()));
-            }
+        let closed: Vec<PathBuf> = judged.iter().flat_map(|part| self.closed(part)).collect();
+        // In `bypass` nobody said yes to anything. Without a reason a line stays in the sandbox,
+        // unless all it does has to be outside and changes no place that is closed.
+        let goes_out = judged.iter().any(|part| self.leaves(part))
+            && (mode != PermissionMode::Bypass
+                || closed.is_empty()
+                    && !judged.iter().any(|part| self.goes_along(part) || self.moves_git(part)));
+        if goes_out {
+            return Hold::Outside;
         }
+        let mut also_writable =
+            if matches!(mode, PermissionMode::Bypass | PermissionMode::Plan) { Vec::new() } else { closed };
         also_writable.sort();
         also_writable.dedup();
         Hold::Sandbox { also_writable }
+    }
+
+    /// The files a command names for changing that the sandbox keeps closed.
+    fn closed(self, part: &Judged) -> Vec<PathBuf> {
+        let places = &self.engine.places;
+        let spots = part.files.iter().filter(|file| file.writes).flat_map(|file| match &file.place {
+            Where::At(spots) => spots.as_slice(),
+            _ => &[],
+        });
+        let closed = spots.filter(|spot| {
+            !self.can_write(&spot.real) || paths::guarded(spot, places) == Some(Guard::Always)
+        });
+        closed.map(|spot| spot.real.clone()).collect()
+    }
+
+    /// Whether this one would leave the sandbox only because another part of the line does,
+    /// though it can do anything or changes files.
+    fn goes_along(self, part: &Judged) -> bool {
+        !self.leaves(part) && (part.effect == Effect::Unsure || part.files.iter().any(|file| file.writes))
     }
 
     /// Whether a command in the sandbox can write here in any case.
@@ -942,12 +996,13 @@ impl<'e> View<'e> {
             || self.engine.sandbox.writable.iter().any(|folder| real.starts_with(folder))
     }
 
-    /// A permission for exactly this line.
-    fn whole_line(self, line: &str) -> Option<&'e Rule> {
+    /// A permission for exactly this line. `here`: only one that was given for this project.
+    fn whole_line(self, line: &str, here: bool) -> Option<&'e Rule> {
         let line = line.trim();
-        self.rules(Behavior::Allow).map(|ready| &ready.rule).find(|rule| {
-            rule.text.strip_prefix("Bash(").and_then(|text| text.strip_suffix(')')) == Some(line)
-        })
+        let same = |ready: &&Ready| {
+            ready.rule.text.strip_prefix("Bash(").and_then(|text| text.strip_suffix(')')) == Some(line)
+        };
+        self.rules(Behavior::Allow).filter(|ready| ready.here || !here).find(same).map(|ready| &ready.rule)
     }
 
     /// One command of a line.
@@ -1056,7 +1111,11 @@ impl<'e> View<'e> {
                 Via::Redirect => whole.is_none(),
                 // An option for a file in the project belongs to the command.
                 Via::Option => !everything && !self.is_close(file),
-                Via::Argument | Via::Perhaps => false,
+                // `Bash(cp:*)` was made for the sandbox. Out of it leads only a rule with the file.
+                Via::Argument => {
+                    file.writes && self.engine.sandbox.works && !names_file(rule, file) && !self.reaches(file)
+                }
+                Via::Perhaps => false,
             });
             let more =
                 more.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
@@ -1153,11 +1212,7 @@ impl<'e> View<'e> {
             }
             return finding;
         }
-        let reaches = part.files.iter().filter(|file| file.writes).all(|file| match &file.place {
-            Where::At(spots) => spots.iter().all(|spot| self.can_write(&spot.real)),
-            // Whatever it turns out to be, the system allows it only where writing is fine.
-            Where::Below(_) | Where::Listed(_) | Where::Unknown => true,
-        });
+        let reaches = part.files.iter().filter(|file| file.writes).all(|file| self.reaches(file));
         let promised = finding.file.as_ref().is_some_and(|file| match mode {
             PermissionMode::Auto => false,
             PermissionMode::AcceptEdits => !file.writes && !matches!(file.place, Where::Unknown),
@@ -1167,6 +1222,15 @@ impl<'e> View<'e> {
             return Finding::new(Answer::Fine, "the sandbox holds it");
         }
         finding
+    }
+
+    /// Whether the sandbox lets a command write this. Whatever an unknown file turns out to be,
+    /// the system allows it only where writing is fine.
+    fn reaches(self, file: &FileUse) -> bool {
+        match &file.place {
+            Where::At(spots) => spots.iter().all(|spot| self.can_write(&spot.real)),
+            Where::Below(_) | Where::Listed(_) | Where::Unknown => true,
+        }
     }
 
     fn is_close(self, file: &FileUse) -> bool {
@@ -1223,7 +1287,7 @@ impl<'e> View<'e> {
         let strict = self.rules(Behavior::Deny).chain(self.rules(Behavior::Ask)).any(watched);
         let sandbox = &self.engine.sandbox;
         let leaves = leaves.is_some() && sandbox.works;
-        let hold = Some(self.hold(call.mode, &[], leaves));
+        let hold = Some(Self { leaves, ..self }.hold(call.mode, &[]));
         let finding = if leaves && !sandbox.may_leave {
             Finding::new(Answer::Deny, STAYS)
         } else if call.mode == PermissionMode::Bypass && !strict && !self.engine.careful {
@@ -1300,7 +1364,7 @@ impl<'e> View<'e> {
         let origin = Origin { level: Level::User, ..Origin::default() };
         let mut set = RuleSet::new();
         set.add(Behavior::Allow, text, origin);
-        set.rules.pop().map(|rule| Ready::new(rule, &self.engine.places))
+        set.rules.pop().map(|rule| Ready::given_here(rule, &self.engine.places))
     }
 }
 
@@ -1357,6 +1421,12 @@ fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
         }
         _ => rest,
     }
+}
+
+/// Whether the words of a rule for a command name this file.
+fn names_file(rule: &Rule, file: &FileUse) -> bool {
+    matches!(&rule.covers, Covers::Command(command) if command.words.contains(&file.shown))
+        || rule.text.strip_suffix(')').is_some_and(|text| !text.ends_with('*') && text.contains(&file.shown))
 }
 
 fn refused(rule: &Rule) -> Finding {

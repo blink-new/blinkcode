@@ -19,13 +19,14 @@ mod glob;
 mod judge;
 mod paths;
 mod policy;
+mod project;
 mod rules;
 mod scripts;
 mod syntax;
 mod table;
 mod windows;
 
-pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, Sandbox, Shell};
+pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
 pub use facts::{CommandFacts, Place, Word};
 pub use paths::Places;
 pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFileError};

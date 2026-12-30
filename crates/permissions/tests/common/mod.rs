@@ -53,12 +53,12 @@ impl World {
             "app/.github/workflows/ci.yml",
             "app/.vscode/settings.json",
             "app/.git/HEAD",
-            "app/.git/config",
+            "app/.git/objects/x",
+            "app/.git/refs/x",
             "app/.git/hooks/pre-commit",
             "app/bare/HEAD",
             "app/bare/objects/x",
             "app/bare/refs/x",
-            "app/bare/config",
             "app/evil",
             "app/main.go",
             "home/notes.txt",
@@ -70,6 +70,9 @@ impl World {
             let path = base.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "x\n").unwrap();
+        }
+        for repository in ["app/.git", "app/bare"] {
+            fs::write(base.join(repository).join("config"), "[core]\n\tbare = false\n").unwrap();
         }
         #[cfg(unix)]
         {

@@ -28,6 +28,10 @@
 #
 #   %name = options          a group used by several commands
 #   ! names | words | why    destroys a lot, with one of these words (`*`: always)
+#   < names | files | words  files of a project, here or in a folder above, that can name a program
+#                            for a command that only reads: with one of these words in a line that
+#                            is no comment, or without words, by being there. `project.rs` looks
+#                            at the settings of Git itself.
 #   $ NAMES                  variables that change nothing about what runs
 #   $! NAMES                 variables that can change which program runs, or where things go
 
@@ -171,7 +175,7 @@ brew | sub | | --version -v
 brew install, brew reinstall, brew upgrade, brew update, brew uninstall, brew tap, brew fetch, brew services, brew search, brew info, brew outdated | network outside | text*
 brew list, brew ls, brew --prefix, brew config, brew deps, brew uses, brew leaves, brew --cellar, brew --repository | reads | text* | -1lrt --versions --formula --formulae --cask --casks --installed --tree --pinned
 xcode-select | reads | none | -pv --print-path --version
-xcodebuild | reads | none | _version _list _showsdks _workspace=read _project=read _json _showdestinations _scheme=
+xcodebuild | reads | none | _version _showsdks _json
 xcrun | sub | | --find --show-sdk-path --version --sdk=
 xcrun simctl | sub outside
 xcrun simctl list | reads outside | text* | -jv --json
@@ -258,7 +262,7 @@ mkdir | writes | write* | -pv -m= --parents --verbose --mode=
 touch | writes | write* | -acmhf -t= -d= -r=read --no-create --date= --time= --reference=read
 cp, gcp | writes | @copy | -abdfHiLlnPpRrsTuvxXc -S= -t=write --archive --backup[=] --force --interactive --link --dereference --no-clobber --no-dereference --preserve[=] --no-preserve= --parents --recursive --reflink[=] --remove-destination --sparse= --symbolic-link --suffix= --target-directory=write --no-target-directory --update[=] --verbose --one-file-system
 mv, gmv | writes | write* | -bfinTuv -S= -t=write --backup[=] --force --interactive --no-clobber --strip-trailing-slashes --suffix= --target-directory=write --no-target-directory --update[=] --verbose
-ln, gln | writes | write* | -bdfFinLPrsTvh -S= -t=write --backup[=] --directory --force --interactive --logical --no-dereference --physical --relative --symbolic --suffix= --target-directory=write --verbose
+ln, gln | writes | @copy | -bdfFinLPrsTvh -S= -t=write --backup[=] --directory --force --interactive --logical --no-dereference --physical --relative --symbolic --suffix= --target-directory=write --verbose
 tee, gtee | writes | write* | -aip --append --ignore-interrupts --output-error[=]
 rmdir | writes | write* | -pv --parents --verbose --ignore-fail-on-non-empty
 rm, grm, unlink | other | write* | -fiIrRdvPxW --force --interactive[=] --one-file-system --no-preserve-root --preserve-root[=] --recursive --dir --verbose
@@ -398,3 +402,28 @@ http, https, xh, httpie, nc, ncat, netcat, socat, telnet, ftp, ping, traceroute,
 ! heroku | apps:destroy pg:reset pg:push addons:destroy destroy releases:rollback | it deletes something that runs somewhere else
 ! fly, flyctl, vercel, netlify, wrangler, firebase, railway, render | destroy delete remove rm sites:delete projects:delete firestore:delete | it deletes something that runs somewhere else
 ! curl, http, https, xh | DELETE -XDELETE --request=DELETE | it deletes something on a server
+
+# ---- What a project can name
+
+# `cargo-fmt` is a program of its own, so a name in the settings can take its place.
+< cargo metadata, cargo tree | .cargo/config.toml .cargo/config | rustc rustc-wrapper rustc-workspace-wrapper include
+< cargo fmt | .cargo/config.toml .cargo/config | fmt include
+# Each of these is `rustup`, which starts the one the project wants.
+< cargo, rustc, clippy-driver, rustfmt, rustup | rust-toolchain.toml rust-toolchain | path /
+# asdf and mise do the same for any program: `nodejs path:./tools`.
+< node, nodejs, npm, bun, deno, tsc, python, python3, python2, pip, pip3, uv, poetry, ruby, gem, bundle, perl, php, lua, luajit, R, julia, java, javac, kotlin, kotlinc, scala, flutter, dart, make, gmake, cmake, ninja, just, meson, go, gofmt, goimports, cargo, rustc, rustfmt, terraform, tofu, jq, gojq, jaq, yq, shellcheck, rg, ag, fd, fdfind, bat, batcat, eza, exa, lsd, tokei, cloc, scc | .tool-versions mise.toml .mise.toml mise.local.toml .mise.local.toml mise/config.toml .mise/config.toml .config/mise.toml .config/mise/config.toml | path:
+< python, python3, python2, pip, pip3 | .python-version | ../
+< ruby, gem, bundle | .ruby-version | ../
+< node, nodejs, npm | .node-version | ../
+< java, javac | .java-version | ../
+< go, gofmt | .go-version | ../
+< terraform, tofu | .terraform-version | ../
+# These start the Python of the project, and that starts what was installed there.
+< uv pip list, uv pip show, uv pip freeze, uv pip check, uv pip tree, uv python find | .venv .python-version .python-versions |
+< uv pip list, uv pip show, uv pip freeze, uv pip check, uv pip tree, uv python find | pyproject.toml uv.toml | python
+< pip list, pip show, pip freeze, pip check, pip config list, pip debug, pip3 list, pip3 show, pip3 freeze, pip3 check | .venv venv env |
+< poetry show, poetry env info, poetry env list, poetry check | .venv .poetry poetry.toml |
+< poetry show, poetry env info, poetry env list, poetry check | pyproject.toml | requires-plugins
+< deno lint | deno.json deno.jsonc | plugins
+# It writes the state of the repository into programs, and asks for it with `hg` or `bzr`.
+< go list | .hg .bzr .fslckout |

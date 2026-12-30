@@ -2,6 +2,7 @@
 
 use std::{
     cell::OnceCell,
+    collections::VecDeque,
     ffi::OsStr,
     fs,
     path::{Component, Path, PathBuf},
@@ -585,15 +586,70 @@ pub(crate) fn repository(folder: &Path) -> Option<PathBuf> {
 /// Whether Git would take this folder, or one around it, for a repository without a `.git`.
 /// Such a folder can come with settings that run programs, and `git status` would run them.
 pub(crate) fn holds_bare_repository(folder: &Path) -> bool {
-    for folder in folder.ancestors() {
-        if folder.join(".git").exists() {
-            return false;
-        }
-        if folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir() {
-            return true;
+    folder
+        .ancestors()
+        .find_map(|folder| match git_folder(folder) {
+            Some(_) => Some(false),
+            None => is_repository(folder).then_some(true),
+        })
+        .unwrap_or(false)
+}
+
+/// Where the repository that begins in this folder keeps its own files. Git passes over a `.git`
+/// that is no repository, so an empty one hides nothing.
+pub(crate) fn git_folder(folder: &Path) -> Option<PathBuf> {
+    let git = folder.join(".git");
+    let about = fs::metadata(&git).ok()?;
+    if about.is_dir() {
+        return is_repository(&git).then_some(git);
+    }
+    if !about.is_file() || about.len() > 10_000 {
+        return None;
+    }
+    let text = fs::read_to_string(&git).ok()?;
+    let git = straight(&join(folder, text.strip_prefix("gitdir:")?.trim()));
+    is_repository(&git).then_some(git)
+}
+
+fn is_repository(folder: &Path) -> bool {
+    folder.join("HEAD").symlink_metadata().is_ok()
+        && (folder.join("commondir").is_file()
+            || folder.join("objects").is_dir() && folder.join("refs").is_dir())
+}
+
+/// Goes through folders, the nearest first, and returns what `is_wanted`, without going into
+/// it. The second value is the first folder that wasn't looked through, when there are too many.
+pub(crate) fn walk(
+    tops: &[PathBuf],
+    most: usize,
+    is_wanted: impl Fn(&Path) -> bool,
+) -> (Vec<PathBuf>, Option<PathBuf>) {
+    /// What builds make comes last: there is a lot of it, and little that a person wrote.
+    const MADE: [&str; 9] =
+        ["target", "dist", "build", "out", "vendor", "venv", ".venv", ".next", "__pycache__"];
+    let mut next: VecDeque<PathBuf> = tops.iter().cloned().collect();
+    let mut made = VecDeque::new();
+    let mut found = Vec::new();
+    let mut seen = 0;
+    while let Some(folder) = next.pop_front().or_else(|| made.pop_front()) {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            seen += 1;
+            if seen > most {
+                return (found, Some(folder));
+            }
+            let path = entry.path();
+            if is_wanted(&path) {
+                found.push(path);
+            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                match entry.file_name().to_str() {
+                    Some(".git" | "node_modules") => {}
+                    Some(name) if MADE.contains(&name) => made.push_back(path),
+                    _ => next.push_back(path),
+                }
+            }
         }
     }
-    false
+    (found, None)
 }
 
 /// The names in the file system that a pattern of the shell stands for, or `None` when there
@@ -719,6 +775,25 @@ mod tests {
 
     /// SAFE-038: `..` and links are followed as the system does.
     #[cfg(unix)]
+    #[test]
+    fn a_walk_finds_the_nearest_first_and_says_where_it_stopped() {
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path().to_path_buf();
+        for file in
+            ["a/.env", "a/b/c/.env", "target/.env", "node_modules/x/.env", ".git/.env", "a/n1", "a/n2"]
+        {
+            let path = top.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let walked = |most: usize| walk(std::slice::from_ref(&top), most, |path| path.ends_with(".env"));
+        let all = ["a/.env", "a/b/c/.env", "target/.env"].map(|file| top.join(file));
+        assert_eq!(walked(100), (all.to_vec(), None));
+        // Four at the top, four in `a`, one in `a/b` and one in `a/b/c`: `target` comes last.
+        assert_eq!(walked(10), (all[..2].to_vec(), Some(top.join("target"))));
+        assert_eq!(walked(4), (Vec::new(), Some(top.join("a"))));
+    }
+
     #[test]
     fn a_path_leads_where_the_system_goes() {
         let folder = tempfile::tempdir().unwrap();
