@@ -12,6 +12,7 @@ mod login;
 mod logout;
 mod models;
 mod out;
+mod plugin;
 mod provider_key;
 mod secret_field;
 mod servers;
@@ -61,6 +62,9 @@ enum Command {
     Models(models::Arguments),
     /// Add, list and sign in to MCP servers, which give the agent more tools
     Mcp(servers::command::Arguments),
+    /// Install, switch, update and remove plugins, and add places to get them from
+    #[command(alias = "plugins")]
+    Plugin(plugin::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
@@ -90,6 +94,7 @@ fn main() -> Exit {
         Some(Command::Doctor(arguments)) => doctor::run(&arguments),
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
+        Some(Command::Plugin(arguments)) => plugin::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
         Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
