@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::Receiver;
 
@@ -7,6 +8,20 @@ use tokio::sync::mpsc::Receiver;
 #[async_trait::async_trait]
 pub trait CommandRunner: Send + Sync {
     async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError>;
+
+    /// The same for a command that gets secrets of the person as variables. They are kept apart from
+    /// the request, so that whoever passes it on, prints it or saves it never has them. A runner
+    /// that doesn't know of them starts nothing.
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        if secrets.is_empty() {
+            return self.start(request).await;
+        }
+        Err(CommandError::Start("a command can't get a secret here".into()))
+    }
 
     /// Whether this machine can enforce a confinement. When it can't, a command that needs
     /// one is asked about, and never run without it in silence.

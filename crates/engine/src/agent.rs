@@ -788,6 +788,9 @@ impl Agent {
         if let Some(text) = lock(&self.host.stopped).take() {
             return Step::Stop(Stop::Hook(text));
         }
+        if let Some(message) = self.host.shared.secrets.why_it_ends() {
+            return Step::Stop(Stop::Failed { kind: ErrorKind::BadRequest, message, url: None });
+        }
         tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };
         if tries.unreadable >= UNREADABLE_AGAIN {

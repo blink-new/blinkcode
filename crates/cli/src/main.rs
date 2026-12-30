@@ -74,7 +74,15 @@ enum Command {
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
-    let arguments = Arguments::parse();
+    let mut arguments = Arguments::parse();
+    // SAFETY: nothing has started a thread yet.
+    match unsafe { session::secrets::take_from_environment(&arguments.run.secret_env) } {
+        Ok(secrets) => arguments.run.secrets = secrets,
+        Err(problem) => {
+            out::error(&problem);
+            return Exit::Usage;
+        }
+    }
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)
     {

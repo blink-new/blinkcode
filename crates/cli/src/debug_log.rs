@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -106,6 +106,14 @@ fn masker() -> Masker {
     Masker::new(values.filter(|(name, _)| secret(name)).map(|(_, value)| Secret::new(value)))
 }
 
+static OF_THE_SESSION: OnceLock<Masker> = OnceLock::new();
+
+/// From now on the log leaves out what this one knows too, also what it learns later.
+pub fn hide_too(masker: &Masker) {
+    // A program has one session, and a second one would share what is hidden.
+    OF_THE_SESSION.set(masker.clone()).ok();
+}
+
 struct DebugLog {
     wanted: Vec<&'static str>,
     file: Mutex<File>,
@@ -123,7 +131,10 @@ impl Subscriber for DebugLog {
         let mut line = Line(format!("{seconds:9.3} {:<7}", event.metadata().target()));
         event.record(&mut line);
         // One line for each event, whatever is in it.
-        let text = self.masker.mask(&line.0).replace(['\n', '\r'], " ") + "\n";
+        let line = self.masker.mask(&line.0);
+        let line =
+            OF_THE_SESSION.get().map_or_else(|| line.clone(), |more| more.mask(&line).into_owned().into());
+        let text = line.replace(['\n', '\r'], " ") + "\n";
         // A full disk must not end the work, and there is no better place to say it.
         self.file.lock().unwrap_or_else(PoisonError::into_inner).write_all(text.as_bytes()).ok();
     }

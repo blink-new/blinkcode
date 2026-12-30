@@ -273,6 +273,10 @@ pub struct MaskStream {
 }
 
 impl MaskStream {
+    pub fn masker(&self) -> &Masker {
+        &self.masker
+    }
+
     /// Takes the next piece and gives the text that is safe to show.
     pub fn push(&mut self, piece: &str) -> String {
         self.held.push_str(piece);

@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_protocol::Secret;
 
 use crate::Grant;
 
@@ -68,6 +69,17 @@ impl CommandRunner for SandboxRunner {
         return Ok(Box::new(self.run(request).await?));
         #[cfg(not(unix))]
         refuse("this version can't run commands on Windows yet")
+    }
+
+    async fn start_with_secrets(
+        &self,
+        mut request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        // From here the request goes to nobody but the system: into the variables of the command, by a file
+        // that has no name, and never into the arguments of a program.
+        request.env.extend(secrets.iter().map(|(name, value)| (name.clone(), value.expose().to_owned())));
+        self.start(request).await
     }
 
     fn can_confine(&self) -> bool {

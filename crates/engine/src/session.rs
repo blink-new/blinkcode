@@ -13,7 +13,7 @@ use std::{
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Secret, Todo, TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     AgentDefinition, Compaction, CrewLimits, GivenSecret, Hook, Hooks, Limits, Parts, RetryPolicy,
-    ReviewOptions, RewindWish, Spent, WentBack,
+    ReviewOptions, RewindWish, SecretOptions, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::{Exports, HookSet},
@@ -32,6 +32,7 @@ use crate::{
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    secrets::Secrets,
     toolbox::Toolbox,
 };
 
@@ -70,6 +71,8 @@ pub struct SessionOptions {
     pub retry: RetryPolicy,
     /// Takes keys out of everything that is shown, saved or sent.
     pub masker: Masker,
+    /// Those of the person, for single commands.
+    pub secrets: SecretOptions,
     /// The program's version, for the session file.
     pub version: String,
     /// Go on with an earlier session instead of starting one.
@@ -134,6 +137,7 @@ impl Session {
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            secrets: Secrets::new(options.secrets, options.masker.clone()),
             masker: options.masker,
             retry: options.retry,
             hooks,
@@ -259,9 +263,8 @@ struct WithExports {
     exported: Arc<Mutex<Exports>>,
 }
 
-#[async_trait::async_trait]
-impl CommandRunner for WithExports {
-    async fn start(&self, mut request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+impl WithExports {
+    fn with_exports(&self, mut request: CommandRequest) -> CommandRequest {
         let mut env = {
             let exported = lock(&self.exported);
             let mut env = exported.own.clone();
@@ -271,7 +274,22 @@ impl CommandRunner for WithExports {
             env
         };
         env.append(&mut request.env);
-        self.inner.start(CommandRequest { env, ..request }).await
+        CommandRequest { env, ..request }
+    }
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for WithExports {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        self.inner.start(self.with_exports(request)).await
+    }
+
+    async fn start_with_secrets(
+        &self,
+        request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        self.inner.start_with_secrets(self.with_exports(request), secrets).await
     }
 
     fn can_confine(&self) -> bool {
@@ -338,6 +356,7 @@ impl Desk {
         match command {
             Command::Prompt { parts } if parts.is_empty() => self.start(),
             Command::Prompt { parts } => {
+                shared.secrets.person_spoke();
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }

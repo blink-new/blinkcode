@@ -10,10 +10,10 @@ use std::{
     time::SystemTime,
 };
 
-use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, SecretWish, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope,
-    SecretUse, Todo, ToolCall, ToolSpec,
+    Secret, SecretUse, Todo, ToolCall, ToolSpec,
 };
 use serde_json::Value;
 use tokio::{
@@ -31,7 +31,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
-    secrets::GivenSecret,
+    secrets::{GivenSecret, Secrets},
     toolbox::Toolbox,
 };
 
@@ -41,6 +41,7 @@ pub(crate) struct Shared {
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
     pub masker: Masker,
+    pub secrets: Secrets,
     pub retry: RetryPolicy,
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
@@ -76,6 +77,8 @@ pub(crate) struct Shared {
 /// A question on the screen that nobody has answered yet.
 pub(crate) enum OpenRequest {
     Permission {
+        /// The command gets a secret, so only the person can answer: no rule and no mode.
+        only_person: bool,
         tool: String,
         input: Value,
         access: Access,
@@ -119,7 +122,7 @@ impl Shared {
         spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
     }
 
-    fn open_request(&self, request: OpenRequest) -> u64 {
+    pub(crate) fn open_request(&self, request: OpenRequest) -> u64 {
         let id = self.last_request.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.open).insert(id, request);
         id
@@ -134,6 +137,7 @@ impl Shared {
     ) -> Option<Answered> {
         let (answer, answered) = oneshot::channel();
         let id = self.open_request(OpenRequest::Permission {
+            only_person: question.secret.is_some(),
             tool: question.call.name.clone(),
             input: question.input.clone(),
             access: question.access.clone(),
@@ -171,12 +175,14 @@ impl Shared {
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
         let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
+        let Some(OpenRequest::Permission { answer, only_person, .. }) =
+            self.take_request(request_id, is_permission)
         else {
             return;
         };
         let rule = match &decision {
-            Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
+            // The yes for a secret is kept with the secret, never as a rule.
+            Decision::AllowAlways { rule, scope } if !only_person => Some((rule.clone(), *scope)),
             _ => None,
         };
         answer.send(Answered { decision, by: "person".into() }).ok();
@@ -248,7 +254,10 @@ impl Shared {
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
+                let OpenRequest::Permission { only_person: false, tool, input, access, host, .. } = request
+                else {
+                    return None;
+                };
                 match host.verdict(&host.check(tool, input, access)) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
@@ -463,6 +472,14 @@ impl SessionHost for AgentHost {
 
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
+    }
+
+    async fn request_secret(&self, wish: SecretWish) -> Result<ToolOutput, ToolError> {
+        self.shared.secrets.request(self, wish).await
+    }
+
+    fn take_secrets(&self, call_id: &str) -> Vec<(String, Secret)> {
+        self.shared.secrets.take(call_id)
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {

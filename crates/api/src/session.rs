@@ -1,4 +1,4 @@
-use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
+use blinkcode_protocol::{Access, PermissionMode, Question, Secret, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -36,10 +36,36 @@ pub trait SessionHost: Send + Sync {
         Vec::new()
     }
 
+    /// Ask the person for a key or a password. The text for the model says whether it is there,
+    /// and never what it is.
+    async fn request_secret(&self, _wish: SecretWish) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed("This session can't take a secret.".into()))
+    }
+
+    /// The secrets the person allowed this call, by the names of their variables. A second time
+    /// there are none.
+    fn take_secrets(&self, _call_id: &str) -> Vec<(String, Secret)> {
+        Vec::new()
+    }
+
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {
         PermissionMode::Default
     }
+}
+
+/// A key or a password an agent needs. All texts are its own words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretWish {
+    /// Of the variable.
+    pub name: String,
+    pub label: String,
+    pub why: String,
+    pub page: Option<String>,
+    /// The command it is for: an [`Access::Execute`].
+    pub command: Option<Access>,
+    /// The one there is did not work.
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

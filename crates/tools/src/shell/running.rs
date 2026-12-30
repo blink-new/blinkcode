@@ -13,6 +13,7 @@ use std::{
 };
 
 use blinkcode_api::{CommandOutput, RunningCommand, SessionHost};
+use blinkcode_protocol::{MaskStream, Masker};
 use regex::Regex;
 use tokio::{
     sync::{mpsc, watch},
@@ -73,6 +74,8 @@ pub struct Running {
     pub terminal: bool,
     pub is_confined: bool,
     pub lost: Vec<String>,
+    /// The names of those it has.
+    pub secrets: Vec<String>,
     pub started: Instant,
     phase: watch::Sender<Phase>,
     /// Counts output, so that a reader can wait for more.
@@ -113,6 +116,9 @@ pub struct Start {
     pub lost: Vec<String>,
     pub limit: Option<Duration>,
     pub keep_running: bool,
+    pub secrets: Vec<String>,
+    /// Takes them out of all it prints, before anything is shown or saved.
+    pub hidden: Option<Masker>,
 }
 
 /// Keep fresh text for a reader small: what is older is in the file.
@@ -127,6 +133,7 @@ impl Running {
             terminal: start.terminal,
             is_confined: start.is_confined,
             lost: start.lost,
+            secrets: start.secrets,
             started: Instant::now(),
             phase: watch::Sender::new(Phase::Running),
             heard: watch::Sender::new(0),
@@ -139,6 +146,7 @@ impl Running {
             running: Arc::clone(&running),
             command: Some(command),
             cleaner: Cleaner::default(),
+            hidden: start.hidden.map(|masker| masker.stream()),
             live: start.live,
             live_text: String::new(),
             folder_mark: start.folder_mark,
@@ -274,11 +282,28 @@ impl Drop for Watching {
     }
 }
 
+fn hide(hidden: &mut MaskStream, item: &mut Found) {
+    match item {
+        Found::Line(line) => *line = hide_line(hidden, line),
+        Found::Piece(piece) => *piece = hidden.push(piece),
+        // Of these only the folder it ended in is read, see `hear`.
+        Found::Command(_) => {}
+    }
+}
+
+fn hide_line(hidden: &mut MaskStream, line: &str) -> String {
+    let fresh = hidden.masker().stream();
+    let start = hidden.push(line);
+    start + &std::mem::replace(hidden, fresh).finish()
+}
+
 struct Driver {
     running: Arc<Running>,
     /// Gone when it has ended.
     command: Option<Box<dyn RunningCommand>>,
     cleaner: Cleaner,
+    /// Goes over each line before anybody has it. Lines are apart from each other.
+    hidden: Option<MaskStream>,
     live: Option<mpsc::UnboundedSender<String>>,
     live_text: String,
     folder_mark: Vec<u8>,
@@ -442,6 +467,9 @@ impl Driver {
     fn hear(&mut self, bytes: &[u8]) {
         let mut found = Vec::new();
         self.cleaner.push(bytes, &mut found);
+        if let Some(hidden) = &mut self.hidden {
+            found.iter_mut().for_each(|item| hide(hidden, item));
+        }
         let mut output = lock(&self.running.output);
         let mut facts = lock(&self.running.facts);
         for item in found {
@@ -462,12 +490,21 @@ impl Driver {
                 }
                 Found::Command(body) => {
                     if let Some(path) = body.strip_prefix(&*self.folder_mark) {
-                        facts.folder = Some(PathBuf::from(String::from_utf8_lossy(path).into_owned()));
+                        let path = String::from_utf8_lossy(path);
+                        // A folder can have a secret for its name, and then nobody follows there.
+                        let is_plain = |hidden: &MaskStream| hidden.masker().mask(&path) == path;
+                        if self.hidden.as_ref().is_none_or(is_plain) {
+                            facts.folder = Some(PathBuf::from(path.into_owned()));
+                        }
                     }
                 }
             }
         }
         facts.open_line = self.cleaner.open_line();
+        if let Some(hidden) = &self.hidden {
+            // What may be the beginning of a secret is left out until more of it is there.
+            facts.open_line = hidden.clone().push(&facts.open_line);
+        }
         facts.last_output = Some(Instant::now());
         drop((output, facts));
         self.running.heard.send_modify(|count| *count += 1);
@@ -479,7 +516,10 @@ impl Driver {
 
     fn settle(&mut self) {
         self.follow_file();
-        if let Some(line) = self.cleaner.finish() {
+        if let Some(mut line) = self.cleaner.finish() {
+            if let Some(hidden) = &mut self.hidden {
+                line = hide_line(hidden, &line);
+            }
             let mut facts = lock(&self.running.facts);
             facts.open_line.clear();
             lock(&self.running.output).line(&line);

@@ -144,6 +144,15 @@ pub struct RunArgs {
     #[arg(long, value_parser = blinkcode_config::Levels::read, value_name = "SOURCES")]
     pub setting_sources: Option<blinkcode_config::Levels>,
 
+    /// Let the agent use the value of this variable in commands that name it. It never sees the
+    /// value, and no other command has the variable
+    #[arg(long, value_name = "NAME")]
+    pub secret_env: Vec<String>,
+
+    /// What the variables of `secret_env` held. They are gone from the environment.
+    #[arg(skip)]
+    pub secrets: Vec<(String, blinkcode_protocol::Secret)>,
+
     /// Attach a file, or a folder's list of names
     #[arg(short = 'f', long = "file", value_name = "FILE")]
     pub file: Vec<PathBuf>,

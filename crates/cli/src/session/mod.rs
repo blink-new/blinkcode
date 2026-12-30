@@ -9,6 +9,7 @@ mod files;
 pub mod offered;
 mod outputs;
 mod parts;
+pub mod secrets;
 mod stand_ins;
 mod trial;
 mod walls;
@@ -56,7 +57,8 @@ use walls::Walls;
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
-const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
+const LATER: [&str; 7] =
+    ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode", "RequestSecret"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// The model list is asked for again when it is older than this.
@@ -267,6 +269,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         tokens: cli.max_tokens,
     };
     let folder = cwd.clone();
+    let masker = Masker::new(provider.key.into_iter().chain(stand_ins.keys));
+    crate::debug_log::hide_too(&masker);
     let session = Session::start(
         parts,
         SessionOptions {
@@ -286,7 +290,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
+            masker,
+            secrets: secrets::options(&cli.secrets, attended),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -590,6 +595,7 @@ fn choose_tools(
             // comes. This line goes when the screen has that view.
             && (!attended || name != "ExitPlanMode")
             && (has_skills || name != "Skill")
+            && (secrets::may_ask(&cli.secrets, attended) || name != "RequestSecret")
             && !denied.iter().any(|rule| rule == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {

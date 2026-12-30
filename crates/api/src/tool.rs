@@ -28,12 +28,26 @@ pub trait Tool: Send + Sync {
     /// One line for the screen, such as `src/main.rs` or `cargo test`.
     fn title(&self, input: &Value) -> String;
 
+    /// The secrets of the person this call wants for a command. The engine asks the person, and
+    /// `run` finds them with [`SessionHost::take_secrets`]. One that is not named here isn't there.
+    fn secrets(&self, _input: &Value) -> Option<SecretWant> {
+        None
+    }
+
     /// Whether this call may run beside others. Only for calls that change nothing.
     fn runs_in_parallel(&self, _input: &Value) -> bool {
         false
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
+}
+
+/// Which secrets a command gets.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretWant {
+    pub names: Vec<String>,
+    /// The command runs and has them already, and this call types something into it.
+    pub has_them: bool,
 }
 
 #[derive(Clone)]
