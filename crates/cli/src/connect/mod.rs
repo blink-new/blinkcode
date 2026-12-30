@@ -158,7 +158,7 @@ fn plans(here: &Here, arguments: &Arguments, what: &str) -> Result<Vec<Plan>, Fa
     if let Some((_, plan)) = elsewhere.into_iter().find(|(found, _)| found.id == what) {
         return Ok(vec![plan]);
     }
-    if ProviderNameOnly::of(what) {
+    if is_a_name(what) {
         let known: Vec<&str> =
             Endpoint::presets().iter().map(|preset| preset.id.as_str()).filter(|id| *id != "blink").collect();
         return Err(wrong(format!(
@@ -172,13 +172,10 @@ fn plans(here: &Here, arguments: &Arguments, what: &str) -> Result<Vec<Plan>, Fa
     plans.collect::<Result<_, _>>().map_err(wrong)
 }
 
-struct ProviderNameOnly;
-
-impl ProviderNameOnly {
-    /// One plain word is a name that is wrong, not an address.
-    fn of(what: &str) -> bool {
-        what.len() < 24 && what != "localhost" && what.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-    }
+/// One plain word is a name that is wrong, not an address.
+fn is_a_name(what: &str) -> bool {
+    let is_plain = what.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    what.len() < 24 && what != "localhost" && is_plain && !read::looks_like_a_key(what)
 }
 
 async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<Exit, Failure> {

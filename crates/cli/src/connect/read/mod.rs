@@ -158,7 +158,7 @@ fn is_secret_name(name: &str) -> bool {
         .any(|word| small.contains(word))
 }
 
-fn looks_like_a_key(text: &str) -> bool {
+pub fn looks_like_a_key(text: &str) -> bool {
     let known = ["sk-", "sk_", "gsk_", "xai-", "AIza", "blnk_", "hf_", "nvapi-", "r8_", "csk-", "pplx-"];
     known.iter().any(|start| text.starts_with(start))
         || (text.len() >= 24
