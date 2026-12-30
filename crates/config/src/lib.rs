@@ -1,0 +1,58 @@
+//! Everything that is read from files to decide how the program behaves and what the model is
+//! told: settings, company policy, trust, instructions, notes, skills, agents and plugins.
+//!
+//! [`Config::load`] reads the settings and never fails because of a person's or a project's
+//! file. Only a company policy that can't be followed stops the program.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use blinkcode_config::{Config, Options, Paths};
+//!
+//! let config = Config::load(Options::new(Paths::from_env()?, std::env::current_dir()?))?;
+//! let model = config.settings().model.clone();
+//! for problem in config.problems() {
+//!     // Show each one: `~/.config/blinkcode/settings.json:3: …`
+//! }
+//! if !config.held_back().is_empty() {
+//!     // Ask whether to trust the project, then `config.trust_project(true)`.
+//! }
+//! # Ok(()) }
+//! ```
+
+mod check;
+mod config;
+mod extension;
+mod files;
+mod front;
+mod instructions;
+mod jsonc;
+mod memory;
+mod merge;
+mod origin;
+mod paths;
+mod policy;
+mod project;
+mod secrets;
+mod settings;
+mod shape;
+mod text;
+mod trust;
+
+pub use config::{Config, Options, WriteError};
+pub use extension::*;
+pub use instructions::{
+    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
+    render as render_instructions,
+};
+pub use jsonc::Edit;
+pub use memory::{Author, Memory, MemoryError, MemoryIndex, Note};
+pub use origin::{Level, Origin, Problem, Severity};
+pub use paths::{NoHome, Paths};
+pub use policy::{
+    Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
+};
+pub use project::Project;
+pub use secrets::{has_secret, hide_secrets};
+pub use settings::*;
+pub use shape::settings_schema;
+pub use trust::Trust;

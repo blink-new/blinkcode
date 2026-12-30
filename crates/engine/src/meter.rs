@@ -1,0 +1,263 @@
+//! One purse for a whole session, all its agents and all their helper calls.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use blinkcode_protocol::{Cost, Usage};
+use tokio::sync::Notify;
+
+use crate::{ModelInfo, Price, lock};
+
+/// What is set aside for the answer of a call before its real price is known.
+const OUTPUT_SHARE: u64 = 2_000;
+
+/// Where a run stops by itself. `None` means no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Limits {
+    /// Model calls for one prompt.
+    pub turns: Option<u32>,
+    /// Dollars for the session, subagents and helper calls included.
+    pub usd: Option<f64>,
+    /// Tokens read and written in the session.
+    pub tokens: Option<u64>,
+}
+
+/// What a session has used so far.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spent {
+    pub usage: Usage,
+    pub usd: f64,
+    /// Some calls had no price, so the real sum is higher.
+    pub incomplete: bool,
+    pub calls: u64,
+    /// How long models took to answer, all calls added up.
+    pub model_time: Duration,
+}
+
+pub(crate) struct Meter {
+    limits: Limits,
+    state: Mutex<State>,
+    settled: Notify,
+}
+
+#[derive(Default)]
+struct State {
+    spent: Spent,
+    /// In billionths of a dollar, because ten thousand small sums must add up exactly.
+    spent_nano: u64,
+    reserved_nano: u64,
+}
+
+/// Money set aside for one call. Dropping it without a price gives the money back.
+pub(crate) struct Reservation {
+    meter: Arc<Meter>,
+    nano: u64,
+    since: Instant,
+}
+
+impl Meter {
+    pub fn new(limits: Limits, already: Spent) -> Arc<Self> {
+        let state = State { spent: already, spent_nano: nano(already.usd), reserved_nano: 0 };
+        Arc::new(Self { limits, state: Mutex::new(state), settled: Notify::new() })
+    }
+
+    /// Sets aside the least a call will cost. Waits when only running calls stand in the way,
+    /// and refuses when the limit is reached. The text of the error is for the person.
+    pub async fn reserve(
+        self: &Arc<Self>,
+        info: &ModelInfo,
+        input: u64,
+        cached: u64,
+    ) -> Result<Reservation, String> {
+        let nano = self.least_cost(info, input, cached)?;
+        loop {
+            let settled = self.settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.try_reserve(nano)? {
+                return Ok(Reservation { meter: Arc::clone(self), nano, since: Instant::now() });
+            }
+            settled.await;
+        }
+    }
+
+    pub fn spent(&self) -> Spent {
+        lock(&self.state).spent
+    }
+
+    fn least_cost(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<u64, String> {
+        match (info.price, self.limits.usd) {
+            (Some(price), _) => {
+                let share = info.max_output_tokens.map_or(OUTPUT_SHARE, |most| OUTPUT_SHARE.min(most.into()));
+                Ok(price_of(&price, input, cached, share))
+            }
+            (None, None) => Ok(0),
+            (None, Some(_)) => Err("This model has no known price, so a limit in dollars can't be kept. \
+                                    Remove the limit, or set one in tokens."
+                .into()),
+        }
+    }
+
+    /// True when the money was set aside, false when a running call has to end first.
+    fn try_reserve(&self, nano_usd: u64) -> Result<bool, String> {
+        let mut state = lock(&self.state);
+        if let Some(limit) = self.limits.tokens {
+            let used = state.spent.usage.input + state.spent.usage.output;
+            if used >= limit {
+                return Err(format!("The limit of {limit} tokens is reached: {used} were used."));
+            }
+        }
+        if let Some(limit) = self.limits.usd {
+            let limit_nano = nano(limit);
+            if state.spent_nano + nano_usd > limit_nano {
+                return Err(format!(
+                    "The limit of ${limit:.2} is reached: {} is spent, and the next call costs at least {}.",
+                    dollars(state.spent_nano),
+                    dollars(nano_usd)
+                ));
+            }
+            if state.spent_nano + state.reserved_nano + nano_usd > limit_nano {
+                return Ok(false);
+            }
+        }
+        state.reserved_nano += nano_usd;
+        Ok(true)
+    }
+}
+
+impl Reservation {
+    /// Counts a finished call and gives its cost, worked out from the price when the provider
+    /// didn't say.
+    pub fn settle(self, usage: Usage, reported: Option<Cost>, price: Option<Price>) -> Option<Cost> {
+        let cost = reported.or_else(|| {
+            let usd = price_of(&price?, usage.input, usage.cache_read, usage.output) as f64 / 1e9;
+            Some(Cost { usd, reported: false })
+        });
+        let mut state = lock(&self.meter.state);
+        state.spent.usage += usage;
+        state.spent.calls += 1;
+        state.spent.model_time += self.since.elapsed();
+        match cost {
+            Some(cost) => state.spent_nano += nano(cost.usd),
+            None => state.spent.incomplete = true,
+        }
+        state.spent.usd = state.spent_nano as f64 / 1e9;
+        cost
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        lock(&self.meter.state).reserved_nano -= self.nano;
+        self.meter.settled.notify_waiters();
+    }
+}
+
+/// In billionths of a dollar: a price for a million tokens is that many thousandths of it.
+fn price_of(price: &Price, input: u64, cached: u64, output: u64) -> u64 {
+    let cached = cached.min(input);
+    let sum = (input - cached) as f64 * price.input
+        + cached as f64 * price.cached_input
+        + output as f64 * price.output;
+    (sum * 1e3).round().max(0.0) as u64
+}
+
+fn nano(usd: f64) -> u64 {
+    (usd * 1e9).round().max(0.0) as u64
+}
+
+/// A sum above nothing is never shown as nothing.
+fn dollars(nano: u64) -> String {
+    match nano {
+        0 => "$0".into(),
+        1..10_000_000 => format!("${:.4}", (nano as f64 / 1e9).max(0.0001)),
+        _ => format!("${:.2}", nano as f64 / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(input: f64, output: f64) -> ModelInfo {
+        ModelInfo { price: Some(Price { input, cached_input: input / 10.0, output }), ..ModelInfo::default() }
+    }
+
+    fn reported(usd: f64) -> Option<Cost> {
+        Some(Cost { usd, reported: true })
+    }
+
+    fn dollars_limit(usd: f64) -> Limits {
+        Limits { usd: Some(usd), ..Limits::default() }
+    }
+
+    /// MODEL-257
+    #[tokio::test]
+    async fn a_call_that_can_not_fit_is_not_made() {
+        let meter = Meter::new(dollars_limit(1.0), Spent { usd: 0.69, ..Spent::default() });
+        let error = meter.reserve(&info(3.0, 15.0), 190_000, 0).await.err().unwrap();
+        assert_eq!(
+            error,
+            "The limit of $1.00 is reached: $0.69 is spent, and the next call costs at least $0.60."
+        );
+        assert!(meter.reserve(&info(3.0, 15.0), 190_000, 180_000).await.is_ok(), "cached tokens are cheaper");
+    }
+
+    /// MODEL-258, AGENT-182
+    #[tokio::test]
+    async fn parallel_agents_never_pass_the_limit_together() {
+        let meter = Meter::new(dollars_limit(5.0), Spent { usd: 4.0, ..Spent::default() });
+        let mut agents = tokio::task::JoinSet::new();
+        for _ in 0..40 {
+            let meter = Arc::clone(&meter);
+            agents.spawn(async move {
+                let Ok(reservation) = meter.reserve(&info(3.0, 15.0), 90_000, 0).await else { return false };
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                reservation.settle(Usage::default(), reported(0.30), None);
+                true
+            });
+        }
+        let made = agents.join_all().await.into_iter().filter(|made| *made).count();
+        assert_eq!(made, 3);
+        assert!((meter.spent().usd - 4.9).abs() < 1e-9);
+    }
+
+    /// MODEL-269
+    #[tokio::test]
+    async fn small_sums_add_up_exactly() {
+        let meter = Meter::new(Limits::default(), Spent::default());
+        for _ in 0..10_000 {
+            let reservation = meter.reserve(&info(1.0, 1.0), 10, 0).await.unwrap();
+            reservation.settle(Usage::default(), reported(0.000_123), None);
+        }
+        assert_eq!(meter.spent().usd, 1.23);
+        assert_eq!(dollars(4_900_000), "$0.0049");
+        assert_eq!(dollars(3), "$0.0001");
+    }
+
+    /// MODEL-183, MODEL-267
+    #[tokio::test]
+    async fn an_unknown_price_is_said_and_never_zero() {
+        let free_run = Meter::new(Limits::default(), Spent::default());
+        let reservation = free_run.reserve(&ModelInfo::default(), 10, 0).await.unwrap();
+        assert_eq!(reservation.settle(Usage { input: 10, ..Usage::default() }, None, None), None);
+        assert!(free_run.spent().incomplete);
+        let limited = Meter::new(dollars_limit(1.0), Spent::default());
+        assert!(
+            limited.reserve(&ModelInfo::default(), 10, 0).await.err().unwrap().contains("no known price")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dropped_call_gives_its_money_back() {
+        let meter = Meter::new(dollars_limit(1.0), Spent::default());
+        let first = meter.reserve(&info(3.0, 0.0), 300_000, 0).await.unwrap();
+        let second =
+            tokio::time::timeout(Duration::from_millis(20), meter.reserve(&info(3.0, 0.0), 300_000, 0)).await;
+        assert!(second.is_err(), "the second call waits for the first");
+        drop(first);
+        assert!(meter.reserve(&info(3.0, 0.0), 300_000, 0).await.is_ok());
+    }
+}

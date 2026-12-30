@@ -1,0 +1,661 @@
+//! The conversation of one agent: what happened, in order, and how each part is laid out.
+//!
+//! Everything a tool does is one row of a ledger: what it did, to what, and what came of it.
+//! Verbs share a column, results share the right edge, so a long turn reads like a table.
+
+use blinkcode_protocol::{Access, Message, Part, Receipt, Role, ToolCall, ToolContent, ToolResult};
+use serde_json::Value;
+
+use crate::{
+    diff::Diff,
+    format,
+    markdown::Document,
+    receipt,
+    style::{ACCENT, BAD, SOFT, Style, TEXT},
+    text::{self, Line, wrap},
+};
+
+/// The width of the verb column, with the space after it.
+pub const VERBS: usize = 9;
+/// Rows of a change that are shown before it has to be opened.
+const DIFF_PREVIEW: usize = 24;
+/// Rows of a failed command that are shown without opening it.
+const FAILURE_PREVIEW: usize = 6;
+/// Rows of what a running command prints that are shown under it.
+const LIVE_PREVIEW: usize = 3;
+/// Rows of an opened block. Longer output has its own view.
+const MAX_OPEN: usize = 400;
+
+#[derive(Debug, Default)]
+pub struct Transcript {
+    items: Vec<Item>,
+    /// The first item of the model call that is running, which `MessageAdded` settles.
+    live_from: usize,
+}
+
+#[derive(Debug)]
+struct Item {
+    body: Body,
+    /// Rows, and the width they were made for.
+    rows: Option<(usize, Vec<Line>)>,
+}
+
+#[derive(Debug)]
+enum Body {
+    Prompt { text: String, images: usize },
+    Answer(Document),
+    Thinking { text: String, since: u64, took: Option<u64> },
+    Tool(Box<Tool>),
+    Note { text: String, style: Style },
+    Receipt { receipt: Box<Receipt>, ms: u64 },
+}
+
+#[derive(Debug)]
+struct Tool {
+    call_id: String,
+    verb: String,
+    object: String,
+    state: State,
+    result: Line,
+    detail: Detail,
+    /// Why it wasn't allowed to run.
+    refused: Option<String>,
+    /// The person's choice; without one, changes and failures are open.
+    open: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// The model has asked for it, and it hasn't started.
+    Waiting,
+    Running {
+        since: u64,
+    },
+    Done,
+    Failed,
+}
+
+#[derive(Debug)]
+enum Detail {
+    None,
+    Output(String),
+    Diff(Diff),
+}
+
+/// What is going on right now, for the line above the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    /// Waiting for the model's first word, or reading its thoughts.
+    Thinking,
+    Writing,
+    /// At least one tool runs.
+    Working,
+}
+
+/// A row to draw, and what it says that depends on the time of drawing.
+pub struct Row<'a> {
+    pub line: &'a Line,
+    /// Drawn at the right edge: how long it has been running.
+    pub since: Option<u64>,
+    /// The first row of something the person wrote.
+    pub is_prompt: bool,
+}
+
+impl Transcript {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn push(&mut self, body: Body) {
+        self.items.push(Item { body, rows: None });
+    }
+
+    pub fn note(&mut self, text: &str, style: Style) {
+        self.push(Body::Note { text: text.to_owned(), style });
+        self.live_from = self.items.len();
+    }
+
+    pub fn receipt(&mut self, receipt: Receipt, ms: u64) {
+        self.push(Body::Receipt { receipt: Box::new(receipt), ms });
+        self.live_from = self.items.len();
+    }
+
+    /// A model call begins: what comes now is live until its message arrives.
+    fn live(&mut self) -> &mut [Item] {
+        &mut self.items[self.live_from..]
+    }
+
+    pub fn text_delta(&mut self, text: &str, now: u64) {
+        self.end_thinking(now);
+        if let Some(Item { body: Body::Answer(document), rows }) = self.live().last_mut() {
+            document.push(text);
+            *rows = None;
+            return;
+        }
+        let mut document = Document::default();
+        document.push(text);
+        self.push(Body::Answer(document));
+    }
+
+    /// The answer that was streaming broke off, and will be written again from the start.
+    pub fn void_live(&mut self) {
+        self.items.truncate(self.live_from);
+    }
+
+    /// A call that a rule refused, or that needed a person when nobody was there.
+    pub fn refused(&mut self, call: &ToolCall, reason: &str) {
+        if self.tool(&call.id).is_none() {
+            self.push(Body::Tool(Box::new(Tool::new(call, ""))));
+        }
+        // Its `ToolFinished` still comes, and says no more than this.
+        if let Some(Item { body: Body::Tool(tool), rows }) = self.tool(&call.id) {
+            tool.refused = Some(reason.to_owned());
+            *rows = None;
+        }
+        self.live_from = self.items.len();
+    }
+
+    pub fn reasoning_delta(&mut self, text: &str, now: u64) {
+        if let Some(Item { body: Body::Thinking { text: thought, .. }, rows }) = self.live().last_mut() {
+            thought.push_str(text);
+            *rows = None;
+            return;
+        }
+        self.push(Body::Thinking { text: text.to_owned(), since: now, took: None });
+    }
+
+    fn end_thinking(&mut self, now: u64) {
+        for item in self.live() {
+            if let Body::Thinking { since, took: took @ None, .. } = &mut item.body {
+                *took = Some(now.saturating_sub(*since));
+                item.rows = None;
+            }
+        }
+    }
+
+    pub fn tool_delta(&mut self, call_id: &str, name: &str, now: u64) {
+        self.end_thinking(now);
+        if self.tool(call_id).is_none() {
+            let call = ToolCall { id: call_id.to_owned(), name: name.to_owned(), arguments: String::new() };
+            self.push(Body::Tool(Box::new(Tool::new(&call, ""))));
+        }
+    }
+
+    fn tool(&mut self, call_id: &str) -> Option<&mut Item> {
+        self.items
+            .iter_mut()
+            .rev()
+            .find(|item| matches!(&item.body, Body::Tool(tool) if tool.call_id == call_id))
+    }
+
+    /// A finished message replaces the live pieces it was made of.
+    pub fn message(&mut self, message: &Message, now: u64) {
+        match message.role {
+            Role::User => {
+                let images = message.parts.iter().filter(|part| matches!(part, Part::Image { .. })).count();
+                self.push(Body::Prompt { text: message.plain_text(), images });
+            }
+            Role::Assistant => {
+                self.settle(message, now);
+                if message.plain_text().trim().is_empty() && message.tool_calls().next().is_none() {
+                    self.push(Body::Note { text: "The model answered with nothing".to_owned(), style: SOFT });
+                }
+            }
+            Role::System | Role::Tool => return,
+        }
+        self.live_from = self.items.len();
+    }
+
+    fn settle(&mut self, message: &Message, now: u64) {
+        self.end_thinking(now);
+        let mut live = self.items.split_off(self.live_from);
+        let mut take = |matches: &dyn Fn(&Body) -> bool| {
+            let at = live.iter().position(|item| matches(&item.body))?;
+            Some(live.remove(at))
+        };
+        let mut settled = Vec::new();
+        for part in &message.parts {
+            match part {
+                Part::Text { text } if !text.trim().is_empty() => {
+                    let item = take(&|body| matches!(body, Body::Answer(_)));
+                    settled.push(match item {
+                        Some(Item { body: Body::Answer(mut document), rows })
+                            if document.source() == text =>
+                        {
+                            document.finish();
+                            Item { body: Body::Answer(document), rows }
+                        }
+                        _ => Item { body: Body::Answer(Document::new(text)), rows: None },
+                    });
+                }
+                Part::Reasoning { text, .. } if !text.trim().is_empty() => {
+                    let item = take(&|body| matches!(body, Body::Thinking { .. }));
+                    settled.push(item.unwrap_or_else(|| Item {
+                        body: Body::Thinking { text: text.clone(), since: now, took: Some(0) },
+                        rows: None,
+                    }));
+                }
+                Part::ToolCall(call) => {
+                    let item = take(&|body| matches!(body, Body::Tool(tool) if tool.call_id == call.id));
+                    let mut tool = Tool::new(call, "");
+                    if let Some(Item { body: Body::Tool(live), .. }) = item {
+                        tool.state = live.state;
+                    }
+                    settled.push(Item { body: Body::Tool(Box::new(tool)), rows: None });
+                }
+                _ => {}
+            }
+        }
+        self.items.append(&mut settled);
+    }
+
+    pub fn tool_started(&mut self, call: &ToolCall, access: &Access, title: &str, now: u64) {
+        let mut tool = Tool::new(call, title);
+        if let Access::Execute { command, .. } = access {
+            tool.object = one_line(command);
+        }
+        tool.state = State::Running { since: now };
+        let body = Body::Tool(Box::new(tool));
+        match self.tool(&call.id) {
+            Some(item) => *item = Item { body, rows: None },
+            None => self.push(body),
+        }
+        self.live_from = self.items.len();
+    }
+
+    pub fn tool_output(&mut self, call_id: &str, output: &str) {
+        if let Some(item) = self.tool(call_id)
+            && let Body::Tool(tool) = &mut item.body
+        {
+            match &mut tool.detail {
+                Detail::Output(text) => text.push_str(output),
+                detail => *detail = Detail::Output(output.to_owned()),
+            }
+            item.rows = None;
+        }
+    }
+
+    pub fn tool_finished(&mut self, call_id: &str, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        if let Some(item) = self.tool(call_id)
+            && let Body::Tool(tool) = &mut item.body
+        {
+            tool.finish(result, ms, display);
+            item.rows = None;
+        }
+    }
+
+    pub fn doing(&self) -> Doing {
+        let runs = |item: &Item| matches!(&item.body, Body::Tool(tool) if matches!(tool.state, State::Running { .. }));
+        if self.items.iter().rev().take(256).any(runs) {
+            return Doing::Working;
+        }
+        match self.items[self.live_from..].last().map(|item| &item.body) {
+            Some(Body::Answer(_) | Body::Tool(_)) => Doing::Writing,
+            _ => Doing::Thinking,
+        }
+    }
+
+    /// The last `height` rows, oldest first.
+    pub fn tail(&mut self, width: usize, height: usize) -> Vec<Row<'_>> {
+        let mut need = height;
+        let mut from = self.items.len();
+        while from > 0 && need > 0 {
+            from -= 1;
+            need = need.saturating_sub(self.items[from].layout(width));
+        }
+        static BLANK: Line =
+            Line { text: String::new(), runs: Vec::new(), skip: 0, wrapped: false, fill: TEXT };
+        let mut rows = Vec::new();
+        for index in from..self.items.len() {
+            let item = &self.items[index];
+            for _ in 0..self.gap_before(index) {
+                rows.push(Row { line: &BLANK, since: None, is_prompt: false });
+            }
+            let since = item.running_since();
+            for (at, line) in item.rows().enumerate() {
+                rows.push(Row {
+                    line,
+                    since: since.filter(|_| at == 0),
+                    is_prompt: at == 0 && item.body.is_prompt(),
+                });
+            }
+        }
+        rows.split_off(rows.len().saturating_sub(height))
+    }
+
+    /// Blank rows before an item. Rows of the ledger stand together; a prompt opens a chapter.
+    fn gap_before(&self, index: usize) -> usize {
+        let Some(before) = index.checked_sub(1).map(|index| &self.items[index]) else { return 0 };
+        match (&before.body, &self.items[index].body) {
+            (_, Body::Prompt { .. }) => 2,
+            (Body::Tool(_) | Body::Thinking { .. }, Body::Tool(_) | Body::Thinking { .. }) => {
+                usize::from(before.rows.as_ref().is_some_and(|(_, rows)| rows.len() > 1))
+            }
+            _ => 1,
+        }
+    }
+}
+
+impl Item {
+    /// Lay out if needed; returns the height.
+    fn layout(&mut self, width: usize) -> usize {
+        if let Body::Answer(document) = &mut self.body {
+            return document.height(width);
+        }
+        if self.rows.as_ref().is_none_or(|(made_for, _)| *made_for != width) {
+            let mut rows = Vec::new();
+            self.body.rows(width, &mut rows);
+            self.rows = Some((width, rows));
+        }
+        self.rows.as_ref().map_or(0, |(_, rows)| rows.len())
+    }
+
+    /// The rows made by the last `layout`.
+    fn rows(&self) -> Box<dyn Iterator<Item = &Line> + '_> {
+        match &self.body {
+            Body::Answer(document) => Box::new(document.drawn()),
+            _ => Box::new(self.rows.iter().flat_map(|(_, rows)| rows)),
+        }
+    }
+
+    fn running_since(&self) -> Option<u64> {
+        match &self.body {
+            Body::Tool(tool) => match tool.state {
+                State::Running { since } => Some(since),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+impl Body {
+    fn rows(&self, width: usize, out: &mut Vec<Line>) {
+        match self {
+            Self::Prompt { text, images } => {
+                let text = text::prose(text);
+                let (first, rest) = (Line::default(), Line::default());
+                for line in text.trim_end().split('\n') {
+                    wrap(&Line::new(line, TEXT.bold()), width, &first, &rest, out);
+                }
+                if *images > 0 {
+                    out.push(Line::new(&format::plural(*images, "image", "images"), SOFT));
+                }
+            }
+            Self::Answer(_) => {}
+            Self::Thinking { text, took, .. } => {
+                let gist = text::prose(text);
+                let gist = gist.trim().rsplit(". ").next().unwrap_or("").replace('\n', " ");
+                let verb = if took.is_some() { "Thought" } else { "Thinking" };
+                let mut result = Line::default();
+                if let Some(ms) = took.filter(|ms| *ms > 0) {
+                    result.push(&format::took(ms), SOFT);
+                }
+                out.push(ledger(verb, SOFT, &gist, SOFT.italic(), &result, width));
+            }
+            Self::Tool(tool) => tool.rows(width, out),
+            Self::Receipt { receipt, ms } => receipt::rows(receipt, *ms, width, out),
+            Self::Note { text, style } => {
+                for line in text::prose(text).split('\n') {
+                    wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
+                }
+            }
+        }
+    }
+
+    fn is_prompt(&self) -> bool {
+        matches!(self, Self::Prompt { .. })
+    }
+}
+
+/// One row of the ledger.
+pub fn ledger(
+    verb: &str,
+    verb_style: Style,
+    object: &str,
+    style: Style,
+    result: &Line,
+    width: usize,
+) -> Line {
+    let mut line = Line::new(&text::shorten(verb, VERBS - 1), verb_style);
+    line.push(&" ".repeat(VERBS.saturating_sub(line.width())), TEXT);
+    let room = width.saturating_sub(VERBS + result.width() + 2);
+    let is_path = object.contains('/') && !object.contains(' ');
+    let object = if is_path { text::shorten_middle(object, room) } else { text::shorten(object, room) };
+    line.push(&object, style);
+    if !result.is_empty() {
+        line.push(&" ".repeat(width.saturating_sub(line.width() + result.width()).max(1)), TEXT);
+        line.push_line(result);
+    }
+    line
+}
+
+impl Tool {
+    fn new(call: &ToolCall, title: &str) -> Self {
+        let (verb, object) = describe(call, title);
+        Self {
+            call_id: call.id.clone(),
+            verb,
+            object,
+            state: State::Waiting,
+            result: Line::default(),
+            detail: Detail::None,
+            refused: None,
+            open: None,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.unwrap_or(matches!(self.detail, Detail::Diff(_)) || self.state == State::Failed)
+    }
+
+    fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        self.state = if result.is_error { State::Failed } else { State::Done };
+        let output: String = result
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                ToolContent::Text { text } => Some(text.as_str()),
+                ToolContent::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
+        self.result = match shown("summary") {
+            Some(summary) => Line::new(&one_line(summary), SOFT),
+            None => self.summary(&output, ms),
+        };
+        if let Some(unified) = shown("diff") {
+            let diff = Diff::parse(shown("path").unwrap_or(&self.object), unified);
+            self.result = diff.summary();
+            self.detail = Detail::Diff(diff);
+        } else if !output.trim().is_empty() {
+            self.detail = Detail::Output(output);
+        }
+        if let Some(reason) = &self.refused {
+            self.result = Line::new("not allowed", BAD);
+            self.detail = Detail::Output(reason.clone());
+        } else if result.is_error {
+            let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
+            self.result = Line::new(&what, BAD);
+        }
+    }
+
+    fn summary(&self, output: &str, ms: u64) -> Line {
+        let lines = output.lines().count();
+        let what = match self.verb.as_str() {
+            "Read" => format::plural(lines, "line", "lines"),
+            "Search" => format::plural(lines, "match", "matches"),
+            "Find" => format::plural(lines, "file", "files"),
+            _ => format::took(ms),
+        };
+        Line::new(&what, SOFT)
+    }
+
+    fn rows(&self, width: usize, out: &mut Vec<Line>) {
+        let verb_style = match self.state {
+            State::Running { .. } => ACCENT,
+            State::Failed => BAD,
+            State::Waiting | State::Done => SOFT,
+        };
+        out.push(ledger(&self.verb, verb_style, &self.object, TEXT, &self.result, width));
+        if let (State::Running { .. }, Detail::Output(output)) = (self.state, &self.detail) {
+            let limit = if self.open == Some(true) { MAX_OPEN } else { LIVE_PREVIEW };
+            return output_rows(output, width, limit, false, out);
+        }
+        if !self.is_open() {
+            return;
+        }
+        match &self.detail {
+            Detail::None => {}
+            Detail::Diff(diff) => {
+                out.push(Line::default());
+                let limit = if self.open == Some(true) { MAX_OPEN } else { DIFF_PREVIEW };
+                diff.rows(width, limit, out);
+            }
+            Detail::Output(output) => {
+                let limit = if self.open == Some(true) { MAX_OPEN } else { FAILURE_PREVIEW };
+                out.push(Line::default());
+                output_rows(output, width, limit, true, out);
+            }
+        }
+    }
+}
+
+/// The end of what a command printed: that is where it says what went wrong.
+fn output_rows(output: &str, width: usize, limit: usize, say_more: bool, out: &mut Vec<Line>) {
+    let indent = Line::new(&" ".repeat(VERBS), TEXT);
+    let count = output.trim_end().lines().count();
+    if say_more && count > limit {
+        let mut line = indent.clone();
+        line.push(&format!("{} more lines", count - limit), SOFT);
+        out.push(line);
+    }
+    for line in output.trim_end().lines().skip(count.saturating_sub(limit)) {
+        let line = Line::new(&text::shorten(&text::output(line), width.saturating_sub(VERBS)), SOFT);
+        wrap(&line, width, &indent, &indent, out);
+    }
+}
+
+pub fn one_line(text: &str) -> String {
+    let text = text::exact(text.trim());
+    match text.split_once('\n') {
+        Some((first, _)) => format!("{} …", first.trim_end().trim_end_matches('\\').trim_end()),
+        None => text.into_owned(),
+    }
+}
+
+/// What a tool does, in one word, and to what.
+fn describe(call: &ToolCall, title: &str) -> (String, String) {
+    let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+    let argument = |names: &[&str]| {
+        names.iter().find_map(|name| arguments.get(name).and_then(Value::as_str)).map(one_line)
+    };
+    let (verb, object) = match call.name.as_str() {
+        "Read" => ("Read", argument(&["file_path", "path"])),
+        "Write" => ("Write", argument(&["file_path", "path"])),
+        "Edit" => ("Edit", argument(&["file_path", "path"])),
+        "Glob" => ("Find", argument(&["pattern"])),
+        "Grep" => ("Search", argument(&["pattern"])),
+        "Bash" => ("Run", argument(&["command"])),
+        "BashOutput" => ("Check", argument(&["shell_id"])),
+        "KillShell" => ("Stop", argument(&["shell_id"])),
+        "WebFetch" => ("Fetch", argument(&["url"])),
+        "WebSearch" => ("Web", argument(&["query"])),
+        "TodoWrite" => ("Plan", None),
+        "Task" => ("Agent", argument(&["description", "prompt"])),
+        "Skill" => ("Skill", argument(&["skill"])),
+        "ToolSearch" => ("Tools", argument(&["query"])),
+        other => {
+            let name = other.strip_prefix("mcp__").unwrap_or(other).replace("__", " ");
+            return ("Use".to_owned(), if title.is_empty() { one_line(&name) } else { one_line(title) });
+        }
+    };
+    let object = object.filter(|object| !object.is_empty()).unwrap_or_else(|| one_line(title));
+    (verb.to_owned(), object)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(transcript: &mut Transcript) -> String {
+        transcript.tail(60, 100).iter().map(|row| format!("{}\n", row.line.text.trim_end())).collect()
+    }
+
+    /// TUI-069
+    #[test]
+    fn an_empty_answer_says_so() {
+        for answer in ["", "\n\n\n", "   "] {
+            let mut transcript = Transcript::default();
+            transcript.text_delta(answer, 0);
+            transcript.message(&Message::assistant(answer), 1);
+            assert_eq!(text(&mut transcript), "The model answered with nothing\n");
+        }
+    }
+
+    /// TUI-054
+    #[test]
+    fn an_open_fence_ends_with_its_message() {
+        let mut transcript = Transcript::default();
+        transcript.text_delta("```rust\nfn main() {", 0);
+        transcript.message(&Message::assistant("```rust\nfn main() {"), 1);
+        transcript.message(&Message::user("go on"), 2);
+        assert_eq!(text(&mut transcript), "  fn main() {\n\n\ngo on\n");
+    }
+
+    #[test]
+    fn a_settled_message_is_drawn_once() {
+        let mut transcript = Transcript::default();
+        transcript.reasoning_delta("Look. Then act", 0);
+        transcript.text_delta("Done **well**.", 2_000);
+        transcript.tool_delta("c1", "Read", 2_100);
+        let call =
+            ToolCall { id: "c1".into(), name: "Read".into(), arguments: r#"{"file_path":"a.rs"}"#.into() };
+        let parts = vec![
+            Part::Reasoning { text: "Look. Then act".into(), opaque: None },
+            Part::Text { text: "Done **well**.".into() },
+            Part::ToolCall(call.clone()),
+        ];
+        transcript.message(&Message { role: Role::Assistant, parts }, 2_200);
+        transcript.tool_started(&call, &Access::None, "", 2_300);
+        transcript.tool_finished("c1", &ToolResult::ok("c1", "one\ntwo"), 5, None);
+        insta::assert_snapshot!(text(&mut transcript));
+    }
+
+    #[test]
+    fn a_refused_call_says_why() {
+        let mut transcript = Transcript::default();
+        let call =
+            ToolCall { id: "c".into(), name: "Bash".into(), arguments: r#"{"command":"make"}"#.into() };
+        transcript.refused(&call, "A rule of your company forbids make");
+        transcript.tool_finished("c", &ToolResult::error("c", "denied"), 0, None);
+        let shown = text(&mut transcript);
+        assert!(shown.contains("not allowed") && shown.contains("A rule of your company"), "{shown}");
+    }
+
+    /// TUI-094
+    #[test]
+    fn a_broken_answer_is_replaced_by_the_next_try() {
+        let mut transcript = Transcript::default();
+        transcript.message(&Message::user("hi"), 0);
+        transcript.text_delta("Half an ans", 1);
+        transcript.void_live();
+        transcript.text_delta("Hello.", 2);
+        assert_eq!(text(&mut transcript), "hi\n\nHello.\n");
+    }
+
+    #[test]
+    fn a_failed_command_shows_its_end() {
+        let mut transcript = Transcript::default();
+        let call = ToolCall {
+            id: "c".into(),
+            name: "Bash".into(),
+            arguments: r#"{"command":"make\nmake test"}"#.into(),
+        };
+        transcript.tool_started(&call, &Access::None, "", 0);
+        let output: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        transcript.tool_finished("c", &ToolResult::error("c", output), 5, None);
+        insta::assert_snapshot!(text(&mut transcript));
+    }
+}

@@ -20,6 +20,17 @@ cargo insta review                        # accept changed screen snapshots, aft
 |---|---|
 | `crates/protocol` | Types every other crate shares: messages, model stream events, session events, commands. No I/O |
 | `crates/api` | The traits the engine is assembled from: `ModelClient`, `Tool`, `CommandRunner`, `FileJournal` |
+| `crates/config` | Everything read from files: settings, company policy, trust, instructions, notes, skills, agents, plugins |
+| `crates/models` | `Client`, the `ModelClient`: three wire formats, endpoints, a profile for each model family, the model list, prices |
+| `crates/net` | The one HTTP client: proxy, certificates, errors a person can act on |
+| `crates/tools` | The built-in tools, and the repair of their arguments |
+| `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
+| `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
+| `crates/tui` | The screen: state, layout and drawing. `blinkcode-play` plays a recorded session, or draws a picture of it |
+| `crates/engine` | The loop: turns, tool calls, permission questions, retries, budgets. Knows the rest of the program only through `Parts` |
+| `crates/account` | The Blink account: sign-in, keys and profiles, plan, balance and limits, keys of other providers |
+| `crates/update` | New versions: telling about one, installing it when asked, going back |
+| `crates/cli` | The program `blinkcode`: `main.rs` has the table of commands, and each command has its own file or folder |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
 
 Add a row when you add a crate. Dependencies point one way: front ends → engine → `api` → `protocol`; models, tools and sandboxes implement `api` and never see the engine. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.
@@ -56,5 +67,5 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 - One feature or fix, with its test. Branch names describe the change: `feat/session-resume`, `fix/sse-split-utf8`.
 - The title says what a user gets, in the form `feat(tui): …` or `fix(models): …`.
 - The body says what changed, how it was proved, and what is left out. A change to the screen shows it.
-- Squash merge, once CI is green on Linux, macOS and Windows.
+- `gh pr merge --squash` puts it in the merge queue, once CI is green on Linux, macOS and Windows. The queue tests it together with the pull requests ahead of it, so two that are green alone can't break `main` together. Thrown out of the queue? Merge `origin/main`, fix, and queue again.
 - Stage files by name. Never commit `.env` files, keys or recorded sessions with personal content.

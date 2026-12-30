@@ -1,0 +1,28 @@
+[package]
+name = "blinkcode-update"
+description = "New versions of Blink Code: tells about one, installs it when asked, and goes back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+blinkcode-net.workspace = true
+flate2 = "1"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+blinkcode-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

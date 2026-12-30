@@ -1,0 +1,53 @@
+//! Keys, pastes and clicks, after the terminal's codes have been read.
+
+/// One thing the person did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    Key(Key),
+    Paste(String),
+    Focus(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub code: Code,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    /// Held down, not pressed again.
+    pub repeat: bool,
+    /// Came in one burst with other keys, as dictation, a paste or a macro sends them. It is
+    /// text; it never answers a question.
+    pub burst: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    Char(char),
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Function(u8),
+}
+
+impl Key {
+    pub const fn new(code: Code) -> Self {
+        Self { code, ctrl: false, alt: false, shift: false, repeat: false, burst: false }
+    }
+}
+
+impl From<Code> for Key {
+    fn from(code: Code) -> Self {
+        Self::new(code)
+    }
+}

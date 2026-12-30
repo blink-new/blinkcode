@@ -1,0 +1,555 @@
+//! Fakes for everything around the engine, so its loop is tested alone.
+
+#![allow(dead_code, reason = "each test file uses its own part of the fakes")]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
+
+use std::{
+    collections::VecDeque,
+    path::Path,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+
+use blinkcode_api::{
+    CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal, ModelClient,
+    ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
+};
+use blinkcode_engine::{
+    Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy,
+    Session, SessionLog, SessionOptions, Unrecorded, Verdict,
+};
+use blinkcode_protocol::{
+    Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
+    PermissionMode, RuleScope, ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+/// One scripted answer: events, and what happens after the last one.
+#[derive(Clone)]
+pub struct Script {
+    events: Vec<ModelEvent>,
+    then: Then,
+}
+
+#[derive(Clone)]
+enum Then {
+    End,
+    Hang,
+    Fail(ModelError),
+}
+
+/// The call fails before it answers.
+pub fn refuse(error: ModelError) -> Script {
+    Script { events: Vec::new(), then: Then::Fail(error) }
+}
+
+pub fn say(text: &str) -> Script {
+    Script::new([words(text)], FinishReason::Stop)
+}
+
+/// Calls tools: `(id, name, arguments)`.
+pub fn call(calls: &[(&str, &str, &str)]) -> Script {
+    let events = calls.iter().enumerate().flat_map(|(index, (id, name, arguments))| {
+        [
+            ModelEvent::ToolCallStart { index, id: (*id).into(), name: (*name).into() },
+            ModelEvent::ToolCallDelta { index, arguments: (*arguments).into() },
+            ModelEvent::ToolCallEnd { index },
+        ]
+    });
+    Script::new(events, FinishReason::ToolCalls)
+}
+
+pub fn words(text: &str) -> ModelEvent {
+    ModelEvent::TextDelta { text: text.into() }
+}
+
+pub fn thought(text: &str) -> ModelEvent {
+    ModelEvent::ReasoningDelta { text: text.into() }
+}
+
+impl Script {
+    pub fn new(events: impl IntoIterator<Item = ModelEvent>, reason: FinishReason) -> Self {
+        let mut events: Vec<ModelEvent> = events.into_iter().collect();
+        events.push(ModelEvent::Finish { reason });
+        Self { events, then: Then::End }.costs(0.01)
+    }
+
+    /// Exactly these events, without a finish reason or a price.
+    pub fn raw(events: impl IntoIterator<Item = ModelEvent>) -> Self {
+        Self { events: events.into_iter().collect(), then: Then::End }
+    }
+
+    pub fn followed_by(mut self, next: Script) -> Self {
+        self.events.extend(next.events);
+        self.then = next.then;
+        self
+    }
+
+    pub fn costs(mut self, usd: f64) -> Self {
+        self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
+        let usage = Usage { input: 1_000, output: 100, ..Usage::default() };
+        self.events.push(ModelEvent::Usage { usage, cost: Some(Cost { usd, reported: true }) });
+        self
+    }
+
+    pub fn then_hang(mut self) -> Self {
+        self.then = Then::Hang;
+        self
+    }
+
+    pub fn then_fail(mut self, error: ModelError) -> Self {
+        self.then = Then::Fail(error);
+        self
+    }
+}
+
+pub fn busy(message: &str) -> ModelError {
+    ModelError::Unavailable { message: message.into(), retry_after: None }
+}
+
+#[derive(Default)]
+pub struct FakeModel {
+    scripts: Mutex<VecDeque<Script>>,
+    pub requests: Mutex<Vec<ModelRequest>>,
+    pub asked_at: Mutex<Vec<Instant>>,
+    /// Streams that were opened and not dropped yet.
+    pub open_streams: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl ModelClient for FakeModel {
+    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.asked_at.lock().unwrap().push(Instant::now());
+        self.requests.lock().unwrap().push(request);
+        let script = self.scripts.lock().unwrap().pop_front();
+        let script = script.ok_or_else(|| ModelError::BadRequest { message: "no answer left".into() })?;
+        if let (true, Then::Fail(error)) = (script.events.is_empty(), &script.then) {
+            return Err(error.clone());
+        }
+        self.open_streams.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::pin(Playing {
+            events: script.events.into(),
+            then: script.then,
+            open: Arc::clone(&self.open_streams),
+        }))
+    }
+}
+
+struct Playing {
+    events: VecDeque<ModelEvent>,
+    then: Then,
+    open: Arc<AtomicUsize>,
+}
+
+impl futures_core::Stream for Playing {
+    type Item = Result<ModelEvent, ModelError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(event) = self.events.pop_front() {
+            return Poll::Ready(Some(Ok(event)));
+        }
+        match std::mem::replace(&mut self.then, Then::End) {
+            Then::End => Poll::Ready(None),
+            Then::Fail(error) => Poll::Ready(Some(Err(error))),
+            Then::Hang => {
+                self.then = Then::Hang;
+                Poll::Pending
+            }
+        }
+    }
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+type Run = dyn Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync;
+
+/// A tool that does what a closure says.
+pub struct FakeTool {
+    spec: ToolSpec,
+    reads: bool,
+    access: Access,
+    run: Box<Run>,
+    /// Hold every call until this is notified.
+    gate: Option<Arc<Notify>>,
+    pub started: AtomicUsize,
+    pub together: AtomicUsize,
+    pub most_together: AtomicUsize,
+    delay: Duration,
+}
+
+impl FakeTool {
+    pub fn new(
+        name: &str,
+        run: impl Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            spec: ToolSpec {
+                name: name.into(),
+                description: format!("{name} does something."),
+                input_schema: json!({"type": "object"}),
+            },
+            reads: false,
+            access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
+            run: Box::new(run),
+            gate: None,
+            started: AtomicUsize::new(0),
+            together: AtomicUsize::new(0),
+            most_together: AtomicUsize::new(0),
+            delay: Duration::ZERO,
+        }
+    }
+
+    /// Answers with its own arguments.
+    pub fn echo(name: &str) -> Self {
+        Self::new(name, |input, _| Ok(ToolOutput::text(input.to_string())))
+    }
+
+    pub fn reads(mut self) -> Self {
+        self.reads = true;
+        self.access = Access::Read { paths: vec!["/p/a".into()] };
+        self
+    }
+
+    pub fn takes(mut self, delay: Duration) -> Self {
+        self.delay = delay;
+        self
+    }
+
+    pub fn waits_for(mut self, gate: &Arc<Notify>) -> Self {
+        self.gate = Some(Arc::clone(gate));
+        self
+    }
+
+    pub fn count(&self) -> usize {
+        self.started.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for FakeTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn prepare(&self, input: Value) -> Result<Value, ToolError> {
+        if input.get("bad").is_some() {
+            return Err(ToolError::Failed("the argument `bad` is not known; the arguments are: path".into()));
+        }
+        Ok(input)
+    }
+
+    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(self.access.clone())
+    }
+
+    fn title(&self, input: &Value) -> String {
+        input.to_string()
+    }
+
+    fn runs_in_parallel(&self, _: &Value) -> bool {
+        self.reads
+    }
+
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let now = self.together.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_together.fetch_max(now, Ordering::SeqCst);
+        if let Some(gate) = &self.gate {
+            tokio::select! {
+                () = gate.notified() => {}
+                () = context.cancel.cancelled() => {
+                    self.together.fetch_sub(1, Ordering::SeqCst);
+                    return Err(ToolError::Interrupted("2 of 5 files were written".into()));
+                }
+            }
+        }
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        self.together.fetch_sub(1, Ordering::SeqCst);
+        (self.run)(input, context)
+    }
+}
+
+/// Asks about commands, denies what is on its list, and allows the rest.
+#[derive(Default)]
+pub struct Rules {
+    pub asks: Mutex<Vec<String>>,
+    pub denies: Vec<String>,
+    pub remembered: Mutex<Vec<(String, RuleScope)>>,
+}
+
+impl Permissions for Rules {
+    fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
+        let tool = request.tool.to_owned();
+        if self.denies.contains(&tool) {
+            return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
+        }
+        if self.asks.lock().unwrap().contains(&tool) && request.mode != PermissionMode::Bypass {
+            return Verdict::Ask {
+                reason: format!("{tool} is not allowed yet."),
+                destructive: tool == "Delete",
+                suggested_rule: Some(tool),
+                confinement: Confinement::None,
+            };
+        }
+        Verdict::Allow { by: "test".into(), confinement: Confinement::None }
+    }
+
+    fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
+        self.asks.lock().unwrap().retain(|tool| tool != rule);
+        self.remembered.lock().unwrap().push((rule.into(), scope));
+        Ok(())
+    }
+}
+
+pub struct Catalog(pub ModelInfo);
+
+impl ModelCatalog for Catalog {
+    fn info(&self, _: &str) -> ModelInfo {
+        self.0.clone()
+    }
+}
+
+/// Saves events in memory, or refuses to, like a full disk.
+#[derive(Default)]
+pub struct Disk {
+    numbers: Unrecorded,
+    pub events: Mutex<Vec<Event>>,
+    pub full: Mutex<bool>,
+}
+
+impl SessionLog for Disk {
+    fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event {
+        let event = self.numbers.append(agent_id, body);
+        self.events.lock().unwrap().push(event.clone());
+        event
+    }
+
+    fn unsaved(&self) -> Option<String> {
+        self.full.lock().unwrap().then(|| "the disk is full".into())
+    }
+}
+
+struct NoCommands;
+
+#[async_trait::async_trait]
+impl CommandRunner for NoCommands {
+    async fn start(&self, _: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError> {
+        Err(CommandError::Start("no commands in this test".into()))
+    }
+
+    fn can_confine(&self) -> bool {
+        true
+    }
+}
+
+struct NoFiles;
+
+impl FileJournal for NoFiles {
+    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+        Err(ToolError::Failed("no files in this test".into()))
+    }
+
+    fn apply(&self, _: &str, _: Vec<FileChange>) -> Result<(), ToolError> {
+        Err(ToolError::Failed("no files in this test".into()))
+    }
+}
+
+/// A session around fakes, and what it needs to be asked about afterwards.
+pub struct Stage {
+    pub model: Arc<FakeModel>,
+    pub rules: Arc<Rules>,
+    pub disk: Arc<Disk>,
+    pub tools: Vec<Arc<FakeTool>>,
+    pub info: ModelInfo,
+    pub limits: Limits,
+    pub attended: bool,
+    pub opening: Option<String>,
+    pub retry: RetryPolicy,
+    pub mode: PermissionMode,
+    pub resume: Option<Resume>,
+}
+
+pub const PRICE: Price = Price { input: 1.0, cached_input: 0.1, output: 5.0 };
+
+impl Stage {
+    pub fn new(scripts: impl IntoIterator<Item = Script>) -> Self {
+        let model = FakeModel::default();
+        *model.scripts.lock().unwrap() = scripts.into_iter().collect();
+        Self {
+            model: Arc::new(model),
+            rules: Arc::default(),
+            disk: Arc::default(),
+            tools: Vec::new(),
+            info: ModelInfo {
+                context_window: 100_000,
+                max_output_tokens: Some(8_000),
+                price: Some(PRICE),
+                accepts_images: true,
+            },
+            limits: Limits::default(),
+            attended: true,
+            opening: None,
+            retry: RetryPolicy {
+                attempts: 3,
+                first_wait: Duration::from_millis(2),
+                longest_wait: Duration::from_millis(5),
+                longest_asked: Duration::from_secs(3_600),
+            },
+            mode: PermissionMode::Default,
+            resume: None,
+        }
+    }
+
+    pub fn with(mut self, tool: FakeTool) -> Self {
+        self.tools.push(Arc::new(tool));
+        self
+    }
+
+    pub fn asks_about(self, tool: &str) -> Self {
+        self.rules.asks.lock().unwrap().push(tool.into());
+        self
+    }
+
+    pub fn start(&self) -> Session {
+        let parts = Parts {
+            model: self.model.clone(),
+            catalog: Arc::new(Catalog(self.info.clone())),
+            tools: self.tools.iter().map(|tool| Arc::clone(tool) as Arc<dyn Tool>).collect(),
+            commands: Arc::new(NoCommands),
+            files: Arc::new(NoFiles),
+            permissions: self.rules.clone(),
+            log: self.disk.clone(),
+        };
+        Session::start(
+            parts,
+            SessionOptions {
+                session_id: "s1".into(),
+                conversation: Some("c1".into()),
+                cwd: "/p".into(),
+                model: "main".into(),
+                effort: None,
+                permission_mode: self.mode,
+                system_prompt: "You are a test.".into(),
+                opening: self.opening.clone(),
+                limits: self.limits,
+                attended: self.attended,
+                retry: self.retry,
+                masker: Masker::default(),
+                version: "0".into(),
+                resume: self.resume.clone(),
+            },
+        )
+    }
+
+    /// Sends one prompt and reads events until the turn has ended.
+    pub async fn play(&self, prompt: &str) -> Vec<Event> {
+        let session = self.start();
+        session.send(prompt_of(prompt)).await;
+        until_turn_ends(&session).await
+    }
+
+    pub fn requests(&self) -> Vec<ModelRequest> {
+        self.model.requests.lock().unwrap().clone()
+    }
+}
+
+pub fn prompt_of(text: &str) -> Command {
+    Command::Prompt { parts: vec![Part::Text { text: text.into() }] }
+}
+
+/// The next event that fits, with a limit so that a broken test ends.
+pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -> bool) -> Event {
+    let search = async {
+        while let Some(event) = session.next_event().await {
+            if fits(&event.body) {
+                return event;
+            }
+        }
+        panic!("the session ended before {what}");
+    };
+    tokio::time::timeout(Duration::from_secs(10), search)
+        .await
+        .unwrap_or_else(|_| panic!("waited 10 s for {what}"))
+}
+
+pub async fn until_turn_ends(session: &Session) -> Vec<Event> {
+    let mut events = Vec::new();
+    let read = async {
+        while let Some(event) = session.next_event().await {
+            let ended = matches!(event.body, EventBody::TurnFinished { .. }) && event.agent_id.is_none();
+            events.push(event);
+            if ended {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), read).await.expect("the turn ends");
+    events
+}
+
+pub fn outcome(events: &[Event]) -> TurnOutcome {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event.body {
+            EventBody::TurnFinished { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .expect("the turn ended")
+}
+
+pub fn messages(events: &[Event]) -> Vec<Message> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::MessageAdded { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn count(events: &[Event], fits: impl Fn(&EventBody) -> bool) -> usize {
+    events.iter().filter(|event| fits(&event.body)).count()
+}
+
+/// The results in the last message of a request.
+pub fn results(request: &ModelRequest) -> Vec<ToolResult> {
+    request
+        .messages
+        .last()
+        .map(|message| {
+            message
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    Part::ToolResult(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn text_of(result: &ToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolContent::Text { text } => Some(text.as_str()),
+            ToolContent::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

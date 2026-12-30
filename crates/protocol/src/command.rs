@@ -13,6 +13,8 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// Don't wait any longer to send a failed call again.
+    RetryNow,
     Permission {
         request_id: String,
         decision: Decision,
@@ -34,11 +36,26 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instructions: Option<String>,
     },
-    /// Go back to just before an earlier prompt.
+    /// Go back to just before an earlier prompt, or, to redo, before the `Rewound` event.
     Rewind {
         to_event: u64,
         files: bool,
         conversation: bool,
+        /// Files of the plan's `conflicts` to put back all the same. Their present content
+        /// is saved first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        overwrite: Vec<String>,
+    },
+    /// Ask what a rewind would do. `RewindPlanned` answers. Without an event it means the
+    /// last prompt.
+    PlanRewind {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to_event: Option<u64>,
+    },
+    /// Go on with the session offered in `TakeoverFound`. Only now may anything of it leave
+    /// this machine.
+    TakeOver {
+        id: String,
     },
     /// Message, or stop, one agent of a swarm or a subagent.
     AgentMessage {
