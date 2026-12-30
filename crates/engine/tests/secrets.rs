@@ -348,6 +348,17 @@ async fn what_is_kept_for_the_project_counts_in_the_next_session() {
     assert!(last.ran().is_empty() && last.told()[0].contains("There is no secret KEY"));
 }
 
+/// A key the person has pasted into a prompt, before it was sent.
+#[tokio::test]
+async fn a_secret_nobody_asked_for_is_there_and_needs_a_yes() {
+    let mut scene = scene(&[asks(json!({})), runs("one")], None, |_| {});
+    let given = GivenSecret::new(Secret::new(VALUE), Keep::Session).unwrap();
+    assert_eq!(scene.session.add_secret("KEY", given).await, None);
+    assert_eq!(scene.play([YES]).await, [question(&[Keep::Command, Keep::Session])]);
+    assert_eq!(scene.ran(), with(&["one"]));
+    scene.assert_nothing_shows();
+}
+
 /// F-0690. An agent that asks again with another reason gets no second card, until the person has spoken.
 #[tokio::test]
 async fn a_no_holds_until_the_person_says_something() {

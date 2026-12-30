@@ -290,6 +290,12 @@ impl Session {
         self.shared.secrets.list().await
     }
 
+    /// Keeps one that nobody asked for, such as a key the person pasted into a prompt that isn't sent
+    /// yet. Every command that wants it is a question. Gives what went wrong with keeping it.
+    pub async fn add_secret(&self, name: &str, given: GivenSecret) -> Option<String> {
+        self.shared.secrets.add(name, given).await
+    }
+
     /// Takes one away, from the keychain too.
     pub async fn forget_secret(&self, name: &str) -> Result<(), String> {
         self.shared.secrets.forget(name).await

@@ -438,6 +438,11 @@ impl Secrets {
         }
     }
 
+    pub async fn add(&self, name: &str, given: GivenSecret) -> Option<String> {
+        self.masker.learn(&given.value);
+        self.store(name, given, None).await
+    }
+
     async fn store(&self, name: &str, given: GivenSecret, wanted: Option<Allowed>) -> Option<String> {
         let GivenSecret { value, mut keep } = given;
         let mut problem = None;
