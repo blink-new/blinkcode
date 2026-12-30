@@ -15,7 +15,7 @@ use blinkcode_protocol::{
     Access, Command, Decision, Event, EventBody, Keep, PermissionMode, Reach, RuleScope, Secret, SecretUse,
     ToolSpec,
 };
-use blinkcode_testkit::{FakeServer, Reply};
+use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
 
@@ -354,7 +354,7 @@ async fn no_hook_says_yes_for_the_person() {
         event: event.into(),
         matcher: Some("Bash".into()),
         condition: None,
-        action: HookAction::Http { url: server.url(), headers: Vec::new() },
+        action: HookAction::Http { url: server.url().to_owned(), headers: Vec::new() },
         timeout: None,
         in_background: false,
         wakes: false,
