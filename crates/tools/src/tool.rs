@@ -76,7 +76,7 @@ macro_rules! from_spec {
 }
 pub(crate) use from_spec;
 
-/// An argument as text for a title, on one line.
+/// An argument as text for a title, on one line, with characters that hide something shown.
 pub fn shown(input: &Value, name: &str) -> String {
     let text = input[name].as_str().unwrap_or_default();
     let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -84,7 +84,7 @@ pub fn shown(input: &Value, name: &str) -> String {
         words.truncate(floor(&words, 200));
         words.push('…');
     }
-    words
+    crate::paths::printable(&words)
 }
 
 /// The largest cut at or below `at` that does not split a character.

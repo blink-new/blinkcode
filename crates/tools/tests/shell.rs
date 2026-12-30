@@ -103,7 +103,7 @@ async fn control_codes_do_nothing() {
     assert_eq!(bench.ok("Bash", json!({"command": command})).await, "red\n");
 }
 
-/// SAFE-015, SAFE-016, SAFE-017, SAFE-062, SAFE-064
+/// SAFE-015, SAFE-016, SAFE-017, SAFE-018, SAFE-062, SAFE-064
 #[tokio::test]
 async fn odd_commands_are_refused_or_run_as_shown() {
     let bench = Bench::new();
@@ -116,6 +116,9 @@ async fn odd_commands_are_refused_or_run_as_shown() {
     );
     assert_eq!(bench.ok("Bash", lines).await, "ab\n");
     assert!(bench.err("Bash", json!({"command": "echo \"open"})).await.contains("exit code 2"));
+    // SAFE-018
+    let title = bench.tool("Bash").title(&json!({"command": "echo safe \u{202e}; rm -rf x\nls"}));
+    assert_eq!(title, "echo safe \\u{202e}; rm -rf x ls");
     let reason = json!({"command": "ls", "unconfined_reason": ""});
     assert!(matches!(bench.access("Bash", reason).unwrap(), Access::Execute { unconfined_reason: None, .. }));
 }
