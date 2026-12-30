@@ -59,6 +59,18 @@ pub fn open(path: &Path) -> std::io::Result<Opened> {
     Ok(Opened { file, size, kind: kind(&start) })
 }
 
+/// Somebody took away the right to write this file, on purpose or by a version control that
+/// wants to be asked first. Replacing it anyway would go behind their back.
+pub fn writable(path: &Path, name: &str) -> Result<(), ToolError> {
+    if !std::fs::metadata(path).is_ok_and(|about| about.permissions().readonly()) {
+        return Ok(());
+    }
+    Err(ToolError::Failed(format!(
+        "{name} is write-protected and was left as it is. In a project under Perforce, `p4 edit {name}` opens it. \
+         Otherwise ask the person before you take the protection away."
+    )))
+}
+
 /// A file that grows while we read ends where it ended when we opened it.
 pub fn read_all(opened: Opened) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(usize::try_from(opened.size).unwrap_or(0));
