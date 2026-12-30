@@ -202,6 +202,11 @@ impl Endpoint {
             .filter(|address| !address.is_empty())
     }
 
+    /// Whether it runs on this machine, as far as its address says.
+    pub fn is_local(&self) -> bool {
+        self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
+    }
+
     /// The first form of `preferred` that this endpoint speaks, else its own first.
     pub fn format_for(&self, preferred: &[Format]) -> Format {
         let speaks = |format: &&Format| self.formats.contains(format) || self.urls.contains_key(format);
@@ -327,6 +332,7 @@ mod tests {
             "zai",
             "google",
             "bedrock",
+            "foundry",
             "vertex",
             "ollama",
             "lmstudio",
