@@ -131,14 +131,16 @@ fn mark(call: &Call) -> Value {
     }
 }
 
-/// Marks the end of the last two user messages: the newest one to write the cache, the one
-/// before it to read what the last call wrote. With the system prompt that makes three of the
-/// four marks a request may have.
+/// Marks a stable early boundary and the newest user message. The early boundary stays in every
+/// later request, so adding a turn never changes bytes that the provider already cached.
 fn mark_messages(messages: &mut [Value], mark: &Value) {
-    let users = messages.iter_mut().rev().filter(|message| message.text("role") == Some("user"));
-    for message in users.take(2) {
-        let blocks = message.get_mut("content").and_then(Value::as_array_mut);
-        if let Some(last) = blocks.and_then(|blocks| blocks.last_mut()) {
+    let first = messages.iter().position(|message| message.text("role") == Some("user"));
+    let last = messages.iter().rposition(|message| message.text("role") == Some("user"));
+    for index in [first, last].into_iter().flatten() {
+        let message = &mut messages[index];
+        if let Some(last) =
+            message.get_mut("content").and_then(Value::as_array_mut).and_then(|blocks| blocks.last_mut())
+        {
             last["cache_control"] = mark.clone();
         }
     }
