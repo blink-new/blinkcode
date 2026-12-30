@@ -252,7 +252,7 @@ impl Window<'_> {
     }
 
     fn handle(&mut self, app: &mut App, batch: Batch) -> io::Result<Option<Ended>> {
-        let Batch { bytes, system, mut events, closed } = batch;
+        let Batch { bytes, system, mut events, closed, .. } = batch;
         // Time alone changes clocks and lets questions take answers.
         self.is_dirty |= !events.is_empty() || self.wakes_at.is_some_and(|at| at <= self.clock.now());
         for mut bytes in bytes {

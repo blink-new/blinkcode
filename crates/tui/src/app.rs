@@ -275,7 +275,14 @@ impl App {
                     self.meter.window = context_window;
                 }
             }
-            EventBody::PermissionRequested { request_id, call, access, reason, suggested_rule } => {
+            EventBody::PermissionRequested {
+                request_id,
+                call,
+                access,
+                reason,
+                suggested_rule,
+                destructive,
+            } => {
                 let agent = event.agent_id;
                 self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
@@ -285,7 +292,7 @@ impl App {
                     access,
                     reason,
                     rule: suggested_rule,
-                    destructive: false,
+                    destructive,
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),

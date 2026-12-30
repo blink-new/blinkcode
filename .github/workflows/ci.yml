@@ -39,7 +39,16 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --locked --no-fail-fast
 
-  # The release build aborts on a panic, so what runs then can only be tested in it.
+  # The limits of docs/performance.md. Each lives in a test file called `load`.
+  limits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture
+
+  # The release build aborts on a panic, so what happens then can only be tested in it.
   release:
     runs-on: ubuntu-latest
     steps:

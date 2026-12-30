@@ -18,7 +18,7 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Depth, Ended, Ground, Host, Inbox, Options, Screen, Setup, Theme, end_by, picture, run,
+    App, Depth, Ended, Ground, Host, Inbox, Options, Screen, Setup, Theme, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
