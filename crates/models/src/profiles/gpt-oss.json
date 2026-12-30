@@ -1,0 +1,17 @@
+{
+  "family": "gpt-oss",
+  "match": ["gpt-oss"],
+  "sources": ["https://huggingface.co/openai/gpt-oss-120b (model card): low, medium, high"],
+  "formats": ["chat", "responses", "messages"],
+  "effort": { "values": ["low", "medium", "high"] },
+  "thinking": "always",
+  "temperature": "send",
+  "replay": "keep",
+  "parallel_tool_calls": false,
+  "edit": "replace",
+  "output_tokens": 32768,
+  "system_midway": false,
+  "review": true,
+  "tool_call_marks": ["<|channel|>commentary"],
+  "think_tags": false
+}
