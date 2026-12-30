@@ -229,6 +229,7 @@ impl Drop for Playing {
     }
 }
 
+type Look = dyn Fn(&ToolContext) + Send + Sync;
 type Run = dyn Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync;
 
 /// A tool that does what a closure says.
@@ -237,6 +238,8 @@ pub struct FakeTool {
     reads: bool,
     access: Access,
     run: Box<Run>,
+    /// Sees what a call may touch before the rules have spoken.
+    before: Option<Box<Look>>,
     /// Hold every call until this is notified.
     gate: Option<Arc<Notify>>,
     pub started: AtomicUsize,
@@ -259,12 +262,18 @@ impl FakeTool {
             reads: false,
             access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
             run: Box::new(run),
+            before: None,
             gate: None,
             started: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
             most_together: AtomicUsize::new(0),
             delay: Duration::ZERO,
         }
+    }
+
+    pub fn tells(mut self, before: impl Fn(&ToolContext) + Send + Sync + 'static) -> Self {
+        self.before = Some(Box::new(before));
+        self
     }
 
     /// Answers with its own arguments.
@@ -323,7 +332,10 @@ impl Tool for FakeTool {
         Ok(input)
     }
 
-    fn access(&self, input: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+    fn access(&self, input: &Value, context: &ToolContext) -> Result<Access, ToolError> {
+        if let Some(before) = &self.before {
+            before(context);
+        }
         let mut access = self.access.clone();
         if let (Access::Execute { command, .. }, Some(line)) = (&mut access, input["command"].as_str()) {
             *command = line.into();

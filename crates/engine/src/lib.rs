@@ -20,6 +20,7 @@ mod calls;
 mod checks;
 mod compaction;
 mod crew;
+mod direct;
 mod history;
 mod hooks;
 mod host;

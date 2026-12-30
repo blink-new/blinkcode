@@ -7,6 +7,7 @@ mod extensions;
 mod facts;
 mod files;
 mod parts;
+pub mod serve;
 mod stand_ins;
 
 use std::{

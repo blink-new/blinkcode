@@ -502,11 +502,11 @@ impl SessionHost for AgentHost {
             Some(PlanAnswer::Approve { mode }) => {
                 *lock(&self.shared.plan) = Some(plan);
                 // A yes to a plan that left us planning would mean nothing.
-                self.shared.set_mode(if mode == PermissionMode::Plan {
-                    PermissionMode::Default
-                } else {
-                    mode
-                });
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
                 Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
             }
             Some(PlanAnswer::Revise { feedback }) => {
