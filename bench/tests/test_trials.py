@@ -104,10 +104,16 @@ class Scripted:
         return result
 
 
+async def fetch_nothing(package, home):
+    pass
+
+
 def a_bench(folder: Path, start) -> trials.Bench:
     model = prices.model("deepseek-v4.1-flash-1214")
     proxy = Proxy(model, "high", "key", 1.0, folder / "calls.jsonl")
-    return trials.Bench(folder, proxy, "http://proxy", model.name, "high", 1.0, pause=0, start=start)
+    return trials.Bench(
+        folder, proxy, "http://proxy", model.name, "high", 1.0, pause=0, start=start, fetch=fetch_nothing
+    )
 
 
 def work(bench: trials.Bench, arms=ARMS, repeats=1, hours=1.0) -> None:
@@ -175,6 +181,24 @@ def test_a_container_that_broke_once_costs_nobody_anything(tmp_path):
     asyncio.run(bench.run(trials.plan(ARMS[:1], TASKS[:1], 1), at_once=1, hours=1))
     [lines] = bench.ledger.ended.values()
     assert [line["score"] for line in lines] == [None, 1]
+
+
+def test_each_task_is_fetched_once_and_before_any_trial(tmp_path):
+    """Four trials that fetched one task at once deleted it under each other."""
+    seen = []
+
+    async def fetch(package, home):
+        seen.append(package)
+
+    async def start(job, home, token):
+        seen.append(job["job_name"])
+        return finished()
+
+    bench = a_bench(tmp_path, start)
+    bench.fetch = fetch
+    work(bench, repeats=2)
+    assert seen[:4] == [f"terminal-bench/t{number}@sha256:0" for number in range(4)]
+    assert len(seen) == 4 + 3 * 4 * 2
 
 
 def test_an_outage_stops_the_run_before_it_uses_up_every_attempt(tmp_path):

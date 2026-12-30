@@ -166,6 +166,23 @@ def _seconds(span: dict[str, Any] | None) -> float | None:
     return (end - begin).total_seconds()
 
 
+async def fetch(package: str, home: Path, target: Path | None = None) -> None:
+    """Gets a task by the hash that was written down, into Harbor's own store or into a folder to read.
+
+    A task is fetched before its first trial. Trials that all fetch it at once delete it under each other.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    where = ["--output-dir", str(target), "--overwrite"] if target else ["--cache"]
+    process = await asyncio.create_subprocess_exec(
+        harbor(), "download", package, *where,
+        env=clean_environment(home, ""), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )  # fmt: skip
+    output, _ = await process.communicate()
+    if process.returncode:
+        raise Refused(f"{package} could not be fetched: {output.decode(errors='replace').strip()[-800:]}")
+
+
 async def run(job: dict[str, Any], home: Path, token: str) -> Finished | None:
     """Runs one job to its end. Whoever stops the bench stops Harbor too, which removes its containers."""
     folder = Path(job["jobs_dir"]) / job["job_name"]

@@ -43,20 +43,6 @@ def scripted(model: Model, port: int) -> Model:
     return dataclasses.replace(model, provider=dataclasses.replace(model.provider, addresses=addresses))
 
 
-async def fetch(task: sets.Task, folder: Path) -> Path:
-    """The task's files, by the hash that was written down. They stay out of this repository."""
-    process = await asyncio.create_subprocess_exec(
-        harbor_job.harbor(), "download", task.package, "--output-dir", str(folder), "--overwrite",
-        env=harbor_job.clean_environment(folder / "home", ""),
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-    )  # fmt: skip
-    output, _ = await process.communicate()
-    found = folder / task.name
-    if process.returncode or not (found / "instruction.md").exists():
-        raise RuntimeError(f"{task.package} could not be fetched: {output.decode(errors='replace')[-800:]}")
-    return found
-
-
 def scene(task: Path, solve: bool) -> Scene:
     """Recognised by the first words of the task. It begins by showing all the harness was given."""
     words = (task / "instruction.md").read_text().strip().splitlines()[0][:60]
@@ -94,8 +80,11 @@ async def prove(
 ) -> list[dict[str, Any]]:
     listed = {task.name: task for task in sets.tasks("development")}
     chosen = [listed[name] for name in names]
-    folders = await asyncio.gather(*(fetch(task, out / "tasks") for task in chosen))
-    server = ModelServer([scene(folder, solve) for folder in folders], out / "model.jsonl")
+    # The script needs to read them. They stay out of this repository.
+    for task in chosen:
+        await harbor_job.fetch(task.package, out / "home", out / "tasks")
+    scenes = [scene(out / "tasks" / task.name, solve) for task in chosen]
+    server = ModelServer(scenes, out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
     proxy = Proxy(model, "high", key, limit=5.0, log=out / "calls.jsonl")

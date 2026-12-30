@@ -144,6 +144,7 @@ class Ledger:
 
 
 Start = Callable[[dict[str, Any], Path, str], Any]
+Fetch = Callable[[str, Path], Any]
 
 
 @dataclass
@@ -158,8 +159,9 @@ class Bench:
     environment: str = "docker"
     #: Seconds before a trial that failed through others is tried again.
     pause: float = 60
-    #: How a job is run. Only the tests put something else here.
+    #: How a job is run and a task is fetched. Only the tests put something else here.
     start: Start = harbor_job.run
+    fetch: Fetch = harbor_job.fetch
 
     def __post_init__(self) -> None:
         self.ledger = Ledger(self.folder / "trials.jsonl")
@@ -169,7 +171,10 @@ class Bench:
     async def run(self, planned: Iterable[Planned], at_once: int, hours: float) -> None:
         """Works through the plan in order. Stops beginning new trials at a limit."""
         until = time.monotonic() + hours * 3600
-        waiting = iter(list(planned))
+        due = [trial for trial in planned if self._due(trial) is not None]
+        for package in sorted({trial.task.package for trial in due}):
+            await self.fetch(package, self._home())
+        waiting = iter(due)
 
         async def worker() -> None:
             for trial in waiting:
@@ -208,7 +213,7 @@ class Bench:
         token = self.proxy.admit(name, trial.arm.key, self.trial_limit)
         self.ledger.write("begun", trial.key, attempt)
         try:
-            finished = await self.start(job, self.folder / "home", token)
+            finished = await self.start(job, self._home(), token)
         finally:
             self.proxy.dismiss(token)
         self._end(trial, attempt, finished)
@@ -254,6 +259,9 @@ class Bench:
             },
             **found,
         )
+
+    def _home(self) -> Path:
+        return self.folder / "home"
 
     def _jobs(self) -> Path:
         return self.folder / "jobs"
