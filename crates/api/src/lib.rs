@@ -6,6 +6,7 @@
 mod command;
 mod files;
 mod model;
+mod session;
 mod tool;
 
 pub use command::{
@@ -13,4 +14,5 @@ pub use command::{
 };
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};
+pub use session::{AgentRequest, Isolation, SessionHost};
 pub use tool::{Tool, ToolContext, ToolError, ToolOutput};
