@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -141,6 +141,8 @@ fn usage(input: u64, output: u64) -> Value {
 
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {
+    /// When it had arrived whole.
+    pub at: Instant,
     pub method: String,
     pub path: String,
     pub headers: Vec<(String, String)>,
@@ -297,7 +299,14 @@ async fn read_request(stream: &mut TcpStream) -> Result<RecordedRequest> {
             bail!("the client hung up in the middle of its body");
         }
     }
-    Ok(RecordedRequest { method, path, headers, body: serde_json::from_slice(&body).unwrap_or(Value::Null) })
+    let at = Instant::now();
+    Ok(RecordedRequest {
+        at,
+        method,
+        path,
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
 }
 
 #[cfg(test)]

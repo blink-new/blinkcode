@@ -10,20 +10,20 @@ use tokio::process::Command;
 const GIT_TIME: Duration = Duration::from_secs(1);
 const GIT_LINES: usize = 20;
 
-pub async fn opening(cwd: &Path, attended: bool) -> Opening {
+pub fn opening(cwd: &Path, attended: bool) -> Opening {
     Opening {
         date: jiff::ZonedDateTime::now().date().to_string(),
         cwd: cwd.display().to_string(),
         system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         shell: std::env::var("SHELL").unwrap_or_default(),
-        git: git(cwd).await.unwrap_or_default(),
         attended,
         ..Opening::default()
     }
 }
 
-/// The branch and the changed files, cut short. `None` outside a repository.
-async fn git(cwd: &Path) -> Option<String> {
+/// The branch and the changed files, cut short. `None` outside a repository. It can take as long
+/// as [`GIT_TIME`], so nothing waits for it before the first prompt.
+pub async fn git(cwd: &Path) -> Option<String> {
     let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
     let filters = run_git(cwd, &filters).await.unwrap_or_default();
     if filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree")) {

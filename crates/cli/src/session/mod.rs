@@ -144,7 +144,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         roots.push(config.paths().resolve(&cwd, folder));
     }
 
-    let mut opening = facts::opening(&cwd, attended).await;
+    let mut opening = facts::opening(&cwd, attended);
     opening.added_folders = roots[2..].iter().map(|root| root.display().to_string()).collect();
     let journal =
         saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
@@ -208,6 +208,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         usd: budget,
         tokens: cli.max_tokens,
     };
+    let folder = cwd.clone();
     let session = Session::start(
         parts,
         SessionOptions {
@@ -219,6 +220,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             permission_mode: mode,
             system_prompt: prompt.text(),
             opening: Some(opening.text()),
+            opening_rest: Some(Box::pin(async move {
+                facts::git(&folder).await.map(|state| format!("Git: {state}"))
+            })),
             limits,
             compaction,
             attended,

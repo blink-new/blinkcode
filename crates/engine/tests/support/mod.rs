@@ -599,6 +599,7 @@ impl Stage {
                 permission_mode: self.mode,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
+                opening_rest: None,
                 limits: self.limits,
                 compaction: self.compaction.clone(),
                 attended: self.attended,

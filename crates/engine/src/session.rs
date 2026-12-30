@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, atomic::AtomicU64},
     time::Duration,
 };
@@ -50,6 +51,9 @@ pub struct SessionOptions {
     /// What is only true now, such as the date and the state of the repository. It goes in
     /// front of the first prompt.
     pub opening: Option<String>,
+    /// More for it that takes time to find out, such as the state of the repository. The
+    /// session starts without it, and the first turn waits.
+    pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
@@ -154,6 +158,7 @@ impl Session {
         let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
+        agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;

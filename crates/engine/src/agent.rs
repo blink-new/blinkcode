@@ -52,6 +52,8 @@ pub(crate) struct Agent {
     pub system: String,
     /// Facts that change from session to session, put in front of the first prompt.
     pub opening: Option<String>,
+    /// What still has to be found out for it.
+    pub opening_rest: Option<JoinHandle<Option<String>>>,
     pub conversation: Option<String>,
     pub limits: Limits,
     pub using: Wanted,
@@ -115,6 +117,7 @@ impl Agent {
             history: History::default(),
             system,
             opening,
+            opening_rest: None,
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
@@ -240,7 +243,7 @@ impl Agent {
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
-        self.hear_start_hooks(cancel).await?;
+        self.get_ready(cancel).await?;
         loop {
             self.take_over_tools();
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
@@ -279,6 +282,23 @@ impl Agent {
             let moment = Moment::new("SessionStart", source, json!({"source": source}));
             host.hooks(moment, &CancellationToken::new()).await
         })
+    }
+
+    /// Waits for what the first message needs: facts about the folder, and hooks.
+    async fn get_ready(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
+        if let Some(rest) = &mut self.opening_rest {
+            let rest = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                rest = rest => rest.ok().flatten(),
+            };
+            self.opening_rest = None;
+            if let Some(rest) = rest {
+                let opening = self.opening.take().map(|opening| opening + "\n\n").unwrap_or_default();
+                self.opening = Some(opening + &rest);
+            }
+        }
+        self.hear_start_hooks(cancel).await
     }
 
     async fn hear_start_hooks(&mut self, cancel: &CancellationToken) -> Result<(), Stop> {
