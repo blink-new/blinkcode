@@ -16,7 +16,6 @@ use std::{
 
 use crate::{
     Config, MemoryScope,
-    check::clean,
     files::{self, Unread},
     front,
     jsonc::Kind,
@@ -123,20 +122,14 @@ impl Config {
         .filter_map(|(scope, about)| {
             let memory = self.memory(scope);
             let index = memory.index();
-            (!index.text.is_empty()).then(|| {
-                format!(
-                    "## Notes {about}\nFolder: {}\n\n{}",
-                    clean(&memory.folder.display().to_string()),
-                    index.text
-                )
-            })
+            (!index.text.is_empty()).then(|| format!("## Notes {about}\n\n{}", index.text))
         })
         .collect();
         if parts.is_empty() {
             return String::new();
         }
         format!(
-            "# Notes from earlier sessions\nRead a note's file when it matters. A note can be out of date: check names and commands against the project before you use them, and correct a wrong note instead of adding another. Where notes disagree, the project's count more than the person's, and instruction files count more than notes.\n\n{}\n",
+            "# Notes from earlier sessions\nRead one with Notes when it matters, by its name without `.md`. A note can be out of date: check names and commands against the project before you use them, and correct a wrong note instead of adding another. Where notes disagree, the project's count more than the person's, and instruction files count more than notes.\n\n{}\n",
             parts.join("\n")
         )
     }
@@ -207,6 +200,18 @@ impl Memory {
             }
         }
         (notes, problems)
+    }
+
+    /// One note, by its name.
+    pub fn read(&self, name: &str) -> Result<Note, MemoryError> {
+        let name = name.trim().trim_end_matches(".md");
+        if !self.enabled {
+            return Err(MemoryError::Off);
+        }
+        if !is_name(name) {
+            return Err(MemoryError::Refused("This is not the name of a note.".into()));
+        }
+        self.note(name).map_err(|why| MemoryError::Refused(format!("The note {name}: {why}.")))
     }
 
     fn note(&self, name: &str) -> Result<Note, String> {
