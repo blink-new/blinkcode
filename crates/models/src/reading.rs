@@ -68,9 +68,6 @@ impl Reading {
             self.read(&event);
         }
         if !self.over {
-            let error = error.or_else(|| {
-                (!self.to.done).then(|| self.place.interrupted("it stopped before the stream's end marker"))
-            });
             self.stop(error);
         }
     }
@@ -100,6 +97,10 @@ impl Reading {
         self.to.has_finished()
     }
 
+    pub fn has_usage(&self) -> bool {
+        self.to.has_usage()
+    }
+
     pub fn has_price(&self) -> bool {
         self.to.has_price()
     }
@@ -110,7 +111,6 @@ impl Reading {
             return;
         }
         if data == b"[DONE]" {
-            self.to.done = true;
             return self.stop(None);
         }
         let (value, halves) = match json::parse(data) {
@@ -147,12 +147,13 @@ impl Reading {
         self.stop(Some(self.place.failed_inside(value)));
     }
 
-    /// Without an error and without a reason from the model, the answer was cut off.
+    /// The model's own reason to stop makes an answer complete. What goes wrong after it, a
+    /// lost line or a missing `[DONE]`, can cost us the price and never the answer: asking
+    /// again would be paid twice, and forever at a server that never sends the mark.
+    ///
+    /// Without that reason the answer was cut off, also when nothing reported an error.
     fn stop(&mut self, error: Option<ModelError>) {
         self.over = true;
-        if error.is_some() {
-            self.to.interrupt();
-        }
         let finished = self.to.close();
         self.ready.extend(self.to.take().into_iter().map(Ok));
         if !finished {
