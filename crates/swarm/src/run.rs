@@ -107,6 +107,7 @@ pub async fn run(
             Some(note) = notes.recv() => run.noted(note),
             Some(job) = run.jobs.join_next() => match job {
                 Ok(job) => run.ended(job).await,
+                // Never in a release, where a panic ends the program and the next start picks this up.
                 Err(_) => run.pause(PauseReason::Trouble, "Something broke inside Blink Code.".into()),
             },
             () = run.heard.notified(), if !run.is_warm => run.is_warm = true,
