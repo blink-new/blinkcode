@@ -235,6 +235,11 @@ pub(crate) struct Folder {
     path: PathBuf,
     #[cfg(unix)]
     open: File,
+    /// New files take the group of the folder and not ours.
+    #[cfg(unix)]
+    gives_group: bool,
+    #[cfg(unix)]
+    us: (u32, u32),
 }
 
 /// Whether the file was replaced in one move or had to be written over.
@@ -272,7 +277,10 @@ mod system {
             if real_path(&open, path)? != path {
                 return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
             }
-            Ok(Self { path: path.into(), open })
+            let gives_group = std::os::unix::fs::MetadataExt::mode(&open.metadata()?) & 0o2000 != 0
+                || cfg!(not(target_os = "linux"));
+            let us = (rustix::process::geteuid().as_raw(), rustix::process::getegid().as_raw());
+            Ok(Self { path: path.into(), open, gives_group, us })
         }
 
         pub fn put(
@@ -305,6 +313,17 @@ mod system {
                     Ok(Way::WrittenOver)
                 }
             }
+        }
+
+        /// Put a file where nothing is, under its own name from the start. Faster for many,
+        /// but a crash can leave the beginning of one.
+        pub fn put_new(&self, name: &OsStr, source: &Source, mode: u32, extra: &Extra) -> io::Result<()> {
+            let name = name.to_str().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+            self.put_beside(name, source, mode, extra, false).inspect_err(|e| {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    let _ = rustix::fs::unlinkat(&self.open, name, AtFlags::empty());
+                }
+            })
         }
 
         fn put_beside(
@@ -352,8 +371,10 @@ mod system {
                 }
             };
             if let Some((user, group)) = extra.owner {
-                let now = rustix::fs::fstat(&file)?;
-                if (now.st_uid, now.st_gid) != (user, group) {
+                // Only one of our own, in a folder that hands on no group, is known to be right.
+                let known = !self.gives_group && (user, group) == self.us;
+                let now = if known { None } else { Some(rustix::fs::fstat(&file)?) };
+                if now.is_some_and(|now| (now.st_uid, now.st_gid) != (user, group)) {
                     rustix::fs::fchown(&file, Some(Uid::from_raw(user)), Some(Gid::from_raw(group)))?;
                 }
             }

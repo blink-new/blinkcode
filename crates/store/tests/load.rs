@@ -186,6 +186,9 @@ fn a_project_of_50_000_files_is_covered_and_restored_quickly() {
     let mut took = Duration::MAX;
     let mut back = plan;
     for _ in 0..3 {
+        // The round before is still being forced to the disk in the background.
+        #[cfg(unix)]
+        rustix::fs::sync();
         let start = Instant::now();
         let done = journal.rewind(&back, OnConflict::Stop).unwrap();
         took = took.min(start.elapsed());

@@ -1302,7 +1302,10 @@ impl Core {
                 let now = self.now(&path, from, &contents)?;
                 // Anything else there was made by somebody else since, or is a file we were
                 // writing over when it happened.
-                if row.written_over || same_state(&now, from, &contents)? {
+                if row.written_over
+                    || same_state(&now, from, &contents)?
+                    || is_beginning(&path, row, &contents)
+                {
                     targets.push((path, to.clone()));
                 }
             }
@@ -1465,6 +1468,10 @@ fn put_in(folder: &Folder, name: &OsStr, to: &Kept, contents: &Contents, sync: b
                 Held::Bytes(bytes) => Source::Bytes(bytes),
                 Held::Clone(path) => Source::Clone(path),
             };
+            #[cfg(unix)]
+            if now.is_none() && !sync && name.to_str().is_some() {
+                return folder.put_new(name, &source, *mode, &to.extra).map_err(failed);
+            }
             folder.put(name, &source, *mode, &to.extra, sync, &|| Ok(())).map(|_| ()).map_err(failed)
         }
         FileState::Link { target } => folder.link(name, target).map_err(failed),
@@ -1495,6 +1502,16 @@ fn is_listed(path: &Path) -> bool {
     let entries = path.parent().and_then(|parent| fs::read_dir(parent).ok());
     entries
         .is_some_and(|entries| entries.flatten().any(|e| Some(e.file_name().as_os_str()) == path.file_name()))
+}
+
+/// Whether a file that wasn't there before is the first part of what an undo was writing.
+fn is_beginning(path: &Path, row: &Row, contents: &Contents) -> bool {
+    let (FileState::Absent, FileState::File { content, bytes, .. }) = (&row.before.state, &row.after.state)
+    else {
+        return false;
+    };
+    let small = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= *bytes);
+    small && fs::read(path).is_ok_and(|now| contents.bytes(content).is_ok_and(|all| all.starts_with(&now)))
 }
 
 fn modified(path: &Path) -> i64 {
@@ -1645,6 +1662,10 @@ mod tests {
                 }
                 for (name, _, after) in &rows[..done] {
                     core.put_state(&root.join(name), after).unwrap();
+                }
+                if source == ChangeSource::Rewind && done == 2 {
+                    // An undo writes a file that is missing under its own name.
+                    fs::write(root.join("c"), "ne").unwrap();
                 }
                 // Half of the next file, under the name it had while it was written.
                 fs::write(root.join(format!(".x.123{}", ".blinkcode-tmp")), "ne").unwrap();
