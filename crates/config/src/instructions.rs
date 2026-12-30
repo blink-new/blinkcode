@@ -147,7 +147,9 @@ impl Instructions {
         &self.held
     }
 
-    /// The text for the start of a session. Empty when there is nothing to tell.
+    /// The text for the start of a session, and for the new start after compaction. Keep what you
+    /// sent: after [`Instructions::refresh`] this gives the new text. Empty when there is nothing
+    /// to tell.
     pub fn prompt(&self) -> String {
         render(&self.files[..self.start])
     }
@@ -341,7 +343,7 @@ pub(crate) fn holds_login(path: &Path) -> bool {
         ".password-store",
         "keychains",
     ]) || (name == ".env" || name.starts_with(".env.") || name.ends_with(".env")) && !sample
-        || name.starts_with("id_") && !name.contains(".md")
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].iter().any(|key| name.starts_with(key))
         || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk", ".asc", ".gpg"]
             .iter()
             .any(|end| name.ends_with(end))
@@ -1149,4 +1151,39 @@ fn size(bytes: u64) -> String {
 fn capital(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_logins_are_known_by_name() {
+        for name in [
+            ".env",
+            "x/.env.local",
+            "prod.env",
+            ".ssh/config",
+            "id_ed25519",
+            "id_rsa.pub",
+            "a/server.pem",
+            ".netrc",
+            ".aws/credentials",
+            ".config/blink/config.toml",
+            ".config/gh/hosts.yml",
+        ] {
+            assert!(holds_login(Path::new(name)), "{name}");
+        }
+        for name in [
+            ".env.example",
+            "docs/env.md",
+            "id_mapping.md",
+            "config.toml",
+            "credentials.md",
+            "docs/keys.md",
+            "environment.txt",
+        ] {
+            assert!(!holds_login(Path::new(name)), "{name}");
+        }
+    }
 }
