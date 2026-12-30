@@ -150,12 +150,13 @@ pub fn printable(name: &str) -> String {
 }
 
 /// The answer to a path that does not exist: what it was, and what may have been meant.
-pub fn missing(path: &Path, folder: &Path, project: &Path) -> ToolError {
+pub fn missing(path: &Path, folder: &Path, context: &ToolContext) -> ToolError {
+    let project = context.cwd.as_path();
     let mut text = format!("{} does not exist.", short(path, folder));
     if folder != project {
         text.push_str(&format!(" Relative paths start at {}.", folder.display()));
     }
-    let near = similar(path, folder, project);
+    let near = similar(path, folder, project, &context.confinement);
     if !near.is_empty() {
         let names: Vec<String> = near.iter().map(|path| short(path, folder)).collect();
         text.push_str(&format!(" Did you mean: {}?", names.join(", ")));
@@ -169,7 +170,7 @@ fn nearest_folder(path: &Path) -> Option<&Path> {
     path.ancestors().skip(1).find(|parent| parent.is_dir())
 }
 
-fn similar(path: &Path, folder: &Path, project: &Path) -> Vec<PathBuf> {
+fn similar(path: &Path, folder: &Path, project: &Path, confinement: &Confinement) -> Vec<PathBuf> {
     let Some(name) = path.file_name() else { return Vec::new() };
     // The same relative path from the other starting point, and `/src/a.rs` for `src/a.rs`.
     let relative = path.strip_prefix(folder).or_else(|_| path.strip_prefix(project)).unwrap_or(path);
@@ -185,7 +186,7 @@ fn similar(path: &Path, folder: &Path, project: &Path) -> Vec<PathBuf> {
     if found.is_empty() {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project)
+        let mut elsewhere: Vec<PathBuf> = crate::walk::files(project, confinement)
             .build()
             .take_while(|_| Instant::now() < until)
             .flatten()

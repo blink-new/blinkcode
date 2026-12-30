@@ -11,6 +11,7 @@ pub mod args;
 mod files;
 mod options;
 mod paths;
+mod search;
 mod session_tools;
 mod shell;
 mod tool;
@@ -31,6 +32,8 @@ pub fn builtin(options: ToolOptions) -> Vec<Arc<dyn Tool>> {
         Arc::new(files::Edit::new(Arc::clone(&shared))),
         Arc::new(files::Write::new(Arc::clone(&shared))),
         Arc::new(files::NotebookEdit::new(Arc::clone(&shared))),
+        Arc::new(search::Grep::new(Arc::clone(&shared))),
+        Arc::new(search::Glob::new(Arc::clone(&shared))),
         Arc::new(shell::Bash::new(Arc::clone(&shared))),
         Arc::new(shell::BashOutput::new(Arc::clone(&shared))),
         Arc::new(shell::KillShell::new(shared)),
