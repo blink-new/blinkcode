@@ -781,7 +781,18 @@ impl Finder<'_> {
     }
 
     fn take(&mut self, path: &Path) -> bool {
-        self.is_ours(path) && self.out.files.insert(normal(path))
+        let mut path = normal(path);
+        if !self.is_ours(&path) {
+            return false;
+        }
+        // Where case doesn't count, `makefile` and `Makefile` are one file with one name.
+        let real = files::canonical(&path).ok();
+        if let Some(name) = real.as_ref().and_then(|real| real.file_name())
+            && path.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
+        {
+            path.set_file_name(name);
+        }
+        self.out.files.insert(path)
     }
 
     /// Takes a file, and reads it for what it starts in turn.
