@@ -620,7 +620,7 @@ async fn a_program_starts_only_as_it_was_cleared() {
     bench.mcp.start();
     bench.connected("good").await;
     let (reason, _) = bench.failed("script").await;
-    assert!(reason.contains("it waits for a yes: sh run.sh"), "{reason}");
+    assert_eq!(reason, "`sh run.sh` waits for your yes. Files you haven't approved yet: run.sh");
     assert!(!bench.path("project/ran").exists());
 
     let bench = Bench::idle(|_| {});
