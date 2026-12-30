@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt, path::PathBuf, time::Duration};
 
+use blinkcode_config::Program;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -357,6 +358,17 @@ impl<'a> Entry<'a> {
             issuer: self.text("issuer")?,
             allow_private_addresses: self.flag("allowPrivateAddresses")?,
         })
+    }
+}
+
+impl Launch {
+    /// Whether a cleared program is this one. It isn't when the files changed since they were read.
+    pub(crate) fn is(&self, program: &Program) -> bool {
+        let cwd = self.cwd.as_ref().map(|cwd| cwd.to_string_lossy());
+        self.command == program.command
+            && Some(&self.args) == program.args.as_ref()
+            && self.env == program.env
+            && cwd.as_deref() == program.cwd.as_deref()
     }
 }
 

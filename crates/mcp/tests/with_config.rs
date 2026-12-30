@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use blinkcode_config::{Config, Edit, Kind, Level, Options as Load, Paths, State, Switch};
+use blinkcode_config::{Cleared, Config, Edit, Kind, Level, Options as Load, Paths, Start, State, Switch};
 use blinkcode_mcp::{
     Choices, Error, Mcp, NoHost, Options, Scope, ServerEntry, ServerState, Settings, add_json, remove,
 };
@@ -107,6 +107,15 @@ impl Settings for Files {
             Some(State::Refused(reason)) => Err(reason),
             _ => Ok(()),
         }
+    }
+
+    fn clear_to_start(&self, entry: &ServerEntry) -> Result<Cleared, String> {
+        let config = self.config.lock().unwrap();
+        let servers = config.mcp_servers(&config.find_extensions(&[]));
+        let server = servers.iter().find(|server| server.name == entry.name);
+        let server = server.ok_or("it is no longer in the settings")?;
+        let cleared = config.clear_to_start(Start::Server(server), &config.project().root);
+        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
     }
 }
 

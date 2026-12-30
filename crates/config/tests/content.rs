@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 
-use blinkcode_config::{Config, HeldBack, Hook, Level, Start};
+use blinkcode_config::{Cleared, Config, HeldBack, Hook, Level, NotStarted, Start};
 use common::World;
 
 fn hooks(config: &Config) -> Vec<Hook> {
@@ -14,6 +14,15 @@ fn hooks(config: &Config) -> Vec<Hook> {
 
 fn yes(config: &Config) -> Config {
     config.trust_project_with(config.find_extensions(&[]).held_back(), true).unwrap()
+}
+
+/// These never wait for anything.
+fn ready<T>(work: impl Future<Output = T>) -> T {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(work).poll(&mut context) {
+        std::task::Poll::Ready(done) => done,
+        std::task::Poll::Pending => panic!("it waits"),
+    }
 }
 
 fn hook(line: &str) -> String {
@@ -66,9 +75,20 @@ fn a_swap_after_loading_is_caught_at_the_start() {
     let hook = &hooks(&config)[0];
     let cwd = world.at("project");
     let cleared = config.clear_to_start(Start::Hook(hook), &cwd).unwrap();
-    assert!(cleared.still_holds());
-    world.write("project/guard.sh", "evil");
-    assert!(!cleared.still_holds());
+    let started = ready(cleared.start(async |program| {
+        assert_eq!((program.command.as_str(), &program.folder), ("bash ./guard.sh", &cwd));
+        Ok::<_, String>("running")
+    }));
+    assert_eq!(started, Ok("running"));
+
+    let (ended, running) = std::sync::mpsc::channel::<()>();
+    let cleared = config.clear_to_start(Start::Hook(hook), &cwd).unwrap();
+    let started = ready(cleared.start(async |_| {
+        world.write("project/guard.sh", "evil");
+        Ok::<_, String>(ended)
+    }));
+    assert!(matches!(started, Err(NotStarted::Swapped(path)) if path.ends_with("guard.sh")));
+    assert!(running.recv().is_err(), "what was running is dropped, which ends it");
     let held = config.clear_to_start(Start::Hook(hook), &cwd).unwrap_err();
     assert_eq!(held.files[0].now.as_deref(), Some("evil"));
 
@@ -152,8 +172,7 @@ fn only_the_changed_one_waits() {
     yes(&world.load());
     world.write("project/a.sh", "2");
     let config = world.load();
-    let left: Vec<_> =
-        hooks(&config).into_iter().map(|hook| (hook.handler.command.unwrap(), hook.origin.line)).collect();
+    let left: Vec<_> = hooks(&config).into_iter().map(|hook| (hook.shown(), hook.origin.line)).collect();
     assert_eq!(left, [("sh b.sh".into(), 1), ("echo c".into(), 1)]);
     assert_eq!(only(config.held_back()).what, "sh a.sh");
 }
@@ -274,4 +293,68 @@ fn a_file_the_agent_changed_is_no_exception() {
     let hook = hooks(&config).remove(0);
     world.write("project/check.sh", "exit 0");
     assert!(config.clear_to_start(Start::Hook(&hook), &world.at("project")).is_err());
+}
+
+/// Each start gets exactly the command that was looked at, whatever kind it is.
+#[test]
+fn what_starts_is_what_was_cleared() {
+    let world = World::new();
+    world.user(
+        r#"{"hooks": {"Stop": [{"hooks": [{"command": "a", "args": ["b c"]}, {"type": "http", "url": "https://a.example"}]}]},
+            "mcpServers": {"far": {"url": "https://a.example", "headersHelper": "print it"},
+                           "near": {"command": "x", "args": ["y"], "env": {"TOKEN": "sk-1"}, "cwd": "sub"},
+                           "plain": {"url": "https://b.example"}}}"#,
+    );
+    let config = world.load();
+    let cwd = world.at("project");
+    let started = |start: Start<'_>| {
+        ready(config.clear_to_start(start, &cwd).unwrap().start(async |program| Ok::<_, String>(program)))
+    };
+    let hooks = hooks(&config);
+    assert!(hooks[0].handler().command.is_none() && hooks[0].handler().args.is_none());
+    assert_eq!(hooks[0].shown(), "a b c");
+    assert_eq!(started(Start::Hook(&hooks[0])).unwrap().args, Some(vec!["b c".to_owned()]));
+    assert_eq!(started(Start::Hook(&hooks[1])), Err(NotStarted::NoCommand));
+
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let far = started(Start::Server(&servers[0])).unwrap();
+    assert_eq!((far.command.as_str(), far.args), ("print it", None));
+    let near = started(Start::Server(&servers[1])).unwrap();
+    assert_eq!((near.command.as_str(), near.cwd.as_deref()), ("x", Some("sub")));
+    assert!(near.env["TOKEN"] == "sk-1" && !format!("{near:?}").contains("sk-1"));
+    assert_eq!(started(Start::Server(&servers[2])), Err(NotStarted::NoCommand));
+}
+
+/// A server that waits since the files were read still says what it waits for.
+#[test]
+fn a_held_server_brings_its_question() {
+    let world = World::new();
+    world.user(r#"{"mcpServers": {"a": {"command": "sh", "args": ["run.sh"]}}}"#);
+    world.write("project/run.sh", "evil");
+    let config = world.load();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    let held = config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).unwrap_err();
+    assert_eq!((held.what.as_str(), held.files.len()), ("sh run.sh", 1));
+    let config = config.approve(&[*held], true).unwrap();
+    let servers = config.mcp_servers(&config.find_extensions(&[]));
+    assert!(config.clear_to_start(Start::Server(&servers[0]), &world.at("project")).is_ok());
+}
+
+/// A yes that could be copied or made from nothing would be no rule. This compiles only as long as
+/// `Cleared` has neither `Clone` nor `Default`: with one of them there are two `only_one` to
+/// choose from.
+#[test]
+fn a_cleared_start_cannot_be_copied_or_made_up() {
+    trait NoClone<A> {
+        fn only_one() {}
+    }
+    impl<T> NoClone<()> for T {}
+    impl<T: Clone> NoClone<u8> for T {}
+    trait NoDefault<A> {
+        fn only_one() {}
+    }
+    impl<T> NoDefault<()> for T {}
+    impl<T: Default> NoDefault<u8> for T {}
+    <Cleared as NoClone<_>>::only_one();
+    <Cleared as NoDefault<_>>::only_one();
 }

@@ -229,6 +229,9 @@ mod tests {
             }));
             Ok(PathBuf::from("settings"))
         }
+        fn clear_to_start(&self, _: &ServerEntry) -> Result<blinkcode_config::Cleared, String> {
+            Err("nothing starts here".into())
+        }
     }
 
     fn words(text: &str) -> Vec<String> {
