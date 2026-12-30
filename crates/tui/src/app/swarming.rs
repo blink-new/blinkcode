@@ -109,13 +109,54 @@ impl App {
         if menu.query.is_empty() { items } else { order.into_iter().map(|at| items[at].clone()).collect() }
     }
 
+    /// Sends the draft to the part it names. `false` when it names none.
+    pub(super) fn tell_a_part(&mut self, text: &str) -> bool {
+        let Some(order) = self.words_for_a_part(text) else { return false };
+        if self.draft.parts().iter().any(|part| !matches!(part, Part::Text { .. })) {
+            // Nothing is dropped without a word, so all of it stays.
+            self.say("A part of a swarm gets words only. Take the attachment out first");
+            return true;
+        }
+        self.draft.take();
+        self.say("They read it before their next step");
+        self.commands.push(Command::Swarm(order));
+        true
+    }
+
     /// Words that begin with `@` and the name of a part are for whoever works on it.
-    pub(super) fn words_for_a_part(&self, text: &str) -> Option<SwarmOrder> {
+    fn words_for_a_part(&self, text: &str) -> Option<SwarmOrder> {
         let (name, words) = text.trim().strip_prefix('@')?.split_once(char::is_whitespace)?;
         let swarm = self.open_swarm()?;
         let is_known = name == "all" || swarm.position(name).is_some();
         let words = words.trim();
         (is_known && !words.is_empty())
             .then(|| SwarmOrder::Tell { task: name.to_owned(), text: words.to_owned() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::composer::Chip;
+
+    /// A part can't be shown a picture. The person hears that, and the whole prompt stays.
+    #[test]
+    fn a_picture_for_a_part_is_never_dropped_in_silence() {
+        let mut app = App::new(Options::default());
+        for line in include_str!("../../tests/sessions/swarm.jsonl").lines() {
+            app.event(serde_json::from_str(line).unwrap());
+        }
+        app.questions.withdraw("1");
+        app.take_commands();
+        app.draft.type_text("@orders make it look like ");
+        app.draft.attach(Chip::image("one.png", "/tmp/one.png", "image/png", "AAAA".into()));
+        app.input(Input::Key(Key::new(Code::Enter)));
+        assert!(app.take_commands().is_empty());
+        assert!(app.draft.full_text().contains("@orders make it look like"), "{}", app.draft.full_text());
+        assert_eq!(app.draft.parts().len(), 2);
+        app.draft.take();
+        app.draft.type_text("@orders use tabs");
+        app.input(Input::Key(Key::new(Code::Enter)));
+        assert!(matches!(&app.take_commands()[..], [Command::Swarm(SwarmOrder::Tell { .. })]));
     }
 }

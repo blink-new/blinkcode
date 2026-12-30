@@ -584,6 +584,13 @@ mod swarm {
         assert_eq!(orders(&mut app), [tell]);
         write(&mut app, "@nobody hello");
         assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+        // Tab keeps a prompt until this turn is done. Words for a part don't wait for that.
+        let started = r#"{"seq":101,"at":1798000124000,"type":"turn_started","turn":9}"#;
+        app.event(serde_json::from_str::<Event>(started).unwrap());
+        "@orders use tabs".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+        press(&mut app, Code::Tab);
+        let tell = SwarmOrder::Tell { task: "orders".into(), text: "use tabs".into() };
+        assert_eq!(orders(&mut app), [tell]);
     }
 
     /// Behind `@` the parts come before the files, and only where a name means one of them.

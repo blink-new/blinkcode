@@ -162,12 +162,16 @@ impl Agents {
         let listed = self.listed(list, waiting, swarm);
         let mut counts = [0; 5];
         self.entries(waiting, swarm).for_each(|(group, _)| counts[group as usize] += 1);
-        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
+        // A part of a swarm that waits has no agent yet, so a count of all agents wouldn't add up.
+        // How many parts there are stands above.
+        let all = format::plural(self.all.len(), "agent", "agents");
+        let mut title = if swarm.is_some() { Line::default() } else { Line::new(&all, TEXT.bold()) };
         for group in [Group::NeedsYou, Group::Working, Group::Waiting, Group::Failed, Group::Done] {
             let count = counts[group as usize];
             if count > 0 {
+                let gap = if title.width() > 0 { "   " } else { "" };
                 title.push(
-                    &format!("   {count} {}", group.name().to_lowercase()),
+                    &format!("{gap}{count} {}", group.name().to_lowercase()),
                     if group == Group::NeedsYou { WARN } else { SOFT },
                 );
             }

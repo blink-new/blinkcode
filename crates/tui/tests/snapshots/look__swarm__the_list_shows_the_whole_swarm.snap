@@ -5,7 +5,7 @@ expression: shown
 
     Move the six API handlers to the new validator
     2 of 7 landed   $0.28 of $3.00
-    7 agents   4 working   1 waiting   3 done
+    4 working   1 waiting   3 done
 
     Working
   ▸ orders            tries again: its check, `npx vitest run tests/api/order…   1m 32s   $0.055

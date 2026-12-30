@@ -351,19 +351,19 @@ impl App {
             self.commands.push(Command::AgentMessage { agent_id, text });
             return;
         }
-        if let Some(order) = self.words_for_a_part(&text) {
-            self.draft.take();
-            self.say("They read it before their next step");
-            return self.commands.push(Command::Swarm(order));
+        if !self.tell_a_part(&text) {
+            self.commands.push(Command::Prompt { parts: self.draft.take() });
         }
-        self.commands.push(Command::Prompt { parts: self.draft.take() });
     }
 
     /// For when this turn is done. Until then it is ours, and can be taken back.
     fn queue_draft(&mut self) {
         let text = self.draft.full_text();
         self.remember(&text);
-        self.queue.push(std::mem::take(&mut self.draft));
+        // A part reads its words before its next step, whenever this turn is done.
+        if !self.tell_a_part(&text) {
+            self.queue.push(std::mem::take(&mut self.draft));
+        }
     }
 
     fn remember(&mut self, text: &str) {
