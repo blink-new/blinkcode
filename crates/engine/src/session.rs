@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Todo, TurnOutcome,
+    Command, Effort, Event, EventBody, Masker, Message, Part, PermissionMode, Schedule, Todo, TurnOutcome,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
-    agent::Agent,
+    agent::{Agent, from_program},
     crew::{Crew, TASK},
     hooks::HookSet,
     host::{AgentHost, Input, Shared, Wanted},
@@ -29,6 +29,7 @@ use crate::{
     meter::Meter,
     outbox::Outbox,
     receipt::Evidence,
+    schedule::{Change, Due, Schedules},
     toolbox::Toolbox,
 };
 
@@ -100,6 +101,8 @@ pub struct Resume {
     pub spent: Spent,
     /// How many agents it had started.
     pub agents: u64,
+    /// Prompts that were still to come by themselves.
+    pub schedules: Vec<Schedule>,
 }
 
 /// One conversation with its agents. Dropping it stops all of them.
@@ -178,13 +181,22 @@ impl Session {
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
+        let schedules =
+            Schedules::resume(resume.as_ref().map(|resume| resume.schedules.clone()).unwrap_or_default());
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
             agent.resume(resume.messages, resume.turn);
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
-        let desk =
-            Desk { host, received, running: None, resting: Some(agent), idle: Vec::new(), held: false };
+        let desk = Desk {
+            host,
+            received,
+            running: None,
+            resting: Some(agent),
+            idle: Vec::new(),
+            held: false,
+            schedules,
+        };
         Self { orders, shared, task: tokio::spawn(desk.run()) }
     }
 
@@ -266,6 +278,7 @@ struct Desk {
     idle: Vec<oneshot::Sender<()>>,
     /// A turn was stopped or failed. Notices wait until the person says something.
     held: bool,
+    schedules: Schedules,
 }
 
 struct Running {
@@ -297,6 +310,7 @@ impl Desk {
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
                 },
                 done = finished(&mut self.running) => self.rest(done),
+                () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
                 () = self.host.woken.notified(), if self.running.is_none() && !self.held => {
                     self.start_if_needed();
                 }
@@ -313,11 +327,23 @@ impl Desk {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
+            Command::Loop { words } => {
+                let read = self.schedules.read_loop(&words);
+                self.tell(read);
+            }
+            Command::Schedule { words } if words.trim().is_empty() => {
+                self.host.emit(EventBody::Schedules { list: self.schedules.list() });
+            }
+            Command::Schedule { words } => {
+                let read = self.schedules.read(&words);
+                self.tell(read);
+            }
             Command::Interrupt if self.running.is_some() => {
+                self.end_loops("you stopped it");
                 let prompts = self.host.interrupt();
                 self.give_back(prompts);
             }
-            Command::Interrupt => {}
+            Command::Interrupt => self.end_loops("you stopped it"),
             Command::RetryNow => shared.try_now(),
             Command::Context => match &self.resting {
                 Some(agent) => agent.show_filling(),
@@ -451,6 +477,8 @@ impl Desk {
         if self.host.has_look() {
             agent.show_filling();
         }
+        let changes = self.schedules.turn_ended(outcome, &agent.history.last_answer());
+        self.tell(Ok(changes));
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
         match outcome {
@@ -466,6 +494,38 @@ impl Desk {
         }
     }
 
+    /// A prompt whose time has come starts a turn, like one the person types.
+    fn start_due(&mut self) {
+        let (due, changes) = self.schedules.take_due();
+        self.tell(Ok(changes));
+        if let Some(Due { prompt, note }) = due {
+            let parts = [prompt, from_program(&note)].map(|text| Part::Text { text });
+            self.host.deliver(Input::Prompt(parts.into()));
+            self.start();
+        }
+    }
+
+    fn end_loops(&mut self, reason: &str) {
+        let changes = self.schedules.end_loops(reason);
+        self.tell(Ok(changes));
+    }
+
+    fn tell(&self, changes: Result<Vec<Change>, String>) {
+        let changes = match changes {
+            Ok(changes) => changes,
+            Err(text) => {
+                self.host.emit(EventBody::Notice { text });
+                return;
+            }
+        };
+        for change in changes {
+            self.host.emit(match change {
+                Change::Set(schedule) => EventBody::Scheduled { schedule },
+                Change::Gone { id, reason } => EventBody::Unscheduled { id, reason },
+            });
+        }
+    }
+
     /// Unread words belong to the person again.
     fn give_back(&self, prompts: Vec<Vec<Part>>) {
         if !prompts.is_empty() {
@@ -474,6 +534,7 @@ impl Desk {
     }
 
     async fn end(mut self) {
+        self.end_loops("the session ended");
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();

@@ -11,6 +11,7 @@ pub mod event;
 pub mod message;
 pub mod model;
 pub mod report;
+pub mod schedule;
 pub mod secret;
 pub mod swarm;
 pub mod usage;
@@ -23,6 +24,7 @@ pub use event::{
 pub use message::{Message, Part, Role, ToolCall, ToolContent, ToolResult};
 pub use model::{Effort, FinishReason, ModelEvent, ModelRequest, ToolSpec};
 pub use report::{Receipt, RewindPlan, Takeover};
+pub use schedule::{Schedule, When};
 pub use secret::{MaskStream, Masker, Secret};
 pub use swarm::{Swarm, SwarmOrder, SwarmPlan, SwarmStep, SwarmTask};
 pub use usage::{Cost, Usage};

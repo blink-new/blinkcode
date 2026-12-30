@@ -115,6 +115,8 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Agents** have a conversation, model and tools of their own and share the session's money, rules and questions. Sixteen work at a time, 200 in a session, two levels deep; the settings change the first and the last. None has more rights than the one that started it, and a no from the person holds for all. A model can't start one on a dearer model than its own. What comes back is the report, cut to 30,000 characters with the whole in a file, and facts from us: how it ended and how many tools it used. One in the background wakes whoever started it. A stopped or finished agent can be gone on with until the session ends. When a provider asks for quiet, all wait.
 
+**Prompts that come by themselves.** `/loop 5m …` sends a prompt again after each pause, `/loop …` lets the agent name the next time, and `/schedule 17:30 …`, `in 2h …` and `daily 9:00 …` plan one. None comes while another turn runs. They go by the clock on the wall and the time zone they were made in: one that was missed comes once, late, and says so. A loop ends with an interrupt, a failed round, seven days, a thousand rounds, or the session. The others are still there after a resume.
+
 **Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.

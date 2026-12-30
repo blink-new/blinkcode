@@ -36,6 +36,7 @@ mod receipt;
 mod repeat;
 mod retry;
 mod review;
+mod schedule;
 mod session;
 mod toolbox;
 mod unseen;

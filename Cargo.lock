@@ -359,6 +359,7 @@ dependencies = [
  "blinkcode-protocol",
  "blinkcode-testkit",
  "futures-core",
+ "jiff",
  "regex",
  "rustix",
  "serde",

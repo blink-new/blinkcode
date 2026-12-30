@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, SwarmStep, Takeover, ToolCall,
-    ToolResult, Usage, model::Effort, report::ContextReport,
+    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, Schedule, SwarmStep, Takeover,
+    ToolCall, ToolResult, Usage, model::Effort, report::ContextReport,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +119,18 @@ pub enum EventBody {
     PlanAnswered {
         request_id: String,
         approved: bool,
+    },
+    /// A prompt that will come by itself is new, or has a new time.
+    Scheduled {
+        schedule: Schedule,
+    },
+    Unscheduled {
+        id: String,
+        reason: String,
+    },
+    /// The answer to `Command::Schedule` without words.
+    Schedules {
+        list: Vec<Schedule>,
     },
     /// The answer to `Command::Context`.
     Context {

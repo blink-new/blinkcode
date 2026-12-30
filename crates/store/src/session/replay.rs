@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 use blinkcode_protocol::{
-    Cost, EventBody, Message, Part, PermissionMode, Role, ToolCall, ToolResult, Usage, event::Todo,
+    Cost, EventBody, Message, Part, PermissionMode, Role, Schedule, ToolCall, ToolResult, Usage, event::Todo,
     model::Effort,
 };
 
@@ -28,6 +28,8 @@ pub struct Replay {
     /// Permission questions without an answer, from the last turn.
     pub open_permissions: Vec<EventBody>,
     pub todos: Vec<Todo>,
+    /// Prompts that were still to come by themselves.
+    pub schedules: Vec<Schedule>,
     /// The last one chosen. Going back in the conversation does not change it back.
     pub model: Option<String>,
     pub effort: Option<Effort>,
@@ -266,6 +268,11 @@ impl Replay {
                 self.permission_mode = Some(*permission_mode);
             }
             Some(EventBody::AgentStarted { .. }) => self.agents += 1,
+            Some(EventBody::Scheduled { schedule }) => {
+                self.schedules.retain(|known| known.id != schedule.id);
+                self.schedules.push(schedule.clone());
+            }
+            Some(EventBody::Unscheduled { id, .. }) => self.schedules.retain(|known| known.id != *id),
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
