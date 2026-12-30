@@ -58,7 +58,12 @@ impl System {
                 0
             } else {
                 // Standard input is a pipe with something to read; the keyboard is still there.
-                check(libc::open(c"/dev/tty".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC))?
+                // It is opened by its own name: macOS can't wait for keys on `/dev/tty`.
+                let mut name = [0; 256];
+                if libc::ttyname_r(1, name.as_mut_ptr(), name.len()) != 0 {
+                    return Err(io::Error::other("the output is not a terminal"));
+                }
+                check(libc::open(name.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOCTTY))?
             };
             if libc::isatty(1) != 1 {
                 return Err(io::Error::other("the output is not a terminal"));

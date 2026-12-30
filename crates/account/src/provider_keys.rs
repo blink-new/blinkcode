@@ -120,6 +120,11 @@ impl ProviderKeys {
         Self { environment, keychain, file: file.into(), printed: Mutex::default() }
     }
 
+    /// Whether a provider can have this name.
+    pub fn check_name(provider: &str) -> Result<(), ProviderKeyError> {
+        check_name(provider)
+    }
+
     /// The key for a provider whose requests go to `home`.
     pub async fn get(
         &self,
@@ -212,13 +217,16 @@ impl ProviderKeys {
     pub async fn forget(&self, provider: &str) -> Result<(), ProviderKeyError> {
         check_name(provider)?;
         self.slot(provider).lock().await.take();
-        if self.file.exists() {
+        let was_in_file = self.file.exists() && self.in_file(provider)?.is_some();
+        if was_in_file {
             self.change_file(|keys| keys.remove(provider).is_some())?;
         }
         let account = provider.to_owned();
-        ask(&self.keychain, WRITE_PATIENCE, move |keychain| keychain.delete(&account))
-            .await
-            .map_err(ProviderKeyError::Keychain)
+        match ask(&self.keychain, WRITE_PATIENCE, move |keychain| keychain.delete(&account)).await {
+            // Who keeps keys in the file often has no keychain at all.
+            Err(_) if was_in_file => Ok(()),
+            result => result.map_err(ProviderKeyError::Keychain),
+        }
     }
 
     fn variable(&self, name: &str) -> Option<Secret> {

@@ -12,6 +12,7 @@ publish.workspace = true
 blinkcode-account.workspace = true
 blinkcode-config.workspace = true
 blinkcode-net.workspace = true
+blinkcode-protocol.workspace = true
 blinkcode-update.workspace = true
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
 crossterm = "0.29"

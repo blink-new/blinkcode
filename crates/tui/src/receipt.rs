@@ -14,7 +14,9 @@ pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
     let has_work = receipt.files != FileCount::default();
     let has_proof = !receipt.checks.is_empty() || !receipt.unproved.is_empty() || receipt.review.is_some();
     if has_work || has_proof {
-        out.push(Line::new(&"─".repeat(width), FAINT));
+        // A turn with nothing left open is seen from its line alone.
+        let style = if is_all_proved(receipt) { GOOD } else { FAINT };
+        out.push(Line::new(&"─".repeat(width), style));
     }
     for check in &receipt.checks {
         let passed = check.exit_code == 0;
@@ -44,6 +46,14 @@ pub fn rows(receipt: &Receipt, ms: u64, width: usize, out: &mut Vec<Line>) {
         out.push(Line::default());
     }
     out.push(total(receipt, ms, width));
+}
+
+/// Checked, every check passed, the reviewer is satisfied, and nothing is left to say.
+pub fn is_all_proved(receipt: &Receipt) -> bool {
+    !receipt.checks.is_empty()
+        && receipt.checks.iter().all(|check| check.exit_code == 0)
+        && receipt.unproved.is_empty()
+        && receipt.review.as_ref().is_none_or(|review| review.passed)
 }
 
 /// `3 changed, 1 deleted  +40 −2   u undo` on the left, the price on the right.

@@ -1,0 +1,169 @@
+//! Finds files for the list after `@`, away from the drawing thread.
+
+use std::{
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::inbox::{Inbox, Message};
+use crate::{app::RESULTS, fuzzy};
+
+/// What the screen asks the rest of the program for. Calls come from background threads.
+pub trait Host: Send + Sync {
+    /// The files of the project, folders ending in `/`, as paths a person would type. Hand
+    /// them over in pieces, and stop when `found` returns false.
+    fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+        found(Vec::new());
+    }
+}
+
+/// A list older than this is made again when the next one is opened.
+const FRESH: Duration = Duration::from_secs(3);
+/// While files are still being found, the list is searched again this often.
+const AGAIN: Duration = Duration::from_millis(80);
+
+pub struct Finder {
+    host: Arc<dyn Host>,
+    inbox: Inbox,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    files: Mutex<Files>,
+    /// The newest question. Work for an older one stops.
+    asked: AtomicU64,
+    query: Mutex<String>,
+}
+
+#[derive(Default)]
+struct Files {
+    pieces: Vec<Arc<Vec<String>>>,
+    is_reading: bool,
+    read_at: Option<Instant>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Finder {
+    pub fn new(host: Arc<dyn Host>, inbox: &Inbox) -> Self {
+        Self { host, inbox: inbox.clone(), shared: Arc::default() }
+    }
+
+    pub fn ask(&self, asked: u64, query: String) {
+        (*lock(&self.shared.query)).clone_from(&query);
+        self.shared.asked.store(asked, Ordering::SeqCst);
+        let mut files = lock(&self.shared.files);
+        let is_old = files.read_at.is_none_or(|at| query.is_empty() && at.elapsed() > FRESH);
+        if is_old && !files.is_reading {
+            files.is_reading = true;
+            let (host, inbox, shared) =
+                (Arc::clone(&self.host), self.inbox.clone(), Arc::clone(&self.shared));
+            spawn(move || read(&*host, &inbox, &shared));
+        }
+        // With nothing read yet, the reader gives the first answer.
+        if files.read_at.is_some() || !files.pieces.is_empty() {
+            let (inbox, shared) = (self.inbox.clone(), Arc::clone(&self.shared));
+            drop(files);
+            spawn(move || shared.search(&inbox, true));
+        }
+    }
+}
+
+fn spawn(work: impl FnOnce() + Send + 'static) {
+    // Without a thread there is no list, and everything else goes on.
+    let _ = thread::Builder::new().name("finder".into()).spawn(work);
+}
+
+fn read(host: &dyn Host, inbox: &Inbox, shared: &Shared) {
+    let is_first_time = lock(&shared.files).read_at.is_none();
+    let mut pieces = Vec::new();
+    let mut searched = Instant::now();
+    host.files(&mut |found| {
+        pieces.push(Arc::new(found));
+        if is_first_time && searched.elapsed() > AGAIN {
+            lock(&shared.files).pieces.clone_from(&pieces);
+            shared.search(inbox, false);
+            searched = Instant::now();
+        }
+        true
+    });
+    {
+        let mut files = lock(&shared.files);
+        (files.pieces, files.is_reading, files.read_at) = (pieces, false, Some(Instant::now()));
+    }
+    shared.search(inbox, false);
+}
+
+impl Shared {
+    fn search(&self, inbox: &Inbox, is_first: bool) {
+        let asked = self.asked.load(Ordering::SeqCst);
+        let query = lock(&self.query).clone();
+        let pieces = lock(&self.files).pieces.clone();
+        let files = || pieces.iter().flat_map(|piece| piece.iter().map(String::as_str));
+        let is_stale = || self.asked.load(Ordering::SeqCst) != asked;
+        let Some(found) = fuzzy::best(&query, files(), RESULTS, is_stale) else { return };
+        let mut starts = Vec::new();
+        let mut start = 0;
+        for piece in &pieces {
+            starts.push(start);
+            start += piece.len();
+        }
+        let file = |index: usize| {
+            let piece = starts.partition_point(|start| *start <= index) - 1;
+            pieces[piece][index - starts[piece]].clone()
+        };
+        let files = found.into_iter().map(file).collect();
+        inbox.system(Message::Found { asked, files, is_first });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Slow;
+
+    impl Host for Slow {
+        fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
+            for piece in 0..20 {
+                thread::sleep(Duration::from_millis(10));
+                found((0..1_000).map(|n| format!("p{piece}/f{n}.rs")).collect());
+            }
+        }
+    }
+
+    /// TUI-241, TUI-323: answers come while files are still being found, and an older
+    /// question never overwrites a newer one.
+    #[test]
+    fn results_come_early_and_in_order() {
+        let inbox = Inbox::new();
+        let finder = Finder::new(Arc::new(Slow), &inbox);
+        finder.ask(1, "p".into());
+        finder.ask(2, "p19/f999".into());
+        let mut answers = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            for message in inbox.take(Some(Duration::from_millis(50))).system {
+                if let Message::Found { asked, files, .. } = message {
+                    answers.push((asked, files));
+                }
+            }
+            if answers
+                .last()
+                .is_some_and(|(_, files)| files.first().is_some_and(|file| file == "p19/f999.rs"))
+            {
+                break;
+            }
+        }
+        assert!(answers.len() > 1, "an answer before the last file was found");
+        assert!(answers.iter().all(|(asked, _)| *asked == 2));
+        assert_eq!(answers.last().unwrap().1[0], "p19/f999.rs");
+    }
+}

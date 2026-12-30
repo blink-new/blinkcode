@@ -1,0 +1,443 @@
+//! From the state to a frame.
+
+use super::*;
+use crate::{
+    search,
+    style::{GOOD, Paper},
+    transcript::{MOMENT_MS, Moment, counted},
+};
+
+impl App {
+    /// Draw the state a moment later, when an open question takes answers.
+    pub fn settle_for_picture(&mut self, screen: &mut Screen) {
+        self.draw(screen);
+        self.questions.drawn(self.now.saturating_sub(question::QUIET_MS));
+        if let Some(panel) = &mut self.panel {
+            panel.quiet_since = Some(self.now.saturating_sub(question::QUIET_MS));
+        }
+        self.draw(screen);
+    }
+
+    /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
+    pub fn draw(&mut self, screen: &mut Screen) {
+        screen.clear();
+        let place = Place::new(screen.cols(), screen.rows());
+        if place.width == 0 || screen.rows() == 0 {
+            return;
+        }
+        if self.is_searching() {
+            self.go_on_searching();
+        }
+        let mut bottom = screen.rows();
+        bottom = self.draw_meter(screen, &place, bottom);
+        bottom = match &self.panel {
+            _ if !self.questions.is_empty() => self.draw_question(screen, &place, bottom),
+            Some(Panel { what: What::Undo(plan), selected, .. }) => {
+                let height = bottom.saturating_sub(5);
+                let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
+                draw_rows(screen, &place, bottom, rows)
+            }
+            _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
+            _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
+            _ => self.draw_prompt(screen, &place, bottom),
+        };
+        bottom = self.draw_rule(screen, &place, bottom);
+        let above_rule = bottom;
+        if !self.queue.is_empty() {
+            bottom = self.draw_queue(screen, &place, bottom.saturating_sub(1));
+        }
+        bottom = self.draw_now(screen, &place, bottom);
+        self.draw_transcript(screen, &place, bottom);
+        self.draw_menu(screen, &place, above_rule);
+    }
+
+    fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
+        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        left.push("   ", TEXT);
+        left.push(&text::exact(model), TEXT);
+        if let Some(effort) = self.effort {
+            left.push(&format!(" {}", effort_name(effort)), SOFT);
+        }
+        let agents = self.agents.running();
+        if agents > 0 {
+            left.push("   ", TEXT);
+            left.push(&format::plural(agents, "agent", "agents"), TEXT);
+        }
+        let room = place.width.saturating_sub(left.width() + 3);
+        let right = self.meter.line(room);
+        let end = screen.put_line(place.left, row, place.right, &left);
+        let start = (place.right.saturating_sub(right.width())).max(end + 1);
+        screen.put_line(start, row, place.right, &right);
+        row
+    }
+
+    /// Typing narrows the list down.
+    fn draw_agent_filter(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let Some(list) = &mut self.agent_list else { return bottom };
+        let row = bottom.saturating_sub(2);
+        let rows = list.filter.rows(place.width);
+        let (col, at) = list.filter.place(&rows);
+        if list.filter.is_empty() {
+            let keys = "Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back";
+            screen.put(place.left, row, place.right, &text::shorten(keys, place.width), SOFT);
+        } else {
+            screen.put_line(place.left, row, place.right, &rows[at].line);
+        }
+        screen.put(place.mark, row, place.left, "›", ACCENT);
+        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), row));
+        row
+    }
+
+    /// Prompts for after this turn, over the line, where they were typed.
+    fn draw_queue(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        const MOST: usize = 3;
+        let shown = self.queue.len().min(MOST).min(bottom / 4);
+        let mut row = bottom;
+        for (at, queued) in self.queue.iter().enumerate().rev().take(shown) {
+            row -= 1;
+            let mut line = Line::new(&format!("{:<VERBS$}", if at == 0 { "Next" } else { "Then" }), SOFT);
+            let text = text::prose(&queued.for_editor()).replace('\n', " ");
+            let hint = if at + 1 == self.queue.len() { "up takes it back" } else { "" };
+            line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
+            line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
+            line.push(hint, SOFT);
+            screen.put_line(place.left, row, place.right, &line);
+        }
+        row
+    }
+
+    fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let rows = self.draft.rows(place.width);
+        let (col, row) = self.draft.place(&rows);
+        // Long prompts scroll inside their part of the screen, with the cursor in view.
+        let limit = (screen.rows() / 3).max(1);
+        let count = rows.len().min(limit);
+        let skipped = (row + 1).saturating_sub(count).min(rows.len() - count);
+        let top = bottom.saturating_sub(count + 1);
+        for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
+            screen.put_line(place.left, top + at, place.right, &row.line);
+        }
+        if self.draft.is_empty() {
+            let agent = self
+                .shown_agent
+                .as_deref()
+                .and_then(|id| self.agents.get(id))
+                .map(|agent| agent.name.clone());
+            let hint = if let Some(name) = &agent {
+                &format!("Tell {} something, esc goes back", text::exact(name))
+            } else if self.panel.is_some() {
+                "Or ask for something else"
+            } else if self.turn.is_some() {
+                "Say more while it works"
+            } else {
+                "Ask for anything, / for commands, ? for help"
+            };
+            screen.put(place.left, top, place.right, &text::shorten(hint, place.width), SOFT);
+        }
+        // Only the place that has the keyboard carries the accent.
+        let has_keyboard = self.panel.is_none() || !self.draft.is_empty();
+        screen.put(place.mark, top, place.left, "›", if has_keyboard { ACCENT } else { FAINT });
+        self.places.prompt = (top, count, place.left);
+        self.places.prompt_skipped = skipped;
+        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row - skipped));
+        top
+    }
+
+    /// The list stands over the conversation, above the line, so the prompt never moves.
+    fn draw_menu(&self, screen: &mut Screen, place: &Place, bottom: usize) {
+        let Some(menu) = self.menu.as_ref().filter(|_| self.questions.is_empty()) else { return };
+        let (rows, mark) = menu.rows(place.width);
+        let top = bottom.saturating_sub(rows.len() + 1);
+        let skipped = rows.len().saturating_sub(bottom);
+        for row in top.saturating_sub(1)..bottom {
+            screen.paint(0, row, screen.cols(), TEXT);
+        }
+        for (at, line) in rows.iter().skip(skipped).enumerate() {
+            screen.put_line(place.left, top + at, place.right, line);
+        }
+        if let Some(mark) = mark.and_then(|mark| mark.checked_sub(skipped)) {
+            screen.put(place.mark, top + mark, place.left, menu::MARK.0, menu::MARK.1);
+        }
+    }
+
+    fn draw_question(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        self.questions.draw();
+        // The rule, the line above it and at least a little of the conversation stay.
+        let height = bottom.saturating_sub(if screen.rows() > 24 { 6 } else { 3 });
+        let mut panel = self.questions.rows(place.width, height.saturating_sub(2), self.now);
+        if !self.draft.is_empty() {
+            // What was typed meanwhile isn't lost, and isn't an answer.
+            let draft = text::prose(&self.draft.full_text()).replace('\n', " ");
+            let mut line = Line::new(&format!("{:<VERBS$}", "Draft"), SOFT);
+            line.push(&text::shorten(&draft, place.width.saturating_sub(VERBS)), TEXT);
+            panel.rows.extend([Line::default(), line]);
+        }
+        let top = bottom.saturating_sub(panel.rows.len() + 1);
+        if let Some((col, row)) = panel.cursor {
+            screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + row));
+        }
+        for (at, line) in panel.rows.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, line);
+        }
+        if let Some(mark) = panel.mark {
+            screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+        }
+        top
+    }
+
+    fn draw_rule(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        let width = place.right - place.mark;
+        screen.put_line(place.mark, row, place.right, &self.meter.rule(width));
+        row
+    }
+
+    /// What is happening, for how long, and how to stop it. The mark beats when the model
+    /// sends something, and only then.
+    fn draw_now(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            let none = Line::default();
+            let mut rows = Vec::new();
+            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            rows.truncate(4);
+            let top = row.saturating_sub(rows.len() - 1);
+            for (at, line) in rows.iter().enumerate() {
+                screen.put_line(place.left, top + at, place.right, line);
+            }
+            return top;
+        }
+        let Some(turn) = &self.turn else {
+            // A row less than while it works: nothing is said here when nothing goes on.
+            return row;
+        };
+        let asks = !self.questions.is_empty();
+        let (what, since) = if asks { ("Waiting for you".to_owned(), None) } else { self.doing(turn) };
+        let alive = asks || self.options.still || self.now.saturating_sub(turn.heard) < BEAT_MS;
+        screen.put(place.mark, row, place.left, "▍", if alive { ACCENT } else { FAINT });
+
+        let mut line = Line::new(&text::shorten(&what, place.width), TEXT);
+        if let Some(since) = since {
+            line.push(&format!("  {}", format::elapsed(self.now.saturating_sub(since))), SOFT);
+            if self.tokens_this_turn > 0 {
+                line.push(&format!("  {} tokens written", format::count(self.tokens_this_turn)), SOFT);
+            }
+        }
+        let end = screen.put_line(place.left, row, place.right, &line);
+        let hint = if self.transcript.is_scrolled() { "esc to the newest" } else { "esc to stop" };
+        let hint_at = place.right.saturating_sub(hint.len());
+        if !asks && hint_at > end + 2 {
+            screen.put(hint_at, row, place.right, hint, SOFT);
+        }
+        row
+    }
+
+    fn doing(&self, turn: &Turn) -> (String, Option<u64>) {
+        if let Some(retry) = &turn.retry {
+            let wait = format::elapsed(retry.at.saturating_sub(self.now).max(1_000));
+            let reason = text::exact(&retry.reason);
+            return (format!("Trying again in {wait}, {} of {}: {reason}", retry.attempt, retry.of), None);
+        }
+        if turn.is_stopping {
+            return ("Stopping".to_owned(), Some(turn.since));
+        }
+        let silent = self.now.saturating_sub(turn.heard) >= SILENCE_MS;
+        match self.transcript.doing() {
+            Doing::Working => ("Working".to_owned(), Some(turn.since)),
+            _ if silent => ("Nothing from the model for".to_owned(), Some(turn.heard)),
+            Doing::Writing => ("Writing".to_owned(), Some(turn.since)),
+            Doing::Thinking => ("Thinking".to_owned(), Some(turn.since)),
+        }
+    }
+
+    fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
+        let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
+        if self.agent_list.is_some() {
+            return self.draw_agents(screen, place, height);
+        }
+        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
+            let armed = self.panel_is_armed() && self.draft.is_empty();
+            let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
+            let top = height.saturating_sub(rows.len());
+            screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);
+            draw_rows(screen, place, height + 1, (rows, mark));
+            return;
+        }
+        if self.transcript.is_empty() {
+            return self.draw_welcome(screen, place, height);
+        }
+        let now = self.now;
+        self.places.transcript.1 = height;
+        let rows = self.transcript.view(place.width, height);
+        // The newest text is always next to the prompt, where the eyes are.
+        let top = height - rows.len();
+        self.places.transcript = (top, rows.len());
+        self.places.items = rows.iter().map(|row| (row.item, row.is_first)).collect();
+        let marked = self.reading.as_ref().map(|reading| reading.item);
+        let wanted = self.reading.as_ref().map_or("", |reading| reading.wanted.as_str());
+        for (at, row) in rows.iter().enumerate() {
+            if row.is_prompt {
+                screen.put(place.mark, top + at, place.left, "›", ACCENT);
+            }
+            screen.put_line(place.left, top + at, place.right, row.line);
+            if marked == Some(row.item) && row.line.width() > 0 {
+                screen.put(place.mark, top + at, place.left, if row.is_first { "▸" } else { " " }, ACCENT);
+            }
+            for (from, to) in find_words(&row.line.text, wanted) {
+                let paper = if marked == Some(row.item) { Paper::CurrentMatch } else { Paper::Match };
+                screen.highlight(place.left + from, top + at, place.left + to, paper);
+            }
+            if let Some(moment) = row.moment.filter(|_| !self.options.still) {
+                draw_moment(screen, place, top + at, moment, now);
+            }
+            if let Some(since) = row.since {
+                let clock = format::elapsed(now.saturating_sub(since));
+                let col = place.right.saturating_sub(clock.len());
+                screen.put(col, top + at, place.right, &clock, SOFT);
+            }
+        }
+    }
+
+    /// The first thing a person sees: what this is, where it is, and what it may do.
+    fn draw_welcome(&self, screen: &mut Screen, place: &Place, height: usize) {
+        let mut title = Line::new("Blink Code", TEXT.bold());
+        title.push(&format!("   {}", env!("CARGO_PKG_VERSION")), SOFT);
+        let mut rows = vec![title];
+        let mut place_line = Line::new(&text::exact(&self.options.folder), TEXT);
+        if let Some(branch) = &self.options.branch {
+            place_line.push("   ", TEXT);
+            place_line.push(&text::exact(branch), SOFT);
+        }
+        rows.push(place_line);
+        rows.push(Line::default());
+        let mut fact = |name: &str, value: &str, note: Option<&str>| {
+            let label = Line::new(&format!("{name:<VERBS$}"), SOFT);
+            let mut line = Line::new(&text::exact(value), TEXT);
+            if let Some(note) = note {
+                line.push("   ", TEXT);
+                line.push(&text::exact(note), SOFT);
+            }
+            wrap(&line, place.width, &label, &Line::new(&" ".repeat(VERBS), SOFT), &mut rows);
+        };
+        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        fact("Model", model, self.options.price.as_deref());
+        if let Some(safety) = &self.options.safety {
+            fact("Sandbox", safety, None);
+        }
+        fact("Undo", "/undo takes back every change, also what commands did", None);
+        for (index, idea) in self.options.ideas.iter().enumerate() {
+            fact(if index == 0 { "Try" } else { "" }, idea, None);
+        }
+        rows.push(Line::default());
+        rows.push(Line::new("Screen reader? Start with --plain", SOFT));
+        let top = height.saturating_sub(rows.len());
+        for (at, line) in rows.iter().take(height).enumerate() {
+            screen.put_line(place.left, top + at, place.right, line);
+        }
+        screen.put(place.mark, top, place.left, "▍", ACCENT);
+    }
+}
+
+/// The columns of a word in a row.
+fn find_words(line: &str, wanted: &str) -> Vec<(usize, usize)> {
+    if wanted.is_empty() || !search::contains(line, wanted) {
+        return Vec::new();
+    }
+    let ranges = search::fold(line).find(wanted);
+    let column = |at: usize| text::width(&line[..at.min(line.len())]);
+    ranges.into_iter().map(|(from, to)| (column(from), column(to))).collect()
+}
+
+/// Drawn over the finished row, so that without motion, or after it, the row is simply there.
+fn draw_moment(screen: &mut Screen, place: &Place, row: usize, moment: Moment, now: u64) {
+    match moment {
+        Moment::Proved { since } if now.saturating_sub(since) < MOMENT_MS => {
+            let light = place.width / 6;
+            let head = eased(now - since) * (place.width + light) / 1_000;
+            // Behind the light the line is green, before it still grey.
+            screen.put(place.left + head.min(place.width), row, place.right, &"─".repeat(place.width), FAINT);
+            let from = place.left + head.saturating_sub(light);
+            let to = place.left + head.min(place.width);
+            screen.put(from.min(to), row, to, &"━".repeat(light), GOOD);
+        }
+        Moment::Counted { count, since } if now.saturating_sub(since) < MOMENT_MS => {
+            let so_far = count * eased(now - since) as u64 / 1_000;
+            let mut line = Line::new(
+                &format!("{:>1$}", format::thousands(so_far), format::thousands(count).len()),
+                TEXT.bold(),
+            );
+            let whole = counted(count);
+            line.push_line(&whole.slice(format::thousands(count).len(), whole.text.len()));
+            screen.put_line(place.left, row, place.right, &line);
+        }
+        _ => {}
+    }
+}
+
+/// From 0 to 1,000: quick at first, slow at the end.
+fn eased(ms: u64) -> usize {
+    let left = MOMENT_MS.saturating_sub(ms) as f64 / MOMENT_MS as f64;
+    ((1.0 - left.powi(3)) * 1_000.0) as usize
+}
+
+/// Draw rows that end one row above `bottom`, with the mark beside one of them.
+fn draw_rows(screen: &mut Screen, place: &Place, bottom: usize, (rows, mark): (Vec<Line>, usize)) -> usize {
+    let top = bottom.saturating_sub(rows.len() + 1);
+    let skipped = (rows.len() + 1).saturating_sub(bottom);
+    for (at, line) in rows.iter().skip(skipped).enumerate() {
+        screen.put_line(place.left, top + at, place.right, line);
+    }
+    if let Some(mark) = mark.checked_sub(skipped) {
+        screen.put(place.mark, top + mark, place.left, question::MARK.0, question::MARK.1);
+    }
+    top
+}
+
+/// The columns everything keeps to: marks, then one left edge and one right edge for all.
+pub(super) struct Place {
+    pub mark: usize,
+    pub left: usize,
+    pub right: usize,
+    pub width: usize,
+}
+
+impl Place {
+    fn new(cols: usize, _rows: usize) -> Self {
+        let margin = if cols < 60 { 2 } else { MARGIN };
+        let width = cols.saturating_sub(margin * 2).min(MAX_TEXT);
+        let left = (cols - width) / 2;
+        Self { mark: left.saturating_sub(2), left, right: left + width, width }
+    }
+}
+
+fn mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default => "Asks first",
+        PermissionMode::AcceptEdits => "Edits freely",
+        PermissionMode::Plan => "Plans only",
+        PermissionMode::Auto => "Auto",
+        PermissionMode::DontAsk => "Never asks",
+        PermissionMode::Bypass => "No limits",
+    }
+}
+
+fn mode_style(mode: PermissionMode) -> Style {
+    match mode {
+        PermissionMode::Bypass => BAD.bold(),
+        _ => SOFT,
+    }
+}
+
+fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Off => "no thinking",
+        Effort::Minimal => "minimal",
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Xhigh => "extra high",
+        Effort::Max => "max",
+    }
+}
