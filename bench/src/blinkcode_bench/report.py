@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from . import solved
+
 BENCH = Path(__file__).resolve().parents[2]
 RESULTS = BENCH / "results"
 DOCUMENT = BENCH.parent / "docs" / "benchmarks.md"
@@ -98,7 +100,7 @@ def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]
 
 
 def document() -> str:
-    text = TEMPLATE.read_text()
+    text = TEMPLATE.read_text().replace("{solved}", solved.document(RESULTS / "runs"))
     newest = newest_speed_result()
     if newest is None:
         return text.replace("{speed}", "**Not measured yet.**")
@@ -119,7 +121,11 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--check", action="store_true", help="only say whether the document is up to date")
-    if parser.parse_args().check:
+    parser.add_argument("--add", type=Path, help="first take in the folder of a finished run")
+    options = parser.parse_args()
+    if options.add:
+        print(solved.add(options.add, RESULTS / "runs"))
+    if options.check:
         if not DOCUMENT.exists() or DOCUMENT.read_text() != document():
             sys.exit(
                 "docs/benchmarks.md is out of date: run `uv run python -m blinkcode_bench.report` in bench/"
