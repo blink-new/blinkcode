@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::plan::real;
+use crate::plan::Lookup;
 
 /// The Unix sockets that programs outside listen on: agents, buses, `tmux`, editors. Whoever
 /// sees the file of one can talk to it, read-only or not, and a network namespace changes
@@ -17,7 +17,7 @@ use crate::plan::real;
 ///
 /// An empty list is not the same as none that can be read: some containers show only part of
 /// `/proc`.
-pub fn outside(proc: &Path) -> Result<BTreeSet<PathBuf>, String> {
+pub fn outside(proc: &Path, lookup: &Lookup) -> Result<BTreeSet<PathBuf>, String> {
     let list = read(&proc.join("net/unix"))?;
     // `Num RefCount Protocol Flags Type St Inode Path`, where the path may have spaces.
     let paths = list.lines().skip(1).filter_map(|line| {
@@ -36,7 +36,7 @@ pub fn outside(proc: &Path) -> Result<BTreeSet<PathBuf>, String> {
     let there = all
         .iter()
         .filter(|path| path.symlink_metadata().is_ok_and(|about| about.file_type().is_socket()))
-        .filter_map(|path| path.canonicalize().ok());
+        .map(|path| lookup.real(path));
     Ok(there.collect())
 }
 
@@ -54,7 +54,7 @@ fn folders_of_processes(proc: &Path) -> BTreeSet<PathBuf> {
 }
 
 /// The same places under other names, when a disk or a part of it is mounted twice.
-pub fn other_ways(proc: &Path, places: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+pub fn other_ways(proc: &Path, places: &[PathBuf], lookup: &Lookup) -> Result<Vec<PathBuf>, String> {
     let list = read(&proc.join("self/mountinfo"))?;
     let mounts = mounts(&list);
     let same = |a: &Path, b: &Path| match (a.metadata(), b.metadata()) {
@@ -63,7 +63,7 @@ pub fn other_ways(proc: &Path, places: &[PathBuf]) -> Result<Vec<PathBuf>, Strin
     };
     let there = places.iter().filter(|place| place.exists());
     Ok(there
-        .flat_map(|place| other_names(&real(place), &mounts))
+        .flat_map(|place| other_names(&lookup.real(place), &mounts))
         .filter(|(other, place)| same(other, place))
         .map(|(other, _)| other)
         .collect())
@@ -148,7 +148,7 @@ mod tests {
         let folder = folder.path().canonicalize().unwrap();
         let path = folder.join("with space.sock");
         let _open = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let outside = || super::outside(Path::new("/proc")).unwrap();
+        let outside = || super::outside(Path::new("/proc"), &Lookup::default()).unwrap();
         assert!(outside().contains(&path));
         std::env::set_current_dir(&folder).unwrap();
         let _open = std::os::unix::net::UnixListener::bind("near.sock").unwrap();
@@ -161,9 +161,9 @@ mod tests {
     #[test]
     fn lists_that_are_missing_are_not_empty() {
         let proc = tempfile::tempdir().unwrap();
-        let why = outside(proc.path()).unwrap_err();
+        let why = outside(proc.path(), &Lookup::default()).unwrap_err();
         assert!(why.contains("net/unix can't be read"), "{why}");
-        let why = other_ways(proc.path(), &["/etc".into()]).unwrap_err();
+        let why = other_ways(proc.path(), &["/etc".into()], &Lookup::default()).unwrap_err();
         assert!(why.contains("mountinfo can't be read"), "{why}");
     }
 }
