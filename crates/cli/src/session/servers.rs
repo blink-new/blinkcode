@@ -6,7 +6,7 @@ use blinkcode_api::Tool;
 use blinkcode_config::Config;
 use blinkcode_engine::{Servers, ToolSource};
 use blinkcode_mcp::{Mcp, ServerState, Settings, Toolset};
-use blinkcode_protocol::ToolSpec;
+use blinkcode_protocol::{ToolContent, ToolSpec};
 
 use crate::servers::{ServerFiles, start};
 
@@ -46,6 +46,11 @@ impl Servers for SessionServers {
 
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource> {
         Arc::new(OfAgent(self.0.toolset(context_window)))
+    }
+
+    async fn read(&self, mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
+        let read = self.0.read_mention(mention).await?;
+        Some(read.map_err(|error| error.to_string()))
     }
 
     async fn end(&self) {

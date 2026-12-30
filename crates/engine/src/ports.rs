@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolSpec,
+    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -144,6 +144,11 @@ pub trait Servers: Send + Sync {
 
     /// The tools for one agent, whose model reads this many tokens at once.
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource>;
+
+    /// Reads what a prompt named with `@server:address`. `None` when no server has that name.
+    async fn read(&self, _mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
+        None
+    }
 
     /// The session is over. When this returns, nothing of theirs runs any more.
     async fn end(&self);

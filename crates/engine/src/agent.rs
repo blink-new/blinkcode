@@ -276,6 +276,7 @@ impl Agent {
             let came = inbox.len();
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
             let inbox = self.bring_skills(inbox).await;
+            let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
             }
@@ -472,6 +473,20 @@ impl Agent {
         }
         self.is_planning = is_planning;
         self.take_over_tools();
+    }
+
+    /// Adds the files and other things the person named with `@`, as they are now.
+    async fn bring_mentions(&self, mut inputs: Vec<Input>) -> Vec<Input> {
+        // The task of an agent is written by a model, which can read files itself.
+        if self.host.id.is_none() {
+            for input in &mut inputs {
+                if let Input::Prompt(parts) = input {
+                    let attached = self.host.attach_mentions(parts).await;
+                    parts.extend(attached);
+                }
+            }
+        }
+        inputs
     }
 
     /// Instruction files that are different now. At the start of a turn, because one look

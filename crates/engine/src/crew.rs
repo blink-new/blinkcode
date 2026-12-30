@@ -208,6 +208,11 @@ impl Crew {
         })
     }
 
+    /// Whether there is a kind of agent with exactly this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.definitions.iter().any(|kind| kind.name == name)
+    }
+
     pub fn is_busy(&self) -> bool {
         lock(&self.members).values().any(|member| member.busy)
     }
@@ -700,6 +705,7 @@ pub(crate) fn defang(text: &str) -> String {
         "task",
         "change",
         "skill",
+        "attached",
     ];
     marks.iter().fold(text.to_owned(), |text, mark| {
         text.replace(&format!("<{mark}"), &format!("‹{mark}"))

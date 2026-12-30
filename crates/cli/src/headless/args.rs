@@ -132,6 +132,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Attach a file, or a folder's list of names
+    #[arg(short = 'f', long = "file", value_name = "FILE")]
+    pub file: Vec<PathBuf>,
+
+    /// Attach a picture
+    #[arg(short = 'i', long = "image", value_name = "FILE")]
+    pub image: Vec<PathBuf>,
+
     /// MCP servers for this run, beside yours: a file in the form of .mcp.json, or JSON
     #[arg(long, num_args = 1.., value_name = "FILE|JSON")]
     pub mcp_config: Vec<String>,

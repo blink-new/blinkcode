@@ -21,6 +21,7 @@ mod hooks;
 mod host;
 mod listen;
 mod loop_guard;
+mod mentions;
 mod meter;
 mod outbox;
 mod ports;

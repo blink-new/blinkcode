@@ -65,8 +65,8 @@ pub enum ToolContent {
 }
 
 /// How texts of the program inside a message of the person begin: facts about the place, notices,
-/// and the instructions of a skill.
-pub const PROGRAM_MARKS: [&str; 3] = ["<environment>\n", "<program-note>\n", "<skill name="];
+/// the instructions of a skill, and what a prompt named with `@`.
+pub const PROGRAM_MARKS: [&str; 4] = ["<environment>\n", "<program-note>\n", "<skill name=", "<attached "];
 
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {

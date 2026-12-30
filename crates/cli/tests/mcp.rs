@@ -160,3 +160,14 @@ async fn agents_use_the_same_servers() {
     let log = std::fs::read_to_string(log).unwrap();
     assert_eq!(log.lines().filter(|line| line.starts_with("start ")).count(), 1, "{log}");
 }
+
+/// F-0340: what a server offers is attached with `@server:address`.
+#[tokio::test]
+async fn a_resource_of_a_server_is_attached() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    let config = servers(&[("office", "good")]);
+    let ended = stage.run(&["-p", "Sum up @office:docs://intro", "--mcp-config", &config]).await;
+    assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    let text = last_text(&stage.asked()[0]);
+    assert!(text.contains("<attached from=\"office:docs://intro\">"), "{text}");
+}
