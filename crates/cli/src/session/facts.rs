@@ -1,10 +1,15 @@
 //! What is true when a session starts: the date, the system and the state of the repository.
 
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
+use blinkcode_protocol::cut::cut;
 use tokio::process::Command;
 
 use super::{Draft, Ground};
@@ -18,7 +23,17 @@ const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blin
 
 /// What the conversation begins with. The state of the repository comes when it is known.
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
-    draft.options.opening = Some(Beginning::of(ground).text(&ground.instructions, &ground.config));
+    let model = &ground.provider.model;
+    let own = ground.config.settings().models.get(model).and_then(|own| own.context_window);
+    let window = own.unwrap_or(ground.provider.client.model(model).window().0);
+    let (opening, shortened) = Beginning::of(ground).text(&ground.instructions, &ground.config, window);
+    for file in shortened {
+        let file = file.display();
+        ground.notes.add(format!(
+            "{file} is too long for {model}. It gets the start and the end, and can open the file."
+        ));
+    }
+    draft.options.opening = Some(opening);
     let (folder, attribution) = (ground.cwd.clone(), ground.config.settings().attribution.clone());
     draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &attribution).await }));
 }
@@ -51,23 +66,38 @@ impl Beginning {
         Self { opening, skills: ground.found.skill_list(room).0 }
     }
 
-    pub fn text(&self, instructions: &Instructions, config: &Config) -> String {
+    /// For a model that reads `window` tokens at once. Also gives the instruction files that had
+    /// to be shortened for it.
+    pub fn text(&self, instructions: &Instructions, config: &Config, window: u64) -> (String, Vec<PathBuf>) {
+        let room = room_for_instructions(window);
+        let (instructions, shortened) = instructions.prompt_within(room);
+        let notes = config.memory_prompt();
+        let whole = "The whole list is MEMORY.md in the folder of notes.";
+        let notes = cut(&notes, room / 2, whole).unwrap_or(notes);
         let within = |mark: &str, text: &str| match text.trim() {
             "" => String::new(),
             text => format!("<{mark}>\n{text}\n</{mark}>"),
         };
         let skills = if self.skills.is_empty() { "" } else { "Load one with Skill:\n" };
-        Opening {
+        let text = Opening {
             date: today(),
             more: vec![
-                instructions.prompt(),
-                within("notes", &config.memory_prompt()),
+                instructions,
+                within("notes", &notes),
                 within("skills", &format!("{skills}{}", self.skills)),
             ],
             ..self.opening.clone()
         }
-        .text()
+        .text();
+        (text, shortened)
     }
+}
+
+/// A fifth of a window, and less of a small one, where the work itself hardly has room. The
+/// settings limit how much is read at all.
+fn room_for_instructions(window: u64) -> usize {
+    let tokens = if window < 32_000 { window / 8 } else { window / 5 };
+    usize::try_from(tokens * 4).unwrap_or(usize::MAX)
 }
 
 pub fn today() -> String {

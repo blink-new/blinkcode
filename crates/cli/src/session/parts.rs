@@ -1,6 +1,10 @@
 //! Fits the crates of the program to what the engine asks for.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
 
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
@@ -14,9 +18,16 @@ use crate::debug_log;
 pub struct Models {
     pub client: Client,
     pub settings: BTreeMap<String, ModelSettings>,
+    /// Windows that turned out to be smaller than the provider or the person says.
+    pub learned: Mutex<BTreeMap<String, u64>>,
 }
 
 impl ModelCatalog for Models {
+    fn learn_window(&self, model: &str, window: u64) {
+        let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
+        learned.insert(model.to_owned(), window);
+    }
+
     fn info(&self, model: &str) -> ModelInfo {
         let known = self.client.model(model);
         let own = self.settings.get(model);
@@ -29,8 +40,10 @@ impl ModelCatalog for Models {
             (Some(wanted), Some(most)) => Some(wanted.min(most)),
             (wanted, most) => wanted.or(most),
         };
+        let window = own.and_then(|own| own.context_window).unwrap_or(known.window().0);
+        let learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner).get(model).copied();
         ModelInfo {
-            context_window: own.and_then(|own| own.context_window).unwrap_or(known.window().0),
+            context_window: window.min(learned.unwrap_or(u64::MAX)),
             max_output_tokens: most.map(|most| u32::try_from(most).unwrap_or(u32::MAX)),
             price: known.prices.as_ref().map(|prices| Price {
                 input: prices.base.input,
@@ -54,6 +67,11 @@ impl SessionLog for Log {
         };
         debug_log::event(&event);
         event
+    }
+
+    fn keep(&self, text: &str) -> Option<PathBuf> {
+        // Without a file the conversation says so.
+        self.0.keep_text(text).ok()
     }
 
     fn unsaved(&self) -> Option<String> {

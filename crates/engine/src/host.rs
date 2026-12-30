@@ -432,6 +432,19 @@ impl AgentHost {
         (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
     }
 
+    /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
+    /// was taken here would never be answered.
+    pub fn take_wishes(&self) -> Vec<Option<String>> {
+        let mut inbox = lock(&self.inbox);
+        let (wishes, others): (Vec<Input>, Vec<Input>) =
+            inbox.drain(..).partition(|input| matches!(input, Input::Compact(_)));
+        inbox.extend(others);
+        wishes
+            .into_iter()
+            .filter_map(|input| if let Input::Compact(wish) = input { Some(wish) } else { None })
+            .collect()
+    }
+
     /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
     /// no prompt is read and given back. Notices stay for the next turn.
     pub fn interrupt(&self) -> Vec<Vec<Part>> {

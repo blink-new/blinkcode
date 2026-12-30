@@ -247,7 +247,7 @@ fn a_compaction_is_replayed_as_it_was_done() {
         let sizes: Vec<String> = said(&state.messages)
             .iter()
             .map(|line| {
-                if line.contains("cleared") {
+                if line.contains("Cleared to make room") {
                     "cleared".into()
                 } else if line.len() > 999 {
                     "long".into()
@@ -294,6 +294,35 @@ fn a_compaction_is_replayed_as_it_was_done() {
     assert_eq!(now().0.as_deref(), Some("start 1"));
     add(&session, EventBody::Rewound { to_event: first, files: vec![], conversation: true });
     assert_eq!((now().0, now().1.len()), (None, 6));
+}
+
+/// A cleared result names the file with what the command said, and does so after a restart too.
+#[test]
+fn what_a_command_said_is_found_again() {
+    let place = Place::new();
+    let session = place.start();
+    let said_before = "table moved\n".repeat(400);
+    add(&session, user("move it"));
+    add(&session, calls(&[call("a", "migrate")]));
+    add(&session, results(vec![ToolResult::ok("a", said_before.clone())]));
+    let kept = session.keep_text(&said_before).unwrap();
+    assert_eq!(session.keep_text(&said_before).unwrap(), kept, "once");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), said_before);
+    let next = add(&session, user("next"));
+    let cleared = EventBody::Compacted {
+        before_tokens: 9,
+        after_tokens: 1,
+        summary: String::new(),
+        start: None,
+        kept_from: None,
+        cleared_before: Some(next),
+    };
+    add(&session, cleared);
+    let now = || said(&session.reader().unwrap().replay(None).unwrap().messages)[2].clone();
+    let line = format!("[Cleared to make room. All of it is in {}.]", kept.display());
+    assert!(now().contains(&line), "{}", now());
+    std::fs::remove_file(&kept).unwrap();
+    assert!(now().contains("not kept"), "a file that is gone is not named: {}", now());
 }
 
 /// AGENT-259: the to-do list is the one of that moment.

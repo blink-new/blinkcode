@@ -24,7 +24,7 @@ mod wire;
 pub use catalog::{Catalog, CatalogError, GUESSED_WINDOW, ModelInfo};
 pub use client::{Client, ClientOptions, Variables};
 pub use endpoint::{Dialect, Endpoint, Format, Key, ReasoningStyle};
-pub use estimate::{estimate_message, estimate_request, estimate_tokens};
+pub use estimate::{estimate_message, estimate_part, estimate_picture, estimate_request, estimate_tokens};
 pub use fallback::Fallback;
 pub use price::{Prices, Rates, Tier};
 pub use profile::{ChosenEffort, EditForm, Efforts, Profile, Replay, Temperature, Thinking};

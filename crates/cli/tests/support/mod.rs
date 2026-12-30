@@ -5,6 +5,7 @@
 
 pub mod calls;
 pub mod person;
+pub mod window;
 
 use std::{path::PathBuf, process::Stdio, time::Duration};
 

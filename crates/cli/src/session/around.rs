@@ -185,10 +185,10 @@ impl Surroundings for Around {
         Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
     }
 
-    fn opening(&self) -> Option<String> {
+    fn opening(&self, window: u64) -> Option<String> {
         let mut text = {
             let told = self.told();
-            self.beginning.text(told.get(&None)?, &self.config())
+            self.beginning.text(told.get(&None)?, &self.config(), window).0
         };
         // The engine asks on a thread that may wait.
         let config = self.config();

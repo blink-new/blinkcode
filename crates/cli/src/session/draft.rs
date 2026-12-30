@@ -1,7 +1,7 @@
 //! A session while it is put together. It starts as one that has nothing and may do nothing, and
 //! every part of the program adds its own from a file of its own.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, ReviewOptions, SessionOptions, Verdict,
@@ -63,7 +63,7 @@ impl Draft {
             .map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
-            Arc::new(Models { client, settings: settings.models.clone() }),
+            Arc::new(Models { client, settings: settings.models.clone(), learned: Mutex::default() }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
             Arc::new(NothingYet),
