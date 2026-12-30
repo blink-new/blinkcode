@@ -66,25 +66,29 @@ impl Outbox {
     /// The next event, or `None` once the session has ended and everything was read.
     pub async fn next(&self) -> Option<Event> {
         loop {
-            {
-                let mut state = lock(&self.state);
-                if let Some(event) = state.queue.pop_front() {
-                    let place = state.taken;
-                    state.taken += 1;
-                    if state.open.get(&event.agent_id) == Some(&place) {
-                        state.open.remove(&event.agent_id);
-                    }
-                    if state.queue.len() < HIGH_WATER {
-                        self.drained.notify_waiters();
-                    }
-                    return Some(event);
-                }
-                if state.finished {
-                    return None;
-                }
+            if let Some(event) = self.take() {
+                return Some(event);
+            }
+            if lock(&self.state).finished {
+                // An event may have come between the two looks.
+                return self.take();
             }
             self.arrived.notified().await;
         }
+    }
+
+    pub fn take(&self) -> Option<Event> {
+        let mut state = lock(&self.state);
+        let event = state.queue.pop_front()?;
+        let place = state.taken;
+        state.taken += 1;
+        if state.open.get(&event.agent_id) == Some(&place) {
+            state.open.remove(&event.agent_id);
+        }
+        if state.queue.len() < HIGH_WATER {
+            self.drained.notify_waiters();
+        }
+        Some(event)
     }
 
     /// Waits while the reader is far behind. This keeps the queue bounded without losing

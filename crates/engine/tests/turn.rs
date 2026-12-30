@@ -454,3 +454,31 @@ async fn a_complete_call_runs_and_a_cut_one_does_not_whatever_the_reason_says() 
         stage.requests()[2].messages.last().unwrap().plain_text().contains("cut in the middle of a call")
     );
 }
+
+/// MODEL-213, MODEL-270, MODEL-271
+#[tokio::test]
+async fn a_resumed_session_sends_the_same_history_and_keeps_its_spending() {
+    let first = Stage::new([call(&[("a", "Read", "{}")]), say("done")]).with(FakeTool::echo("Read"));
+    let events = first.play("one").await;
+    let mut second = Stage::new([say("more")]);
+    second.limits = Limits { usd: Some(5.0), ..Limits::default() };
+    let spent = blinkcode_engine::Spent { usd: 3.20, calls: 2, ..Default::default() };
+    second.resume = Some(blinkcode_engine::Resume {
+        messages: messages(&events),
+        model: Some("main".into()),
+        turn: 1,
+        spent,
+        ..Default::default()
+    });
+    second.opening = Some("Not again.".into());
+    let session = second.start();
+    session.send(prompt_of("two")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::SessionStarted { .. })), 0);
+    assert!(events.iter().any(|event| matches!(event.body, EventBody::TurnStarted { turn: 2 })));
+    let before = &first.requests()[1].messages;
+    let after = &second.requests()[0].messages;
+    assert_eq!(before[..], after[..before.len()]);
+    assert_eq!(after.last().unwrap().plain_text(), "two");
+    assert!((session.spent().usd - 3.21).abs() < 1e-9);
+}

@@ -19,6 +19,7 @@ mod loop_guard;
 mod meter;
 mod outbox;
 mod ports;
+mod prompt;
 mod repeat;
 mod retry;
 mod session;
@@ -29,8 +30,9 @@ pub use meter::{Limits, Spent};
 pub use ports::{
     ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,
 };
+pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
-pub use session::{Session, SessionOptions};
+pub use session::{Resume, Session, SessionOptions};
 pub use tokens::estimate_tokens;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
