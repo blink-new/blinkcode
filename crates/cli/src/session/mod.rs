@@ -20,7 +20,7 @@ mod prompt;
 mod provider;
 mod rules;
 mod saved;
-pub mod secrets;
+mod secrets;
 mod servers;
 mod settings;
 mod setup;
@@ -42,6 +42,7 @@ use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
 use ground::Ground;
 use provider::{connect, other_provider};
+pub use secrets::take_from_environment;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.

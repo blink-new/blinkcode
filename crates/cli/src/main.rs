@@ -98,7 +98,7 @@ fn main() -> Exit {
     }
     let mut arguments = Arguments::parse();
     // SAFETY: nothing has started a thread yet.
-    match unsafe { session::secrets::take_from_environment(&arguments.run.secret_env) } {
+    match unsafe { session::take_from_environment(&arguments.run.secret_env) } {
         Ok(secrets) => arguments.run.secrets = secrets,
         Err(problem) => {
             out::error(&problem);
