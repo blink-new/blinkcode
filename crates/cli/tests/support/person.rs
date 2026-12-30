@@ -1,5 +1,10 @@
 //! A person at the real program, in a terminal of the test.
 
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
+
 use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
 
 use super::Stage;
@@ -50,8 +55,18 @@ pub fn assert_said(request: &serde_json::Value, words: &str) {
 pub fn leave(mut terminal: Terminal) -> u32 {
     // While it works, Ctrl+C stops the work and doesn't leave.
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
-    terminal.press(Key::Ctrl('c')).unwrap();
-    terminal.wait_for("ctrl+c again leaves").unwrap();
+    // A window that is drawn in pieces shows that too early now and then. The key has only stopped
+    // the turn then, and has to come again.
+    let pressed = Cell::new(None::<Instant>);
+    let asks_again = |screen: &str| {
+        let asks = screen.contains("ctrl+c again leaves");
+        if !asks && pressed.get().is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
+            terminal.press(Key::Ctrl('c')).unwrap();
+            pressed.set(Some(Instant::now()));
+        }
+        asks
+    };
+    terminal.wait_until("the question whether to leave", asks_again).unwrap();
     terminal.press(Key::Ctrl('c')).unwrap();
     terminal.wait_for_exit().unwrap()
 }
