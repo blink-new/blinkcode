@@ -30,6 +30,7 @@ use crate::{
     loop_guard::LoopGuard,
     receipt::Mark,
     retry::{Failures, Next, random, wait},
+    unseen,
 };
 
 /// How often an answer without a word or a call is asked for again.
@@ -74,6 +75,8 @@ pub(crate) struct Agent {
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
+    /// The place in the person's list of the model that answers for the chosen one.
+    pub stand_in: Option<usize>,
     /// Told to the model with the next message.
     notes: Vec<String>,
     /// Whether the model was told that plan mode is on.
@@ -142,6 +145,7 @@ impl Agent {
             guard: LoopGuard::default(),
             answered_by: None,
             last_error: None,
+            stand_in: None,
             notes: Vec::new(),
             is_planning: false,
             has_begun: false,
@@ -205,7 +209,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review) = (Some(mark), None);
+        (self.began, self.review, self.stand_in) = (Some(mark), None, None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -272,6 +276,7 @@ impl Agent {
         loop {
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
+            let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
             let inbox = self.bring_skills(inbox).await;
             let inbox = self.bring_mentions(inbox).await;
@@ -355,6 +360,25 @@ impl Agent {
         self.start_hooks = None;
         self.notes.extend(said.context.into_iter().map(from_hook));
         said.stop.map_or(Ok(()), |text| Err(Stop::Hook(text)))
+    }
+
+    /// The model reads what the person has read, and nothing that came along unseen.
+    fn take_out_unseen(&self, mut inputs: Vec<Input>) -> Vec<Input> {
+        let mut taken = 0;
+        for input in &mut inputs {
+            let Input::Prompt(parts) = input else { continue };
+            for part in parts {
+                if let Part::Text { text } = part {
+                    let (clean, count) = unseen::take_out(text);
+                    (*text, taken) = (clean, taken + count);
+                }
+            }
+        }
+        if taken > 0 && self.host.id.is_none() {
+            let text = format!("{taken} characters that nobody can see were taken out of your prompt.");
+            self.host.emit(EventBody::Notice { text });
+        }
+        inputs
     }
 
     /// A hook can refuse a prompt, which then goes back to the person, or add to it.
@@ -639,6 +663,9 @@ impl Agent {
                     overflows += 1;
                     self.shrink(Why::Refused, cancel).await?;
                 }
+                Heard::Failed { error, .. } if self.let_another_answer(&error, &failures, input) => {
+                    failures = Failures::default();
+                }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
@@ -648,6 +675,7 @@ impl Agent {
                                 max_attempts: shared.retry.attempts,
                                 delay_ms: delay.as_millis() as u64,
                                 reason: shared.masker.mask(&error.to_string()).into_owned(),
+                                status: error.status(),
                             });
                             if !wait(delay, &shared.retry_now, cancel).await {
                                 return Err(Stop::Interrupted);
@@ -691,7 +719,7 @@ impl Agent {
     }
 
     pub fn info(&self) -> ModelInfo {
-        self.host.shared.parts.catalog.info(&self.using.model)
+        self.host.shared.parts.catalog.info(self.model())
     }
 
     pub fn context_tokens(&self) -> u64 {
@@ -701,7 +729,7 @@ impl Agent {
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
-            model: self.using.model.clone(),
+            model: self.model().to_owned(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
             messages: self.history.messages(),
@@ -716,8 +744,8 @@ impl Agent {
     /// Tells the person once when another model answers than the one they chose.
     fn say_who_answered(&mut self, model: Option<String>) {
         let Some(model) = model else { return };
-        if model != self.using.model && self.answered_by.as_ref() != Some(&model) {
-            let text = format!("{} was asked, and {model} answered.", self.using.model);
+        if model != self.model() && self.answered_by.as_ref() != Some(&model) {
+            let text = format!("{} was asked, and {model} answered.", self.model());
             self.host.emit(EventBody::Notice { text });
         }
         self.answered_by = Some(model);
@@ -845,6 +873,7 @@ impl Agent {
             max_attempts: EMPTY_AGAIN,
             delay_ms: 0,
             reason: "The model gave no answer.".into(),
+            status: None,
         });
         if limit || answer.has_reasoning() {
             self.notes.push(
@@ -896,7 +925,7 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
         ModelError::RateLimited { .. } => (ErrorKind::RateLimited, None),
         ModelError::ContextTooLong { .. } => (ErrorKind::ContextTooLong, None),
         ModelError::Refused { .. } => (ErrorKind::Refused, None),
-        ModelError::BadRequest { .. } => (ErrorKind::BadRequest, None),
+        ModelError::BadRequest { .. } | ModelError::NoModel { .. } => (ErrorKind::BadRequest, None),
         ModelError::Unavailable { .. } => (ErrorKind::Unavailable, None),
     };
     Stop::Failed { kind, message, url }

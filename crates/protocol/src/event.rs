@@ -138,6 +138,9 @@ pub enum EventBody {
         max_attempts: u32,
         delay_ms: u64,
         reason: String,
+        /// The HTTP status, when the provider answered with one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
     },
     CompactionStarted,
     /// The conversation was made smaller, for the model only: every event stays in the file.

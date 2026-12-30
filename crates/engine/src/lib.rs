@@ -36,7 +36,9 @@ mod repeat;
 mod retry;
 mod review;
 mod session;
+mod stand_in;
 mod toolbox;
+mod unseen;
 
 pub use arguments::parse_arguments;
 pub use compaction::Compaction;

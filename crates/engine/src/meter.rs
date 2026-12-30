@@ -91,6 +91,11 @@ impl Purses {
         self.0[0].spent()
     }
 
+    /// Whether one of them has a limit in dollars.
+    pub fn need_a_price(&self) -> bool {
+        self.0.iter().any(|meter| lock(&meter.state).limits.usd.is_some())
+    }
+
     /// Like [`Meter::reserve`], in all of them. All agents ask in the same order, from their
     /// own to the session's, so no two ever wait for each other.
     pub async fn reserve(&self, info: &ModelInfo, input: u64, cached: u64) -> Result<SetAside, String> {

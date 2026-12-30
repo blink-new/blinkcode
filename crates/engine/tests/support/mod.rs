@@ -122,7 +122,7 @@ impl Script {
 }
 
 pub fn busy(message: &str) -> ModelError {
-    ModelError::Unavailable { message: message.into(), retry_after: None }
+    ModelError::Unavailable { message: message.into(), retry_after: None, status: Some(529) }
 }
 
 #[derive(Default)]
@@ -242,6 +242,8 @@ pub struct FakeTool {
     pub started: AtomicUsize,
     pub together: AtomicUsize,
     pub most_together: AtomicUsize,
+    /// No call ends before so many ran at the same time.
+    gather: usize,
     delay: Duration,
 }
 
@@ -263,6 +265,7 @@ impl FakeTool {
             started: AtomicUsize::new(0),
             together: AtomicUsize::new(0),
             most_together: AtomicUsize::new(0),
+            gather: 0,
             delay: Duration::ZERO,
         }
     }
@@ -297,6 +300,12 @@ impl FakeTool {
 
     pub fn takes(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    /// Proves that calls run side by side: with fewer at a time the turn never ends.
+    pub fn ends_only_together(mut self, count: usize) -> Self {
+        self.gather = count;
         self
     }
 
@@ -351,6 +360,9 @@ impl Tool for FakeTool {
                     return Err(ToolError::Interrupted("2 of 5 files were written".into()));
                 }
             }
+        }
+        while self.most_together.load(Ordering::SeqCst) < self.gather {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         if !self.delay.is_zero() {
             tokio::time::sleep(self.delay).await;
@@ -512,6 +524,7 @@ pub struct Stage {
     pub attended: bool,
     pub opening: Option<String>,
     pub retry: RetryPolicy,
+    pub stand_ins: Vec<String>,
     pub mode: PermissionMode,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
@@ -554,6 +567,7 @@ impl Stage {
                 longest_wait: Duration::from_millis(5),
                 longest_asked: Duration::from_secs(3_600),
             },
+            stand_ins: Vec::new(),
             mode: PermissionMode::Default,
             resume: None,
             compaction: Compaction::default(),
@@ -618,6 +632,7 @@ impl Stage {
                 compaction: self.compaction.clone(),
                 attended: self.attended,
                 retry: self.retry,
+                stand_ins: self.stand_ins.clone(),
                 masker: Masker::new([Secret::new("blnk_ak_SECRETSECRET")]),
                 version: "0".into(),
                 resume: self.resume.clone(),
@@ -644,7 +659,10 @@ pub fn prompt_of(text: &str) -> Command {
     Command::Prompt { parts: vec![Part::Text { text: text.into() }] }
 }
 
-/// The next event that fits, with a limit so that a broken test ends.
+/// Only ends a broken test. How fast something is, the speed tests say.
+pub const HANGS: Duration = Duration::from_secs(60);
+
+/// The next event that fits.
 pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -> bool) -> Event {
     let search = async {
         while let Some(event) = session.next_event().await {
@@ -654,9 +672,7 @@ pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -
         }
         panic!("the session ended before {what}");
     };
-    tokio::time::timeout(Duration::from_secs(10), search)
-        .await
-        .unwrap_or_else(|_| panic!("waited 10 s for {what}"))
+    tokio::time::timeout(HANGS, search).await.unwrap_or_else(|_| panic!("waited a minute for {what}"))
 }
 
 pub async fn until_turn_ends(session: &Session) -> Vec<Event> {
@@ -670,7 +686,7 @@ pub async fn until_turn_ends(session: &Session) -> Vec<Event> {
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), read).await.expect("the turn ends");
+    tokio::time::timeout(HANGS, read).await.expect("the turn ends");
     events
 }
 

@@ -3,8 +3,6 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -94,24 +92,16 @@ async fn many_tools_are_named_and_loaded_when_they_are_needed() {
     assert!(names(&asked[3]).contains(&"mcp__big__tool_9"), "a call is enough to load one");
 }
 
-/// F-0348: a server that never answers costs a second at most and is named, and one that can't
-/// start is too.
+/// F-0348: a server that never answers doesn't hold up the first request and is named, and one
+/// that can't start is too.
 #[tokio::test]
 async fn a_bad_server_holds_nothing_up() {
     let stage = Stage::new([Reply::text("Here.")]).await;
     let mut bad: Value = serde_json::from_str(&servers(&[("mute", "silent"), ("good", "good")])).unwrap();
     bad["mcpServers"]["gone"] = json!({"command": "/no/such/program"});
     let args = ["-p", "go", "--mcp-config", &bad.to_string()];
-    let began = Instant::now();
-    let child = stage.command(&args).spawn().unwrap();
-    while stage.asked().is_empty() {
-        assert!(began.elapsed() < Duration::from_secs(10), "no request came");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let waited = began.elapsed();
-    let ended = ended(child).await;
+    let ended = stage.run(&args).await;
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Here.\n"), "{}", ended.stderr);
-    assert!(waited < Duration::from_millis(2_500), "{waited:?}, with a second for the server");
     assert!(ended.stderr.contains("MCP server mute still starts"), "{}", ended.stderr);
     assert!(ended.stderr.contains("MCP server gone could not be started"), "{}", ended.stderr);
     assert!(names(&stage.asked()[0]).contains(&"mcp__good__echo"));

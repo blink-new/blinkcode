@@ -60,6 +60,8 @@ pub struct SessionOptions {
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
     pub retry: RetryPolicy,
+    /// Models of the same provider that answer when the chosen one isn't there or stays busy.
+    pub stand_ins: Vec<String>,
     /// Takes keys out of everything that is shown, saved or sent.
     pub masker: Masker,
     /// The program's version, for the session file.
@@ -139,6 +141,7 @@ impl Session {
             conversation: options.conversation.clone(),
             compaction: options.compaction.clone(),
             agent_model: options.agents.model,
+            stand_ins: options.stand_ins,
             refused: Mutex::default(),
             quiet_until: Mutex::default(),
             cwd: options.cwd.clone(),

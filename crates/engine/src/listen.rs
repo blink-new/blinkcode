@@ -183,5 +183,5 @@ async fn next(stream: &mut ModelStream) -> Option<Result<ModelEvent, ModelError>
 }
 
 fn cut(message: &str) -> ModelError {
-    ModelError::Unavailable { message: message.into(), retry_after: None }
+    ModelError::Unavailable { message: message.into(), retry_after: None, status: None }
 }

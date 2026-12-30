@@ -19,6 +19,21 @@ pub struct SessionServers(Mcp);
 
 impl SessionServers {
     /// Begins to start them and waits for none. `None` when there are none.
+    /// Their names, and how far each is. They only begin when a session starts.
+    pub fn list(&self) -> Vec<(String, &'static str)> {
+        let state = |state: ServerState| match state {
+            ServerState::Off => "off",
+            ServerState::Blocked { .. } => "blocked",
+            ServerState::NeedsTrust => "needs_trust",
+            ServerState::NeedsApproval { .. } | ServerState::HeldBack { .. } => "needs_approval",
+            ServerState::NeedsSignIn => "needs_sign_in",
+            ServerState::Failed { .. } => "failed",
+            ServerState::Connecting => "connecting",
+            _ => "connected",
+        };
+        self.0.servers().into_iter().map(|server| (server.name, state(server.state))).collect()
+    }
+
     pub fn start(config: &Config) -> Option<Arc<Self>> {
         let files = ServerFiles::new(config.clone());
         (!files.servers().is_empty()).then(|| Arc::new(Self(start(&files))))

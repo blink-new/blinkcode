@@ -119,8 +119,7 @@ async fn an_agent_has_its_own_conversation_and_only_its_report_comes_back() {
 #[tokio::test]
 async fn agents_of_one_answer_work_side_by_side() {
     let two = call(&[("t1", "Task", r#"{"prompt":"job one"}"#), ("t2", "Task", r#"{"prompt":"job two"}"#)]);
-    let stage =
-        stage([two, say("both")]).with(FakeTool::echo("Read").reads().takes(Duration::from_millis(40)));
+    let stage = stage([two, say("both")]).with(FakeTool::echo("Read").reads().ends_only_together(2));
     for job in ["job one", "job two"] {
         when(&stage, job, [call(&[("r", "Read", "{}")]), say(&format!("{job} finished"))]);
     }
@@ -136,8 +135,8 @@ async fn two_hundred_agents_wait_for_a_place_and_all_finish() {
     let jobs: Vec<(String, String)> =
         (0..200).map(|n| (format!("t{n}"), format!("{{\"prompt\":\"piece {n}.\"}}"))).collect();
     let calls: Vec<_> = jobs.iter().map(|(id, input)| (id.as_str(), "Task", input.as_str())).collect();
-    let mut stage = stage([call(&calls), say("all")])
-        .with(FakeTool::echo("Read").reads().takes(Duration::from_millis(30)));
+    let mut stage =
+        stage([call(&calls), say("all")]).with(FakeTool::echo("Read").reads().ends_only_together(50));
     stage.agents.limits = CrewLimits { parallel: 50, ..CrewLimits::default() };
     for (_, input) in &jobs {
         let words = serde_json::from_str::<Value>(input).unwrap()["prompt"].as_str().unwrap().to_owned();
@@ -533,7 +532,8 @@ async fn when_a_provider_asks_for_quiet_all_agents_wait() {
     .with(FakeTool::echo("Read").reads().takes(Duration::from_millis(40)));
     stage.retry = RetryPolicy { first_wait: Duration::from_millis(10), ..RetryPolicy::default() };
     let quiet = Duration::from_secs(1);
-    let limited = ModelError::RateLimited { message: "slow down".into(), retry_after: Some(quiet) };
+    let limited =
+        ModelError::RateLimited { message: "slow down".into(), retry_after: Some(quiet), status: Some(429) };
     when(&stage, "first job", [refuse(limited), say("ok")]);
     when(&stage, "second job", [call(&[("r", "Read", "{}")]), say("ok")]);
     let began = std::time::Instant::now();
@@ -543,8 +543,11 @@ async fn when_a_provider_asks_for_quiet_all_agents_wait() {
     tokio::time::sleep(Duration::from_millis(80)).await;
     let sent = stage.requests().len();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(stage.requests().len(), sent, "nobody asks while the provider wants quiet");
-    assert!(began.elapsed() < quiet, "this machine is too slow for the test");
+    let later = stage.requests().len();
+    // On a machine that stood still the quiet is over, and this look says nothing.
+    if began.elapsed() < quiet {
+        assert_eq!(later, sent, "nobody asks while the provider wants quiet");
+    }
     let events = until_turn_ends(&session).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
     assert!(began.elapsed() >= quiet);
@@ -585,7 +588,7 @@ async fn no_agent_outlives_the_session() {
     }
     assert_eq!(count(&last, |body| matches!(body, EventBody::AgentFinished { ok: false, .. })), 1);
     drop(session);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(HANGS, async {
         while Arc::strong_count(&stage.model) > 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

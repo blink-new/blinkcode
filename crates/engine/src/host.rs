@@ -59,6 +59,8 @@ pub(crate) struct Shared {
     pub compaction: Compaction,
     /// The model for agents, when the person set one.
     pub agent_model: Option<String>,
+    /// Models that answer when the chosen one can't, in this order.
+    pub stand_ins: Vec<String>,
     /// Calls the person said no to. An agent isn't asked about the same one again.
     pub refused: Mutex<HashSet<String>>,
     /// A provider asked for quiet until then. It holds for all agents together.

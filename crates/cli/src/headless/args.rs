@@ -32,6 +32,19 @@ pub struct RunArgs {
     #[arg(long)]
     pub include_partial_messages: bool,
 
+    /// With stream-json, also print when hooks run and how they end
+    #[arg(long)]
+    pub include_hook_events: bool,
+
+    /// With stream-json on both sides, print each prompt back when its turn begins
+    #[arg(long)]
+    pub replay_user_messages: bool,
+
+    /// Somebody answers: questions come as events and wait for an answer on stdin. Needs
+    /// stream-json on both sides
+    #[arg(long)]
+    pub attended: bool,
+
     /// Hold the answer to a JSON Schema: a file, or the schema itself
     #[arg(long, visible_alias = "json-schema", value_name = "FILE|JSON")]
     pub output_schema: Option<String>,
@@ -68,6 +81,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "NAME")]
     pub model: Option<String>,
 
+    /// Models that answer when the chosen one isn't there or stays busy, separated by commas
+    #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+    pub fallback_model: Vec<String>,
+
     /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,
@@ -91,6 +108,15 @@ pub struct RunArgs {
     /// The only built-in tools to offer, separated by commas. Empty for none
     #[arg(long, value_name = "NAMES")]
     pub tools: Option<String>,
+
+    /// Leave these out for this run: web-search, agents, notes
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "NAMES")]
+    pub without: Vec<Extra>,
+
+    /// Only the built-in tools: no hooks, skills, agents, instructions, notes or MCP servers of
+    /// yours or the project. Settings, sign-in and the company's rules still count
+    #[arg(long, visible_alias = "safe")]
+    pub bare: bool,
 
     /// More folders to read and change
     #[arg(long, num_args = 1.., value_name = "FOLDER")]
@@ -175,6 +201,14 @@ pub enum InputFormat {
     #[default]
     Text,
     StreamJson,
+}
+
+/// What a run can do without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Extra {
+    WebSearch,
+    Agents,
+    Notes,
 }
 
 fn effort(text: &str) -> Result<Effort, String> {

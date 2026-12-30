@@ -119,7 +119,9 @@ impl Place {
         ));
         match status {
             // The saved key may be fine, so nobody is asked to sign in again.
-            401 | 500.. => ModelError::Unavailable { message, retry_after: refusal.retry_after },
+            401 | 500.. => {
+                ModelError::Unavailable { message, retry_after: refusal.retry_after, status: Some(status) }
+            }
             _ => ModelError::Refused { message },
         }
     }
@@ -128,7 +130,7 @@ impl Place {
         let message = self.clean(&error.message);
         match error.kind {
             FailureKind::Network | FailureKind::Unreachable => {
-                ModelError::Unavailable { message, retry_after: None }
+                ModelError::Unavailable { message, retry_after: None, status: None }
             }
             _ => ModelError::BadRequest { message },
         }
@@ -136,7 +138,7 @@ impl Place {
 
     pub fn interrupted(&self, why: &str) -> ModelError {
         let message = self.clean(&format!("The answer of {} broke off: {why}.", self.provider));
-        ModelError::Unavailable { message, retry_after: None }
+        ModelError::Unavailable { message, retry_after: None, status: None }
     }
 
     fn sort(
@@ -155,11 +157,12 @@ impl Place {
             Kind::Payment => ModelError::Payment { url: first_link(&message), message },
             // Only an owner can raise it, so a link to buy would mislead.
             Kind::Limit => ModelError::Payment { message, url: None },
-            Kind::RateLimited => ModelError::RateLimited { message, retry_after },
+            Kind::RateLimited => ModelError::RateLimited { message, retry_after, status },
             Kind::TooLong => ModelError::ContextTooLong { message },
             Kind::Refused => ModelError::Refused { message },
             Kind::BadRequest => ModelError::BadRequest { message },
-            Kind::Unavailable => ModelError::Unavailable { message, retry_after },
+            Kind::NoModel => ModelError::NoModel { message },
+            Kind::Unavailable => ModelError::Unavailable { message, retry_after, status },
         }
     }
 
@@ -236,6 +239,7 @@ enum Kind {
     TooLong,
     Refused,
     BadRequest,
+    NoModel,
     Unavailable,
 }
 
@@ -286,6 +290,8 @@ const CODES: &[(&str, Kind)] = &[
     ("admission_unavailable", Kind::Unavailable),
     ("server_busy", Kind::Unavailable),
     ("server_is_overloaded", Kind::Unavailable),
+    ("model_not_found", Kind::NoModel),
+    ("no_eligible_provider", Kind::NoModel),
     ("invalid_request_error", Kind::BadRequest),
 ];
 
@@ -439,6 +445,7 @@ mod tests {
             ModelError::ContextTooLong { .. } => "too long",
             ModelError::Refused { .. } => "refused",
             ModelError::BadRequest { .. } => "bad request",
+            ModelError::NoModel { .. } => "no model",
             ModelError::Unavailable { .. } => "unavailable",
         }
     }
@@ -462,8 +469,8 @@ mod tests {
             (403, "CONTENT_POLICY_BLOCKED", "refused"),
             (403, "key_paused", "refused"),
             (403, "KEY_CREATOR_NOT_PERMITTED", "refused"),
-            (404, "model_not_found", "bad request"),
-            (404, "no_eligible_provider", "bad request"),
+            (404, "model_not_found", "no model"),
+            (404, "no_eligible_provider", "no model"),
             (408, "REQUEST_TIMEOUT", "unavailable"),
             (413, "PAYLOAD_TOO_LARGE", "too long"),
             (429, "credits_on_hold", "rate"),

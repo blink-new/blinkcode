@@ -13,6 +13,9 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
 
+/// Only ends a broken test.
+pub const HANGS: Duration = Duration::from_secs(60);
+
 pub struct Stage {
     pub model: FakeModel,
     pub home: TempDir,
@@ -28,13 +31,22 @@ pub struct Ended {
 impl Stage {
     pub async fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
         let model = FakeModel::start(replies).await.unwrap();
-        let row = json!({"id": MODEL, "type": "language", "context_window": 200_000, "max_tokens": 8_000,
-            "modalities": {"input": ["text", "image"]}, "supported_parameters": ["tools"],
-            "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
-            "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
-                       {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]});
-        model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
-        Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() }
+        let stage = Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() };
+        stage.has_models(&[(MODEL, 200_000)]);
+        stage
+    }
+
+    /// The models of the account, with their windows.
+    pub fn has_models(&self, models: &[(&str, u64)]) {
+        let row = |(id, window): &(&str, u64)| {
+            json!({"id": id, "type": "language", "context_window": window, "max_tokens": 8_000,
+                "modalities": {"input": ["text", "image"]}, "supported_parameters": ["tools"],
+                "reasoning_options": [{"type": "effort", "values": ["low", "high"]}],
+                "prices": [{"unit": "input_token", "per": 1_000_000, "usd": 1.0},
+                           {"unit": "output_token", "per": 1_000_000, "usd": 5.0}]})
+        };
+        let rows: Vec<Value> = models.iter().map(row).collect();
+        self.model.route("/api/v1/ai/models", Reply::json(json!({"data": rows})));
     }
 
     pub fn write(&self, name: &str, content: &str) -> PathBuf {
@@ -94,6 +106,16 @@ impl Stage {
         ended(child).await
     }
 
+    /// Returns when the model was asked so often.
+    pub async fn until_asked(&self, times: usize) {
+        let look = async {
+            while self.asked().len() < times {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(HANGS, look).await.unwrap_or_else(|_| panic!("it was not asked {times} times"));
+    }
+
     /// The requests for an answer, without the model list.
     pub fn asked(&self) -> Vec<Value> {
         self.model
@@ -106,10 +128,8 @@ impl Stage {
 }
 
 pub async fn ended(child: tokio::process::Child) -> Ended {
-    let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
-        .await
-        .expect("the program ends within 20 s")
-        .unwrap();
+    let output =
+        tokio::time::timeout(HANGS, child.wait_with_output()).await.expect("the program ends").unwrap();
     Ended {
         code: output.status.code(),
         stdout: String::from_utf8(output.stdout).expect("stdout is UTF-8"),
@@ -185,9 +205,7 @@ impl Talk {
             }
             panic!("the program ended before {kind}");
         };
-        tokio::time::timeout(Duration::from_secs(10), read)
-            .await
-            .unwrap_or_else(|_| panic!("no {kind} in 10 s"))
+        tokio::time::timeout(HANGS, read).await.unwrap_or_else(|_| panic!("no {kind} came"))
     }
 }
 

@@ -8,6 +8,8 @@ mod facts;
 mod files;
 mod parts;
 mod servers;
+mod stand_ins;
+mod start;
 
 use std::{
     path::{Path, PathBuf},
@@ -37,7 +39,7 @@ use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
-    headless::args::{RunArgs, split_rules},
+    headless::args::{Extra, RunArgs, split_rules},
     out,
 };
 use around::Around;
@@ -71,14 +73,14 @@ impl Failure {
 /// Things the person should know. A screen shows them itself; without one they go to standard
 /// error at once.
 struct Notes {
-    attended: bool,
+    has_screen: bool,
     kept: Mutex<Vec<String>>,
 }
 
 impl Notes {
     fn add(&self, text: impl Into<String>) {
         let text = text.into();
-        if self.attended {
+        if self.has_screen {
             self.kept.lock().unwrap_or_else(PoisonError::into_inner).push(text);
         } else {
             out::note(&text);
@@ -96,8 +98,10 @@ fn usage(message: impl ToString) -> Failure {
 
 pub struct Request<'a> {
     pub args: &'a RunArgs,
-    /// Whether a person is there to answer questions.
+    /// Whether somebody is there to answer questions.
     pub attended: bool,
+    /// Without a screen, notes go to standard error at once.
+    pub has_screen: bool,
 }
 
 pub struct Assembled {
@@ -116,13 +120,15 @@ pub struct Assembled {
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
-pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
-    let notes = Notes { attended, kept: Mutex::default() };
+pub async fn assemble(
+    Request { args: cli, attended, has_screen }: Request<'_>,
+) -> Result<Assembled, Failure> {
+    let notes = Notes { has_screen, kept: Mutex::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
     let Loaded { config, found, instructions } =
-        load(load_config(cli, paths, cwd.clone(), &notes)?, cli.trust, attended, &notes)?;
+        load(load_config(cli, paths, cwd.clone(), &notes)?, cli, &notes)?;
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
@@ -131,6 +137,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
+    let stand_ins = stand_ins::choose(cli, &config, &provider.name, &notes);
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -142,7 +149,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
-    let servers = SessionServers::start(&config);
+    let servers = if cli.bare { None } else { SessionServers::start(&config) };
     let has_skills = !found.skill_list(0).0.is_empty();
     let mut search = provider.search;
     // Another service answers when the first one is at its limit, or without a Blink account.
@@ -183,7 +190,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
     let net = Net::new(blinkcode_net::Settings::from_env());
-    let mut hooks = extensions::hooks(&config, &found, &cwd, net, &notes);
+    let mut hooks = extensions::hooks(&config, &found, &cwd, net, cli.bare, &notes);
     hooks.transcript = Some(saved.writer.path());
     hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
@@ -198,7 +205,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         .or(client.profile(&model).effort.default);
     let review_by_profile = client.profile(&model).review;
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
-    let start = json!({
+    let mut start = json!({
         "type": "init",
         "session_id": session_id,
         "cwd": cwd,
@@ -215,6 +222,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
+    start::add_what_it_has(&mut start, &config, &found, &agents, servers.as_deref());
+
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
@@ -226,7 +235,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
         servers: servers.map(|servers| servers as Arc<dyn blinkcode_engine::Servers>),
-        surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
+        surroundings: if cli.bare {
+            Arc::new(blinkcode_engine::Nothing)
+        } else {
+            Arc::new(Around::new(config.clone(), found, instructions, session_id.clone()))
+        },
         log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
@@ -262,6 +275,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             compaction,
             attended,
             retry: RetryPolicy::default(),
+            stand_ins,
             masker: Masker::new(provider.key),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
@@ -317,11 +331,20 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
         let servers = given.get("mcpServers").cloned().unwrap_or(given);
         options.command_line.push((name, json!({ "mcpServers": servers }).to_string()));
     }
+    let mut denied = split_rules(&cli.disallowed_tools);
+    denied.extend(cli.without.iter().filter_map(|extra| match extra {
+        Extra::WebSearch => Some("WebSearch".to_owned()),
+        Extra::Agents => Some("Task".to_owned()),
+        Extra::Notes => None,
+    }));
     let mut own = json!({"permissions": {
         "allow": split_rules(&cli.allowed_tools),
-        "deny": split_rules(&cli.disallowed_tools),
+        "deny": denied,
         "additionalDirectories": cli.add_dir,
     }});
+    if cli.bare || cli.without.contains(&Extra::Notes) {
+        own["memory"] = json!({"enabled": false});
+    }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
     }
@@ -348,7 +371,12 @@ struct Loaded {
     instructions: Instructions,
 }
 
-fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Loaded, Failure> {
+fn load(config: Config, cli: &RunArgs, notes: &Notes) -> Result<Loaded, Failure> {
+    if cli.bare {
+        // Every file is refused, so none is read.
+        let instructions = Instructions::load(&config, &|_| true);
+        return Ok(Loaded { config, found: Extensions::default(), instructions });
+    }
     let read = |config: Config| {
         let found = config.find_extensions(&[]);
         // Until rules can be asked, no file is refused here; imports of keys and logins are
@@ -358,12 +386,12 @@ fn load(config: Config, trust: bool, attended: bool, notes: &Notes) -> Result<Lo
     };
     let loaded = read(config);
     let more = [loaded.found.held_back(), loaded.instructions.held_back()].concat();
-    if trust {
+    if cli.trust {
         return Ok(read(loaded.config.trust_project_with(&more, false).map_err(usage)?));
     }
     // With a person there, the screen asks.
     let waiting: Vec<&HeldBack> = loaded.config.held_back().iter().chain(&more).collect();
-    if !attended && !waiting.is_empty() {
+    if !notes.has_screen && !waiting.is_empty() {
         let mut names: Vec<String> =
             waiting.iter().map(|held| format!("{} {}", held.kind, held.name)).collect();
         names.truncate(5);

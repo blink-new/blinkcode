@@ -8,7 +8,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Program, Refusal, Start};
+use blinkcode_config::{Config, Extensions, HookHandler, HookKind, Level, Program, Refusal, Start};
 use blinkcode_engine::{
     AgentDefinition, Agents, CommandLine, CrewLimits, Hook, HookAction, HookCommand, Hooks, StartHook,
     Started,
@@ -43,7 +43,15 @@ const EVENTS: [&str; 16] = [
 ];
 
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
-pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, notes: &Notes) -> Hooks {
+/// With `bare` only those of the company run.
+pub fn hooks(
+    config: &Config,
+    extensions: &Extensions,
+    folder: &Path,
+    net: Net,
+    bare: bool,
+    notes: &Notes,
+) -> Hooks {
     let everything = environment();
     let mut env = without_keys(config, &everything);
     let project = config.project().root.display().to_string();
@@ -54,6 +62,9 @@ pub fn hooks(config: &Config, extensions: &Extensions, folder: &Path, net: Net, 
     let mut list = Vec::new();
     let (current, folder) = (Arc::new(config.clone()), folder.to_owned());
     for found in config.hooks(extensions) {
+        if bare && found.origin.level != Level::Company {
+            continue;
+        }
         if !EVENTS.contains(&found.event.as_str()) {
             notes.add(format!("Hooks for {} never run in this version.", found.event));
             continue;

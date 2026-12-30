@@ -4,8 +4,6 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
-
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -174,18 +172,16 @@ async fn a_hook_holds_the_turn_open_and_not_for_ever() {
 async fn a_hook_that_fails_or_hangs_stops_nothing() {
     let stage = Stage::new([]).await;
     stage.write("a.txt", "one");
-    let slow = json!({"type": "command", "command": "sleep 20", "timeout": 1});
+    let slow = json!({"type": "command", "command": "sleep 600", "timeout": 1});
     let settings = json!({"hooks": {"PreToolUse": [
         {"hooks": [command("echo 'out of paper' >&2; exit 7"), slow]},
     ]}});
     stage.model.push(read_call(&stage, "c1", "a.txt"));
     stage.model.push(Reply::text("Done."));
-    let began = Instant::now();
     let ended = stage.run(&["-p", "read", "--settings", &settings.to_string()]).await;
-    assert!(began.elapsed() < Duration::from_secs(8));
     assert_eq!(ended.code, Some(0));
     assert!(last_text(&stage.asked()[1]).contains("one"));
-    for words in ["exit code 7. out of paper", "`sleep 20`", "longer than 1 s"] {
+    for words in ["exit code 7. out of paper", "`sleep 600`", "longer than 1 s"] {
         assert!(ended.stderr.contains(words), "{words}: {}", ended.stderr);
     }
 }
@@ -208,7 +204,8 @@ async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
 async fn a_hook_in_the_background_reports_later() {
     let stage = Stage::new([]).await;
     stage.write("a.txt", "one");
-    let slow = json!({"type": "command", "command": "sleep 0.6; echo 'Two tests fail.' >&2; exit 2", "asyncRewake": true});
+    let slow = json!({"type": "command", "asyncRewake": true,
+        "command": "while [ ! -f go ]; do sleep 0.02; done; echo 'Two tests fail.' >&2; exit 2"});
     stage.model.push(read_call(&stage, "c1", "a.txt"));
     stage.model.push(Reply::text("Read."));
     stage.model.push(Reply::text("I look at the tests."));
@@ -220,6 +217,7 @@ async fn a_hook_in_the_background_reports_later() {
     talk.say(&said("read")).await;
     talk.until("turn_finished").await;
     assert_eq!(stage.asked().len(), 2, "nobody waited for it");
+    stage.write("go", "");
     talk.until("turn_finished").await;
     assert!(last_text(&stage.asked()[2]).contains("Two tests fail."));
     talk.finish().await;

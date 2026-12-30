@@ -117,9 +117,7 @@ async fn a_killed_program_loses_nothing_that_was_finished() {
     talk.say(&said("Read the file")).await;
     talk.until("tool_finished").await;
     // The next request is on its way when the end comes.
-    while stage.asked().len() < 3 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    stage.until_asked(3).await;
     child.kill().await.unwrap();
 
     let sessions = stage.home.path().join("blinkcode");
@@ -261,4 +259,53 @@ async fn a_change_is_reviewed_once_and_repaired() {
     assert!(look.contains("Count the days between two dates"));
     assert!(look.contains("-    return 0\n+    return b - a"), "{look}");
     assert!(!look.contains("days() works."));
+}
+
+/// F-0389, MODEL-251, MODEL-252, MODEL-253: the next model of the list answers this prompt, and
+/// the chosen one is asked again with the next.
+#[tokio::test]
+async fn another_model_answers_while_the_chosen_one_is_overloaded() {
+    let stage = Stage::new([]).await;
+    stage.has_models(&[(MODEL, 200_000), ("test/tiny", 1_000), ("test/spare", 100_000)]);
+    let busy = || Reply::error(529, json!({"error": {"message": "Overloaded"}}));
+    for reply in [busy(), busy(), busy(), Reply::text("From the spare one."), Reply::text("I am back.")] {
+        stage.model.push(reply);
+    }
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let spare = ["--fallback-model", "test/tiny,test/spare"];
+    let input = [said("first"), said("second")].join("\n");
+    let ended = stage.run_with_stdin(&[&args[..], &spare].concat(), &input).await;
+    let answers: Vec<Value> = ended.lines().iter().filter(|line| line["type"] == "result").cloned().collect();
+    let words: Vec<&str> = answers.iter().map(|line| line["result"].as_str().unwrap()).collect();
+    assert_eq!(words, ["From the spare one.", "I am back."], "{}", ended.stderr);
+    let asked = stage.asked();
+    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
+    assert_eq!(models, [MODEL, MODEL, MODEL, "test/spare", MODEL], "one that is too small is passed over");
+    assert_eq!(asked[3]["messages"], asked[0]["messages"], "the prompt is there once");
+    let said = ended.lines().iter().any(|line| {
+        line["type"] == "notice" && line["text"] == "test/spare answers now, until your next prompt."
+    });
+    assert!(said, "{}", ended.stdout);
+    assert!(answers[0]["modelUsage"]["test/spare"].is_object(), "{}", answers[0]);
+}
+
+/// F-0389: one that isn't there is asked once, and an agent has the same way out.
+#[tokio::test]
+async fn an_agent_goes_on_with_another_model_when_its_own_is_gone() {
+    let stage = Stage::new([]).await;
+    let gone = json!({"error": {"message": "No such model.", "code": "model_not_found"}});
+    let agents =
+        json!({"old": {"description": "x", "prompt": "You look.", "model": "test/gone"}}).to_string();
+    let task = json!({"description": "look", "prompt": "Look around.", "subagent_type": "old"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Task", task)]));
+    stage.model.push(Reply::error(404, gone));
+    stage.model.push(Reply::text("All is well."));
+    stage.model.push(Reply::text("Done."));
+    let args = ["-p", "go", "--fallback-model", "test/spare", "--agents", &agents];
+    let ended = stage.run(&args).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
+    let asked = stage.asked();
+    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
+    assert_eq!(models, [MODEL, "test/gone", "test/spare", MODEL]);
+    assert!(last_text(&asked[3]).contains("All is well."));
 }

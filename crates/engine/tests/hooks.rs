@@ -402,7 +402,7 @@ async fn hooks_at_the_end_of_things() {
             vec![
                 saving("StopFailure", "payment", &folder.join("fail"), &json!({})),
                 saving("SessionEnd", "", &folder.join("end"), &json!({})),
-                hook("SessionEnd", "", "sleep 60"),
+                hook("SessionEnd", "", "sleep 600"),
             ]
         },
     );
@@ -410,10 +410,9 @@ async fn hooks_at_the_end_of_things() {
     session.send(prompt_of("go")).await;
     until_turn_ends(&session).await;
     wait_for(&session, "the hook", |body| matches!(body, EventBody::HookFinished { .. })).await;
-    let began = std::time::Instant::now();
     session.send(Command::Shutdown).await;
-    while session.next_event().await.is_some() {}
-    assert!(began.elapsed() < Duration::from_secs(4), "a slow hook holds up the end for a moment only");
+    let end = async { while session.next_event().await.is_some() {} };
+    tokio::time::timeout(HANGS, end).await.expect("a slow hook holds up the end for a moment only");
     assert_eq!(scene.told("fail")[0]["error_details"], "no money");
     assert_eq!(scene.told("end")[0]["reason"], "other");
 }

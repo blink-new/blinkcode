@@ -83,6 +83,17 @@ async fn naming_an_agent_asks_for_it() {
     assert!(text.contains("The person names the agent critic"), "{text}");
 }
 
+/// F-0064: also in the encoding old Windows programs write.
+#[tokio::test]
+async fn a_file_in_utf_16_is_attached_as_words() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    let bytes: Vec<u8> = "\u{feff}Zeile für Zeile\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(stage.project.path().join("alt.txt"), bytes).unwrap();
+    let ended = stage.run(&["-p", "Read it", "-f", "alt.txt"]).await;
+    assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+    assert!(stage.asked()[0]["messages"].to_string().contains("Zeile für Zeile"));
+}
+
 /// F-0064
 #[tokio::test]
 async fn files_and_pictures_are_attached_with_flags() {
@@ -97,6 +108,15 @@ async fn files_and_pictures_are_attached_with_flags() {
     let request = stage.asked().remove(0)["messages"].to_string();
     assert!(request.contains("the first file") && request.contains("the second file"));
     assert!(request.contains("data:image/png;base64,"), "{request}");
-    let missing = stage.run(&["-p", "go", "-f", "nothing.txt"]).await;
-    assert_eq!((missing.code, stage.asked().len()), (Some(2), 1), "{}", missing.stderr);
+    stage.write("notes.md", "# Notes");
+    std::fs::write(stage.project.path().join("program"), b"\x7fELF\0\0").unwrap();
+    for (option, file, why) in [
+        ("-f", "nothing.txt", "There is no file"),
+        ("-f", "program", "neither text nor a picture"),
+        ("-i", "notes.md", "is no picture"),
+    ] {
+        let ended = stage.run(&["-p", "go", option, file]).await;
+        assert_eq!((ended.code, stage.asked().len()), (Some(2), 1), "{file} is said before it is paid");
+        assert!(ended.stderr.contains(why), "{}", ended.stderr);
+    }
 }
