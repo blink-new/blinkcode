@@ -219,8 +219,6 @@ impl AgentHost {
         let took = started.elapsed();
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
-        // Before the hooks hear of it.
-        clean(&mut result, &self.shared.masker);
         let after = self.after_call(&ready, &result, took, &cancel).await;
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
