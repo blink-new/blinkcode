@@ -214,6 +214,120 @@ async fn protected_places_are_readable_and_stay_as_they_are() {
     assert_eq!(ground.inside(read).await.ok(), "Ada\noldoldold");
 }
 
+/// After a yes of the person one protected place is open, and nothing beside or around it.
+#[tokio::test]
+async fn a_place_that_is_named_is_open_alone() {
+    let mut ground = Ground::new();
+    ground.without("git init -q . && git config user.name Ada").await.ok();
+    let project = ground.project.clone();
+    let made =
+        |name: &str| std::fs::read_to_string(project.join(name)).is_ok_and(|text| text.contains("new"));
+    let mut open = async |names: &[&str], command: &str| {
+        ground.writable =
+            std::iter::once(project.clone()).chain(names.iter().map(|n| project.join(n))).collect();
+        ground.inside(command).await
+    };
+
+    // One that doesn't exist, in a folder that doesn't either.
+    let tasks = "mkdir -p .vscode && echo new > .vscode/tasks.json && cat .vscode/tasks.json";
+    assert_eq!(open(&[".vscode/tasks.json"], tasks).await.ok(), "new\n");
+    assert!(made(".vscode/tasks.json"), "it stays when the command has ended");
+    for command in [
+        "echo new > .vscode/settings.json",
+        "mkdir .vscode/more && echo new > .vscode/more/x",
+        "mv .vscode old && mkdir .vscode && echo new > .vscode/settings.json",
+        "mkdir -p .claude && echo new > .claude/settings.json",
+        "echo new > .mcp.json",
+    ] {
+        assert_ne!(open(&[".vscode/tasks.json"], command).await.code, 0, "{command}");
+    }
+    assert!(!made(".vscode/settings.json") && !made(".claude/settings.json") && !made(".mcp.json"));
+
+    // One that exists by now.
+    assert_eq!(open(&[".vscode/tasks.json"], "echo new again > .vscode/tasks.json").await.code, 0);
+    assert_eq!(std::fs::read_to_string(project.join(".vscode/tasks.json")).unwrap(), "new again\n");
+    assert_ne!(open(&[], "echo new > .vscode/tasks.json").await.code, 0, "closed again");
+
+    // The place itself, as a file and as a folder, also for programs that replace a file.
+    let replace =
+        "echo new > n && mv n .mcp.json && echo new >> .mcp.json && rm .mcp.json && echo new > .mcp.json";
+    assert_eq!(open(&[".mcp.json"], replace).await.code, 0);
+    assert!(made(".mcp.json"));
+    let skill = "mkdir -p .claude/skills/x && echo new > .claude/skills/x/SKILL.md";
+    assert_eq!(open(&[".claude"], skill).await.code, 0);
+    assert!(made(".claude/skills/x/SKILL.md"));
+    assert_eq!(
+        open(&[".agents/skills/"], "mkdir -p .agents/skills && echo new > .agents/skills/y").await.code,
+        0
+    );
+    assert!(made(".agents/skills/y"));
+    assert_ne!(open(&[".agents/skills/"], "echo new > .agents/other").await.code, 0);
+
+    // Git's settings, and its hooks one by one.
+    assert_eq!(
+        open(&[".git/config"], "git config user.email a@b.c && git config user.email").await.ok(),
+        "a@b.c\n"
+    );
+    assert_ne!(open(&[".git/config"], "echo new > .git/hooks/pre-commit").await.code, 0);
+    assert_eq!(open(&[".git/hooks/pre-commit"], "echo new > .git/hooks/pre-commit").await.code, 0);
+    assert_ne!(open(&[".git/hooks/pre-commit"], "echo new > .git/hooks/pre-push").await.code, 0);
+    assert!(made(".git/hooks/pre-commit") && !made(".git/hooks/pre-push"));
+}
+
+/// Nothing that wasn't written stays behind.
+#[tokio::test]
+async fn an_open_place_that_nobody_used_is_not_made() {
+    let mut ground = Ground::new();
+    ground.writable.push(ground.project.join(".vscode/tasks.json"));
+    ground.writable.push(ground.project.join(".mcp.json"));
+    ground.inside("true").await.ok();
+    assert_eq!(std::fs::read_dir(&ground.project).unwrap().count(), 0);
+    ground.inside("mkdir -p .vscode && touch .vscode/tasks.json").await.ok();
+    assert!(ground.project.join(".vscode/tasks.json").exists(), "an empty file can be what was wanted");
+}
+
+/// What decides where Git finds its settings is never opened, and what is hidden stays hidden.
+#[tokio::test]
+async fn some_places_are_not_opened_by_naming_them() {
+    let mut ground = Ground::new();
+    let start = "git init -q . && git config user.name Ada && git config user.email a@b.c \
+                 && git commit -q --allow-empty -m first && git worktree add -q ../tree \
+                 && git remote add origin https://SECRET@example.com/x";
+    ground.without(start).await.ok();
+    let project = ground.project.clone();
+    for place in [
+        ".git/commondir",
+        ".git/config.worktree",
+        ".git/worktrees",
+        ".git/worktrees/tree",
+        ".git/worktrees/tree/commondir",
+        ".git/worktrees/tree/gitdir",
+        ".git/worktrees/tree/config.worktree",
+        ".git/modules/x/config",
+    ] {
+        ground.writable = vec![project.clone(), project.join(place)];
+        for file in [
+            ".git/commondir",
+            ".git/config.worktree",
+            ".git/worktrees/tree/commondir",
+            ".git/worktrees/tree/config.worktree",
+        ] {
+            let done = ground.inside(&format!("echo x > {file}")).await;
+            assert_ne!(done.code, 0, "{place} opened {file}");
+        }
+    }
+    let empty = ground.root.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    (ground.project, ground.writable) = (empty.clone(), vec![empty.clone(), empty.join(".git")]);
+    assert_ne!(ground.inside("git init -q .").await.code, 0, "a new repository is made outside");
+
+    (ground.project, ground.writable) = (project.clone(), vec![project.clone(), project.join(".git/config")]);
+    ground.hidden = vec![project.join(".git")];
+    ground.only_seen_without("cat .git/config").await;
+    ground.hidden = vec![project.join(".git/config")];
+    ground.only_seen_without("cat .git/config").await;
+}
+
 /// Git follows these to another folder, and runs what the settings there say. All of them are in
 /// gitrepository-layout(5).
 #[tokio::test]

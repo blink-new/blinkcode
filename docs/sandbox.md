@@ -13,6 +13,8 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **Places that make other programs run something stay as they are**, also inside the project: `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json`, and in `.git` everything that holds or leads to settings and hooks: `config`, `config.worktree`, `commondir`, `hooks`, `modules` and `worktrees`. They can be read. They can't be changed, moved away, or made where there are none. So `git init` in the project, `git worktree add` and commits in a submodule ask to run outside. Start-up files such as `.zshrc` and `~/.config/fish` are protected in the same way when they lie in a writable folder.
 
+**One of these places can be opened** when the caller names it among the writable ones, for example after a yes of the person: `.vscode/tasks.json`, `.claude/skills/`, `.git/config`. It is open alone, also when it doesn't exist yet, and nothing beside or around it. A path that ends with `/` is a folder, any other a file. If the command leaves it untouched, it isn't made. Never opened this way are `.git` itself and what decides where Git finds its settings (`commondir`, `config.worktree`, `worktrees`, `modules`), nor anything hidden. On Linux a file in a protected folder can be written to but not replaced by another, so `mv new .vscode/tasks.json` fails there.
+
 **Of two rules the more exact path counts.** For the same path, hidden beats protected beats writable. Something protected in a hidden folder stays hidden with it; only a writable folder that the caller names opens one.
 
 **`/tmp`** is shared with every program, so what a command writes there is there for all. Closed in it are the sockets of other programs and the temporary folders of other sessions.

@@ -152,6 +152,17 @@ impl Policy {
         for (path, _) in &plan.missing {
             let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
         }
+        for folder in &plan.around {
+            let name = self.path(folder);
+            let _ = writeln!(
+                self.rules,
+                "(allow file-write-create (require-all (literal {name}) (vnode-type DIRECTORY)))"
+            );
+        }
+        for (path, _) in &plan.opened {
+            let name = self.path(path);
+            let _ = writeln!(self.rules, "(allow file-write* (subpath {name}))");
+        }
     }
 
     /// A hundred paths in a few patterns take a tenth of the time of a hundred rules.
