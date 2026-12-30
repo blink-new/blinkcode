@@ -274,3 +274,100 @@ fn leave_and_read(terminal: Terminal) -> String {
     assert_eq!(leave(terminal), 0);
     screen
 }
+
+/// MODEL-293, F-0005: an agent that is in the middle of its work sends nothing more after a sign-out,
+/// and goes on asking nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_agent_sends_nothing_after_logout() {
+    let stage = signed_in().await;
+    let file = stage.write("a.txt", "apples");
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let task = json!({"description": "dig", "prompt": "Dig deep.", "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("t", "Task", task)]));
+    // Its answer asks for a tool, so there would be a second request.
+    let read = Reply::tool_calls(&[("r", "Read", json!({"file_path": file}))]);
+    stage.model.answer_to("Dig deep.", read.waits_at(&gate));
+    stage.model.push(Reply::text("It digs."));
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "go");
+    terminal.wait_for("It digs.").unwrap();
+    terminal.wait_for("1 agent").unwrap();
+    let is_asked = |_: &str| stage.asked().iter().any(|request| last_text(request).contains("Dig deep."));
+    terminal.wait_until("the agent to ask", is_asked).unwrap();
+
+    say(&terminal, "/logout");
+    terminal.wait_for("Signed out of").unwrap();
+    let before = keys_of(&stage).len();
+    gate.wait().await;
+    // Its answer arrives, the tool runs, and then it can't go on.
+    terminal.wait_for("Your sign-in has ended").unwrap();
+    terminal.wait_until("the agent to end", |screen| !screen.contains("1 agent")).unwrap();
+    assert_eq!(keys_of(&stage).len(), before, "nothing goes out after the sign-out");
+    terminal.wait_for("enter").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0001: from the shell, from a running session, and at the first start. Each keeps the key, and
+/// the next request carries it.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_of_the_three_ways_signs_in() {
+    for way in ["login", "/login", "first start"] {
+        let stage = if way == "/login" { signed_in().await } else { Stage::new([]).await };
+        account(&stage, 5.0, "wsp_1");
+        let args: &[&str] = if way == "login" { &["login"] } else { &[] };
+        let mut terminal = open(&stage, args, &OVER_SSH);
+        if way == "/login" {
+            say(&terminal, "/login");
+        }
+        finish_in_browser(&terminal);
+        if way == "login" {
+            assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
+        } else {
+            // The same session goes on with the new key.
+            terminal.wait_for("Ask for anything").unwrap();
+            stage.model.push(Reply::text("Hello."));
+            say(&terminal, "hi");
+            terminal.wait_for("Hello.").unwrap();
+            assert_eq!(keys_of(&stage), [NEW], "{way}");
+            assert_eq!(leave(terminal), 0);
+        }
+        let without_variable = async |args: &[&str]| {
+            let mut command = stage.command(args);
+            command.env_remove("BLINK_API_KEY");
+            stage.end(command, None).await
+        };
+        assert_eq!(without_variable(&["auth", "status"]).await.code, Some(0), "{way}");
+        stage.model.push(Reply::text("Again."));
+        assert_eq!(without_variable(&["-p", "again"]).await.stdout, "Again.\n", "{way}");
+        assert_eq!(keys_of(&stage).last().unwrap(), NEW, "{way}");
+    }
+}
+
+/// F-0009: `/status` names the place whose key the request really carried. `keys.rs` goes through
+/// every pair of places.
+#[tokio::test(flavor = "multi_thread")]
+async fn status_in_a_session_names_the_key_that_wins() {
+    let stage = signed_in().await;
+    let work = "blnk_ak_WORKWORKWORKWORKWORKWORKWORK";
+    let mut login = stage.command(&["login", "--with-key", "--profile", "work"]);
+    login.env_remove("BLINK_API_KEY");
+    assert_eq!(stage.end(login, Some(work)).await.code, Some(0));
+    assert_eq!(stage.run(&["auth", "switch", "default"]).await.code, Some(0));
+    let variable = "blnk_ak_VARVARVARVARVARVARVARVARVAR";
+    for (args, set, key, place) in [
+        (&[][..], variable, variable, "BLINK_API_KEY"),
+        (&["--profile", "work"], variable, variable, "BLINK_API_KEY"),
+        (&["--profile", "work"], "", work, "the saved sign-in \"work\""),
+        (&[], "", KEY, "the saved sign-in \"default\""),
+    ] {
+        let terminal = open(&stage, args, &[&[("BLINK_API_KEY", set)], &OVER_SSH[1..]].concat());
+        stage.model.push(Reply::text("Hello."));
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        assert_eq!(keys_of(&stage).last().unwrap(), key);
+        say(&terminal, "/status");
+        terminal.wait_for(place).unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+}
