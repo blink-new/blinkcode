@@ -298,6 +298,7 @@ mod typing {
         keys(&terminal, "with a line of 10 MB and a file of 1 GB open", WORD);
         assert!(stage.read("long.json").starts_with("{\"thread\""));
     }
+}
 
 /// The variable with which tests stand in for the company's folder must mean nothing in a program
 /// people get: with it anybody could take the company's rules away.
