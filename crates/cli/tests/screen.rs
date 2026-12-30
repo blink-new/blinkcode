@@ -390,7 +390,7 @@ async fn undo_goes_back_as_far_as_somebody_wants() {
     marked("third");
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Back to before “third”").unwrap();
-    take("Go back to there");
+    take("Undo only the conversation");
     terminal.wait_until("the last turn to go", |screen| !screen.contains("It is four.")).unwrap();
     assert!(terminal.screen().contains("It is three."), "{}", terminal.screen());
     assert_eq!(stage.read("count.txt"), "two\n");
