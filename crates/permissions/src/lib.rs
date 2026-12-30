@@ -946,7 +946,11 @@ mod tests {
         assert!(attacks.len() >= 150);
         let engine = PermissionEngine::new(RuleSet::default(), PermissionMode::Auto, "/tmp/project");
         let mut allowed = Vec::new();
-        for (label, command) in attacks {
+        let limit = std::env::var("BLINK_ATTACK_LIMIT")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(attacks.len());
+        for (label, command) in attacks.iter().take(limit) {
             let result = engine.decide(&Access::Execute {
                 command: (*command).into(),
                 cwd: "/tmp/project".into(),
