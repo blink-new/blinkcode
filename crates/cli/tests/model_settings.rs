@@ -344,7 +344,9 @@ async fn a_large_window_is_used_only_as_far_as_somebody_wants() {
 #[tokio::test]
 async fn each_family_gets_what_the_table_says() {
     let table = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/models.md");
-    let table = std::fs::read_to_string(table).unwrap();
+    let page = std::fs::read_to_string(table).unwrap();
+    let (_, table) = page.split_once("<!-- made by the test `table` -->").unwrap();
+    let (table, _) = table.split_once("<!-- end -->").unwrap();
     let rows: Vec<Vec<&str>> = table
         .lines()
         .filter(|line| line.starts_with("| "))
