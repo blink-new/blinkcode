@@ -14,6 +14,7 @@ use crate::{exit::Exit, headless::args::RunArgs};
 #[derive(Clone)]
 pub struct Switch {
     pub cli: Arc<RunArgs>,
+    /// As it was when the session began.
     pub config: Arc<Config>,
     pub providers: Providers,
     /// The client of the new provider tells it the new key.
@@ -22,27 +23,32 @@ pub struct Switch {
 
 impl Switch {
     /// The command as the engine should get it, or why the model stays as it was. Every command
-    /// goes through here; only a change to a provider that nobody asked yet takes time.
+    /// goes through here; only a change to a model of another provider takes time. Settings and key
+    /// are read again each time: the provider may have been set up a second ago.
     pub async fn ready(&self, command: Command) -> Result<Command, String> {
         let Command::SetModel { model: named } = &command else { return Ok(command) };
         let Some((provider, _)) = named.split_once(':') else { return Ok(command) };
-        let is_known = provider == BLINK || other_provider(&self.config, provider).is_some();
+        let stays = |why: &dyn std::fmt::Display| format!("The model stays as it was. {why}");
+        let config = match self.config.reload() {
+            Ok(Some(new)) => Arc::new(new),
+            Ok(None) => Arc::clone(&self.config),
+            Err(broken) => return Err(stays(&broken)),
+        };
+        let is_known = provider == BLINK || other_provider(&config, provider).is_some();
         // A colon can belong to the name of a model, as with Ollama.
-        if !is_known || self.providers.get(provider).is_some() {
+        if !is_known || provider == self.providers.first() {
             return Ok(command);
         }
         let notes = Notes { attended: true, kept: Mutex::default(), masker: self.masker.clone() };
-        let new = connect(&self.cli, &self.config, named, &notes).await.map_err(|failure| {
+        let new = connect(&self.cli, &config, named, &notes).await.map_err(|failure| {
             let next = match failure.exit {
                 Exit::SignIn => format!(" `blinkcode login {provider}` saves a key for it."),
                 _ => String::new(),
             };
-            format!("The model stays as it was. {}{next}", failure.message)
+            stays(&format!("{}{next}", failure.message))
         })?;
-        self.config
-            .policy()
-            .model(&new.name, new.client.name_there(&new.model))
-            .map_err(|refused| format!("The model stays as it was. {refused}."))?;
+        let there = new.client.name_there(&new.model);
+        config.policy().model(&new.name, there).map_err(|refused| stays(&format!("{refused}.")))?;
         // Without a list the window and the price would be guesses.
         if new.client.model(&new.model).context_window.is_none() {
             new.client.refresh_models().await.ok();

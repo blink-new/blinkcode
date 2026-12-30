@@ -106,6 +106,26 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     assert!(blink.iter().all(|request| has(request, "Edit") && !has(request, "apply_patch")));
 }
 
+/// A provider that is set up while the session runs is there at the next `/model`, and so is a
+/// change to it, without a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_set_up_a_moment_ago_is_there() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    for answer in ["From the first place.", "From the second place."] {
+        let acme = FakeModel::start([Reply::text(answer)]).await.unwrap();
+        acme.route("/v1/models", Reply::json(json!({"data": [{"id": "org/coder"}]})));
+        settings(&stage, &json!({"providers": {"acme": {"baseUrl": format!("{}/v1", acme.url())}}}));
+        say(&terminal, "/model acme:org/coder");
+        say(&terminal, "go");
+        terminal.wait_for(answer).unwrap();
+        ended(&terminal);
+        assert_eq!(asked(&acme)[0].body["model"], "org/coder");
+    }
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Neither the new key nor the old one is in anything the session leaves behind, although the
 /// model repeats both.
 #[tokio::test(flavor = "multi_thread")]
