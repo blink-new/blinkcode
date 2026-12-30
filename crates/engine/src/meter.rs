@@ -1,6 +1,9 @@
 //! One purse for a whole session, all its agents and all their helper calls.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
@@ -29,6 +32,8 @@ pub struct Spent {
     /// Some calls had no price, so the real sum is higher.
     pub incomplete: bool,
     pub calls: u64,
+    /// How long models took to answer, all calls added up.
+    pub model_time: Duration,
 }
 
 pub(crate) struct Meter {
@@ -49,6 +54,7 @@ struct State {
 pub(crate) struct Reservation {
     meter: Arc<Meter>,
     nano: u64,
+    since: Instant,
 }
 
 impl Meter {
@@ -71,7 +77,7 @@ impl Meter {
             tokio::pin!(settled);
             settled.as_mut().enable();
             if self.try_reserve(nano)? {
-                return Ok(Reservation { meter: Arc::clone(self), nano });
+                return Ok(Reservation { meter: Arc::clone(self), nano, since: Instant::now() });
             }
             settled.await;
         }
@@ -132,6 +138,7 @@ impl Reservation {
         let mut state = lock(&self.meter.state);
         state.spent.usage += usage;
         state.spent.calls += 1;
+        state.spent.model_time += self.since.elapsed();
         match cost {
             Some(cost) => state.spent_nano += nano(cost.usd),
             None => state.spent.incomplete = true,
@@ -173,7 +180,6 @@ fn dollars(nano: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn info(input: f64, output: f64) -> ModelInfo {
         ModelInfo { price: Some(Price { input, cached_input: input / 10.0, output }), ..ModelInfo::default() }
