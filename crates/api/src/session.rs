@@ -27,7 +27,8 @@ pub trait SessionHost: Send + Sync {
     /// it before it ends.
     fn background_started(&self, id: &str, title: &str);
 
-    /// Wake the model with `note`: the command ended, a line matched, or its time is up.
+    /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
+    /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
 }
 

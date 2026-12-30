@@ -64,6 +64,8 @@ pub enum EventBody {
         call_id: String,
         text: String,
     },
+    /// Comes exactly once for every call, also for one that never started because it was
+    /// refused, unreadable or interrupted.
     ToolFinished {
         call_id: String,
         result: ToolResult,
@@ -85,6 +87,12 @@ pub enum EventBody {
         request_id: String,
         allowed: bool,
         by: String,
+    },
+    /// A rule refused a call, or it needed a person and nobody was there.
+    PermissionDenied {
+        call: ToolCall,
+        access: Access,
+        reason: String,
     },
     QuestionAsked {
         request_id: String,
