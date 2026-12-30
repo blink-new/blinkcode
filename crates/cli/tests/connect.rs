@@ -23,6 +23,9 @@ impl Computer {
     async fn new() -> Self {
         let server = FakeModel::start([]).await.unwrap();
         server.route("/v1/models", models(&["org/coder", "org/small"]));
+        // What it says to an empty request.
+        let empty = Reply::error(400, json!({"error": {"message": "model is required"}}));
+        server.route("/v1/chat/completions", empty);
         nothing_at(&server, &["/v1/responses", "/v1/messages", "/anthropic/v1/messages"]);
         // Where else somebody could look for it.
         for base in ["/api/v1", ""] {
@@ -139,11 +142,11 @@ async fn a_curl_example_with_two_words_before_it_connects_a_provider() {
     assert!(!all(&done).contains(SECRET) && !computer.settings().contains(SECRET), "{}", all(&done));
     assert!(computer.settings().contains(&address), "{}", computer.settings());
 
-    computer.server.push(Reply::text("Here I am."));
+    computer.server.route("/v1/chat/completions", Reply::text("Here I am."));
     let answer = computer.run(&["-p", "hello", "--model", "acme:org/coder"], &[], "");
     assert!(all(&answer).contains("Here I am."), "{}", all(&answer));
     let requests = computer.server.requests();
-    let sent = requests.iter().find(|request| request.path.ends_with("/chat/completions")).unwrap();
+    let sent = requests.iter().rfind(|request| request.path.ends_with("/chat/completions")).unwrap();
     assert_eq!(sent.header("authorization"), Some(format!("Bearer {SECRET}").as_str()));
 }
 
