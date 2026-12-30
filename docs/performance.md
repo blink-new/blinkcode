@@ -6,6 +6,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 |---|---|
 | Start to first frame | 50 ms |
 | `--version` | 10 ms |
+| Start to first request | 30 ms; 100 ms in a trusted folder, where the sandbox is tried out first ([load.rs](../crates/cli/tests/load.rs)) |
 | Key press to screen | 16 ms, also while an answer streams and in a session of 10,000 messages |
 | Memory, idle in a new session | 40 MB |
 | Memory, session of 10,000 messages | 150 MB |

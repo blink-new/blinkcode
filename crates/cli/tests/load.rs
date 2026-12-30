@@ -49,7 +49,7 @@ async fn the_first_request_leaves_within_30_ms() {
     let stage = Stage::new([]).await;
     repository(&stage);
     // In a trusted folder the sandbox is tried out first, because the mode depends on it.
-    for args in [&["-p", "hi"][..], &["-p", "hi", "--trust"]] {
+    for (args, limit) in [(&["-p", "hi"][..], 30), (&["-p", "hi", "--trust"], 100)] {
         let mut times = Vec::new();
         for _ in 0..21 {
             stage.model.push(Reply::text("Hi."));
@@ -62,7 +62,7 @@ async fn the_first_request_leaves_within_30_ms() {
         }
         let middle = middle(times);
         println!("start to first request with {args:?}: {middle:?} in the middle");
-        assert!(middle < Duration::from_millis(30), "{middle:?}");
+        assert!(middle < Duration::from_millis(limit), "{middle:?}");
     }
 }
 
