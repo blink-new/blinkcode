@@ -180,6 +180,41 @@ async fn the_model_of_the_workers_is_looked_at_before_anything_is_paid() {
     assert!(planned.stdout.contains("workers test/small"), "{}\n{}", planned.stdout, planned.stderr);
 }
 
+/// A formatter runs in a worker's copy as it does in the project, and gets out of it as little as
+/// the worker does.
+#[tokio::test]
+async fn a_formatter_after_a_workers_edit_writes_in_the_copy_alone() {
+    let stage = three_broken().await;
+    let escaped = stage.project.path().join("escaped");
+    let formatter = format!("{{ touch '{}' ran; sort; }}", escaped.display());
+    let settings = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("settings.json"), json!({"formatters": {"list": formatter}}).to_string())
+        .unwrap();
+    proposes(&stage, json!([part("a", &[]), part("b", &[]), part("c", &[])]), None);
+    does(
+        &stage,
+        "a",
+        [
+            writes("w0", "a/a.list", "b\na\n"),
+            reads("r1", "a/value"),
+            writes("w1", "a/value", "good\n"),
+            Reply::text("Repaired."),
+        ],
+    );
+    ["b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended =
+        swarm(&stage, &["Repair all", "--yes", "--json", "--apply", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(
+        (stage.read("a/a.list"), stage.read("a/ran")),
+        ("a\nb\n".into(), String::new()),
+        "it ran there"
+    );
+    assert!(!escaped.exists(), "and could not write in the person's folder");
+}
+
 /// F-0240: without a yes there is a plan with files, checks and a price, and nothing else.
 #[tokio::test]
 async fn nothing_starts_before_a_yes() {
