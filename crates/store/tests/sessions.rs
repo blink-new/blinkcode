@@ -123,6 +123,7 @@ fn an_open_permission_question_survives() {
         access: blinkcode_protocol::Access::None,
         reason: "it deletes".into(),
         suggested_rule: None,
+        destructive: true,
     };
     add(&session, ask("p1"));
     add(&session, ask("p2"));
