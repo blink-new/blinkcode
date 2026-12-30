@@ -44,4 +44,4 @@ expression: "screen(\"permission\", 110, 44)"
      1  Yes, this once                                                                                  y
    › 2  No                                                                                          enter
 
-     Asks first   deepseek-v4.1-flash high                       19k of 1M   87% cached   $0.001 of $2.00
+     Asks first   deepseek-v4.1-flash high   1 agent             19k of 1M   87% cached   $0.001 of $2.00
