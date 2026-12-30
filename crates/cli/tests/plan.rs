@@ -136,6 +136,27 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// The window is closed while the plan waits. Nobody listens to a yes any more, so the session goes
+/// on without the question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_nobody_answered_is_not_asked_about_again() {
+    let stage = Stage::new([propose("p1", "1. Change it."), Reply::text("Where were we?")]).await;
+    let id = "0198f0a0-0000-7000-8000-000000000002";
+    let terminal = open(&stage, &["--permission-mode", "plan", "--session-id", id], &[]);
+    terminal.wait_for("Plans only").unwrap();
+    say(&terminal, "change it");
+    terminal.wait_for("Yes, and ask before each change").unwrap();
+    drop(terminal);
+
+    let terminal = open(&stage, &["--permission-mode", "plan", "--resume", id], &[]);
+    terminal.wait_for("› change it").unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    assert!(!terminal.screen().contains("Yes, and ask"), "{}", terminal.screen());
+    say(&terminal, "hello");
+    terminal.wait_for("Where were we?").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A mode that is not allowed is offered nowhere.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forbidden_mode_is_not_offered() {
@@ -153,6 +174,15 @@ async fn a_forbidden_mode_is_not_offered() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("Changed.").unwrap();
     terminal.wait_for("Asks first").unwrap();
+    turn_ends(&terminal);
+    terminal.type_text("/mode ").unwrap();
+    terminal.wait_for("plan").unwrap();
+    assert!(!terminal.screen().contains("accept-edits"), "{}", terminal.screen());
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    // Shift+Tab leaves it out too: after asking first come the plans.
+    terminal.send(b"\x1b[Z").unwrap();
+    terminal.wait_for("Plans only").unwrap();
     assert_eq!(leave(terminal), 0);
 }
 
