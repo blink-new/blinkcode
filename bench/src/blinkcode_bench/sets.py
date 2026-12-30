@@ -27,7 +27,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-FILE = Path(__file__).resolve().parents[2] / "sets" / "tasks.json"
+BENCH = Path(__file__).resolve().parents[2]
+FILE = BENCH / "sets" / "tasks.json"
 USES = FILE.with_name("held-out-uses.jsonl")
 
 Name = Literal["development", "held_out"]
@@ -63,6 +64,22 @@ class Task:
     name: str
     #: The hash of the task's content, so that nobody runs a changed task by mistake.
     ref: str
+    #: The folder of a task of our own, seen from `bench/`. Empty for one from Harbor's registry.
+    path: str = ""
+
+    @classmethod
+    def local(cls, benchmark: str, folder: Path) -> Task:
+        return cls(benchmark, folder.name, hash_of(folder), folder.relative_to(BENCH).as_posix())
+
+    def check(self) -> None:
+        """Harbor takes a folder as it is, so a changed one has to be noticed here."""
+        if (found := hash_of(BENCH / self.path)) != self.ref:
+            raise Refused(f"{self.path} was changed: it has the hash {found}, not {self.ref}")
+
+    def for_harbor(self) -> dict[str, str]:
+        if self.path:
+            return {"path": str(BENCH / self.path)}
+        return {"name": self.package.partition("@")[0], "ref": self.ref}
 
     @property
     def package(self) -> str:
@@ -70,7 +87,22 @@ class Task:
 
 
 class Refused(Exception):
-    """The held-out tasks stay closed without a clear word."""
+    """The held-out tasks stay closed without a clear word, and a changed task is not run."""
+
+
+def hash_of(folder: Path) -> str:
+    """One hash over the name, the right to run and the content of every file, the checks included."""
+    whole = hashlib.sha256()
+    files = sorted(path for path in folder.rglob("*") if path.is_file() or path.is_symlink())
+    if not files:
+        raise Refused(f"{folder} has no files")
+    for path in files:
+        if path.is_symlink():
+            raise Refused(f"{path} is a link; a task holds only files")
+        runs = "x" if path.stat().st_mode & 0o100 else "-"
+        content = hashlib.sha256(path.read_bytes()).hexdigest()
+        whole.update(f"{path.relative_to(folder).as_posix()}\0{runs}\0{content}\n".encode())
+    return f"sha256:{whole.hexdigest()}"
 
 
 def fingerprint(sets: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:

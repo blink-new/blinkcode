@@ -51,6 +51,8 @@ def settle(folder: Path, described: dict[str, Any]) -> None:
     The commit is the one the run began with. Going on after a later commit is the same run: what counts,
     the hash of each program among it, is compared.
     """
+    # In the form the file gives back, where a tuple is a list.
+    described = json.loads(json.dumps(described))
     file = folder / "run.json"
     if not file.exists():
         folder.mkdir(parents=True, exist_ok=True)
