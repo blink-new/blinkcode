@@ -577,12 +577,12 @@ async fn a_background_command_reports_its_end() {
 #[tokio::test]
 async fn a_background_command_is_looked_at_and_ended_with_its_children() {
     let stage = stage().await;
-    let beat = "(while true; do date +%s%N > beat; sleep 0.1; done) & echo up; sleep 60";
+    let beat = "(while true; do echo x >> beat; sleep 0.1; done) & echo up; sleep 60";
     let calls = [
         ("Bash", json!({"command": beat, "run_in_background": true, "wake_on": "up"})),
         ("BashOutput", json!({"shell_id": "shell_1", "timeout": 1})),
         ("KillShell", json!({"shell_id": "shell_1"})),
-        run("cat beat; sleep 1; cat beat"),
+        run("wc -l < beat; sleep 1; wc -l < beat"),
     ];
     let got = call(&stage, &calls).await;
     assert!(got[0].starts_with("up\n"), "{}", got[0]);
