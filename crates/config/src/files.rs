@@ -263,6 +263,37 @@ mod tests {
         assert!(after.iter().all(|path| *path == canonical(&paths[0]).unwrap()), "{after:?}");
     }
 
+    /// The lock keeps its name while another program replaces the file. On Windows a file that is
+    /// being replaced has another true path for a moment.
+    #[test]
+    fn a_file_that_is_replaced_keeps_its_lock() {
+        use std::sync::atomic::AtomicBool;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.json");
+        write(&path, b"x").unwrap();
+        let name = settled(&path);
+        let done = AtomicBool::new(false);
+        let others: std::collections::BTreeSet<PathBuf> = std::thread::scope(|scope| {
+            let lookers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut seen = std::collections::BTreeSet::new();
+                        while !done.load(Ordering::Relaxed) {
+                            seen.insert(settled(&path));
+                        }
+                        seen
+                    })
+                })
+                .collect();
+            for _ in 0..1500 {
+                write(&path, b"y").unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            lookers.into_iter().flat_map(|looker| looker.join().unwrap()).collect()
+        });
+        assert_eq!(others.into_iter().collect::<Vec<_>>(), [name]);
+    }
+
     /// AGENT-459, AGENT-282: writing through links keeps them, and the file's rights.
     #[cfg(unix)]
     #[test]
