@@ -1004,7 +1004,8 @@ fn the_work_of_ordinary_commands_is_not_questioned() {
         work.put("Cargo.toml", "before\n");
         let prompt = work.prompt();
         let watch = work.journal.watch_command("call", command, LONG).unwrap();
-        let began = std::time::SystemTime::now();
+        // As if the look before it had taken no time, also on a machine that stands still.
+        let began = std::time::SystemTime::now() - Duration::from_secs(if after < 1.0 { 60 } else { 0 });
         write_after(began, &work.root.join(file), text, Duration::from_secs_f64(after));
         if here {
             watch.nobody_else().unwrap();
