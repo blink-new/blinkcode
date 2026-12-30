@@ -362,3 +362,42 @@ async fn the_start_of_every_request_stays_the_same() {
         assert!(same * 10 > pair[1].len() * 9, "{same} of {}", pair[1].len());
     }
 }
+
+/// F-0362, MODEL-155: the word each provider knows, in the place where it wants it.
+#[tokio::test]
+async fn effort_is_told_in_the_words_of_the_provider() {
+    let end = || Reply::chunks(vec![json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}})]);
+    let done =
+        || Reply::chunks(vec![json!({"type": "response.completed", "response": {"status": "completed"}})]);
+    type Case<'a> = (&'a str, &'a str, Reply, &'a str, &'a str, Option<&'a str>);
+    let cases: Vec<Case> = vec![
+        (
+            "deepseek",
+            "deepseek-v4.1-flash",
+            Reply::text("a"),
+            "/reasoning_effort",
+            "high",
+            Some("works at high"),
+        ),
+        ("zai", "glm-5.4", Reply::text("a"), "/reasoning_effort", "low", Some("works at low")),
+        ("moonshot", "kimi-k3.2-flash", Reply::text("a"), "/reasoning_effort", "medium", None),
+        ("anthropic", "claude-opus-5-6", end(), "/output_config/effort", "medium", None),
+        ("openai", "gpt-6.2-sol", done(), "/reasoning/effort", "medium", None),
+    ];
+    for (name, model, reply, place, word, told) in cases {
+        let stage = Stage::new([]).await;
+        let server = provider([reply]).await;
+        settings(&stage, &json!({"providers": {name: {"baseUrl": format!("{}/v1", server.url())}}}));
+        let named = format!("{name}:{model}");
+        let args = [&["-p", "go", "--effort", "medium", "--max-time", "1s", "--model", &named], &STREAM[..]];
+        let mut command = stage.command(&args.concat());
+        command.env(format!("{}_API_KEY", name.to_uppercase()), "sk-of-my-own");
+        let ended = stage.end(command, None).await;
+        let body = &asked(&server)[0].body;
+        assert_eq!(body.pointer(place), Some(&json!(word)), "{name}: {body}");
+        let notice = ended.lines().into_iter().find(|line| line["type"] == "notice");
+        let notice = notice.map(|line| line["text"].as_str().unwrap().to_owned());
+        assert_eq!(notice.is_some(), told.is_some(), "{name}: {notice:?}");
+        assert!(told.is_none_or(|words| notice.unwrap().contains(words)), "{name}");
+    }
+}

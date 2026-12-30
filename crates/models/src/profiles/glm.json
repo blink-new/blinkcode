@@ -7,7 +7,7 @@
     "https://docs.z.ai/guides/capabilities/function-calling (2026-12-30): tool_choice is auto only"
   ],
   "formats": ["chat", "messages", "responses"],
-  "effort": { "values": ["low", "high", "max"], "instead": { "minimal": "low", "medium": "high", "xhigh": "max" } },
+  "effort": { "values": ["low", "high", "max"] },
   "thinking": "always",
   "temperature": "send",
   "replay": "keep",

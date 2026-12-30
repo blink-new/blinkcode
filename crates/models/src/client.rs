@@ -17,13 +17,15 @@ use blinkcode_protocol::{Cost, Masker, ModelEvent, ModelRequest, Secret};
 use serde_json::{Map, Value};
 
 use crate::{
-    Catalog, CatalogError, Endpoint, Format, Key, ModelInfo, Profile, Temperature,
+    Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Profile, ReasoningStyle,
+    Temperature,
     endpoint::safe_address,
     estimate_request,
     failure::{Place, Refusal, retry_after, window_in},
     history::Origin,
     json::Read,
     names::Names,
+    profile::other_effort,
     reading::{Reading, was_cut},
     wire::{Call, Emitter, rough_size},
 };
@@ -537,6 +539,16 @@ impl Client {
         if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
             notices
                 .push(format!("The maker of {} fixed its temperature, so yours is not used.", request.model));
+        }
+        if let Some(asked) = request.effort {
+            // A server we know nothing about isn't told, because it may refuse the word.
+            let is_told =
+                format == Format::Messages || self.0.endpoint.dialect.reasoning != ReasoningStyle::None;
+            let chosen = match profile.choose_effort(Some(asked), model.efforts.as_deref()) {
+                _ if !is_told => ChosenEffort::Unset,
+                chosen => chosen,
+            };
+            notices.extend(other_effort(&request.model, asked, &chosen));
         }
         let id = header(&response, "x-generation-id").or_else(|| header(&response, "request-id"));
         let mut to = Emitter::new(origin, names, model.prices.clone(), id);
