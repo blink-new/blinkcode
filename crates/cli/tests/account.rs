@@ -71,13 +71,18 @@ impl Computer {
     }
 
     fn terminal(&self, arguments: &[&str], more: &[(&str, &str)]) -> Terminal {
+        // Wide enough for the whole address: a Windows console breaks a longer line by itself.
+        self.terminal_of(arguments, more, 300)
+    }
+
+    fn terminal_of(&self, arguments: &[&str], more: &[(&str, &str)], cols: u16) -> Terminal {
         Terminal::start(TerminalOptions {
             program: env!("CARGO_BIN_EXE_blinkcode").into(),
             args: arguments.iter().map(|word| (*word).into()).collect(),
             cwd: self.home.path().into(),
             env: self.environment(more),
             rows: 24,
-            cols: 100,
+            cols,
         })
         .unwrap()
     }
@@ -213,9 +218,8 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     let computer = Computer::new("pro").await;
     let mut terminal = computer.terminal(&["login"], &[("SSH_CONNECTION", "10.0.0.1 1 10.0.0.2 22")]);
     terminal.wait_for("Paste here").unwrap();
-    let raw = String::from_utf8(terminal.raw_output()).unwrap();
-    let address = raw.split_whitespace().find(|word| word.contains("/auth/cli?")).unwrap();
-    let address = address.split('\u{1b}').next().unwrap();
+    let screen = terminal.screen();
+    let address = screen.split_whitespace().find(|word| word.contains("/auth/cli?")).unwrap();
     let value = |name: &str| {
         let start = address.find(&format!("{name}=")).unwrap() + name.len() + 1;
         address[start..].split('&').next().unwrap().to_owned()
@@ -224,7 +228,9 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     terminal.wait_for("Pasted, 9 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("That is not a Blink key").unwrap();
-    let back = format!("http://localhost:{}/callback?code=c0de&state={}\n", value("port"), value("state"));
+    // A console of Windows turns a paste into keys, so there the line end would already send it.
+    let end = if cfg!(windows) { "" } else { "\n" };
+    let back = format!("http://localhost:{}/callback?code=c0de&state={}{end}", value("port"), value("state"));
     terminal.paste(&back).unwrap();
     terminal.wait_until("the paste to arrive", |screen| screen.matches("Pasted,").count() == 1).unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -233,6 +239,19 @@ async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     let raw = String::from_utf8(terminal.raw_output()).unwrap();
     assert!(!raw.contains("c0de") && !raw.contains(KEY), "a pasted secret is never on the screen");
     assert!(computer.saved().contains(KEY));
+}
+
+/// MODEL-276
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_address_is_written_in_one_piece_in_a_narrow_terminal() {
+    let computer = Computer::new("pro").await;
+    let terminal = computer.terminal_of(&["login", "--no-browser"], &[], 60);
+    terminal.wait_until("the prompt", |screen| screen.contains("Paste here")).unwrap();
+    let raw = String::from_utf8(terminal.raw_output()).unwrap();
+    let address = raw.lines().find(|line| line.contains("/auth/cli?")).unwrap();
+    assert!(address.starts_with("http") && address.contains("code_challenge="), "{address:?}");
+    assert!(address.trim_end().len() > 120 && !address.contains(['\u{1b}', ' ', '│']), "{address:?}");
 }
 
 /// MODEL-278
