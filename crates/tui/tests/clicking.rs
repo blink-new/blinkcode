@@ -4,6 +4,7 @@
 
 mod support;
 
+use blinkcode_protocol::{Command, SwarmOrder};
 use blinkcode_tui::{Code, Effect, Input, Mouse, MouseKind};
 use serde_json::json;
 use support::*;
@@ -136,4 +137,66 @@ fn hints_can_be_clicked() {
     assert!(person.screen().contains("Step 20"), "{}", person.screen());
     click(&mut person, "ctrl+g opens it");
     assert!(person.app.take_effects().iter().any(|effect| matches!(effect, Effect::Edit(_))));
+}
+
+fn plays(person: &mut Person, session: &str) {
+    session.lines().for_each(|line| person.sees(None, serde_json::from_str(line).unwrap()));
+}
+
+/// The plan of a swarm holds commands that the program will run. Neither a key nor a click starts it
+/// before the last of them was on the screen, and everything but the start counts at once.
+#[test]
+fn a_swarm_starts_only_after_its_plan_was_read() {
+    let mut person = Person::new();
+    plays(&mut person, include_str!("sessions/swarm-plan.jsonl"));
+    person.screen();
+    person.waits(5_000);
+    assert!(person.screen().contains("enter reads on") && !person.screen().contains("npm run docs:check"));
+    // A click, a second one, and the number of the row read on. The hint does too.
+    for _ in 0..2 {
+        click(&mut person, "Start 7 agents");
+        person.waits(500);
+    }
+    assert!(person.screen().contains("more rows above"), "{}", person.screen());
+    person.press(Code::PageUp);
+    assert!(!person.screen().contains("above"));
+    click(&mut person, "enter reads on");
+    assert!(person.screen().contains("more rows above") && person.sent().is_empty());
+    let mut seen = person.screen();
+    for _ in 0..20 {
+        if !seen.contains("npm run docs:check") || !seen.contains("nobody has measured it yet") {
+            seen += &person.press(Code::Char('1'));
+            assert_eq!(person.sent(), [], "{}", person.screen());
+        }
+    }
+    assert!(["users", "invoices", "npm run docs:check", "Workers"].iter().all(|words| seen.contains(words)));
+    person.press(Code::Enter);
+    let sent = person.sent();
+    assert!(
+        matches!(&sent[..], [Command::Swarm(SwarmOrder::Start { plan })] if plan.tasks.len() == 7),
+        "{sent:?}"
+    );
+
+    let mut person = Person::new();
+    plays(&mut person, include_str!("sessions/swarm-plan.jsonl"));
+    person.screen();
+    person.waits(5_000);
+    person.press(Code::Escape);
+    assert_eq!(person.sent(), [Command::Swarm(SwarmOrder::Dismiss)]);
+}
+
+/// A part of a swarm that nobody works on yet has a row too, and a click on it says so.
+#[test]
+fn a_click_on_a_part_without_an_agent_opens_nothing() {
+    let mut person = Person::new();
+    person.size = (100, 40);
+    plays(&mut person, include_str!("sessions/swarm.jsonl"));
+    let answered = json!({"type": "permission_resolved", "request_id": "1", "allowed": true, "by": "person"});
+    person.sees(Some("a6"), answered);
+    person.ctrl('t');
+    click(&mut person, "waits for 4 parts");
+    assert!(person.screen().contains("Nobody works on docs yet"), "{}", person.screen());
+    click(&mut person, "Move src/api/products.ts");
+    assert!(person.screen().contains("Tell products something"), "{}", person.screen());
+    assert_eq!(person.sent(), []);
 }
