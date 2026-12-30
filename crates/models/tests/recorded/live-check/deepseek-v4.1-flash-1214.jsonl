@@ -1,0 +1,34 @@
+{"type":"start","model":"deepseek/deepseek-v4.1-flash-1214"}
+{"type":"reasoning","text":"The"}
+{"type":"reasoning","text":" user asks me to use the Read tool on"}
+{"type":"reasoning","text":" README.md. This is a bounded protocol check"}
+{"type":"reasoning","text":". I should call the tool. But the Read"}
+{"type":"reasoning","text":" tool returns a made-up result from caller."}
+{"type":"reasoning","text":" Let me call it and wait"}
+{"type":"reasoning","text":" for the result.\n\nI'll call Read"}
+{"type":"reasoning","text":" on README.md."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"deepseek/deepseek-v4.1-flash-1214","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"tool_start","index":0,"name":"Read"}
+{"type":"tool_delta","index":0,"arguments":"{\"path\": \"README.md\"}"}
+{"type":"tool_end","index":0}
+{"type":"usage","usage":{"input":338,"cache_read":0,"cache_write":0,"output":97,"reasoning":58},"cost":{"usd":0.025,"reported":true}}
+{"type":"notice","text":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://developers.blink.new/ai/balance"}
+{"type":"finish","reason":"tool_calls"}
+{"type":"start","model":"deepseek/deepseek-v4.1-flash-1214"}
+{"type":"text","text":"The made-up Read result stated"}
+{"type":"text","text":" that README.md is a short example document."}
+{"type":"usage","usage":{"input":473,"cache_read":256,"cache_write":0,"output":18,"reasoning":0},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"deepseek/deepseek-v4.1-flash-1214"}
+{"type":"reasoning","text":"The"}
+{"type":"reasoning","text":" user asks for the final one-sentence conclusion from the same conversation."}
+{"type":"reasoning","text":" The conversation: use Read tool,"}
+{"type":"reasoning","text":" then use made-up result and"}
+{"type":"reasoning","text":" explain in one sentence what it contained. The final one"}
+{"type":"reasoning","text":"-sentence conclusion: \"The README.md"}
+{"type":"reasoning","text":" file is a short example document.\" Just rest"}
+{"type":"reasoning","text":"ate."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"deepseek/deepseek-v4.1-flash-1214","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"README.md is a short example document."}
+{"type":"usage","usage":{"input":506,"cache_read":256,"cache_write":0,"output":69,"reasoning":59},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}

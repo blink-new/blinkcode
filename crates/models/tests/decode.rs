@@ -14,6 +14,13 @@ type Items = Vec<Result<ModelEvent, ModelError>>;
 const DEEPSEEK: &[u8] = include_bytes!("recorded/deepseek-v4.1-flash-1214.sse");
 const GLM: &[u8] = include_bytes!("recorded/glm-5.4.sse");
 const KIMI: &[u8] = include_bytes!("recorded/kimi-k3.2-flash.sse");
+const LIVE_FIXTURES: &[&[u8]] = &[
+    include_bytes!("recorded/live-check/deepseek-v4.1-flash-1214.jsonl"),
+    include_bytes!("recorded/live-check/kimi-k3.2-flash.jsonl"),
+    include_bytes!("recorded/live-check/glm-5.4.jsonl"),
+    include_bytes!("recorded/live-check/claude-haiku-5.5.jsonl"),
+    include_bytes!("recorded/live-check/gpt-6-luna.jsonl"),
+];
 
 fn stream(events: &[Value]) -> Vec<u8> {
     let mut text: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
@@ -143,6 +150,20 @@ fn recorded_answers_of_three_models_are_read_whole() {
     }
 }
 
+/// MODEL-052: live-check fixtures contain normalized events without provider ids or credentials.
+#[test]
+fn live_check_fixtures_are_sanitized() {
+    for fixture in LIVE_FIXTURES {
+        let text = std::str::from_utf8(fixture).unwrap();
+        assert!(!text.is_empty());
+        for line in text.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            assert!(value.get("id").is_none(), "{value}");
+            assert!(!line.contains("blnk_") && !line.contains("api_key") && !line.contains("sk-"), "{line}");
+        }
+    }
+}
+
 /// MODEL-013, MODEL-014, MODEL-091
 #[test]
 fn nulls_and_strangers_are_ignored() {
@@ -189,6 +210,26 @@ fn an_answer_without_an_end_is_never_a_finished_one() {
     }
     let last = format!("data: {}", finish("stop"));
     assert_eq!(text(&body(&[start], &last)), "Let me");
+}
+
+/// MODEL-015, MODEL-024: the model's reason to stop completes an answer. A missing mark, or
+/// trouble behind the reason, takes nothing away from it.
+#[test]
+fn a_finished_answer_needs_no_mark_at_the_end() {
+    let usage = json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}});
+    let call = piece(json!(0), json!("a"), json!("Read"), json!("{\"path\":\"x\"}"));
+    for behind in ["", "data: {\"choi", "data: {\"error\":{\"message\":\"gone\"}}\n\n"] {
+        let events = [call.clone(), finish("tool_calls"), usage.clone()];
+        let mut body: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
+        body.push_str(behind);
+        let items = decode(Format::Chat, "m", None, body.as_bytes());
+        check_order(&items);
+        assert_eq!(calls(&items).len(), 1, "{behind}");
+        assert_eq!(answer(&items).usage().unwrap().output, 1);
+    }
+    let mut claude_events = claude_answer();
+    assert_eq!(claude_events.pop().unwrap()["type"], "message_stop");
+    assert_eq!(calls(&claude(&claude_events)).len(), 2);
 }
 
 /// MODEL-025, MODEL-026, MODEL-027, MODEL-185, MODEL-268
@@ -393,6 +434,20 @@ fn arguments_arrive_exactly() {
     assert_eq!(one(&[json!("{\"t\":\"送金\\n🧑‍💻"), json!("\"}")]), "{\"t\":\"送金\\n🧑‍💻\"}");
     let halves = one(&[json!("{\"t\":\"\\ud83d"), json!("\\ude00\"}")]);
     assert_eq!(serde_json::from_str::<Value>(&halves).unwrap(), json!({"t": "😀"}));
+}
+
+/// MODEL-095: an object can hold one that begins with the same letters.
+#[test]
+fn a_piece_that_begins_like_the_rest_is_no_repetition() {
+    let sent = |pieces: &[&str]| {
+        let mut events = vec![piece(json!(0), json!("a"), json!("Find"), Value::Null)];
+        events.extend(pieces.iter().map(|text| piece(json!(0), Value::Null, Value::Null, json!(text))));
+        events.push(finish("tool_calls"));
+        calls(&chat(&events)).remove(0).2
+    };
+    assert_eq!(sent(&["{\"filter\":", "{\"filter\":1}}"]), "{\"filter\":{\"filter\":1}}");
+    assert_eq!(sent(&["{", "{\"a\":1}"]), "{{\"a\":1}", "broken is told as broken, not repaired on a guess");
+    assert_eq!(sent(&["{\"a\":[1,", "1,", "1]}"]), "{\"a\":[1,1,1]}");
 }
 
 /// MODEL-102, MODEL-103, MODEL-153

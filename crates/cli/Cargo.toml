@@ -19,18 +19,23 @@ blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 blinkcode-store.workspace = true
 blinkcode-tools = { path = "../tools" }
+blinkcode-tui.workspace = true
 blinkcode-update.workspace = true
 clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
 crossterm = "0.29"
+ignore = "0.4"
 jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonschema = { version = "0.68", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+similar = "3.3"
 tempfile.workspace = true
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+base64 = "0.23"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 blinkcode-testkit.workspace = true
 flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }

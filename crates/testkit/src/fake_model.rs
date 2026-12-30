@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -141,6 +141,8 @@ fn usage(input: u64, output: u64) -> Value {
 
 #[derive(Debug, Clone)]
 pub struct RecordedRequest {
+    /// When it had arrived whole.
+    pub at: Instant,
     pub method: String,
     pub path: String,
     pub headers: Vec<(String, String)>,
@@ -158,6 +160,8 @@ impl RecordedRequest {
 struct State {
     replies: VecDeque<Reply>,
     routes: Vec<(String, Reply)>,
+    /// Answers for requests whose last message holds this text.
+    texts: Vec<(String, Reply)>,
     requests: Vec<RecordedRequest>,
 }
 
@@ -194,9 +198,18 @@ impl FakeModel {
         lock(&self.state).replies.push_back(reply);
     }
 
-    /// Always answer this path the same way, without using up the scripted replies.
+    /// Always answer this path the same way, without using up the scripted replies. The last
+    /// answer given for a path counts.
     pub fn route(&self, path: &str, reply: Reply) {
-        lock(&self.state).routes.push((path.into(), reply));
+        let routes = &mut lock(&self.state).routes;
+        routes.retain(|(known, _)| known != path);
+        routes.push((path.into(), reply));
+    }
+
+    /// Always answer like this when the last message holds `text`, for conversations that go on
+    /// side by side.
+    pub fn answer_to(&self, text: &str, reply: Reply) {
+        lock(&self.state).texts.push((text.into(), reply));
     }
 
     pub fn requests(&self) -> Vec<RecordedRequest> {
@@ -224,8 +237,12 @@ async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
         let mut state = lock(state);
         let path = request.path.split('?').next().unwrap_or_default().to_owned();
         let routed = state.routes.iter().find(|(route, _)| *route == path).map(|(_, reply)| reply.clone());
+        let last = request.body["messages"].as_array().and_then(|all| all.last()).map(Value::to_string);
+        let to_text = last.and_then(|last| {
+            state.texts.iter().find(|(text, _)| last.contains(text.as_str())).map(|(_, reply)| reply.clone())
+        });
         state.requests.push(request);
-        routed.or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
+        routed.or(to_text).or_else(|| state.replies.pop_front()).unwrap_or_else(|| {
             Reply::error(500, json!({"error": {"message": "the fake model has no reply left"}}))
         })
     };
@@ -285,7 +302,14 @@ async fn read_request(stream: &mut TcpStream) -> Result<RecordedRequest> {
             bail!("the client hung up in the middle of its body");
         }
     }
-    Ok(RecordedRequest { method, path, headers, body: serde_json::from_slice(&body).unwrap_or(Value::Null) })
+    let at = Instant::now();
+    Ok(RecordedRequest {
+        at,
+        method,
+        path,
+        headers,
+        body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+    })
 }
 
 #[cfg(test)]

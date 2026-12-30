@@ -12,7 +12,12 @@ use std::{
 use blinkcode_protocol::{Event, EventBody};
 
 use super::clipboard::Copied;
-use crate::{attach::Dropped, commands::Choice};
+use crate::{
+    app::Look,
+    attach::Dropped,
+    commands::Choice,
+    trust::{HeldBack, Trusted},
+};
 
 /// Of what a running command prints, only the end is shown; its result has the whole.
 const MAX_LIVE_OUTPUT: usize = 64 * 1024;
@@ -33,9 +38,18 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Sessions {
+        asked: u64,
+        sessions: Vec<Choice>,
+    },
     /// Earlier prompts have been read.
     History(Vec<String>),
     Models(Vec<Choice>),
+    Look(Look),
+    /// What the project would run, and may not yet.
+    Held(HeldBack),
+    /// What a yes to some of it did, or why it did nothing.
+    Trusted(Result<Trusted, String>),
     Copied {
         what: String,
         how: Copied,
@@ -95,6 +109,16 @@ impl Inbox {
     pub fn close(&self) {
         self.lock().closed = true;
         self.0.changed.notify_one();
+    }
+
+    /// The settings have been read.
+    pub fn look(&self, look: Look) {
+        self.system(Message::Look(look));
+    }
+
+    /// The project would run these. They stay off until the person says yes.
+    pub fn hold(&self, held: HeldBack) {
+        self.system(Message::Held(held));
     }
 
     pub fn line(&self, line: String) {

@@ -97,6 +97,10 @@ impl Reading {
         self.to.has_finished()
     }
 
+    pub fn has_usage(&self) -> bool {
+        self.to.has_usage()
+    }
+
     pub fn has_price(&self) -> bool {
         self.to.has_price()
     }
@@ -143,7 +147,11 @@ impl Reading {
         self.stop(Some(self.place.failed_inside(value)));
     }
 
-    /// Without an error and without a reason from the model, the answer was cut off.
+    /// The model's own reason to stop makes an answer complete. What goes wrong after it, a
+    /// lost line or a missing `[DONE]`, can cost us the price and never the answer: asking
+    /// again would be paid twice, and forever at a server that never sends the mark.
+    ///
+    /// Without that reason the answer was cut off, also when nothing reported an error.
     fn stop(&mut self, error: Option<ModelError>) {
         self.over = true;
         let finished = self.to.close();

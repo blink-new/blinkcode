@@ -250,6 +250,49 @@ async fn claude_gets_its_own_form_with_marks_for_the_cache() {
     );
 }
 
+/// MODEL-210, MODEL-216: each request has a mark where the one before it wrote the cache, and
+/// besides the marks it begins with the same bytes.
+#[tokio::test]
+async fn claude_finds_what_the_last_request_cached_after_a_long_step() {
+    let server = FakeModel::start([]).await.unwrap();
+    let end = json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}});
+    server.route("/v1/messages", Reply::chunks(vec![end]));
+    let client = client(preset("anthropic", server.url()));
+    let mut messages = vec![Message::user("look at everything")];
+    for step in 0..4 {
+        ask(&client, request("claude-opus-5-6", messages.clone())).await;
+        // More results than the 20 blocks the provider looks back over.
+        let ids: Vec<String> = (0..30).map(|n| format!("c{step}_{n}")).collect();
+        messages.push(Message {
+            role: Role::Assistant,
+            parts: ids.iter().map(|id| call(id, "Read", "{}")).collect(),
+        });
+        messages.extend(ids.iter().map(|id| result(id, "text")));
+    }
+    let blocks = |body: &Value| -> Vec<Value> {
+        let messages = body["messages"].as_array().unwrap().iter();
+        messages.flat_map(|message| message["content"].as_array().unwrap().clone()).collect()
+    };
+    let marked = |blocks: &[Value]| -> Vec<usize> {
+        (0..blocks.len()).filter(|at| blocks[*at].get("cache_control").is_some()).collect()
+    };
+    let without_marks = |mut blocks: Vec<Value>| -> Vec<Value> {
+        for block in &mut blocks {
+            block.as_object_mut().unwrap().shift_remove("cache_control");
+        }
+        blocks
+    };
+    let requests = server.requests();
+    for pair in requests.windows(2) {
+        let (before, now) = (blocks(&pair[0].body), blocks(&pair[1].body));
+        let written = *marked(&before).last().unwrap();
+        assert_eq!(written, before.len() - 1);
+        assert!(marked(&now).contains(&written) && marked(&now).len() <= 3, "{:?}", marked(&now));
+        assert_eq!(without_marks(now)[..=written], without_marks(before));
+        assert_eq!(pair[0].body["system"], pair[1].body["system"]);
+    }
+}
+
 /// MODEL-148
 #[tokio::test]
 async fn gpt_gets_its_reasoning_back_encrypted_and_without_an_id() {
@@ -486,6 +529,20 @@ async fn packed_bytes_and_web_pages_are_never_an_answer() {
     assert!(error.to_string().contains("proxy or firewall") && !error.may_retry(), "{error}");
 }
 
+/// MODEL-052, MODEL-064: a URL userinfo value must not appear in a timeout error.
+#[tokio::test]
+async fn a_timeout_error_does_not_echo_url_credentials() {
+    let url = silent_after("").await;
+    let address = url.strip_prefix("http://").unwrap();
+    let mut endpoint = preset("blink", &url);
+    endpoint.base_url = format!("http://operator:private-password@{address}/v1");
+    endpoint.first_byte_seconds = 1;
+    let error = fail(&client(endpoint), hello("m")).await;
+    let text = error.to_string();
+    assert!(!text.contains("private-password") && !text.contains("operator:"), "{text}");
+    assert!(text.contains(address), "{text}");
+}
+
 /// MODEL-021, MODEL-056, MODEL-182
 #[tokio::test]
 async fn a_connection_that_breaks_can_be_tried_again() {
@@ -585,6 +642,25 @@ async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
     let started = Instant::now();
     let answer = ask(&client(preset("blink", &url)), hello("m")).await;
     assert_eq!(answer.cost().unwrap().usd, 0.1);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// MODEL-024: a server that never sends `[DONE]` and names no price, first one that hangs up and
+/// then one that keeps the line open.
+#[tokio::test]
+async fn a_server_without_an_end_mark_answers_once_and_soon() {
+    let events = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n";
+    let server =
+        FakeModel::start([Reply::recorded(events), Reply::recorded(events).cut_after(1)]).await.unwrap();
+    let closing = client(preset("vllm", server.url()));
+    assert_eq!(ask(&closing, hello("m")).await.into_message().plain_text(), "a");
+    // The line breaks, but only behind the end of the answer.
+    assert_eq!(ask(&closing, hello("m")).await.into_message().plain_text(), "a");
+    assert_eq!(server.requests().len(), 2);
+
+    let url = silent_after(Box::leak(format!("{STREAM}{events}").into_boxed_str())).await;
+    let started = Instant::now();
+    assert_eq!(ask(&client(preset("vllm", &url)), hello("m")).await.usage().unwrap().output, 1);
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }
 

@@ -1,0 +1,38 @@
+{"type":"start","model":"zai/glm-5.4"}
+{"type":"tool_start","index":0,"name":"Read"}
+{"type":"tool_delta","index":0,"arguments":"{\"path\":\"README.md\"}"}
+{"type":"tool_end","index":0}
+{"type":"usage","usage":{"input":204,"cache_read":0,"cache_write":0,"output":11,"reasoning":0},"cost":{"usd":0.025,"reported":true}}
+{"type":"notice","text":"Plan credits paid for this, because the AI balance could not. They pay 3.33 times the provider's price, at least 0.1 credits a call. The AI balance pays the provider's price: https://developers.blink.new/ai/balance"}
+{"type":"finish","reason":"tool_calls"}
+{"type":"start","model":"zai/glm-5.4"}
+{"type":"reasoning","text":"The user"}
+{"type":"reasoning","text":" asks me"}
+{"type":"reasoning","text":" to explain in one sentence"}
+{"type":"reasoning","text":" what the made-up Read"}
+{"type":"reasoning","text":" result contained."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"zai/glm-5.4","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"The made-up Read result "}
+{"type":"text","text":"said "}
+{"type":"text","text":"that README.md "}
+{"type":"text","text":"is a short example "}
+{"type":"text","text":"document."}
+{"type":"usage","usage":{"input":248,"cache_read":192,"cache_write":0,"output":33,"reasoning":17},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
+{"type":"start","model":"zai/glm-5.4"}
+{"type":"reasoning","text":"The user wants a one"}
+{"type":"reasoning","text":"-sentence conclusion from the"}
+{"type":"reasoning","text":" conversation."}
+{"type":"reasoning_opaque","value":{"form":"chat","endpoint":"blink","model":"zai/glm-5.4","field":"reasoning","details":[{"type":"reasoning.text","format":"unknown","index":0}]}}
+{"type":"text","text":"The "}
+{"type":"text","text":"made-up Read result "}
+{"type":"text","text":"indicated that README.md "}
+{"type":"text","text":"is a short example document,"}
+{"type":"text","text":" "}
+{"type":"text","text":"so no further "}
+{"type":"text","text":"content "}
+{"type":"text","text":"from it "}
+{"type":"text","text":"is available to "}
+{"type":"text","text":"summarize."}
+{"type":"usage","usage":{"input":296,"cache_read":192,"cache_write":0,"output":40,"reasoning":12},"cost":{"usd":0.025,"reported":true}}
+{"type":"finish","reason":"stop"}
