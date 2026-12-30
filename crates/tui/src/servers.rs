@@ -179,8 +179,7 @@ impl Server {
             held.rows(width, &mut out);
             return out;
         }
-        let is_address = self.target.starts_with("http");
-        fact(if is_address { "Address" } else { "Runs" }, &self.target, TEXT, &mut out);
+        fact("Runs", &self.target, TEXT, &mut out);
         if let ServerState::Failed(why) | ServerState::Blocked(why) = &self.state {
             fact("Why", why, WARN, &mut out);
             for line in &self.last_output {
