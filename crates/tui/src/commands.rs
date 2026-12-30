@@ -60,7 +60,12 @@ pub const BUILTINS: &[Builtin] = &[
         "what matters to you",
         "Write an AGENTS.md for this project, or improve the one there is",
     ),
-    builtin("output-style", &["style"], "name", "How answers are written: normal, short, explaining, or your own"),
+    builtin(
+        "output-style",
+        &["style"],
+        "name",
+        "How answers are written: normal, short, explaining, or your own",
+    ),
     builtin("memory", &[], "file", "The instructions and notes it reads, to open or to switch off"),
     builtin("trust", &["hooks", "mcp"], "", "What this project would run by itself, and whether it may"),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
