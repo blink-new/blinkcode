@@ -50,36 +50,10 @@ pub struct Choices {
     pub refused_servers: BTreeMap<String, String>,
 }
 
-/// Which servers the company lets people use.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Policy {
-    /// `None` allows every server; an empty list allows none.
-    pub allowed: Option<Vec<PolicyRule>>,
-    /// Wins over `allowed`.
-    pub denied: Vec<PolicyRule>,
-}
-
-/// Names a server by what it is. A name alone is weak, because anyone can choose a name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged, rename_all_fields = "camelCase")]
-pub enum PolicyRule {
-    Name {
-        server_name: String,
-    },
-    /// The command and all its arguments, word for word.
-    Command {
-        server_command: Vec<String>,
-    },
-    /// An address, where `*` stands for any text.
-    Url {
-        server_url: String,
-    },
-}
-
 /// The files, seen from here. `config` owns them; this crate only says what to change.
 ///
-/// Called from many tasks. Each call reads the present state, so a change made in another
-/// window counts from the next call on.
+/// Called from many tasks and often, so it answers from memory. A change made in another window
+/// counts as soon as `config` has read it.
 pub trait Settings: Send + Sync {
     /// Every configured server of every scope, in any order.
     fn servers(&self) -> Vec<ServerEntry>;
@@ -95,7 +69,9 @@ pub trait Settings: Send + Sync {
     /// Add, replace or (with `None`) remove one entry, and say which file changed.
     fn write_server(&self, scope: Scope, name: &str, definition: Option<&Value>) -> Result<PathBuf, Error>;
 
-    fn policy(&self) -> Policy {
-        Policy::default()
+    /// The company's word on a server, asked before each start and each call. The entry has its
+    /// variables filled in, so it may hold secrets. The error says who doesn't allow it.
+    fn company_allows(&self, _server: &ServerEntry) -> Result<(), String> {
+        Ok(())
     }
 }

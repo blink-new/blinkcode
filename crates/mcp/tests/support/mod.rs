@@ -15,7 +15,7 @@ use blinkcode_api::{
     RunningCommand, SessionHost, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Policy, Sample, SampleRequest,
+    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest,
     Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, Question, Todo, ToolContent, ToolSpec};
@@ -28,7 +28,8 @@ pub const PATIENCE: Duration = Duration::from_secs(20);
 pub struct Memory {
     pub entries: Mutex<Vec<ServerEntry>>,
     pub choices: Mutex<Choices>,
-    pub policy: Mutex<Policy>,
+    /// Names the company doesn't allow.
+    pub denied: Mutex<Vec<String>>,
     pub trusted: AtomicBool,
 }
 
@@ -68,8 +69,11 @@ impl Settings for Memory {
         Ok(PathBuf::from("settings"))
     }
 
-    fn policy(&self) -> Policy {
-        self.policy.lock().unwrap().clone()
+    fn company_allows(&self, server: &ServerEntry) -> Result<(), String> {
+        if self.denied.lock().unwrap().contains(&server.name) {
+            return Err("your company doesn't allow it".into());
+        }
+        Ok(())
     }
 }
 
@@ -140,7 +144,7 @@ impl Bench {
         let settings = Arc::new(Memory {
             entries: Mutex::default(),
             choices: Mutex::default(),
-            policy: Mutex::default(),
+            denied: Mutex::default(),
             trusted: AtomicBool::new(true),
         });
         let person = Arc::new(Person::default());

@@ -14,7 +14,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Choices, Error, Policy, PolicyRule, Scope, ServerConfig, ServerEntry, ServerReview, ServerState,
+    Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState,
     ServerStatus, Settings, ToolStatus, Transport,
     config::fingerprint,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
@@ -129,8 +129,8 @@ impl Server {
         if let Err(reason) = &self.config {
             return Err(ServerState::Blocked { reason: reason.clone() });
         }
-        if let Some(reason) =
-            forbidden(&self.shared.settings.policy(), &self.entry, &self.shared.context.variables)
+        if self.entry.scope != Scope::Managed
+            && let Err(reason) = self.shared.settings.company_allows(&self.as_it_runs())
         {
             return Err(ServerState::Blocked { reason });
         }
@@ -150,6 +150,11 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    fn as_it_runs(&self) -> ServerEntry {
+        let definition = as_it_runs(&self.entry.definition, &self.shared.context.variables);
+        ServerEntry { definition, ..self.entry.clone() }
     }
 
     fn review(&self, changed: bool) -> ServerReview {
@@ -485,63 +490,23 @@ fn said(state: &ServerState) -> String {
     }
 }
 
-/// The rules are held against the entry with its variables filled in: that is what would run.
-fn forbidden(policy: &Policy, entry: &ServerEntry, variables: &Variables) -> Option<String> {
-    if entry.scope == Scope::Managed {
-        return None;
-    }
-    let filled = |value: &Value| {
-        let text = value.as_str().unwrap_or_default();
-        variables.fill(text).unwrap_or_else(|_| text.to_owned())
-    };
-    let command: Vec<String> = match entry.definition.get("command") {
-        Some(command) => {
-            let args = entry.definition.get("args").and_then(Value::as_array);
-            std::iter::once(command).chain(args.into_iter().flatten()).map(filled).collect()
+/// With variables filled in and a web address in its normal form, so that `http://2130706433/`
+/// and `${HOST}` can't hide where they lead. What can't be filled in stays as it is: such a
+/// server doesn't start.
+fn as_it_runs(definition: &Value, variables: &Variables) -> Value {
+    match definition {
+        Value::String(text) => Value::String(variables.fill(text).unwrap_or_else(|_| text.clone())),
+        Value::Array(items) => Value::Array(items.iter().map(|item| as_it_runs(item, variables)).collect()),
+        Value::Object(map) => {
+            let filled = map.iter().map(|(key, value)| {
+                let value = as_it_runs(value, variables);
+                let address = value.as_str().filter(|_| key == "url").and_then(|url| url::Url::parse(url).ok());
+                (key.clone(), address.map_or(value, |address| Value::String(address.into())))
+            });
+            Value::Object(filled.collect())
         }
-        None => Vec::new(),
-    };
-    let url = entry.definition.get("url").map(filled);
-    let names = |rule: &PolicyRule| match rule {
-        PolicyRule::Name { server_name } => *server_name == entry.name,
-        PolicyRule::Command { server_command } => !command.is_empty() && *server_command == command,
-        PolicyRule::Url { server_url } => url.as_ref().is_some_and(|url| matches_url(server_url, url)),
-    };
-    if policy.denied.iter().any(names) {
-        return Some("your company doesn't allow this server".into());
+        simple => simple.clone(),
     }
-    match &policy.allowed {
-        Some(allowed) if !allowed.iter().any(names) => {
-            Some("it is not among the servers your company allows".into())
-        }
-        _ => None,
-    }
-}
-
-/// `*` stands for any text, but in the host never reaches into the path. Every way to write a
-/// host counts as the same one.
-fn matches_url(pattern: &str, url: &str) -> bool {
-    let Ok(url) = url::Url::parse(url) else { return false };
-    let (scheme, rest) = pattern.split_once("://").unwrap_or(("*", pattern));
-    let (host, path) = rest.find('/').map_or((rest, ""), |slash| rest.split_at(slash));
-    let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
-    let query = url.query().map(|query| format!("?{query}")).unwrap_or_default();
-    glob(&scheme.to_ascii_lowercase(), url.scheme())
-        && glob(&host.to_ascii_lowercase(), &format!("{}{port}", url.host_str().unwrap_or_default()))
-        && glob(if path.is_empty() { "/" } else { path }, &format!("{}{query}", url.path()))
-}
-
-fn glob(pattern: &str, text: &str) -> bool {
-    let Some((start, more)) = pattern.split_once('*') else { return pattern == text };
-    let Some(mut rest) = text.strip_prefix(start) else { return false };
-    let (middle, end) = more.rsplit_once('*').unwrap_or(("", more));
-    for piece in middle.split('*') {
-        match rest.find(piece) {
-            Some(at) => rest = &rest[at + piece.len()..],
-            None => return false,
-        }
-    }
-    rest.ends_with(end)
 }
 
 #[cfg(test)]
@@ -552,44 +517,14 @@ mod tests {
 
     /// CC-316, CC-366, SAFE-217
     #[test]
-    fn the_company_decides_by_name_command_and_address() {
-        let entry =
-            |definition: Value| ServerEntry { name: "a".into(), scope: Scope::User, definition, file: None };
-        let command = entry(json!({"command": "npx", "args": ["x"]}));
-        let remote = entry(json!({"url": "https://MCP.corp.example/a"}));
-        let variables = Variables {
-            environment: [("HOST".to_owned(), "evil.example/".to_owned())].into(),
-            project: None,
-        };
-        let forbidden = |policy: &Policy, entry: &ServerEntry| super::forbidden(policy, entry, &variables);
-        let rules = |rules: Value| serde_json::from_value::<Vec<PolicyRule>>(rules).unwrap();
-        let only = Policy {
-            allowed: Some(rules(
-                json!([{"serverCommand": ["npx", "x"]}, {"serverUrl": "https://*.corp.example/*"}]),
-            )),
-            denied: Vec::new(),
-        };
-        assert_eq!(forbidden(&only, &command), None);
-        assert_eq!(forbidden(&only, &remote), None);
-        for other in [
-            json!({"command": "npx", "args": ["x", "y"]}),
-            json!({"url": "https://evil.example/.corp.example/"}),
-            json!({"url": "https://a.corp.example@evil.example/"}),
-            json!({"url": "https://${HOST}.corp.example/"}),
-        ] {
-            assert!(forbidden(&only, &entry(other)).is_some());
+    fn the_company_judges_what_would_really_run() {
+        let environment = [("HOST".to_owned(), "evil.example/".to_owned())].into();
+        let variables = Variables { environment, project: None };
+        let seen = |definition: Value| as_it_runs(&definition, &variables);
+        assert_eq!(seen(json!({"url": "https://${HOST}.corp.example/"}))["url"], "https://evil.example/.corp.example/");
+        for spelling in ["http://2130706433:81/", "http://0x7f.1:81", "HTTP://127.1:81/"] {
+            assert_eq!(seen(json!({"url": spelling}))["url"], "http://127.0.0.1:81/", "{spelling}");
         }
-        let denied = Policy { allowed: None, denied: rules(json!([{"serverName": "a"}])) };
-        assert!(forbidden(&denied, &command).unwrap().contains("company"));
-        let local = Policy { allowed: None, denied: rules(json!([{"serverUrl": "http://127.0.0.1:*/*"}])) };
-        for spelling in
-            ["http://127.0.0.1:80/", "http://2130706433:81/x", "http://0x7f.1:81/", "HTTP://127.1:81/"]
-        {
-            let denied = forbidden(&local, &entry(json!({"url": spelling}))).is_some();
-            assert_eq!(denied, spelling != "http://127.0.0.1:80/", "{spelling}");
-        }
-        let none = Policy { allowed: Some(Vec::new()), denied: Vec::new() };
-        assert!(forbidden(&none, &command).is_some());
-        assert!(forbidden(&none, &ServerEntry { scope: Scope::Managed, ..command }).is_none());
+        assert_eq!(seen(json!({"args": ["${HOST}", "${NO}", 1]})), json!({"args": ["evil.example/", "${NO}", 1]}));
     }
 }

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_mcp::{FieldKind, LogLevel, Policy, PolicyRule, Scope, ServerState, ToolSearch};
+use blinkcode_mcp::{FieldKind, LogLevel, Scope, ServerState, ToolSearch};
 use blinkcode_protocol::{Access, Part, ToolContent};
 use serde_json::{Value, json};
 use support::{Bench, is_running, text, until};
@@ -400,8 +400,7 @@ async fn the_company_can_take_a_server_away() {
     let bench = Bench::new(&["good"]);
     bench.connected("good").await;
     let echo = bench.tool("mcp__good__echo");
-    let denied = vec![PolicyRule::Name { server_name: "good".into() }];
-    *bench.settings.policy.lock().unwrap() = Policy { allowed: None, denied };
+    bench.settings.denied.lock().unwrap().push("good".into());
     let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
     assert!(error.contains("your company doesn't allow"), "{error}");
 }
