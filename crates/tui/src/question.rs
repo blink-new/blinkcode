@@ -184,6 +184,16 @@ impl Questions {
         }
     }
 
+    /// Look at the next question first. This one waits behind the others. False when it is alone.
+    pub fn put_off(&mut self) -> bool {
+        let can = self.waiting.len() > 1;
+        if can {
+            self.waiting.rotate_left(1);
+            self.reset();
+        }
+        can
+    }
+
     /// Answered somewhere else, or no longer needed.
     pub fn withdraw(&mut self, request_id: &str) {
         let was_current = self.waiting.front().is_some_and(|current| current.request_id() == request_id);
@@ -505,7 +515,7 @@ impl Permission {
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         if more > 0 {
-            let waiting = format!("{more} more waiting");
+            let waiting = format!("{more} more waiting   tab");
             let spare = width.saturating_sub(line.width() + waiting.len());
             line.push(&" ".repeat(spare.max(1)), TEXT);
             line.push(&waiting, SOFT);

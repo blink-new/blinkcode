@@ -768,6 +768,49 @@ async fn agents_are_watched_told_and_stopped() {
     terminal.wait_for("› my draft").unwrap();
 }
 
+/// F-0633: 200 agents, of which as many ask as may work at once. Tab goes to each question in
+/// turn, the list says who needs somebody, and a few letters find any of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_hundred_agents_are_grouped_filtered_and_the_ones_that_ask_come_in_turn() {
+    let stage = Stage::new([]).await;
+    let task = |n: usize| {
+        let input = json!({"description": format!("part {n}"), "prompt": format!("Work on part {n}."),
+            "run_in_background": true});
+        (format!("c{n}"), input)
+    };
+    let calls: Vec<_> = (1..=200).map(task).collect();
+    let calls: Vec<_> = calls.iter().map(|(id, input)| (id.as_str(), "Task", input.clone())).collect();
+    stage.model.push(Reply::tool_calls(&calls));
+    let path = stage.project.path().join("part.txt");
+    let write = json!({"file_path": path, "content": "x"});
+    stage.model.answer_to("Work on part", Reply::tool_calls(&[("w", "Write", write)]));
+    stage.model.push(Reply::text("All of them are at work."));
+    let terminal = ready(&stage, &[]);
+    say(&terminal, "go");
+    terminal.wait_for("15 more waiting").unwrap();
+
+    let asks = |screen: &str| {
+        let row = screen.lines().find(|row| row.contains("more waiting"))?;
+        Some(row.split(':').next()?.trim().to_owned())
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let first = asks(&terminal.screen()).unwrap();
+    let mut now = first.clone();
+    for _ in 0..16 {
+        seen.insert(now.clone());
+        terminal.press(Key::Tab).unwrap();
+        let is_next = |screen: &str| asks(screen).is_some_and(|name| name != now);
+        terminal.wait_until("the next one that asks", is_next).unwrap();
+        now = asks(&terminal.screen()).unwrap();
+    }
+    assert_eq!((seen.len(), now), (16, first), "each came once, and then the first again");
+    assert!(!path.exists(), "nobody said yes");
+
+    terminal.press(Key::Ctrl('t')).unwrap();
+    terminal.wait_for("200 agents").unwrap();
+    terminal.wait_for("16 need you").unwrap();
+}
+
 /// F-0643: on a light screen every color that carries words has the contrast that reading needs,
 /// the marked theme is seen at once, and the chosen one is there at the next start.
 #[tokio::test(flavor = "multi_thread")]

@@ -126,10 +126,9 @@ impl Agents {
         for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
             let count = count(group);
             if count > 0 {
-                title.push(
-                    &format!("   {count} {}", group.name().to_lowercase()),
-                    if group == Group::NeedsYou { WARN } else { SOFT },
-                );
+                let name = group.name().to_lowercase();
+                let name = if count > 1 { name.replace("needs", "need") } else { name };
+                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
             }
         }
         let mut rows = vec![title, Line::default()];
