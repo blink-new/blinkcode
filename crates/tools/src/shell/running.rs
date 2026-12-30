@@ -29,6 +29,8 @@ use crate::tool::{floor, lock};
 const GRACE: Duration = Duration::from_secs(2);
 /// Output that arrives this long after the shell has ended belongs to something it left behind.
 const LAST_WORDS: Duration = Duration::from_millis(150);
+/// More than a pipe and the queue behind it can hold.
+const MOST_UNDERWAY: usize = 8 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 /// Live text for the screen beyond this in one tick is dropped: nobody can read it.
 const LIVE_PER_TICK: usize = 16 * 1024;
@@ -331,17 +333,7 @@ impl Driver {
                 Next::Tick => self.tick(),
             }
         };
-        // Something that is left behind and keeps talking must not hold up the result.
-        let until = Instant::now() + 3 * LAST_WORDS;
-        while open
-            && Instant::now() < until
-            && let Ok(chunk) = tokio::time::timeout(LAST_WORDS, output.recv()).await
-        {
-            match chunk {
-                Some(chunk) => self.hear(&chunk.bytes),
-                None => open = false,
-            }
-        }
+        self.last_words(&mut output, &mut open).await;
         self.settle();
         if !stop.is_cancelled() && self.left_something().await {
             self.running.phase.send_replace(Phase::LeftRunning(code));
@@ -373,6 +365,33 @@ impl Driver {
             tokio::time::sleep(TICK).await;
         }
         self.is_alive()
+    }
+
+    /// What was printed before the end is still on its way, and all of it counts. Something
+    /// that was left behind and keeps talking must not hold up the result, though.
+    async fn last_words(&mut self, output: &mut mpsc::Receiver<CommandOutput>, open: &mut bool) {
+        let until = Instant::now() + 3 * LAST_WORDS;
+        let mut read = 0;
+        while *open && read < MOST_UNDERWAY {
+            let next = match output.try_recv() {
+                Ok(chunk) => Some(chunk),
+                Err(mpsc::error::TryRecvError::Empty) if Instant::now() < until => {
+                    match tokio::time::timeout(LAST_WORDS, output.recv()).await {
+                        Ok(next) => next,
+                        Err(_) => return,
+                    }
+                }
+                Err(mpsc::error::TryRecvError::Empty) => return,
+                Err(mpsc::error::TryRecvError::Disconnected) => None,
+            };
+            match next {
+                Some(chunk) => {
+                    read += chunk.bytes.len();
+                    self.hear(&chunk.bytes);
+                }
+                None => *open = false,
+            }
+        }
     }
 
     /// The shell is gone, a server it started is not.
