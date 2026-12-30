@@ -183,8 +183,12 @@ impl PermissionEngine {
         if let Some(result) = self.explicit_access(access, analysis.as_ref(), &subject, &display, false) {
             if result.action == Action::Allow && self.protected_access(access, analysis.as_ref()) {
                 return Evaluation {
-                    action: Action::Ask,
-                    reason: "the request touches a protected Blink Code or login path".into(),
+                    action: if self.mode == PermissionMode::DontAsk { Action::Deny } else { Action::Ask },
+                    reason: if self.mode == PermissionMode::DontAsk {
+                        "the protected path is refused in non-interactive mode".into()
+                    } else {
+                        "the request touches a protected Blink Code or login path".into()
+                    },
                     ..result
                 };
             }
@@ -192,12 +196,21 @@ impl PermissionEngine {
         }
 
         if self.protected_access(access, analysis.as_ref()) {
-            action = Action::Ask;
-            reason = "the request touches a protected Blink Code or login path".into();
+            if self.mode == PermissionMode::DontAsk {
+                action = Action::Deny;
+                reason = "the protected path is refused in non-interactive mode".into();
+            } else {
+                action = Action::Ask;
+                reason = "the request touches a protected Blink Code or login path".into();
+            }
         }
         if let Access::Execute { unconfined_reason: Some(_), .. } = access {
-            action = Action::Ask;
-            reason = "this command asks to run outside the sandbox".into();
+            action = if self.mode == PermissionMode::DontAsk { Action::Deny } else { Action::Ask };
+            reason = if self.mode == PermissionMode::DontAsk {
+                "outside-sandbox execution is refused in non-interactive mode".into()
+            } else {
+                "this command asks to run outside the sandbox".into()
+            };
         }
         Evaluation {
             action,
@@ -390,7 +403,12 @@ impl PermissionEngine {
 
     fn network_default(&self, url: &str) -> (Action, String) {
         if is_private_url(url) {
-            return (Action::Ask, "the URL names a local or private network address".into());
+            return match self.mode {
+                PermissionMode::DontAsk => {
+                    (Action::Deny, "private network access is refused in non-interactive mode".into())
+                }
+                _ => (Action::Ask, "the URL names a local or private network address".into()),
+            };
         }
         match self.mode {
             PermissionMode::Bypass => (Action::Allow, "network access is allowed in bypass mode".into()),
@@ -412,10 +430,20 @@ impl PermissionEngine {
             return (Action::Deny, "the command is empty".into());
         }
         if analysis.unknown {
-            return (Action::Ask, "the shell command contains syntax the policy cannot inspect".into());
+            return match self.mode {
+                PermissionMode::DontAsk | PermissionMode::Plan => {
+                    (Action::Deny, "the shell command cannot be inspected in this mode".into())
+                }
+                _ => (Action::Ask, "the shell command contains syntax the policy cannot inspect".into()),
+            };
         }
         if analysis.destructive {
-            return (Action::Ask, "the command can destroy data or force a repository update".into());
+            return match self.mode {
+                PermissionMode::DontAsk | PermissionMode::Plan => {
+                    (Action::Deny, "the destructive command is refused in this mode".into())
+                }
+                _ => (Action::Ask, "the command can destroy data or force a repository update".into()),
+            };
         }
         if unconfined.is_some() {
             return (Action::Ask, "this command asks to run outside the sandbox".into());
