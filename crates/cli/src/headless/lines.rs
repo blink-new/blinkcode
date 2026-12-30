@@ -20,7 +20,7 @@ pub struct Order {
 /// What came in.
 #[derive(Debug, PartialEq)]
 pub enum Heard {
-    Order(Order),
+    Order(Box<Order>),
     /// It waits for its turn, and maybe that is now.
     Kept,
     /// The line makes no sense.
@@ -87,7 +87,7 @@ impl Lines {
                 self.waiting.push_back(order);
                 Heard::Kept
             }
-            Ok((order, _)) => Heard::Order(order),
+            Ok((order, _)) => Heard::Order(order.into()),
         }
     }
 }

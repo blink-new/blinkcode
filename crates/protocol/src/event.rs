@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, Takeover, ToolCall, ToolResult, Usage,
-    model::Effort,
+    Access, Cost, Message, Part, PermissionMode, Receipt, RewindPlan, SwarmStep, Takeover, ToolCall,
+    ToolResult, Usage, model::Effort,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,6 +205,8 @@ pub enum EventBody {
         ok: bool,
         summary: String,
     },
+    /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
+    Swarm(SwarmStep),
     HookStarted {
         /// Such as `PreToolUse`.
         event: String,

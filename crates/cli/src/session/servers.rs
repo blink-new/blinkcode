@@ -5,10 +5,10 @@ use std::{sync::Arc, time::Duration};
 use blinkcode_api::Tool;
 use blinkcode_config::Config;
 use blinkcode_engine::{Servers, ToolSource};
-use blinkcode_mcp::{Mcp, ServerState, Settings, Toolset};
+use blinkcode_mcp::{Mcp, NoHost, ServerState, Settings, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 
-use crate::servers::{ServerFiles, start};
+use crate::servers::{ServerFiles, options};
 
 /// How long the first request waits for them. One that is slower comes in at a later prompt.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -36,7 +36,12 @@ impl SessionServers {
 
     pub fn start(config: &Config) -> Option<Arc<Self>> {
         let files = ServerFiles::new(config.clone());
-        (!files.servers().is_empty()).then(|| Arc::new(Self(start(&files))))
+        if files.servers().is_empty() {
+            return None;
+        }
+        let mcp = Mcp::new(files, Arc::new(NoHost), options(config));
+        mcp.start();
+        Some(Arc::new(Self(mcp)))
     }
 }
 

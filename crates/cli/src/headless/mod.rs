@@ -228,7 +228,7 @@ async fn drive(
             },
             heard = lines.next(), if lines.is_open() && forced.is_none() => {
                 match heard {
-                    Heard::Order(order) => send(session, order, run, printer).await,
+                    Heard::Order(order) => send(session, *order, run, printer).await,
                     Heard::Kept | Heard::End => {}
                     Heard::Wrong(problem) => {
                         report.error = Some((ErrorKind::BadRequest, problem, None));
