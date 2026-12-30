@@ -10,6 +10,7 @@ mod logout;
 mod out;
 mod provider_key;
 mod secret_field;
+mod uninstall;
 mod update;
 
 use clap::{Parser, Subcommand};
@@ -40,6 +41,8 @@ enum Command {
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
     Update(update::Arguments),
+    /// Remove Blink Code; your sessions and settings stay unless you say so
+    Uninstall(uninstall::Arguments),
 }
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
@@ -50,5 +53,6 @@ fn main() -> Exit {
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
         Some(Command::Update(arguments)) => update::run(arguments),
+        Some(Command::Uninstall(arguments)) => uninstall::run(arguments),
     }
 }

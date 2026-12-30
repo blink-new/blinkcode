@@ -1,6 +1,6 @@
 //! `blinkcode update`: tells about a new version, installs it after a yes, and goes back.
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 
 use blinkcode_config::{Channel as Follow, Config};
 use blinkcode_net::{Net, Settings};
@@ -97,11 +97,7 @@ fn agreed(version: &Version) -> io::Result<bool> {
     if !io::stdin().is_terminal() {
         return Ok(false);
     }
-    write!(io::stderr(), "Install {version} now? [y/N] ")?;
-    io::stderr().flush()?;
-    let mut answer = String::new();
-    io::stdin().lock().read_line(&mut answer)?;
-    Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
+    out::ask(&format!("Install {version} now? [y/N] "))
 }
 
 fn updater(here: &Here) -> Result<Updater, Failure> {
