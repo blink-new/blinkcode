@@ -15,11 +15,12 @@ use crate::{
     Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
     PermissionRule, ProjectFiles, PullRequest, Settings, Switch,
     check::{Check, clean, fields_of, nearest},
+    fetched_rules,
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Member, Node},
     merge::{force, from_claude, merge, put, take},
     origin::{Level, Levels, Origin, Problem, Severity},
-    policy::{Policies, PolicyError, PolicySource, Refused},
+    policy::{Policies, Policy, PolicyError, PolicySource, Refused},
     project::Project,
     pull_request::View,
     secrets::has_secret,
@@ -600,6 +601,52 @@ fn keep_out_of_git(file: &Path) -> io::Result<()> {
     files::write(&ignore, new.as_bytes())
 }
 
+/// What stands in the places of the company.
+#[derive(Default)]
+pub(crate) struct CompanyTexts {
+    /// Each with its text and whether everything in it is the company's word.
+    pub texts: Vec<(PathBuf, String, bool)>,
+    stamps: Vec<(PathBuf, Option<Stamp>)>,
+    managed: Vec<Option<String>>,
+}
+
+pub(crate) fn company_texts(paths: &Paths) -> Result<CompanyTexts, PolicyError> {
+    let mut found = CompanyTexts::default();
+    for place in &paths.managed {
+        let text = place.read().map_err(|message| PolicyError { file: place.name(), message })?;
+        found.texts.extend(text.clone().map(|text| (place.name(), text, place.has_authority())));
+        found.managed.push(text);
+    }
+    for (index, folder) in paths.company.iter().enumerate() {
+        let mut files = vec![folder.join("managed.json")];
+        let more = folder.join("managed.d");
+        found.stamps.push((more.clone(), Stamp::of(&more)));
+        let refuse = |file: &Path, message: String| PolicyError { file: file.into(), message };
+        match std::fs::read_dir(&more) {
+            Ok(entries) => {
+                let mut names: Vec<PathBuf> = Vec::new();
+                for entry in entries {
+                    let path = entry.map_err(|error| refuse(&more, error.to_string()))?.path();
+                    names.extend(path.extension().is_some_and(|end| end == "json").then_some(path));
+                }
+                names.sort();
+                files.extend(names);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(refuse(&more, error.to_string())),
+        }
+        for file in files {
+            found.stamps.push((file.clone(), Stamp::of(&file)));
+            match read_text(&file) {
+                Ok(text) => found.texts.push((file, text, index == 0)),
+                Err(Unread::Missing) => {}
+                Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
+            }
+        }
+    }
+    Ok(found)
+}
+
 struct Loader<'a> {
     options: Options,
     previous: Option<&'a Config>,
@@ -671,50 +718,39 @@ impl<'a> Loader<'a> {
     }
 
     fn company(&mut self) -> Result<(), PolicyError> {
-        // Each with its text and whether everything in it is the company's word.
-        let mut texts: Vec<(PathBuf, String, bool)> = Vec::new();
-        for place in self.options.paths.managed.clone() {
-            let text = place.read().map_err(|message| PolicyError { file: place.name(), message })?;
-            texts.extend(text.clone().map(|text| (place.name(), text, place.has_authority())));
-            self.managed.push(text);
-        }
-        for (index, folder) in self.options.paths.company.clone().into_iter().enumerate() {
-            let mut files = vec![folder.join("managed.json")];
-            let more = folder.join("managed.d");
-            self.stamps.push((more.clone(), Stamp::of(&more)));
-            let refuse = |file: &Path, message: String| PolicyError { file: file.into(), message };
-            match std::fs::read_dir(&more) {
-                Ok(entries) => {
-                    let mut names: Vec<PathBuf> = Vec::new();
-                    for entry in entries {
-                        let path = entry.map_err(|error| refuse(&more, error.to_string()))?.path();
-                        names.extend(path.extension().is_some_and(|end| end == "json").then_some(path));
-                    }
-                    names.sort();
-                    files.extend(names);
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(refuse(&more, error.to_string())),
-            }
-            for file in files {
-                self.stamps.push((file.clone(), Stamp::of(&file)));
-                match read_text(&file) {
-                    Ok(text) => texts.push((file, text, index == 0)),
-                    Err(Unread::Missing) => {}
-                    Err(Unread::Unusable(why)) => return Err(refuse(&file, why)),
-                }
-            }
-        }
+        let found = company_texts(&self.options.paths)?;
+        self.managed = found.managed;
+        self.stamps.extend(found.stamps);
+        let mut texts = found.texts;
         for extra in &self.options.company {
             texts.push((PathBuf::from(format!("<{}>", extra.name)), extra.content.to_string(), false));
         }
+        let mut addresses = Vec::new();
         for (file, text, authority) in texts {
-            self.company_file(file, &text, authority)?;
+            let from = self.company_file(file, &text, authority)?;
+            addresses.extend(from.map(|(url, hours)| (url, hours, authority)));
+        }
+        // What came from an address counts like the file that named it, and names no further one.
+        for (url, hours, authority) in addresses {
+            let kept = self.options.paths.data.join(fetched_rules::FILE);
+            self.stamps.push((kept.clone(), Stamp::of(&kept)));
+            let held = fetched_rules::held(&self.options.paths, &url, hours)?;
+            let file = PathBuf::from(fetched_rules::shown(&url));
+            self.company_file(file.clone(), &held.content, authority)?;
+            if let Some(notice) = held.notice {
+                self.report(Level::Company, &file, 0, notice, Severity::Warning);
+            }
         }
         Ok(())
     }
 
-    fn company_file(&mut self, file: PathBuf, text: &str, authority: bool) -> Result<(), PolicyError> {
+    /// Returns the address its rules go on at, and how long they hold without it.
+    fn company_file(
+        &mut self,
+        file: PathBuf,
+        text: &str,
+        authority: bool,
+    ) -> Result<Option<(String, Option<u64>)>, PolicyError> {
         let refuse = |line: u32, message: &str| PolicyError {
             file: file.clone(),
             message: if line > 0 {
@@ -727,7 +763,8 @@ impl<'a> Loader<'a> {
         if let Some(fault) = parsed.faults.first().or(parsed.doubles.first()) {
             return Err(refuse(fault.line, &fault.message));
         }
-        let Some(root) = parsed.root else { return Ok(()) };
+        let Some(root) = parsed.root else { return Ok(None) };
+        let mut address = None;
         let mut check = Check::new(Origin { level: Level::Company, file: file.clone(), line: 0 }, None);
         let mut node = check.settings(root);
         if let Some(problem) = check.problems.iter().find(|problem| problem.severity == Severity::Unsafe) {
@@ -735,8 +772,9 @@ impl<'a> Loader<'a> {
         }
         self.problems.append(&mut check.problems);
         if let Some(policy) = node.get("policy") {
-            let policy = serde_json::from_value(policy.to_value())
+            let policy: Policy = serde_json::from_value(policy.to_value())
                 .map_err(|error| refuse(policy.line, &error.to_string()))?;
+            address = policy.rules_from.clone().map(|url| (url, policy.offline_hours));
             self.policies.sources.push(PolicySource { name: file.display().to_string(), policy });
         }
         take(&mut node, "policy");
@@ -746,7 +784,7 @@ impl<'a> Loader<'a> {
             node = limits;
         }
         self.add(Level::Company, file, text.into(), node);
-        Ok(())
+        Ok(address)
     }
 
     /// Reads the person's own files. Says whether other tools' files are wanted.

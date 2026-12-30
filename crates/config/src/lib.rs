@@ -22,6 +22,7 @@
 mod check;
 mod config;
 mod extension;
+mod fetched_rules;
 mod files;
 mod fill;
 mod front;
@@ -49,6 +50,7 @@ mod trust;
 
 pub use config::{Config, Options, WriteError};
 pub use extension::*;
+pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
 pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,

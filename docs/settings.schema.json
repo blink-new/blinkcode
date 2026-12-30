@@ -1259,10 +1259,14 @@
           "type": "boolean",
           "description": "Refuse settings, agents, plugins and MCP servers given on the command line. Only for the company's managed.json."
         },
+        "rulesFrom": {
+          "type": "string",
+          "description": "An https address with more rules, in the form of `managed.json`. They are fetched again every hour. Only for the company's managed.json."
+        },
         "offlineHours": {
           "type": "integer",
           "minimum": 0,
-          "description": "Hours a policy from the network may be used without being fetched again. Only for the company's managed.json."
+          "description": "Hours the rules from there hold when they can't be fetched, 72 unless you say so. Then nothing starts. Only for the company's managed.json."
         }
       },
       "additionalProperties": false,
