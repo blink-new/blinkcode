@@ -278,6 +278,23 @@ async fn a_talkative_leftover_does_not_hold_the_call() {
     bench.ok("KillShell", json!({"shell_id": "shell_1"})).await;
 }
 
+/// What the sandbox stops looks like any failure, so the result says how to go on. This also
+/// shows that the tests with `BLINKCODE_TEST_CONFINED` are held by something.
+#[tokio::test]
+async fn a_command_the_sandbox_stops_gets_a_way_on() {
+    let mut bench = Bench::new();
+    let outside = tempfile::tempdir().unwrap();
+    let touch = json!({"command": format!("touch {}/made", outside.path().display())});
+    bench.confinement = bench.confined();
+    let error = bench.err("Bash", touch.clone()).await;
+    assert!(error.contains("[exit code 1]") && error.contains("unconfined_reason"), "{error}");
+    assert!(!outside.path().join("made").exists());
+    assert_eq!(bench.ok("Bash", json!({"command": "touch inside"})).await, "(no output)");
+    bench.confinement = blinkcode_api::Confinement::None;
+    bench.ok("Bash", touch).await;
+    assert!(outside.path().join("made").exists());
+}
+
 /// SAFE-001, SAFE-002, SAFE-003
 #[tokio::test]
 async fn an_interrupt_ends_everything_and_keeps_the_output() {
