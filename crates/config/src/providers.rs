@@ -4,7 +4,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::{
     Config, Level, Origin, Provider, WriteError,
-    check::{Check, clean, fields_of},
+    check::{Check, clean},
     jsonc::{self, Edit, Kind, Node},
     secrets::{has_secret, hide_secrets},
     shape::{Shape, Shaped, Who},
