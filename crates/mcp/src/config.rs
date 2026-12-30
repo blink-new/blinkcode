@@ -134,25 +134,32 @@ impl Launch {
     }
 }
 
-/// `--api-key X` and `--api-key=X` keep only their name. Variables stay, because they hide nothing.
+/// `--api-key X`, `--api-key=X` and `Authorization: X` keep only their name. Variables stay,
+/// because they show nothing.
 fn hide_argument_secrets(args: &[String]) -> Vec<String> {
-    let secret = |name: &str| {
+    let is_secret = |name: &str| {
         let name = name.to_ascii_lowercase();
-        ["key", "token", "secret", "password", "auth"].iter().any(|word| name.contains(word))
+        ["key", "token", "secret", "password", "auth", "cookie"].iter().any(|word| name.contains(word))
     };
-    let mut next_is_secret = false;
+    let is_variable = |value: &str| value.starts_with("${");
+    let mut follows_secret_name = false;
     args.iter()
         .map(|arg| {
-            let hide = std::mem::take(&mut next_is_secret);
-            match arg.split_once('=') {
-                Some((name, value)) if secret(name) && !value.starts_with("${") => format!("{name}=…"),
-                None if arg.starts_with('-') => {
-                    next_is_secret = secret(arg);
-                    arg.clone()
-                }
-                None if hide && !arg.starts_with("${") => "…".to_owned(),
-                _ => arg.clone(),
+            let hide = std::mem::take(&mut follows_secret_name) && !arg.starts_with('-');
+            if arg.starts_with("https://") || arg.starts_with("http://") {
+                return hide_url_secrets(arg);
             }
+            if let Some(at) = arg.find(['=', ':']) {
+                let (name, value) = arg.split_at(at + 1);
+                if (hide || is_secret(name)) && !is_variable(value.trim_start()) {
+                    return format!("{name}…");
+                }
+            } else if arg.starts_with('-') {
+                follows_secret_name = is_secret(arg);
+            } else if hide && !is_variable(arg) {
+                return "…".to_owned();
+            }
+            arg.clone()
         })
         .collect()
 }
@@ -429,9 +436,23 @@ mod tests {
         .unwrap();
         assert_eq!(config.target(), "https://…@a.example/mcp?key=…&team=${TEAM}");
         assert!(!format!("{config:?}").contains("hunter2"));
-        let args = ["--key=hunter2", "--token", "hunter2", "--port", "80", "--secret", "${S}"];
+        let args = [
+            "--key=hunter2",
+            "--token",
+            "hunter2",
+            "--port",
+            "80",
+            "--secret",
+            "${S}",
+            "--header",
+            "Authorization: Bearer hunter2",
+            "https://me:hunter2@h.example/?k=hunter2",
+        ];
         let stdio = parse(json!({"command": "a", "args": args, "env": {"K": "hunter2"}})).unwrap();
         assert!(!format!("{stdio:?}").contains("hunter2"));
-        assert_eq!(stdio.target(), "a '--key=…' --token '…' --port 80 --secret ${S}");
+        assert_eq!(
+            stdio.target(),
+            "a '--key=…' --token '…' --port 80 --secret ${S} --header 'Authorization:…' 'https://…@h.example/?k=…'"
+        );
     }
 }
