@@ -37,12 +37,13 @@ pub struct ModelInfo {
     pub max_output_tokens: Option<u32>,
     /// `None` when nobody knows it. That is never shown as free.
     pub price: Option<Price>,
-    pub accepts_images: bool,
+    /// Make the conversation smaller at this size, though the window is larger.
+    pub compact_at: Option<u64>,
 }
 
 impl Default for ModelInfo {
     fn default() -> Self {
-        Self { context_window: 128_000, max_output_tokens: None, price: None, accepts_images: false }
+        Self { context_window: 128_000, max_output_tokens: None, price: None, compact_at: None }
     }
 }
 
@@ -82,6 +83,8 @@ pub enum Verdict {
         reason: String,
         /// The rule "always allow" would add.
         suggested_rule: Option<String>,
+        /// It can destroy something, so a yes should take more than one careless key.
+        destructive: bool,
         /// What applies when the person says yes.
         confinement: Confinement,
     },

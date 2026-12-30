@@ -13,25 +13,28 @@ mod agent;
 mod answer;
 mod arguments;
 mod calls;
+mod compaction;
 mod history;
 mod host;
+mod listen;
 mod loop_guard;
 mod meter;
 mod outbox;
 mod ports;
+mod prompt;
 mod repeat;
 mod retry;
 mod session;
-mod tokens;
 
 pub use arguments::parse_arguments;
+pub use compaction::Compaction;
 pub use meter::{Limits, Spent};
 pub use ports::{
     ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Unrecorded, Verdict,
 };
+pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
-pub use session::{Session, SessionOptions};
-pub use tokens::estimate_tokens;
+pub use session::{Resume, Session, SessionOptions};
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

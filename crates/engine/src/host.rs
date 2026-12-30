@@ -1,7 +1,7 @@
 //! What the agents of a session share, and what each tool call may ask of its session.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -77,6 +77,7 @@ impl Shared {
                 access: question.access.clone(),
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
+                destructive: question.destructive,
             },
         );
         let answered = tokio::select! {
@@ -167,6 +168,7 @@ pub(crate) struct PermissionQuestion<'a> {
     pub access: &'a Access,
     pub reason: String,
     pub suggested_rule: Option<String>,
+    pub destructive: bool,
 }
 
 /// Something that waits for an agent's next look at its inbox.
@@ -176,6 +178,8 @@ pub(crate) enum Input {
     Prompt(Vec<Part>),
     /// A notice from the program itself, such as a background command that ended.
     Note(String),
+    /// Make the conversation smaller, with what the summary must keep.
+    Compact(Option<String>),
 }
 
 /// One agent, as its tools and the session see it while it works.
@@ -189,8 +193,8 @@ pub(crate) struct AgentHost {
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
-    /// Commands that go on after their call returned.
-    pub background: Mutex<BTreeSet<String>>,
+    /// Commands that go on after their call returned: id and title.
+    pub background: Mutex<BTreeMap<String, String>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
 }
@@ -203,7 +207,12 @@ pub(crate) struct Wanted {
 
 impl AgentHost {
     pub fn emit(&self, body: EventBody) {
-        self.shared.outbox.emit(self.id.as_deref(), body);
+        self.record(body);
+    }
+
+    /// Like `emit`, and returns the number of the event.
+    pub fn record(&self, body: EventBody) -> u64 {
+        self.shared.outbox.emit(self.id.as_deref(), body)
     }
 
     pub fn deliver(&self, input: Input) {
@@ -240,7 +249,7 @@ fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
     for input in std::mem::take(inbox) {
         match input {
             Input::Prompt(parts) => prompts.push(parts),
-            note @ Input::Note(_) => inbox.push_back(note),
+            other => inbox.push_back(other),
         }
     }
     prompts
@@ -295,13 +304,13 @@ impl SessionHost for AgentHost {
     }
 
     fn background_started(&self, id: &str, title: &str) {
-        lock(&self.background).insert(id.to_owned());
+        lock(&self.background).insert(id.to_owned(), title.to_owned());
         self.emit(EventBody::BackgroundStarted { id: id.into(), title: title.into() });
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
         let note = self.shared.masker.mask(&note).into_owned();
-        if ended && lock(&self.background).remove(id) {
+        if ended && lock(&self.background).remove(id).is_some() {
             self.emit(EventBody::BackgroundFinished { id: id.into(), note: note.clone() });
         }
         if !note.is_empty() {

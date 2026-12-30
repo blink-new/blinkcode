@@ -1,0 +1,23 @@
+---
+source: crates/tui/tests/look.rs
+expression: "screen(\"permission\", 40, 20)"
+---
+  Read     package.json       48 lines
+  Run      curl -fsSL https://sh.ex…
+
+▍ Waiting for you
+━─────────────────────────────────────
+  Run this outside the sandbox? 1 more
+
+    curl -fsSL
+    https://sh.example.dev/install.s
+    h | sh -s -- --version 4.2 &&
+      playwright install chromium --
+    with-deps
+
+  Why      It downloads a script and
+
+  1  Yes, this once                  y
+› 2  No                          enter
+
+  Asks first   deepseek-v4.1-flash hig

@@ -1,0 +1,1071 @@
+//! Finds skills, commands, agents and output styles, and decides which one a name means.
+//!
+//! Finding them reads the top of each file only, on several threads when there are many, and
+//! happens the first time somebody asks: the first frame never waits for it.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+};
+
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::{
+    Agent, Config, Customization, Entry, HeldBack, Hook, HookGroup, Kind as Thing, Level, McpEntry,
+    MemoryScope, Origin, OutputStyle, Plugin, Problem, Severity, Skill, State, Switch,
+    check::{Check, clean, fields_of, is_hidden, nearest},
+    files::{self, Stamp, Unread},
+    front,
+    instructions::markdown_in,
+    jsonc::{Kind, Node},
+    shape::{Shaped, settings},
+    text,
+    trust::fingerprint,
+};
+
+/// Enough for any front matter. The rest of a skill is read when it is used.
+const TOP: u64 = 72 * 1024;
+/// A longer definition would fill the context before work begins.
+const LARGEST: u64 = 256 * 1024;
+const LONGEST_NAME: usize = 64;
+const MOST: usize = 20_000;
+
+settings! {
+    /// The front matter of a skill or command.
+    struct SkillHeader {
+        /// Its name in lists.
+        name "name": Option<String> = Replace, Anyone;
+        /// What it does, for the model and the menu.
+        description "description": Option<String> = Replace, Anyone;
+        /// When the model should use it.
+        when_to_use "when_to_use": Option<String> = Replace, Anyone;
+        /// What to type after the name.
+        argument_hint "argument-hint": Option<String> = Replace, Anyone;
+        /// Names for the arguments.
+        arguments "arguments": Vec<String> = Replace, Anyone;
+        /// Only the person may start it.
+        disable_model_invocation "disable-model-invocation": bool = Replace, Anyone;
+        /// Whether the person sees it in the menu.
+        user_invocable "user-invocable": Option<bool> = Replace, Anyone;
+        /// Permission rules that hold while it runs.
+        allowed_tools "allowed-tools": Vec<String> = Replace, Anyone;
+        /// Tools it may not use.
+        disallowed_tools "disallowed-tools": Vec<String> = Replace, Anyone;
+        /// The model for its turn.
+        model "model": Option<String> = Replace, Anyone;
+        /// How hard the model thinks in its turn.
+        effort "effort": Option<blinkcode_protocol::model::Effort> = Replace, Anyone;
+        /// `fork` runs it in an agent of its own.
+        context "context": Option<String> = Replace, Anyone;
+        /// The type of that agent.
+        agent "agent": Option<String> = Replace, Anyone;
+        /// Don't wait for that agent.
+        background "background": Option<bool> = Replace, Anyone;
+        /// Files it is for.
+        paths "paths": Vec<String> = Replace, Anyone;
+        /// The shell for its command lines.
+        shell "shell": Option<String> = Replace, Anyone;
+        /// Hooks that run while it is in use.
+        hooks "hooks": BTreeMap<String, Vec<HookGroup>> = Replace, Anyone;
+        /// For people.
+        license "license": Option<Value> = Replace, Anyone;
+        /// For people.
+        compatibility "compatibility": Option<Value> = Replace, Anyone;
+        /// For other programs.
+        metadata "metadata": Option<Value> = Replace, Anyone;
+        /// For people.
+        version "version": Option<Value> = Replace, Anyone;
+    }
+
+    /// The front matter of an agent.
+    struct AgentHeader {
+        /// What to call it.
+        name "name": Option<String> = Replace, Anyone;
+        /// When to use it.
+        description "description": Option<String> = Replace, Anyone;
+        /// The only tools it has.
+        tools "tools": Option<Vec<String>> = Replace, Anyone;
+        /// Tools it does not have.
+        disallowed_tools "disallowedTools": Vec<String> = Replace, Anyone;
+        /// Its model, or `inherit`.
+        model "model": Option<String> = Replace, Anyone;
+        /// How hard it thinks.
+        effort "effort": Option<blinkcode_protocol::model::Effort> = Replace, Anyone;
+        /// The mode it would like. It never gets more than its parent has.
+        permission_mode "permissionMode": Option<blinkcode_protocol::PermissionMode> = Replace, Anyone;
+        /// How many turns it may take.
+        max_turns "maxTurns": Option<u64> = Replace, Anyone;
+        /// Skills it knows from the start.
+        skills "skills": Vec<String> = Replace, Anyone;
+        /// MCP servers, by name or written out.
+        mcp_servers "mcpServers": Option<Value> = Replace, Anyone;
+        /// Hooks that run while it works.
+        hooks "hooks": BTreeMap<String, Vec<HookGroup>> = Replace, Anyone;
+        /// Whether it keeps notes: user, project or local.
+        memory "memory": Option<String> = Replace, Anyone;
+        /// `worktree` gives it a copy of the project.
+        isolation "isolation": Option<String> = Replace, Anyone;
+        /// Don't wait for it.
+        background "background": bool = Replace, Anyone;
+        /// Leave the instruction files out.
+        omit_instructions "omitClaudeMd": bool = Replace, Anyone;
+        /// Its color in lists.
+        color "color": Option<String> = Replace, Anyone;
+        /// The first prompt when a session starts as this agent.
+        initial_prompt "initialPrompt": Option<String> = Replace, Anyone;
+    }
+
+    /// The front matter of an output style.
+    struct StyleHeader {
+        /// What to call it.
+        name "name": Option<String> = Replace, Anyone;
+        /// What answers look like with it.
+        description "description": Option<String> = Replace, Anyone;
+        /// Keep the program's own instructions for writing code.
+        keep_coding_instructions "keep-coding-instructions": bool = Replace, Anyone;
+    }
+}
+
+/// Everything that adds to what the program can do.
+#[derive(Debug, Clone, Default)]
+pub struct Extensions {
+    pub(crate) skills: Vec<Skill>,
+    pub(crate) agents: Vec<Agent>,
+    pub(crate) styles: Vec<OutputStyle>,
+    pub(crate) plugins: Vec<Plugin>,
+    pub(crate) problems: Vec<Problem>,
+    pub(crate) held: Vec<HeldBack>,
+    /// Files and folders to look at for changes.
+    pub(crate) stamps: Vec<(PathBuf, Option<Stamp>)>,
+}
+
+impl Extensions {
+    /// Skills and custom commands, sorted by name, also those that are off or held back.
+    pub fn skills(&self) -> &[Skill] {
+        &self.skills
+    }
+
+    pub fn agents(&self) -> &[Agent] {
+        &self.agents
+    }
+
+    /// Output styles, the built-in ones included.
+    pub fn output_styles(&self) -> &[OutputStyle] {
+        &self.styles
+    }
+
+    pub fn plugins(&self) -> &[Plugin] {
+        &self.plugins
+    }
+
+    /// Files that could not be used and why, clashes of names, and unknown keys.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    /// What of the project waits for a yes.
+    pub fn held_back(&self) -> &[HeldBack] {
+        &self.held
+    }
+
+    /// The skill or command a typed or called name means, if it is on. A plugin's `p:name` is
+    /// also found as `name` when nothing else has that name.
+    pub fn skill(&self, name: &str) -> Option<&Skill> {
+        pick(&self.skills, name.trim_start_matches('/'), |skill| &skill.entry)
+    }
+
+    pub fn agent(&self, name: &str) -> Option<&Agent> {
+        pick(&self.agents, name.trim_start_matches('@'), |agent| &agent.entry)
+    }
+
+    pub fn output_style(&self, name: &str) -> Option<&OutputStyle> {
+        pick(&self.styles, name, |style| &style.entry)
+    }
+
+    /// Whether a file changed, came or went since these were found.
+    pub fn is_current(&self) -> bool {
+        self.stamps.iter().all(|(path, stamp)| Stamp::of(path) == *stamp)
+    }
+
+    /// The list of skills for the model: what may start by itself, with descriptions as long as
+    /// `room` bytes allow. Every name is always in it. Also says how many were shortened.
+    pub fn skill_list(&self, room: usize) -> (String, usize) {
+        let skills: Vec<&Skill> = self
+            .skills
+            .iter()
+            .filter(|skill| {
+                skill.for_model
+                    && skill.paths.is_empty()
+                    && matches!(skill.entry.state, State::On | State::NameOnly)
+            })
+            .collect();
+        let names: usize = skills.iter().map(|skill| skill.entry.name.len() + 5).sum();
+        let about = |skill: &Skill| {
+            let when = skill.when_to_use.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
+            format!("{}{when}", skill.entry.description).replace('\n', " ")
+        };
+        let most = 1536.min(room.saturating_sub(names) / skills.len().max(1));
+        let mut shortened = 0;
+        let mut out = String::new();
+        for skill in skills {
+            let mut about = if skill.entry.state == State::NameOnly { String::new() } else { about(skill) };
+            if about.len() > most {
+                shortened += 1;
+                let end = (0..=most).rev().find(|at| about.is_char_boundary(*at)).unwrap_or(0);
+                about.truncate(if most < 24 { 0 } else { end });
+            }
+            let joint = if about.is_empty() { "" } else { ": " };
+            out.push_str(&format!("- {}{joint}{about}\n", skill.entry.name));
+        }
+        (out, shortened)
+    }
+}
+
+fn pick<'a, T>(all: &'a [T], name: &str, entry: impl Fn(&T) -> &Entry) -> Option<&'a T> {
+    let key = key_of(name);
+    let on = |item: &&T| entry(item).state.is_on();
+    if let Some(found) = all.iter().find(|item| key_of(&entry(item).name) == key) {
+        return Some(found).filter(on);
+    }
+    let mut short = all.iter().filter(on).filter(|item| {
+        entry(item).plugin.is_some()
+            && entry(item).name.split_once(':').is_some_and(|(_, own)| key_of(own) == key)
+    });
+    short.next().filter(|_| short.next().is_none())
+}
+
+/// Names are the same in any case and any way to write an accent.
+fn key_of(name: &str) -> String {
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        name.nfc().collect::<String>().to_lowercase().nfc().collect()
+    }
+}
+
+/// Where to look, and what counts as a match there.
+struct Place {
+    folder: PathBuf,
+    level: Level,
+    /// The plugin's id and short name.
+    plugin: Option<(String, String)>,
+    /// A larger number wins inside one level.
+    rank: usize,
+    /// The folder inside the project, for skills of a package.
+    package: Option<String>,
+    /// More folders and files a plugin names in its manifest, by kind.
+    more: Vec<(Thing, PathBuf)>,
+}
+
+impl Place {
+    fn of(plugin: &Plugin) -> Self {
+        let name = plugin.id.split('@').next().unwrap_or_default().to_owned();
+        Self {
+            folder: plugin.folder.clone(),
+            level: Level::Plugin,
+            plugin: Some((plugin.id.clone(), name)),
+            rank: 0,
+            package: None,
+            more: crate::plugins::more_places(&plugin.folder),
+        }
+    }
+}
+
+/// One file with its top read.
+struct Found {
+    file: PathBuf,
+    place: usize,
+    kind: Thing,
+    /// The name its place gives it.
+    name: String,
+    text: Result<String, String>,
+    /// The true path, with links followed.
+    real: PathBuf,
+    stamp: Option<Stamp>,
+}
+
+impl Config {
+    /// Finds everything. Takes time with thousands of files, so call it away from the screen's
+    /// thread. `reserved` are names of commands that come with the program.
+    pub fn find_extensions(&self, reserved: &[&str]) -> Extensions {
+        self.find_extensions_for(reserved, &[])
+    }
+
+    /// The same, with the skills and agents of packages that work has touched. Those have the
+    /// name `folder:name`, so that `/deploy` never means the wrong package.
+    pub fn find_extensions_for(&self, reserved: &[&str], touched: &[PathBuf]) -> Extensions {
+        let mut out = Extensions::default();
+        let plugins = self.load_plugins(&mut out);
+        let places = self.places(&plugins, touched);
+        self.gather(out, plugins, &places, reserved)
+    }
+
+    /// What one plugin would bring, before it is installed.
+    pub(crate) fn extensions_of(&self, plugin: Plugin) -> Extensions {
+        let places = [Place::of(&plugin)];
+        self.gather(Extensions::default(), vec![plugin], &places, &[])
+    }
+
+    fn gather(
+        &self,
+        mut out: Extensions,
+        plugins: Vec<Plugin>,
+        places: &[Place],
+        reserved: &[&str],
+    ) -> Extensions {
+        let mut found = Vec::new();
+        for (index, place) in places.iter().enumerate() {
+            find(index, place, &mut found, &mut out);
+        }
+        read_all(&mut found);
+        out.stamps.extend(found.iter().map(|found| (found.file.clone(), found.stamp)));
+        let mut builder = Builder { config: self, places, out, seen: HashSet::new() };
+        let mut skills = Vec::new();
+        let mut agents = Vec::new();
+        let mut styles: Vec<(usize, OutputStyle)> =
+            built_in_styles().into_iter().map(|style| (0, style)).collect();
+        // The strongest place first, so that a file reached twice counts there.
+        for found in found.into_iter().rev() {
+            let rank = places[found.place].rank;
+            match found.kind {
+                Thing::Agent => agents.extend(builder.agent(found).map(|agent| (rank, agent))),
+                Thing::OutputStyle => styles.extend(builder.style(found).map(|style| (rank, style))),
+                _ => skills.extend(builder.skill(found, reserved).map(|skill| (rank, skill))),
+            }
+        }
+        let mut out = builder.out;
+        // At one level a skill wins over a command.
+        out.skills = settle(
+            skills,
+            |skill| &mut skill.entry,
+            |skill| usize::from(!skill.is_command),
+            &mut out.problems,
+        );
+        out.agents = settle(agents, |agent| &mut agent.entry, |_| 0, &mut out.problems);
+        out.styles = settle(styles, |style| &mut style.entry, |_| 0, &mut out.problems);
+        out.plugins = plugins;
+        out.count_parts();
+        out
+    }
+
+    /// The output style the settings name, or the standard one and why.
+    pub fn output_style(&self, extensions: &Extensions) -> (Option<OutputStyle>, Option<String>) {
+        let Some(name) =
+            self.settings().output_style.as_deref().filter(|name| !name.eq_ignore_ascii_case("default"))
+        else {
+            return (None, None);
+        };
+        match extensions.output_style(name) {
+            Some(style) if !style.text.trim().is_empty() => (Some(style.clone()), None),
+            _ => (
+                None,
+                Some(format!("There is no output style `{}`, so the standard one is used.", clean(name))),
+            ),
+        }
+    }
+
+    fn places(&self, plugins: &[Plugin], touched: &[PathBuf]) -> Vec<Place> {
+        let mut places = Vec::new();
+        let claude = self.settings().claude_files != Some(false);
+        let paths = self.paths();
+        for plugin in plugins.iter().filter(|plugin| plugin.state.is_on()) {
+            places.push(Place::of(plugin));
+        }
+        let mut add = |folder: PathBuf, level: Level, package: Option<&str>| {
+            let rank = places.len() + 1;
+            places.push(Place {
+                folder,
+                level,
+                plugin: None,
+                rank,
+                package: package.map(str::to_owned),
+                more: Vec::new(),
+            });
+        };
+        let hidden = |folder: &Path| {
+            let claude = claude.then(|| folder.join(".claude"));
+            claude.into_iter().chain([folder.join(".agents"), folder.join(".blinkcode")])
+        };
+        if let Some(home) = &paths.home {
+            claude.then(|| add(home.join(".claude"), Level::User, None));
+            add(home.join(".agents"), Level::User, None);
+        }
+        add(paths.config.clone(), Level::User, None);
+        let project = self.project();
+        let folders = project.folders();
+        let home = paths.home.as_deref().and_then(|home| files::canonical(home).ok());
+        for folder in folders.iter().filter(|folder| Some(*folder) != home.as_ref()) {
+            hidden(folder).for_each(|folder| add(folder, Level::Project, None));
+        }
+        for path in touched {
+            let path = crate::instructions::normal(&project.cwd.join(path));
+            for folder in crate::project::folders_between(&project.root, path.parent().unwrap_or(&path)) {
+                let inside = folder
+                    .strip_prefix(&project.root)
+                    .unwrap_or(&folder)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !folders.contains(&folder) && !inside.split('/').any(crate::instructions::is_dependency) {
+                    hidden(&folder).for_each(|folder| add(folder, Level::Project, Some(&inside)));
+                }
+            }
+        }
+        for folder in &paths.company {
+            add(folder.clone(), Level::Company, None);
+        }
+        let mut seen = HashSet::new();
+        places.retain(|place| seen.insert((place.folder.clone(), place.plugin.is_some())));
+        places
+    }
+}
+
+/// Lists the files of one place.
+fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extensions) {
+    let mut look = |folder: PathBuf| {
+        let stamp = Stamp::of(&folder);
+        let there = stamp.is_some();
+        out.stamps.push((folder.clone(), stamp));
+        there.then_some(folder)
+    };
+    let mut push = |file: PathBuf, kind: Thing, name: String| {
+        if found.len() < MOST {
+            found.push(Found {
+                file,
+                place: index,
+                kind,
+                name,
+                text: Err(String::new()),
+                real: PathBuf::new(),
+                stamp: None,
+            });
+        }
+    };
+    let named = |kind: Thing| {
+        place.more.iter().filter(move |(there, _)| *there == kind).map(|(_, path)| path.clone())
+    };
+    for folder in std::iter::once(place.folder.join("skills")).chain(named(Thing::Skill)) {
+        let Some(folder) = look(folder) else { continue };
+        if folder.join("SKILL.md").is_file() {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            push(folder.join("SKILL.md"), Thing::Skill, name);
+            continue;
+        }
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().take(MOST).flatten();
+        let mut names: Vec<String> =
+            entries.filter_map(|entry| entry.file_name().into_string().ok()).collect();
+        names.sort();
+        for name in names.into_iter().filter(|name| !name.starts_with('.')) {
+            let file = folder.join(&name).join("SKILL.md");
+            // One stat for each folder. A folder without the file holds something else.
+            if std::fs::symlink_metadata(&file).is_ok() {
+                push(file, Thing::Skill, name);
+            }
+        }
+    }
+    for (part, kind) in
+        [("commands", Thing::Command), ("agents", Thing::Agent), ("output-styles", Thing::OutputStyle)]
+    {
+        for folder in std::iter::once(place.folder.join(part)).chain(named(kind)) {
+            let Some(folder) = look(folder) else { continue };
+            let files = if folder.is_file() { vec![folder.clone()] } else { markdown_in(&folder, 6) };
+            for file in files {
+                let inside = file
+                    .strip_prefix(folder.parent().filter(|_| folder == file).unwrap_or(&folder))
+                    .unwrap_or(&file)
+                    .with_extension("");
+                let parts: Vec<_> = inside.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+                // `git/commit.md` is the command `git:commit`. Folders of agents only sort them.
+                let name = if kind == Thing::Command {
+                    parts.join(":")
+                } else {
+                    parts.last().cloned().unwrap_or_default()
+                };
+                push(file, kind, name);
+            }
+        }
+    }
+}
+
+/// Reads the tops of all files, side by side when there are many.
+fn read_all(found: &mut [Found]) {
+    let threads = std::thread::available_parallelism().map_or(4, |count| count.get()).min(8);
+    let share = found.len().div_ceil(threads).max(32);
+    std::thread::scope(|scope| {
+        let mut shares = found.chunks_mut(share);
+        let own = shares.next();
+        for part in shares {
+            scope.spawn(|| part.iter_mut().for_each(read_top));
+        }
+        own.into_iter().flatten().for_each(read_top);
+    });
+}
+
+fn read_top(found: &mut Found) {
+    found.stamp = Stamp::of(&found.file);
+    found.real = files::canonical(&found.file).unwrap_or_else(|_| found.file.clone());
+    let whole = matches!(found.kind, Thing::Agent | Thing::OutputStyle);
+    found.text = match files::read(&found.file, if whole { LARGEST } else { TOP }) {
+        Ok(content) if content.length > LARGEST => {
+            Err(format!("It is {} KB. The limit is {} KB.", content.length / 1024, LARGEST / 1024))
+        }
+        Ok(content) => {
+            let bytes = if content.is_cut() { text::cut(&content.bytes) } else { &content.bytes };
+            text::decode(bytes).map(|(text, _)| text).map_err(|why| format!("It can't be read: {why}."))
+        }
+        Err(Unread::Missing) => Err("It is gone.".into()),
+        Err(Unread::Unusable(why)) => Err(format!("It can't be read: {why}.")),
+    };
+}
+
+struct Builder<'a> {
+    config: &'a Config,
+    places: &'a [Place],
+    out: Extensions,
+    /// True paths, to load a file once that is found through a link too.
+    seen: HashSet<(PathBuf, Thing)>,
+}
+
+/// What every definition has once its file was read.
+struct Read<H> {
+    entry: Entry,
+    header: H,
+    body: String,
+}
+
+impl Builder<'_> {
+    fn problem(&mut self, origin: &Origin, severity: Severity, line: u32, message: String) {
+        self.out.problems.push(Problem { severity, origin: Origin { line, ..origin.clone() }, message });
+    }
+
+    fn read<H: Shaped + DeserializeOwned>(
+        &mut self,
+        found: Found,
+        own_name: impl Fn(&H) -> Option<String>,
+    ) -> Option<Read<H>> {
+        let place = &self.places[found.place];
+        let kind = found.kind;
+        let origin = Origin { level: place.level, file: found.file.clone(), line: 0 };
+        // Something else outside the project can be reached only by a link.
+        let real = found.real;
+        if self.seen.contains(&(real.clone(), found.kind)) {
+            return None;
+        }
+        let text = match found.text {
+            Ok(text) => text,
+            Err(why) => {
+                self.problem(&origin, Severity::Warning, 0, why);
+                return None;
+            }
+        };
+        let read = front::read(&text);
+        if let Some(fault) = read.fault {
+            self.problem(
+                &origin,
+                Severity::Warning,
+                fault.line,
+                format!("{} It is not loaded.", fault.message),
+            );
+            return None;
+        }
+        let node = read.node.unwrap_or_else(|| Node::new(Kind::Object(Vec::new())));
+        if let Some(line) = empty_tools(&node) {
+            self.problem(&origin, Severity::Warning, line, "`tools:` has nothing behind it. Write `tools: []` for none, or take the line out for the usual ones. It is not loaded.".into());
+            return None;
+        }
+        let node = translated(node);
+        let mut check = Check::new(origin.clone(), None);
+        check.loose = true;
+        let node = check.object(node, fields_of(&H::SHAPE), "");
+        let wrong = check
+            .problems
+            .iter()
+            .any(|problem| problem.message.contains("should be") && problem.message.contains("ools`"));
+        self.out.problems.append(&mut check.problems);
+        if wrong {
+            self.problem(
+                &origin,
+                Severity::Warning,
+                0,
+                "Its list of tools can't be read, so it is not loaded.".into(),
+            );
+            return None;
+        }
+        let header: H = serde_json::from_value(node.to_value()).ok()?;
+        let body = read.body.trim().to_owned();
+        let mut name = own_name(&header).unwrap_or(found.name);
+        if let Err(why) = check_name(&name, found.kind) {
+            self.problem(
+                &origin,
+                Severity::Warning,
+                0,
+                format!("The name `{}` can't be used: {why}. It is not loaded.", clean(&name)),
+            );
+            return None;
+        }
+        if looks_like_another(&name) {
+            self.problem(
+                &origin,
+                Severity::Warning,
+                0,
+                format!("The name `{name}` mixes letters of two alphabets that look the same."),
+            );
+        }
+        let place = &self.places[found.place];
+        if let Some(package) = &place.package {
+            name = format!("{package}:{name}");
+        }
+        if let Some((_, plugin)) = &place.plugin {
+            name = format!("{plugin}:{name}");
+        }
+        let plugin = place.plugin.as_ref().map(|(id, _)| id.clone());
+        let project = self.config.project();
+        let inside = real.starts_with(&project.root) || real.starts_with(&project.main);
+        let outside = place.level.is_project() && !inside;
+        let state = self.state(&origin, found.kind, &name, plugin.as_deref(), outside, &real);
+        // Something held back must not take the place of the same file found elsewhere.
+        if state != State::Held {
+            self.seen.insert((real, kind));
+        }
+        let entry = Entry { name, description: String::new(), origin, plugin, state, hides: Vec::new() };
+        Some(Read { entry, header, body })
+    }
+
+    fn state(
+        &mut self,
+        origin: &Origin,
+        kind: Thing,
+        name: &str,
+        plugin: Option<&str>,
+        outside: bool,
+        real: &Path,
+    ) -> State {
+        let customization = match kind {
+            Thing::Agent => Some(Customization::Agents),
+            Thing::Skill | Thing::Command => Some(Customization::Skills),
+            _ => None,
+        };
+        let own = plugin.is_none() && !matches!(origin.level, Level::Company | Level::BuiltIn);
+        if own && customization.is_some_and(|kind| !self.config.policy().may_customize(kind)) {
+            return State::Refused("Your company allows only its own and those of plugins.".into());
+        }
+        if origin.level.is_project() && (outside || !self.config.trust().trusted) {
+            let trust = self.config.trust();
+            let key = format!("{}.{name}", kind.key());
+            let node = Node::new(Kind::Text(real.to_string_lossy().into_owned()));
+            let print = fingerprint(&key, &node);
+            if !trust.has(&print) {
+                let what = if outside {
+                    format!("a link to {}, outside the project", real.display())
+                } else {
+                    origin.file.display().to_string()
+                };
+                self.out.held.push(HeldBack {
+                    kind: kind.key().into(),
+                    name: name.into(),
+                    what,
+                    origin: origin.clone(),
+                    fingerprint: print,
+                });
+                return State::Held;
+            }
+        }
+        match self.config.switch(kind, name) {
+            Some((Switch::On, _)) | None => State::On,
+            Some((Switch::NameOnly, _)) => State::NameOnly,
+            Some((Switch::PersonOnly, _)) => State::PersonOnly,
+            Some((Switch::Off, by)) => State::Off(by),
+        }
+    }
+
+    /// Rights and hooks that a project's file gives itself count only after a yes to them.
+    fn may_have(&mut self, entry: &Entry, key: &str, what: &Value) -> bool {
+        if !entry.origin.level.is_project()
+            || what.as_array().is_some_and(Vec::is_empty)
+            || what.as_object().is_some_and(|map| map.is_empty())
+        {
+            return true;
+        }
+        let name = format!("{} {key}", entry.name);
+        let print = fingerprint(&name, &Node::new(Kind::Text(what.to_string())));
+        if self.config.trust().has(&print) {
+            return true;
+        }
+        let shown = match what {
+            Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            other => other.to_string(),
+        };
+        let what = clean(&shown);
+        self.out.held.push(HeldBack {
+            kind: "rights".into(),
+            name,
+            what,
+            origin: entry.origin.clone(),
+            fingerprint: print,
+        });
+        false
+    }
+
+    fn skill(&mut self, found: Found, reserved: &[&str]) -> Option<Skill> {
+        let is_command = found.kind == Thing::Command;
+        let kind = found.kind;
+        let folder = found.file.parent().unwrap_or(Path::new("")).to_owned();
+        let place_name = found.name.clone();
+        let Read { mut entry, header, body } = self.read::<SkillHeader>(found, |_| None)?;
+        if entry.plugin.is_none() && reserved.iter().any(|name| key_of(name) == key_of(&entry.name)) {
+            let origin = entry.origin.clone();
+            self.problem(
+                &origin,
+                Severity::Warning,
+                0,
+                format!(
+                    "`/{}` comes with the program and can't be replaced. Give this one another name.",
+                    entry.name
+                ),
+            );
+            return None;
+        }
+        if let Some(name) =
+            header.name.as_deref().filter(|name| kind == Thing::Skill && key_of(name) != key_of(&place_name))
+        {
+            let origin = entry.origin.clone();
+            self.problem(
+                &origin,
+                Severity::Hint,
+                0,
+                format!(
+                    "Its folder is `{place_name}` and its name `{}`. The folder's name counts: type `/{}`.",
+                    clean(name),
+                    entry.name
+                ),
+            );
+        }
+        entry.description = shown(header.description.unwrap_or_else(|| summary(&body)));
+        let allowed = serde_json::to_value(&header.allowed_tools).unwrap_or_default();
+        let hooks = serde_json::to_value(&header.hooks).unwrap_or_default();
+        let on = entry.state.is_on();
+        let allowed_tools = if self.may_have(&entry, "allowed-tools", &allowed) && on {
+            header.allowed_tools
+        } else {
+            Vec::new()
+        };
+        let hooks = if self.may_have(&entry, "hooks", &hooks) && on {
+            hooks_of(header.hooks, &entry)
+        } else {
+            Vec::new()
+        };
+        let for_model = !header.disable_model_invocation && entry.state != State::PersonOnly;
+        Some(Skill {
+            is_command,
+            folder,
+            when_to_use: header.when_to_use.map(shown),
+            argument_hint: header.argument_hint.map(shown),
+            argument_names: header.arguments,
+            for_person: header.user_invocable != Some(false),
+            for_model,
+            allowed_tools,
+            disallowed_tools: header.disallowed_tools,
+            model: header.model.filter(|model| model != "inherit"),
+            effort: header.effort,
+            fork: header.context.as_deref() == Some("fork"),
+            agent: header.agent,
+            background: header.background,
+            paths: header.paths,
+            shell: header.shell,
+            hooks,
+            entry,
+        })
+    }
+
+    fn agent(&mut self, found: Found) -> Option<Agent> {
+        let has_front = found
+            .text
+            .as_ref()
+            .is_ok_and(|text| text.trim_start_matches('\u{feff}').trim_start().starts_with("---"));
+        let Read { mut entry, header, body } =
+            self.read::<AgentHeader>(found, |header| header.name.clone())?;
+        if body.is_empty() && header.description.is_none() || !has_front {
+            let origin = entry.origin.clone();
+            self.problem(
+                &origin,
+                Severity::Warning,
+                0,
+                "It has no front matter with a description, so it is not an agent.".into(),
+            );
+            return None;
+        }
+        entry.description = shown(header.description.clone().unwrap_or_else(|| summary(&body)));
+        let on = entry.state.is_on();
+        let hooks_value = serde_json::to_value(&header.hooks).unwrap_or_default();
+        let hooks = if self.may_have(&entry, "hooks", &hooks_value) && on {
+            hooks_of(header.hooks, &entry)
+        } else {
+            Vec::new()
+        };
+        let mut mcp_servers = servers_of(header.mcp_servers);
+        let inline: Value = mcp_servers
+            .iter()
+            .filter_map(|(name, entry)| Some((name.clone(), serde_json::to_value(entry.as_ref()?).ok()?)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        if !(self.may_have(&entry, "mcpServers", &inline) && on) {
+            mcp_servers.retain(|_, entry| entry.is_none());
+        }
+        let opens = matches!(
+            header.permission_mode,
+            Some(
+                blinkcode_protocol::PermissionMode::Bypass
+                    | blinkcode_protocol::PermissionMode::Auto
+                    | blinkcode_protocol::PermissionMode::AcceptEdits
+            )
+        );
+        let mode = serde_json::to_value(header.permission_mode).unwrap_or_default();
+        let permission_mode =
+            header.permission_mode.filter(|_| !opens || self.may_have(&entry, "permissionMode", &mode) && on);
+        let tools = header.tools.map(|tools| {
+            let mut seen = HashSet::new();
+            tools.into_iter().filter(|tool| seen.insert(tool.clone())).collect()
+        });
+        Some(Agent {
+            tools,
+            disallowed_tools: header.disallowed_tools,
+            model: header.model.filter(|model| model != "inherit"),
+            effort: header.effort,
+            permission_mode,
+            max_turns: header.max_turns,
+            skills: header.skills,
+            mcp_servers,
+            hooks,
+            memory: header
+                .memory
+                .map(|scope| if scope == "user" { MemoryScope::User } else { MemoryScope::Project }),
+            worktree: header.isolation.as_deref() == Some("worktree"),
+            background: header.background,
+            omit_instructions: header.omit_instructions,
+            color: header.color,
+            initial_prompt: header.initial_prompt,
+            prompt: text::show_hidden(&body).0,
+            entry,
+        })
+    }
+
+    fn style(&mut self, found: Found) -> Option<OutputStyle> {
+        let Read { mut entry, header, body } =
+            self.read::<StyleHeader>(found, |header| header.name.clone())?;
+        entry.description = shown(header.description.unwrap_or_else(|| summary(&body)));
+        Some(OutputStyle {
+            entry,
+            keep_coding_instructions: header.keep_coding_instructions,
+            text: text::show_hidden(&body).0,
+        })
+    }
+}
+
+/// Keys of other tools that mean the same.
+fn translated(mut node: Node) -> Node {
+    if let Kind::Object(members) = &mut node.kind {
+        for member in members {
+            let ours = match member.key.as_str() {
+                "whenToUse" | "when-to-use" => "when_to_use",
+                "argumentHint" | "argument_hint" => "argument-hint",
+                "allowedTools" | "allowed_tools" => "allowed-tools",
+                "disableModelInvocation" => "disable-model-invocation",
+                _ => continue,
+            };
+            member.key = ours.into();
+        }
+    }
+    node
+}
+
+/// `tools:` with nothing behind it could mean none or all, so it means neither.
+fn empty_tools(node: &Node) -> Option<u32> {
+    let line = |member: &&crate::jsonc::Member| {
+        matches!(member.key.as_str(), "tools") && member.value.kind == Kind::Null
+    };
+    node.members().iter().find(line).map(|member| member.line)
+}
+
+fn hooks_of(groups: BTreeMap<String, Vec<HookGroup>>, entry: &Entry) -> Vec<Hook> {
+    let mut hooks = Vec::new();
+    for (event, groups) in groups {
+        for group in groups {
+            hooks.extend(group.hooks.into_iter().map(|handler| Hook {
+                event: event.clone(),
+                matcher: group.matcher.clone(),
+                handler,
+                origin: entry.origin.clone(),
+                plugin: None,
+            }));
+        }
+    }
+    hooks
+}
+
+/// `[github, {db: {command: x}}]`, or an object with the servers.
+fn servers_of(value: Option<Value>) -> BTreeMap<String, Option<McpEntry>> {
+    let read = |(name, entry): (String, Value)| {
+        let mut entry = entry;
+        words_to_numbers(&mut entry);
+        (name, serde_json::from_value(entry).ok())
+    };
+    match value {
+        Some(Value::String(names)) => names
+            .split(',')
+            .map(|name| (name.trim().to_owned(), None))
+            .filter(|(name, _)| !name.is_empty())
+            .collect(),
+        Some(Value::Object(servers)) => servers.into_iter().map(read).collect(),
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .flat_map(|item| match item {
+                Value::String(name) => vec![(name, None)],
+                Value::Object(servers) => servers.into_iter().map(read).collect(),
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Front matter holds text only; these three fields hold something else.
+fn words_to_numbers(entry: &mut Value) {
+    for key in ["timeout", "startupTimeout", "alwaysLoad"] {
+        if let Some(value) = entry.get_mut(key)
+            && let Some(parsed) = value.as_str().and_then(|text| text.parse::<Value>().ok())
+        {
+            *value = parsed;
+        }
+    }
+}
+
+fn check_name(name: &str, kind: Thing) -> Result<(), &'static str> {
+    if name.trim().is_empty() {
+        return Err("it is empty");
+    }
+    if name.chars().count() > LONGEST_NAME {
+        return Err("it is longer than 64 letters");
+    }
+    if name.contains(['/', '\\', '\0']) || name.split(':').any(|part| matches!(part, "" | "." | "..")) {
+        return Err("it is a path");
+    }
+    if name.contains(':') && kind != Thing::Command {
+        return Err("a colon stands between a plugin and a name");
+    }
+    if name.starts_with('-') {
+        return Err("it starts with a dash");
+    }
+    if kind != Thing::OutputStyle && name.contains(char::is_whitespace) {
+        return Err("it has a space, and could not be typed. Use a dash");
+    }
+    if name.chars().any(|letter| is_hidden(letter) || letter == '*') {
+        return Err("it has a sign that can't be typed");
+    }
+    Ok(())
+}
+
+/// `rеview` with a Cyrillic letter looks like `review` and is another name.
+fn looks_like_another(name: &str) -> bool {
+    let latin = name.chars().any(|letter| letter.is_ascii_alphabetic());
+    let other = name.chars().any(|letter| matches!(letter, '\u{370}'..='\u{3ff}' | '\u{400}'..='\u{52f}'));
+    latin && other
+}
+
+/// The first line of the text, for a file without a description.
+fn summary(body: &str) -> String {
+    let line = body
+        .lines()
+        .map(|line| line.trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    line.chars().take(200).collect()
+}
+
+fn shown(text: String) -> String {
+    text::show_hidden(&text).0
+}
+
+/// Puts the ones with the same name in order: the first counts, and knows whom it hides.
+fn settle<T>(
+    all: Vec<(usize, T)>,
+    entry: impl Fn(&mut T) -> &mut Entry,
+    first: impl Fn(&T) -> usize,
+    problems: &mut Vec<Problem>,
+) -> Vec<T> {
+    let mut named: BTreeMap<String, Vec<(usize, T)>> = BTreeMap::new();
+    for (rank, mut item) in all {
+        let key = key_of(&entry(&mut item).name);
+        named.entry(key).or_default().push((rank, item));
+    }
+    let mut out = Vec::with_capacity(named.len());
+    for mut same in named.into_values() {
+        // What is held back or off can't hide what works.
+        same.sort_by_cached_key(|(rank, item)| (*rank, first(item)));
+        same.reverse();
+        let usable = same
+            .iter_mut()
+            .position(|(_, item)| !matches!(entry(item).state, State::Held | State::Refused(_)));
+        let (rank, mut best) = same.remove(usable.unwrap_or(0));
+        for (other_rank, mut other) in same {
+            let hidden = entry(&mut other).origin.clone();
+            let best = entry(&mut best);
+            if other_rank == rank && rank > 0 {
+                let message = format!(
+                    "`{}` is here twice; the other one is {}. This one counts.",
+                    best.name,
+                    hidden.file.display()
+                );
+                problems.push(Problem { severity: Severity::Warning, origin: best.origin.clone(), message });
+            }
+            best.hides.push(hidden);
+        }
+        out.push(best);
+    }
+    out
+}
+
+fn built_in_styles() -> Vec<OutputStyle> {
+    let style = |name: &str, description: &str, text: &str| OutputStyle {
+        entry: Entry { name: name.into(), description: description.into(), ..Entry::default() },
+        keep_coding_instructions: true,
+        text: text.into(),
+    };
+    vec![
+        style(
+            "concise",
+            "The result first, in few words",
+            "Write as little as the person needs. Say the result in the first sentence. Leave out what you are about to do, what you just did, and any closing summary. Keep errors, risks and questions complete.",
+        ),
+        style(
+            "explanatory",
+            "Explains the choices in the code along the way",
+            "Teach while you work. Before and after you write code, explain in two or three short points why it is done this way in this project: the pattern it follows, the choice you made, what would break otherwise. Speak about this code and not about programming in general.",
+        ),
+        style(
+            "learning",
+            "Leaves small, interesting parts for you to write",
+            "Help the person learn by doing. When a part of the work holds a real decision and takes five to ten lines, prepare everything around it, mark the place with `TODO(you)`, say what it must do and what to weigh, and ask the person to write it. Then wait, and review what they wrote. Write routine code yourself.",
+        ),
+        style(
+            "proactive",
+            "Acts on sensible guesses and asks less",
+            "Go ahead without asking when a sensible person would guess the same. State a guess in one line and go on. Ask only when a wrong guess would lose work, cost money or be hard to undo.",
+        ),
+    ]
+}
+
+/// The nearest known tool for each name in a list that means nothing. For the list of agents,
+/// once all tools are known.
+pub fn unknown_tools<'k>(tools: &[String], known: &[&'k str]) -> Vec<(String, Option<&'k str>)> {
+    tools
+        .iter()
+        .map(|tool| tool.split('(').next().unwrap_or(tool).trim())
+        .filter(|tool| {
+            !tool.starts_with("mcp__")
+                && *tool != "*"
+                && !known.iter().any(|name| name.eq_ignore_ascii_case(tool))
+        })
+        .map(|tool| (tool.to_owned(), nearest(tool, known.iter().copied())))
+        .collect()
+}

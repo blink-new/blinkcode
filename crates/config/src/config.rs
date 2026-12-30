@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{
     Behavior, Candidate, ExtraPolicy, HeldBack, Kind as Thing, Paths, PermissionRule, Settings, Switch,
-    check::{Check, clean, fields_of},
+    check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Node},
     merge::{force, from_claude, merge, take},
@@ -210,16 +210,32 @@ impl Config {
     /// Says yes to the project and to everything in [`Config::held_back`]. With `keep` it also
     /// counts next time, where [`Trust::can_be_kept`] allows that.
     pub fn trust_project(&self, keep: bool) -> Result<Self, WriteError> {
-        let approved: BTreeSet<String> =
-            self.held_back().iter().map(|held| held.fingerprint.clone()).collect();
+        self.say_yes(self.held_back(), true, keep)
+    }
+
+    /// The same, and to more that waits: [`crate::Extensions::held_back`] and
+    /// [`crate::Instructions::held_back`]. Show everything in one question.
+    pub fn trust_project_with(&self, more: &[HeldBack], keep: bool) -> Result<Self, WriteError> {
+        let all: Vec<HeldBack> = self.held_back().iter().chain(more).cloned().collect();
+        self.say_yes(&all, true, keep)
+    }
+
+    /// Says yes to some things only: one server, or a file outside the project that an
+    /// instruction file imports.
+    pub fn approve(&self, held: &[HeldBack], keep: bool) -> Result<Self, WriteError> {
+        self.say_yes(held, false, keep)
+    }
+
+    fn say_yes(&self, held: &[HeldBack], folder_too: bool, keep: bool) -> Result<Self, WriteError> {
+        let approved: BTreeSet<String> = held.iter().map(|held| held.fingerprint.clone()).collect();
         let mut options = self.options.clone();
         if keep && self.trust.can_be_kept {
             trust::change(&options.paths, &self.trust.folder, |folder| {
-                folder.trusted = true;
+                folder.trusted |= folder_too;
                 folder.approved.extend(approved);
             })?;
         } else {
-            options.session.trusted = true;
+            options.session.trusted |= folder_too;
             options.session.approved.extend(approved);
         }
         Ok(Self::load(options)?)
@@ -351,6 +367,44 @@ impl Config {
         self.write(level, &[Edit::Set(vec!["enabled".into(), kind.key().into(), name.into()], value)])
     }
 
+    /// Programs the settings name with a whole path and that aren't on this computer, for
+    /// `doctor`. Shared settings often hold a path that only one person has.
+    pub fn missing_programs(&self) -> Vec<Problem> {
+        let mut named: Vec<(String, String, Option<Origin>)> = Vec::new();
+        let settings = &self.settings;
+        for (event, groups) in &settings.hooks {
+            for (group, hooks) in groups.iter().enumerate() {
+                for (index, hook) in hooks.hooks.iter().enumerate() {
+                    let (group, index) = (group.to_string(), index.to_string());
+                    let origin = self.origin_at(&["hooks", event, &group, "hooks", &index]);
+                    named.extend(hook.command.clone().map(|line| (format!("hooks.{event}"), line, origin)));
+                }
+            }
+        }
+        for (name, server) in &settings.mcp_servers {
+            let origin = self.origin_at(&["mcpServers", name]);
+            named.extend(server.command.clone().map(|line| (format!("mcpServers.{name}"), line, origin)));
+        }
+        let lines = [
+            ("statusLine", settings.status_line.as_ref().map(|line| line.command.clone())),
+            ("apiKeyHelper", settings.api_key_helper.clone()),
+        ];
+        named.extend(lines.into_iter().filter_map(|(key, line)| Some((key.into(), line?, self.origin(key)))));
+        named
+            .into_iter()
+            .filter_map(|(key, line, origin)| {
+                let program = crate::split_args(&line).into_iter().next()?;
+                let drive = program.as_bytes().get(1) == Some(&b':') && program.contains('\\');
+                let whole = Path::new(&program).is_absolute() || program.starts_with('/') || drive;
+                (whole && !Path::new(&program).exists()).then(|| Problem {
+                    severity: Severity::Warning,
+                    origin: origin.unwrap_or_default(),
+                    message: format!("`{key}` starts {}, which isn't on this computer.", clean(&program)),
+                })
+            })
+            .collect()
+    }
+
     /// The settings file of a level that can be written to.
     pub fn file_of(&self, level: Level) -> Option<PathBuf> {
         match level {
@@ -432,6 +486,21 @@ impl Config {
         let mut options = self.options.clone();
         options.session_edits.extend(edits.iter().cloned());
         Ok(Loader::new(options, Some(self)).load()?)
+    }
+
+    pub(crate) fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// Changes when the settings or what the person approved change.
+    pub(crate) fn reload_marks(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        for source in &self.sources {
+            (&source.file, &source.text).hash(&mut hasher);
+        }
+        (&self.trust.approved, &self.project.cwd).hash(&mut hasher);
+        hasher.finish()
     }
 
     fn examine(&self, level: Level, file: &Path, text: &str) -> Check<'_> {
@@ -806,6 +875,14 @@ impl<'a> Loader<'a> {
             }
             merge(&mut merged, &source.node, fields);
         }
+        for source in &self.sources {
+            for member in source.node.get("hooks").map(Node::members).unwrap_or_default() {
+                if let Some(message) = unknown_event(&member.key) {
+                    let origin = Origin { level: source.level, file: source.file.clone(), line: member.line };
+                    self.problems.push(Problem { severity: Severity::Warning, origin, message });
+                }
+            }
+        }
         let mut cautious = self.problems.iter().any(|problem| problem.severity == Severity::Unsafe);
         let mut settings = protect(&mut merged, &self.sources, cautious, &self.policies);
         if settings.is_none() {
@@ -844,6 +921,56 @@ impl<'a> Loader<'a> {
             stamps: self.stamps,
         }
     }
+}
+
+/// The moments a hook can wait for.
+const EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "PermissionRequest",
+    "PermissionDenied",
+    "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PreSkillShellCommand",
+    "SessionStart",
+    "SessionEnd",
+    "Setup",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+    "SubagentStart",
+    "SubagentStop",
+    "Notification",
+    "PreCompact",
+    "PostCompact",
+    "PreModelRequest",
+    "PostModelRequest",
+    "PreModelSwitch",
+    "PostModelSwitch",
+    "ConfigChange",
+    "CwdChanged",
+    "DirectoryAdded",
+    "FileChanged",
+    "InstructionsLoaded",
+    "WorktreeCreate",
+    "WorktreeRemove",
+    "TaskCreated",
+    "TaskCompleted",
+    "TeammateIdle",
+    "Elicitation",
+    "ElicitationResult",
+    "MessageDisplay",
+];
+
+/// A hook under a misspelled event would guard nothing, and nobody would notice.
+pub(crate) fn unknown_event(event: &str) -> Option<String> {
+    if EVENTS.contains(&event) {
+        return None;
+    }
+    let hint = nearest(event, EVENTS.iter().copied()).map(|near| format!(" Did you mean `{near}`?"));
+    Some(format!("There is no event `{}`, so its hooks never run.{}", clean(event), hint.unwrap_or_default()))
 }
 
 /// A project can't start sessions in a mode that doesn't ask, trusted or not.

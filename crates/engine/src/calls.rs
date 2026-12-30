@@ -263,18 +263,27 @@ impl AgentHost {
             mode,
             cwd: &self.shared.cwd,
         };
-        let (reason, suggested_rule, confinement) = match self.shared.parts.permissions.check(&check) {
-            Verdict::Allow { confinement, .. } => return Ok(confinement),
-            Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
-            Verdict::Ask { reason, .. } if !self.shared.attended => {
-                let reason =
-                    format!("It needs a person's permission, and nobody is here to give it. {reason}");
-                return Err(self.deny(ready, access, reason));
-            }
-            Verdict::Ask { reason, suggested_rule, confinement } => (reason, suggested_rule, confinement),
+        let (reason, suggested_rule, destructive, confinement) =
+            match self.shared.parts.permissions.check(&check) {
+                Verdict::Allow { confinement, .. } => return Ok(confinement),
+                Verdict::Deny { reason } => return Err(self.deny(ready, access, reason)),
+                Verdict::Ask { reason, .. } if !self.shared.attended => {
+                    let reason =
+                        format!("It needs a person's permission, and nobody is here to give it. {reason}");
+                    return Err(self.deny(ready, access, reason));
+                }
+                Verdict::Ask { reason, suggested_rule, destructive, confinement } => {
+                    (reason, suggested_rule, destructive, confinement)
+                }
+            };
+        let question = PermissionQuestion {
+            call: &ready.call,
+            input: &ready.input,
+            access,
+            reason,
+            suggested_rule,
+            destructive,
         };
-        let question =
-            PermissionQuestion { call: &ready.call, input: &ready.input, access, reason, suggested_rule };
         match self.shared.ask_permission(self.id.as_deref(), question, cancel).await {
             None => Err(not_run(id)),
             Some(answered) => match answered.decision {

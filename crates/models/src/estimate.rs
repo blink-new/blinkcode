@@ -1,6 +1,6 @@
 //! How many tokens a text has, without the tokenizer of every maker.
 
-use blinkcode_protocol::{ModelRequest, Part, ToolContent};
+use blinkcode_protocol::{Message, ModelRequest, Part, ToolContent};
 
 /// What a picture counts for, whatever its size in bytes. Makers scale pictures down first.
 const IMAGE_TOKENS: u64 = 1_600;
@@ -62,12 +62,13 @@ pub fn estimate_request(request: &ModelRequest) -> u64 {
                 + estimate_tokens(&tool.input_schema.to_string())
         })
         .sum();
-    let messages: u64 = request
-        .messages
-        .iter()
-        .map(|message| MESSAGE_TOKENS + message.parts.iter().map(estimate_part).sum::<u64>())
-        .sum();
+    let messages: u64 = request.messages.iter().map(|message| estimate_message(message)).sum();
     estimate_tokens(&request.system) + tools + messages
+}
+
+/// The size of one message in a request.
+pub fn estimate_message(message: &Message) -> u64 {
+    MESSAGE_TOKENS + message.parts.iter().map(estimate_part).sum::<u64>()
 }
 
 fn estimate_part(part: &Part) -> u64 {

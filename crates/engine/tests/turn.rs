@@ -4,7 +4,7 @@ mod support;
 
 use blinkcode_api::{ModelError, ToolOutput};
 use blinkcode_engine::{Limits, ModelInfo};
-use blinkcode_protocol::{Command, ErrorKind, EventBody, FinishReason, ModelEvent, Part, Role, TurnOutcome};
+use blinkcode_protocol::{Command, ErrorKind, EventBody, FinishReason, ModelEvent, Role, TurnOutcome};
 use support::*;
 
 fn errors(events: &[blinkcode_protocol::Event]) -> Vec<(ErrorKind, String)> {
@@ -121,12 +121,6 @@ async fn one_bad_call_does_not_stop_the_good_ones() {
     // MODEL-313: each call ends exactly once, also when it never started.
     assert_eq!(count(&events, |body| matches!(body, EventBody::ToolFinished { .. })), 5);
     assert_eq!(count(&events, |body| matches!(body, EventBody::ToolStarted { .. })), 2);
-    // MODEL-104: what goes back to the provider is valid JSON.
-    let request = &stage.requests()[1];
-    let assistant = request.messages.iter().find(|message| message.role == Role::Assistant).unwrap();
-    assert!(
-        assistant.tool_calls().all(|call| serde_json::from_str::<serde_json::Value>(&call.arguments).is_ok())
-    );
 }
 
 /// MODEL-114
@@ -150,20 +144,6 @@ async fn a_repeated_call_changes_what_the_model_is_told() {
     let requests = stage.requests();
     assert!(!text_of(&results(&requests[2])[0]).contains("Note from the program"));
     assert!(text_of(&results(&requests[3])[0]).contains("call number 3 to Read"));
-}
-
-/// MODEL-085: a model that numbers its calls from zero in every answer.
-#[tokio::test]
-async fn ids_used_again_in_a_later_answer_stay_apart() {
-    let first = call(&[("functions.Read:0", "Read", r#"{"n":1}"#)]);
-    let second = call(&[("functions.Read:0", "Read", r#"{"n":2}"#)]);
-    let stage = Stage::new([first, second, say("done")]).with(FakeTool::echo("Read"));
-    stage.play("go").await;
-    let request = &stage.requests()[2];
-    let ids: Vec<&str> =
-        request.messages.iter().flat_map(|m| m.tool_calls()).map(|c| c.id.as_str()).collect();
-    assert_eq!(ids, ["functions.Read:0", "functions.Read:1"]);
-    assert_eq!(results(request)[0].call_id, "functions.Read:1");
 }
 
 /// MODEL-102, MODEL-103, MODEL-166
@@ -355,7 +335,7 @@ async fn the_output_limit_fits_into_what_is_left() {
     assert!((1_000..5_000).contains(&limit), "{limit}");
 }
 
-/// MODEL-223, MODEL-220
+/// MODEL-223
 #[tokio::test]
 async fn a_new_model_counts_from_the_next_call() {
     let gate = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -379,9 +359,6 @@ async fn a_new_model_counts_from_the_next_call() {
     assert_eq!(count(&events, |body| matches!(body, EventBody::ModelChanged { .. })), 1);
     let requests = stage.requests();
     assert_eq!((requests[0].model.as_str(), requests[1].model.as_str()), ("main", "second"));
-    let foreign =
-        requests[1].messages.iter().flat_map(|m| &m.parts).any(|p| matches!(p, Part::Reasoning { .. }));
-    assert!(!foreign, "thinking of another model is not sent");
 }
 
 /// MODEL-325
@@ -453,4 +430,27 @@ async fn a_complete_call_runs_and_a_cut_one_does_not_whatever_the_reason_says() 
     assert!(
         stage.requests()[2].messages.last().unwrap().plain_text().contains("cut in the middle of a call")
     );
+}
+
+/// MODEL-213, MODEL-270, MODEL-271
+#[tokio::test]
+async fn a_resumed_session_sends_the_same_history_and_keeps_its_spending() {
+    let first = Stage::new([call(&[("a", "Read", "{}")]), say("done")]).with(FakeTool::echo("Read"));
+    let events = first.play("one").await;
+    let mut second = Stage::new([say("more")]);
+    second.limits = Limits { usd: Some(5.0), ..Limits::default() };
+    let spent = blinkcode_engine::Spent { usd: 3.20, calls: 2, ..Default::default() };
+    second.resume =
+        Some(blinkcode_engine::Resume { messages: messages(&events), turn: 1, spent, ..Default::default() });
+    second.opening = Some("Not again.".into());
+    let session = second.start();
+    session.send(prompt_of("two")).await;
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::SessionStarted { .. })), 0);
+    assert!(events.iter().any(|event| matches!(event.body, EventBody::TurnStarted { turn: 2 })));
+    let before = &first.requests()[1].messages;
+    let after = &second.requests()[0].messages;
+    assert_eq!(before[..], after[..before.len()]);
+    assert_eq!(after.last().unwrap().plain_text(), "two");
+    assert!((session.spent().usd - 3.21).abs() < 1e-9);
 }

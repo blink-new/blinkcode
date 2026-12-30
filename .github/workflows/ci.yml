@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  # The merge queue tests each pull request together with those ahead of it.
+  merge_group:
   push:
     branches: [main]
 
@@ -45,3 +47,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture
+
+  # The release build aborts on a panic, so what happens then can only be tested in it.
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - run: cargo build --release --locked -p blinkcode-tui
+      - run: cargo nextest run --locked -p blinkcode-tui --test live
+        env:
+          BLINKCODE_PLAY: ${{ github.workspace }}/target/release/blinkcode-play

@@ -51,6 +51,19 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
 }
 
 #[tokio::test]
+async fn a_question_says_when_a_yes_can_destroy_something() {
+    for (tool, wanted) in [("Bash", false), ("Delete", true)] {
+        let stage =
+            Stage::new([call(&[("a", tool, "{}")]), say("done")]).with(FakeTool::echo(tool)).asks_about(tool);
+        let session = stage.start();
+        session.send(prompt_of("go")).await;
+        let question = wait_for(&session, "the question", is_question).await;
+        let EventBody::PermissionRequested { destructive, .. } = question.body else { panic!() };
+        assert_eq!(destructive, wanted, "{tool}");
+    }
+}
+
+#[tokio::test]
 async fn a_no_reaches_the_model_with_the_words_of_the_person() {
     let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("Then I won't.")])
         .with(FakeTool::echo("Bash"))
@@ -460,4 +473,71 @@ async fn a_slow_reader_gets_everything_and_the_pieces_are_merged() {
     }
     assert_eq!(seen, whole);
     assert!(pieces < 25_000, "{pieces}");
+}
+
+/// A command that goes on after its call, and says "it ended" when the gate opens.
+fn background_tool(gate: &Arc<Notify>) -> FakeTool {
+    let gate = Arc::clone(gate);
+    FakeTool::new("Bash", move |_, context| {
+        context.session.background_started("b1", "make serve");
+        let (gate, session) = (Arc::clone(&gate), Arc::clone(&context.session));
+        tokio::spawn(async move {
+            gate.notified().await;
+            session.background_event("b1", "it ended with exit code 0".into(), true);
+        });
+        Ok(blinkcode_api::ToolOutput::text("started as b1"))
+    })
+}
+
+/// AGENT-057: the model is woken, and the notice is never taken for the person's words.
+#[tokio::test]
+async fn a_background_command_that_ends_wakes_the_model() {
+    let gate = Arc::new(Notify::new());
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("Shall I delete it?"), say("It ended.")])
+        .with(background_tool(&gate));
+    let session = stage.start();
+    session.send(prompt_of("serve")).await;
+    until_turn_ends(&session).await;
+    session.idle().await;
+    assert_eq!(stage.requests().len(), 2);
+    gate.notify_one();
+    let events = until_turn_ends(&session).await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::BackgroundFinished { .. })), 1);
+    let note = stage.requests()[2].messages.last().unwrap().plain_text();
+    assert!(note.contains("Background command b1: it ended with exit code 0"));
+    assert!(note.contains("not from the person"));
+    session.idle().await;
+}
+
+#[tokio::test]
+async fn after_an_interrupt_a_notice_waits_for_the_person() {
+    let gate = Arc::new(Notify::new());
+    let hangs = Script::raw([words("Let me ")]).then_hang();
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), hangs, say("Right.")]).with(background_tool(&gate));
+    let session = stage.start();
+    session.send(prompt_of("serve")).await;
+    wait_for(&session, "the second answer", |body| matches!(body, EventBody::TextDelta { .. })).await;
+    session.send(Command::Interrupt).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
+    gate.notify_one();
+    wait_for(&session, "the end", |body| matches!(body, EventBody::BackgroundFinished { .. })).await;
+    session.idle().await;
+    assert_eq!(stage.requests().len(), 2, "nothing started by itself");
+    session.send(prompt_of("what happened?")).await;
+    until_turn_ends(&session).await;
+    let last = stage.requests()[2].messages.last().unwrap().plain_text();
+    assert!(last.contains("it ended with exit code 0") && last.ends_with("what happened?"), "{last}");
+}
+
+/// The front end may ask before the turn has even begun.
+#[tokio::test]
+async fn idle_means_that_everything_sent_before_is_done() {
+    let stage = Stage::new([say("one"), say("two")]);
+    let session = stage.start();
+    session.idle().await;
+    session.send(prompt_of("a")).await;
+    session.idle().await;
+    assert_eq!(stage.requests().len(), 1);
+    session.send(Command::Shutdown).await;
+    session.idle().await;
 }
