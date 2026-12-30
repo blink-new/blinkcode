@@ -10,6 +10,7 @@ cargo nextest run -p blinkcode-testkit    # one crate
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo insta review                        # accept changed screen snapshots, after looking at them
+cargo run -p xtask -- ledger              # which features and edge cases a test proves, and what is missing
 ```
 
 `scripts/dev/box-setup.sh` prepares a fresh Linux machine and creates `tester`, a user without any login.
@@ -33,6 +34,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/update` | New versions: telling about one, installing it when asked, going back |
 | `crates/cli` | The program `blinkcode`: `main.rs` has the table of commands, and each command has its own file or folder |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
+| `xtask` | Checks of this repository, such as the list of features and edge cases. Never part of a release |
 
 `bench/` is Python and measures the finished program and its rivals from outside: [bench/README.md](bench/README.md).
 
@@ -45,7 +47,7 @@ Add a row when you add a crate. Dependencies point one way: front ends → engin
 - No test calls a paid model, needs a login, or reads the real home folder. Give each its own temporary home.
 - A bug fix starts with a test that fails.
 - Never weaken, skip or delete a test to get to green. Never use a fixed sleep: wait for a condition.
-- Say in `docs/parity.md` which test proves the feature.
+- Name what a test proves in the comment above it: `/// F-0112, AGENT-315`. [docs/parity.md](docs/parity.md) has the lists; which rows are proved is worked out from the tests.
 
 **Fast is a feature.** CI fails a change that breaks a limit in `docs/performance.md`.
 - Nothing blocks the thread that draws. Nothing on the way to the first frame reads the network or walks the repository.

@@ -26,6 +26,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Every feature and edge case has its one row, and every id a test names exists. A missing test
+      # never fails it. The page of the run shows what is proved.
+      - run: cargo run -q -p xtask --locked -- ledger --all >> "$GITHUB_STEP_SUMMARY"
 
   test:
     strategy:
