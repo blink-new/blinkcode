@@ -51,6 +51,19 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
 }
 
 #[tokio::test]
+async fn a_question_says_when_a_yes_can_destroy_something() {
+    for (tool, wanted) in [("Bash", false), ("Delete", true)] {
+        let stage =
+            Stage::new([call(&[("a", tool, "{}")]), say("done")]).with(FakeTool::echo(tool)).asks_about(tool);
+        let session = stage.start();
+        session.send(prompt_of("go")).await;
+        let question = wait_for(&session, "the question", is_question).await;
+        let EventBody::PermissionRequested { destructive, .. } = question.body else { panic!() };
+        assert_eq!(destructive, wanted, "{tool}");
+    }
+}
+
+#[tokio::test]
 async fn a_no_reaches_the_model_with_the_words_of_the_person() {
     let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("Then I won't.")])
         .with(FakeTool::echo("Bash"))

@@ -210,16 +210,25 @@ impl Config {
     /// Says yes to the project and to everything in [`Config::held_back`]. With `keep` it also
     /// counts next time, where [`Trust::can_be_kept`] allows that.
     pub fn trust_project(&self, keep: bool) -> Result<Self, WriteError> {
-        let approved: BTreeSet<String> =
-            self.held_back().iter().map(|held| held.fingerprint.clone()).collect();
+        self.say_yes(self.held_back(), true, keep)
+    }
+
+    /// Says yes to some things only: one server, or a file outside the project that an
+    /// instruction file imports.
+    pub fn approve(&self, held: &[HeldBack], keep: bool) -> Result<Self, WriteError> {
+        self.say_yes(held, false, keep)
+    }
+
+    fn say_yes(&self, held: &[HeldBack], folder_too: bool, keep: bool) -> Result<Self, WriteError> {
+        let approved: BTreeSet<String> = held.iter().map(|held| held.fingerprint.clone()).collect();
         let mut options = self.options.clone();
         if keep && self.trust.can_be_kept {
             trust::change(&options.paths, &self.trust.folder, |folder| {
-                folder.trusted = true;
+                folder.trusted |= folder_too;
                 folder.approved.extend(approved);
             })?;
         } else {
-            options.session.trusted = true;
+            options.session.trusted |= folder_too;
             options.session.approved.extend(approved);
         }
         Ok(Self::load(options)?)
@@ -432,6 +441,17 @@ impl Config {
         let mut options = self.options.clone();
         options.session_edits.extend(edits.iter().cloned());
         Ok(Loader::new(options, Some(self)).load()?)
+    }
+
+    /// Changes when the settings or what the person approved change.
+    pub(crate) fn reload_marks(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        for source in &self.sources {
+            (&source.file, &source.text).hash(&mut hasher);
+        }
+        (&self.trust.approved, &self.project.cwd).hash(&mut hasher);
+        hasher.finish()
     }
 
     fn examine(&self, level: Level, file: &Path, text: &str) -> Check<'_> {
