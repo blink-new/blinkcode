@@ -12,12 +12,9 @@
 //! ```
 
 mod failure;
-<<<<<<< HEAD
-mod public;
-=======
 #[cfg(target_os = "linux")]
 mod mozilla;
->>>>>>> feat/tools-files
+mod public;
 mod settings;
 
 use std::{fs, sync::Arc, time::Duration};
