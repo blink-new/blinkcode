@@ -105,10 +105,12 @@ pub struct Assembled {
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
     /// What the person should know before they start. Without a screen it was printed already.
-    #[allow(dead_code, reason = "only the screen reads them")]
     pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
+    pub config: Config,
+    /// What the project brings and the person has not said yes to. It is off.
+    pub held: Vec<HeldBack>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -159,6 +161,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
     let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
     opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
+    let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
     }
@@ -217,6 +220,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         tokens: cli.max_tokens,
     };
     let folder = cwd.clone();
+    let mut held = config.held_back().to_vec();
+    held.extend([held_by_files, held_by_words].concat());
     let session = Session::start(
         parts,
         SessionOptions {
@@ -242,7 +247,15 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             agents,
         },
     );
-    Ok(Assembled { session, session_id, start, notes: notes.into_kept(), scratch: saved.scratch })
+    Ok(Assembled {
+        session,
+        session_id,
+        start,
+        notes: notes.into_kept(),
+        scratch: saved.scratch,
+        config,
+        held,
+    })
 }
 
 fn failed(error: StoreError) -> Failure {

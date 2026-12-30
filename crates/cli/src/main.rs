@@ -33,6 +33,8 @@ use headless::args::RunArgs;
 struct Arguments {
     #[command(flatten)]
     run: RunArgs,
+    #[command(flatten)]
+    screen: interactive::ScreenArgs,
     /// Work in this folder instead of the one you are in
     #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
     folder: Option<PathBuf>,
@@ -67,7 +69,7 @@ fn main() -> Exit {
     }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
-        None => interactive::run(),
+        None => interactive::run(arguments.run, &arguments.screen),
         Some(Command::Login(arguments)) => login::run(arguments),
         Some(Command::Logout(arguments)) => logout::run(arguments),
         Some(Command::Auth(arguments)) => auth::run(arguments),
