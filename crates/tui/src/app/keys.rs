@@ -9,6 +9,8 @@ use crate::{
 
 /// How many rows one turn of the wheel moves.
 const WHEEL: isize = 3;
+/// Nobody presses two keys within this time.
+const BY_HAND_MS: u64 = 15;
 /// A click that comes with the window to the front is meant for the window.
 const CLICK_MS: u64 = 300;
 /// How many results a list asks for.
@@ -89,6 +91,8 @@ impl App {
         self.menu = None;
         if self.panel_covers_prompt() {
             self.uncover_prompt();
+        } else if self.covered.is_some() {
+            self.uncover_draft();
         } else if self.turn.as_ref().is_some_and(|turn| !turn.is_stopping) {
             self.stop();
         } else if !self.draft.is_empty() {
@@ -182,11 +186,24 @@ impl App {
     fn prompt_key(&mut self, key: Key) {
         let is_plain = !(key.shift || key.alt || key.ctrl);
         match key.code {
+            Code::Enter if is_plain && self.ends_in_backslash() => {
+                self.draft.key(Code::Backspace.into());
+                self.draft.type_text("\n");
+            }
             Code::Enter if is_plain => self.send(),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
             // From an agent the way back is to the main conversation, not to stop its work.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.turn.is_some() => self.stop(),
+            Code::Escape => self.escape(),
+            Code::Tab if key.shift => self.next_mode(),
+            Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
+                self.transcript.page(&keys_page())
+            }
+            Code::Char('s') if key.ctrl => self.put_aside(),
+            Code::Char('p') if key.ctrl => self.type_command("/"),
+            Code::Char('p') if key.alt => self.type_command("/model "),
+            Code::Char('t') if key.alt => self.type_command("/effort "),
             Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => self.queue_draft(),
             Code::Char('g') if key.ctrl => self.effects.push(Effect::Edit(self.draft.for_editor())),
             Code::Char('r') if key.ctrl => self.open_history(),
@@ -204,13 +221,19 @@ impl App {
             Code::Up if is_plain && !self.draft.go_row(false) => self.older(),
             Code::Down if is_plain && !self.draft.go_row(true) => self.newer(),
             Code::Up | Code::Down if is_plain => {}
-            Code::Char('p') if key.ctrl => self.older(),
-            Code::Char('n') if key.ctrl => self.newer(),
             _ => self.edit_draft(key),
         }
     }
 
+    /// A backslash and then Enter is a new line, as in a shell. In a paste that comes as keys
+    /// the two belong to the text, and arrive at once.
+    fn ends_in_backslash(&self) -> bool {
+        let before = &self.draft.text()[..self.draft.cursor()];
+        before.ends_with('\\') && self.now.saturating_sub(self.typed_at) > BY_HAND_MS
+    }
+
     pub(super) fn edit_draft(&mut self, key: Key) {
+        self.typed_at = self.now;
         let was_empty = self.draft.is_empty();
         self.draft.key(key);
         match key.code {
@@ -223,9 +246,91 @@ impl App {
             Code::Backspace | Code::Delete => self.complete(key),
             _ => self.menu = None,
         }
+        if self.draft.is_empty() {
+            self.uncover_draft();
+        }
+    }
+
+    /// Begin a command with a key. What was being written waits, and comes back afterwards.
+    fn type_command(&mut self, start: &str) {
+        if self.covered.is_none() {
+            self.covered = Some(std::mem::take(&mut self.draft));
+        }
+        self.draft.take();
+        start.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+    }
+
+    fn uncover_draft(&mut self) {
+        if let Some(draft) = self.covered.take() {
+            self.draft = draft;
+            self.is_command = false;
+            self.menu = None;
+        }
+    }
+
+    /// Put a draft aside, or bring the last one back.
+    fn put_aside(&mut self) {
+        if self.draft.is_empty() {
+            match self.aside.pop() {
+                Some(draft) => self.draft = draft,
+                None => self.say("Nothing was put aside"),
+            }
+        } else {
+            self.aside.push(std::mem::take(&mut self.draft));
+            self.menu = None;
+            self.say("Put aside. ctrl+s on an empty prompt brings it back");
+        }
+    }
+
+    /// Esc with nothing to stop or to close: twice empties the draft, and with an empty one it
+    /// goes back in the conversation.
+    fn escape(&mut self) {
+        let is_second = self.now <= self.escaping_until;
+        self.escaping_until = if is_second { 0 } else { self.now + LEAVE_MS };
+        match (self.draft.is_empty(), is_second) {
+            (false, false) => self.say("esc again empties the prompt"),
+            (false, true) => {
+                let text = self.draft.full_text();
+                self.remember(&text);
+                self.draft.take();
+                self.say("Emptied. Up brings it back");
+            }
+            (true, false) if self.transcript.prompts().next().is_some() => {
+                self.say("esc again goes back to an earlier prompt");
+            }
+            (true, false) => {}
+            (true, true) => {
+                self.unsent = Some(std::mem::take(&mut self.draft));
+                self.said = None;
+                self.menu = Some(Menu::new(Kind::Turn, 0));
+                self.search(String::new());
+            }
+        }
+    }
+
+    /// The modes in the order of what may happen without a question. The one without any
+    /// limits isn't one key away.
+    fn next_mode(&mut self) {
+        const MODES: [PermissionMode; 4] = [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Plan,
+            PermissionMode::Auto,
+        ];
+        let now = self.wanted_mode.unwrap_or(self.mode);
+        let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| (at + 1) % MODES.len());
+        self.wanted_mode = Some(MODES[at]);
+        self.commands.push(Command::SetPermissionMode { mode: MODES[at] });
     }
 
     fn send(&mut self) {
+        self.send_draft();
+        if self.draft.is_empty() {
+            self.uncover_draft();
+        }
+    }
+
+    fn send_draft(&mut self) {
         if self.draft.is_blank() {
             return;
         }
@@ -328,6 +433,7 @@ impl App {
             Asked::Trust => self.open(What::Trust(trust::Question::new(self.held.clone()))),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
+            Asked::Status => self.effects.push(Effect::Status),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true
@@ -344,10 +450,7 @@ impl App {
     }
 
     fn show_help(&mut self) {
-        let mut help = String::from("**Keys**\n\n| | |\n|---|---|\n");
-        for (keys, what) in KEYS {
-            help.push_str(&format!("| {keys} | {what} |\n"));
-        }
+        let mut help = keys_page();
         help.push_str("\n**Commands**\n\n| | |\n|---|---|\n");
         for builtin in BUILTINS {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
@@ -408,7 +511,7 @@ impl App {
 
     /// Open, change or close the list to fit what stands before the cursor.
     fn complete(&mut self, key: Key) {
-        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::History) {
+        if self.menu.as_ref().is_some_and(|menu| matches!(menu.kind, Kind::History | Kind::Turn)) {
             return self.search(self.draft.text().to_owned());
         }
         let before = &self.draft.text()[..self.draft.cursor()];
@@ -509,6 +612,13 @@ impl App {
         let all: Vec<Item> = match kind {
             Kind::Command => self.all_commands(),
             Kind::Argument => self.arguments(),
+            Kind::Turn => {
+                let prompt = |(seq, text): (u64, &str)| Item {
+                    value: Some(seq.to_string()),
+                    ..Item::new(text::prose(text).replace('\n', " "), "")
+                };
+                self.transcript.prompts().map(prompt).collect()
+            }
             _ => {
                 self.history.iter().rev().map(|prompt| Item::new(prompt, "").that_wants_more(true)).collect()
             }
@@ -564,7 +674,7 @@ impl App {
     /// Returns false for keys that go on to the prompt.
     fn menu_key(&mut self, key: Key) -> bool {
         let Some(menu) = &mut self.menu else { return false };
-        let is_history = menu.kind == Kind::History;
+        let is_history = matches!(menu.kind, Kind::History | Kind::Turn);
         match key.code {
             Code::Up => menu.go(false),
             Code::Down => menu.go(true),
@@ -575,6 +685,7 @@ impl App {
                 if is_history {
                     self.draft = self.unsent.take().unwrap_or_default();
                 }
+                self.uncover_draft();
             }
             Code::Tab => self.take_item(false),
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
@@ -603,11 +714,21 @@ impl App {
                 self.is_command = item.label.starts_with('/');
                 (self.browsing, self.unsent) = (None, None);
             }
+            Kind::Turn => {
+                self.draft = self.unsent.take().unwrap_or_default();
+                let to_event = item.value.and_then(|seq| seq.parse().ok());
+                self.commands.push(Command::PlanRewind { to_event });
+            }
             Kind::File => {
                 // A folder goes on: its files come next.
                 let is_folder = item.label.ends_with('/');
-                self.draft
-                    .complete(menu.from, &format!("{}{}", item.label, if is_folder { "" } else { " " }));
+                let file = match (is_folder, item.label.contains(char::is_whitespace)) {
+                    (true, _) => item.label.clone(),
+                    // Without quotes nobody could tell where the name ends.
+                    (_, true) => format!("\"{}\" ", item.label),
+                    _ => format!("{} ", item.label),
+                };
+                self.draft.complete(menu.from, &file);
                 if is_folder {
                     self.menu = Some(Menu::new(Kind::File, menu.from));
                     self.search(item.label);
@@ -684,16 +805,17 @@ impl App {
                 None
             }
         };
-        if let Some((request_id, decision)) = answer {
+        if let Some(question::Answered { request_id, decision, frees_edits }) = answer {
+            if frees_edits {
+                // Before the answer, so that it holds for the next edit already.
+                self.commands.push(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits });
+            }
             self.commands.push(Command::Permission { request_id, decision });
         }
     }
 
     pub(super) fn open(&mut self, what: What) {
         self.panel = Some(Panel { what, selected: 0, quiet_since: None });
-        if !self.draft.is_empty() {
-            self.uncover_prompt();
-        }
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
@@ -721,8 +843,9 @@ impl App {
     }
 
     fn panel_key(&mut self, key: Key) {
-        let counts = self.panel_is_armed() && !key.repeat && !key.burst && self.draft.is_empty();
         let covers = self.panel_covers_prompt();
+        let is_empty = self.draft.is_empty();
+        let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
         let (count, leaves, trusts) = match &panel.what {
             What::Takeover(_) => (3, 2, false),
@@ -743,7 +866,8 @@ impl App {
             return self.take_panel(choice);
         }
         panel.quiet_since = panel.quiet_since.map(|_| self.now);
-        if covers && answer.is_some() && !key.burst {
+        let goes_on_writing = !is_empty && matches!(key.code, Code::Char(_));
+        if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.
             return;
         }
@@ -783,6 +907,11 @@ impl App {
     }
 }
 
+fn keys_page() -> String {
+    let rows = KEYS.iter().map(|(keys, what)| format!("| {keys} | {what} |\n"));
+    format!("**Keys**\n\n| | |\n|---|---|\n{}", rows.collect::<String>())
+}
+
 /// Is `name` this command, or another word for it?
 fn is(command: &str, name: &str) -> bool {
     commands::find(name).is_some_and(|builtin| builtin.name == command)
@@ -791,7 +920,7 @@ fn is(command: &str, name: &str) -> bool {
 /// The keys that the help shows.
 const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
-    ("shift+enter, ctrl+j", "New line"),
+    ("shift+enter, ctrl+j, \\ and enter", "New line"),
     ("tab", "While it works: send this after it is done. Up takes it back"),
     ("ctrl+t", "The agents: open one, answer it, stop it"),
     ("ctrl+g", "Write the prompt in your own editor"),
@@ -799,6 +928,11 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+c", "Stop, then clear the prompt, then leave"),
     ("@", "Name a file or folder"),
     ("/", "Commands"),
+    ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
+    ("shift+tab", "What it may do without asking: the next mode"),
+    ("alt+p, alt+t", "Another model; how long it thinks"),
+    ("ctrl+s", "Put the prompt aside, and bring it back"),
+    ("esc esc", "Empty the prompt. With an empty one: go back to an earlier prompt"),
     ("up, down", "Earlier prompts"),
     ("ctrl+r", "Search earlier prompts"),
     ("ctrl+o", "Read: move, open, search and copy. Beside a long paste: show it as text"),
