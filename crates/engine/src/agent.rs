@@ -254,14 +254,12 @@ impl Agent {
         let files = Arc::clone(&shared.parts.files);
         let count = tokio::task::spawn_blocking(move || files.changed_since(from.event)).await;
         let answer = self.history.last_answer();
-        let review = self.review.clone().map(|(review, at)| {
-            // What was found was not left as it was. Whether that was right, the checks tell.
-            let repaired = !review.passed && shared.evidence.changed_after(at);
-            if repaired {
-                Review { passed: true, summary: format!("{} It was changed after that.", review.summary) }
-            } else {
-                review
+        let review = self.review.clone().map(|(mut review, at)| {
+            // Whether the repair was right, nobody but the checks can tell.
+            if !review.passed && shared.evidence.changed_after(at) {
+                review.summary.push_str(" Changed after that, and not reviewed again.");
             }
+            review
         });
         let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });

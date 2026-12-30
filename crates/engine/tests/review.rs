@@ -36,8 +36,8 @@ async fn what_a_reviewer_finds_is_repaired_before_the_receipt() {
     let stage = stage([edit(), say("Done."), edit(), say("Repaired.")], &[say(FOUND)]);
     let events = stage.play("Handle every date").await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
-    let summary = "A date in the past is missing. It was changed after that.";
-    assert_eq!(review(&events), Some(Review { passed: true, summary: summary.into() }));
+    let summary = "A date in the past is missing. Changed after that, and not reviewed again.";
+    assert_eq!(review(&events), Some(Review { passed: false, summary: summary.into() }));
     let asked = stage.requests();
     let reviewer = asked.iter().find(|request| request.system.starts_with("You review a change")).unwrap();
     let sent = reviewer.messages[0].plain_text();
