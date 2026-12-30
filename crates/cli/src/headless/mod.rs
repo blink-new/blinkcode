@@ -28,7 +28,7 @@ mod schema;
 pub mod stdin;
 
 use args::{InputFormat, OutputFormat, RunArgs};
-use schema::{CORRECTIONS, Schema};
+use schema::{ATTEMPTS, Schema};
 
 /// How long a run waits for background commands that say nothing.
 const BACKGROUND: Duration = Duration::from_secs(10 * 60);
@@ -311,7 +311,7 @@ impl Report {
                 self.structured = Some(value);
                 Fit::Settled
             }
-            Err(problem) if self.misfits < CORRECTIONS => {
+            Err(problem) if self.misfits + 1 < ATTEMPTS => {
                 self.misfits += 1;
                 Fit::Correct(problem)
             }

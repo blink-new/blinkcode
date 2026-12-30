@@ -14,6 +14,7 @@ mod secret_field;
 mod session;
 mod uninstall;
 mod update;
+mod words;
 
 use clap::{Parser, Subcommand};
 use exit::Exit;
@@ -55,7 +56,14 @@ enum Command {
 
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
-    let arguments = Arguments::parse();
+    let mut arguments = Arguments::parse();
+    if let Some(folder) = &arguments.run.cd
+        && let Err(error) = std::env::set_current_dir(folder)
+    {
+        out::error(&format!("-C: can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
+    arguments.run.prompt = arguments.run.prompt.map(|prompt| words::visible(&prompt));
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
