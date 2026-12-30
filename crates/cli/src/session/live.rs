@@ -49,7 +49,8 @@ impl Live {
         Arc::clone(&state.config)
     }
 
-    fn is_broken(&self) -> bool {
+    /// The company's file can't be read right now.
+    pub fn is_broken(&self) -> bool {
         self.state().broken.is_some()
     }
 

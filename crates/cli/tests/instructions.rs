@@ -154,3 +154,23 @@ async fn imports_are_read_and_what_is_wrong_with_them_is_named() {
         assert!(said.contains(part), "{part} in: {said}");
     }
 }
+
+/// F-0114: a rule for certain files waits until one of them was read, and one without `paths` is
+/// there from the start.
+#[tokio::test]
+async fn a_rule_for_certain_files_comes_with_them() {
+    let stage = Stage::new([]).await;
+    stage.write(".claude/rules/always.md", "words for everything");
+    stage.write(".claude/rules/web.md", "---\npaths: \"**/*.ts\"\n---\nwords for typescript");
+    let (other, script) = (stage.write("a.py", "1"), stage.write("src/a.ts", "1"));
+    for (id, file) in [("c1", other), ("c2", script)] {
+        stage.model.push(Reply::tool_calls(&[(id, "Read", json!({"file_path": file}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "look"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked: Vec<String> = stage.asked().iter().map(ToString::to_string).collect();
+    assert!(asked[0].contains("words for everything"));
+    let has_rule: Vec<bool> = asked.iter().map(|asked| asked.contains("words for typescript")).collect();
+    assert_eq!(has_rule, [false, false, true]);
+}

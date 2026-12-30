@@ -20,12 +20,14 @@ pub struct Manners {
     pub lasts: u64,
     /// Keep the MCP server from saying where to sign in.
     pub no_hint: bool,
+    /// Letters after each token, because real ones are long.
+    pub padding: usize,
     pub scope: &'static str,
 }
 
 impl Default for Manners {
     fn default() -> Self {
-        Self { metadata: json!({}), lasts: 3600, no_hint: false, scope: "read" }
+        Self { metadata: json!({}), lasts: 3600, no_hint: false, padding: 0, scope: "read" }
     }
 }
 
@@ -92,7 +94,9 @@ fn answer(request: &Request, base: &str, manners: &Manners, books: &mut Books) -
     let form = request.form();
     let new_token = |books: &mut Books, scope: &str| {
         books.count += 1;
-        let (access, refresh) = (format!("access{}", books.count), format!("refresh{}", books.count));
+        let end = "x".repeat(manners.padding);
+        let (access, refresh) =
+            (format!("access{}{end}", books.count), format!("refresh{}{end}", books.count));
         books.valid.insert(access.clone());
         books.refresh.insert(refresh.clone());
         books.granted.insert(access.clone(), scope.to_owned());

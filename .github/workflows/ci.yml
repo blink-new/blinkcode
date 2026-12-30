@@ -43,6 +43,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
       - uses: taiki-e/install-action@nextest
+      # A real keychain for the sign-in tests. macOS and Windows have theirs.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dbus gnome-keyring
       - run: cargo nextest run --workspace --locked --no-fail-fast
 
   bench:
