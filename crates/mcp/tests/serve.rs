@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::{process::Stdio, time::Duration};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use support::{Bench, until};
@@ -56,7 +56,7 @@ async fn a_call_ends_when_nobody_wants_it_any_more() {
     }
     until("the second call runs", || by_hand(&bench).contains("run Wait")).await;
     drop(input);
-    let ended = tokio::time::timeout(Duration::from_secs(8), child.wait()).await;
+    let ended = tokio::time::timeout(support::PATIENCE, child.wait()).await;
     assert!(ended.unwrap().unwrap().success());
     assert!(by_hand(&bench).contains("stopped\nended"), "{}", by_hand(&bench));
 }

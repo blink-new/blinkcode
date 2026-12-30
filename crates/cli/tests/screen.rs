@@ -40,6 +40,42 @@ async fn a_person_asks_and_a_file_is_changed() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// STATE-003, TUI-235: the plan first, then the file and the prompt are back, and a redo returns
+/// to what was undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_gives_the_file_and_the_prompt_back_and_redo_returns() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("greeting.txt", "hello wrold\n");
+    let path = path.to_str().unwrap();
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
+    stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
+    stage.model.push(Reply::text("Fixed."));
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    terminal.wait_for("/undo takes back changes to files").unwrap();
+    say(&terminal, "fix the typo");
+    terminal.wait_for("Fixed.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+
+    say(&terminal, "/undo");
+    terminal.wait_for("1 file goes back, nothing is lost").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n", "a plan changes nothing");
+    let takes_keys = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
+    terminal.wait_until("the plan to take keys", takes_keys).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let is_back = |screen: &str| screen.contains("› fix the typo") && !screen.contains("Fixed.");
+    terminal.wait_until("the prompt to be there to change", is_back).unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello wrold\n");
+
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "/redo");
+    terminal.wait_for("Fixed.").unwrap();
+    assert_eq!(stage.read("greeting.txt"), "hello world\n");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// CC-005, CC-731: the next start shows what was said, and the model still knows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_goes_on_after_a_restart() {

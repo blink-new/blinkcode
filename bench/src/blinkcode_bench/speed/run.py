@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .. import tokens, wire
+from .. import source, tokens, wire
 from ..model_server import ModelServer
 from ..script import Scene, streamed_words
 from .screen import Replay, shows
@@ -83,18 +83,9 @@ def docker(*arguments: str, check: bool = True) -> str:
     return done.stdout.strip()
 
 
-def _compile() -> None:
-    """Blink Code has no release yet, so its release build is made from this checkout."""
-    target = "x86_64-unknown-linux-musl"
-    subprocess.run(["rustup", "target", "add", target], cwd=ROOT.parent, check=True)
-    command = ["cargo", "build", "--release", "--locked", "--bin", "blinkcode", "--target", target]
-    subprocess.run(command, cwd=ROOT.parent, check=True)
-    shutil.copy(ROOT.parent / "target" / target / "release" / "blinkcode", HARNESSES / "blinkcode")
-
-
 def build(program: Program) -> None:
     if program.from_source:
-        _compile()
+        shutil.copy(source.build(), HARNESSES / "blinkcode")
     docker("build", "-q", "--build-arg", f"PROGRAM={program.key}", "-t", program.image, str(HARNESSES))
 
 
