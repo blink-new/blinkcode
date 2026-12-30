@@ -1,4 +1,6 @@
-use serde::Serialize;
+use blinkcode_config::HeldBack;
+use serde::{Serialize, Serializer};
+use serde_json::json;
 
 use crate::Scope;
 
@@ -24,7 +26,7 @@ pub struct ServerStatus {
     pub last_output: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ServerState {
     /// Switched off by the person.
@@ -39,6 +41,12 @@ pub enum ServerState {
     /// address. Show the review, then call [`Mcp::approve_server`](crate::Mcp::approve_server).
     NeedsApproval {
         review: ServerReview,
+    },
+    /// Something it runs is new or changed since the person's yes, so it was not started. Show
+    /// this, give it to `Config::approve`, then call [`Mcp::reload`](crate::Mcp::reload).
+    HeldBack {
+        #[serde(serialize_with = "write_question")]
+        question: Box<HeldBack>,
     },
     /// Its tools are known from last time. It starts when one of them is used.
     Ready,
@@ -81,4 +89,12 @@ pub struct ToolChange {
     pub name: String,
     pub before: String,
     pub after: String,
+}
+
+/// What a person needs to judge it.
+fn write_question<S: Serializer>(question: &HeldBack, to: S) -> Result<S::Ok, S::Error> {
+    let files = question.files.iter();
+    let files = files.map(|file| json!({"path": file.path, "before": file.before, "now": file.now}));
+    let files: Vec<_> = files.collect();
+    json!({"what": question.what, "files": files, "unclear": question.unclear}).serialize(to)
 }

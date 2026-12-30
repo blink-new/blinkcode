@@ -16,8 +16,8 @@ use std::{
 use blinkcode_api::{Tool, ToolError, ToolOutput};
 use blinkcode_config::{Cleared, Config, Paths, Start};
 use blinkcode_mcp::{
-    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Sample, SampleRequest, Scope,
-    ServerEntry, ServerState, ServerStatus, Settings, Toolset,
+    Address, Answer, Choices, Error, Form, Host, LogLevel, Mcp, Options, Refusal, Sample, SampleRequest,
+    Scope, ServerEntry, ServerState, ServerStatus, Settings, Toolset,
 };
 use blinkcode_protocol::{Access, ToolContent};
 use nothing::context;
@@ -35,6 +35,8 @@ pub struct Memory {
     pub trusted: AtomicBool,
     /// What the files say by now, when that is not what was read.
     pub swapped: Mutex<Option<Value>>,
+    /// Every server that was asked about before a start, in order.
+    pub asked: Mutex<Vec<String>>,
     pub folder: PathBuf,
 }
 
@@ -83,7 +85,8 @@ impl Settings for Memory {
     }
 
     /// The real check, with the entry as the person's own setting.
-    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String> {
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal> {
+        self.asked.lock().unwrap().push(server.name.clone());
         let paths = Paths {
             config: self.folder.join("config"),
             data: self.folder.join("config-data"),
@@ -100,8 +103,7 @@ impl Settings for Memory {
         let servers = config.mcp_servers(&config.find_extensions(&[]));
         let found = servers.iter().find(|found| found.name == server.name);
         let found = found.ok_or_else(|| format!("{:?}", config.problems()))?;
-        let cleared = config.clear_to_start(Start::Server(found), &self.folder.join("project"));
-        cleared.map_err(|held| format!("it waits for a yes: {}", held.what))
+        Ok(config.clear_to_start(Start::Server(found), &self.folder.join("project"))?)
     }
 }
 
@@ -175,6 +177,7 @@ impl Bench {
             denied: Mutex::default(),
             trusted: AtomicBool::new(true),
             swapped: Mutex::default(),
+            asked: Mutex::default(),
             folder: folder.path().to_owned(),
         });
         let person = Arc::new(Person::default());

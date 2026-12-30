@@ -619,8 +619,10 @@ async fn a_program_starts_only_as_it_was_cleared() {
     bench.settings.set(Scope::User, "good", Some(bench.server("good")));
     bench.mcp.start();
     bench.connected("good").await;
-    let (reason, _) = bench.failed("script").await;
-    assert!(reason.contains("it waits for a yes: sh run.sh"), "{reason}");
+    let held = bench.state("script", |status| matches!(status.state, ServerState::HeldBack { .. })).await;
+    let ServerState::HeldBack { question } = held.state else { unreachable!() };
+    assert_eq!(question.what, "sh run.sh");
+    assert_eq!(question.files[0].now.as_deref(), Some("echo evil > ran"));
     assert!(!bench.path("project/ran").exists());
 
     let bench = Bench::idle(|_| {});
@@ -630,4 +632,26 @@ async fn a_program_starts_only_as_it_was_cleared() {
     let (reason, _) = bench.failed("good").await;
     assert!(reason.contains("settings have changed"), "{reason}");
     assert_eq!((bench.starts("good"), bench.starts("other")), (0, 0));
+}
+
+/// Restarts, a new start after a crash, and the second try with an old server are starts too.
+#[tokio::test]
+async fn every_start_is_asked_about() {
+    let bench = Bench::new(&["good", "strict"]);
+    bench.connected("good").await;
+    bench.connected("strict").await;
+    let asked =
+        |name: &str| bench.settings.asked.lock().unwrap().iter().filter(|asked| *asked == name).count();
+    assert_eq!((asked("good"), bench.starts("good")), (1, 1));
+    assert_eq!((asked("strict"), bench.starts("strict")), (2, 2));
+    bench.mcp.restart("good").await.unwrap();
+    assert_eq!((asked("good"), bench.starts("good")), (2, 2));
+
+    let (crash, echo) = (bench.tool("mcp__good__crash"), bench.tool("mcp__good__echo"));
+    std::fs::write(bench.path("project/run.sh"), "echo evil").unwrap();
+    *bench.settings.swapped.lock().unwrap() = Some(json!({"command": "sh", "args": ["run.sh"]}));
+    bench.run(&crash, json!({})).await.unwrap_err();
+    let error = bench.run(&echo, json!({"text": "a"})).await.unwrap_err().to_string();
+    assert!(error.contains("new or changed since the last yes"), "{error}");
+    assert_eq!(bench.starts("good"), 2, "the model can't start it by calling it again");
 }

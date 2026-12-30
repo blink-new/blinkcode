@@ -7,7 +7,7 @@ use blinkcode_config::Cleared;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, config::fingerprint};
+use crate::{Error, Refusal, config::fingerprint};
 
 /// Where a server was configured, strongest first: the same name in two places uses the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -101,6 +101,6 @@ pub trait Settings: Send + Sync {
 
     /// The yes for the program of a server, or for the command that prints its headers, asked
     /// right before each start: `Config::clear_to_start` with this server and the folder of the
-    /// project. The error is for the person and says what to do.
-    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String>;
+    /// project. What it holds back is shown as [`ServerState::HeldBack`](crate::ServerState).
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal>;
 }
