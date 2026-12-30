@@ -80,6 +80,7 @@ impl Plain {
                 reason,
                 suggested_rule,
                 destructive,
+                secret: _,
             } => {
                 let permission = Permission {
                     request_id: request_id.clone(),

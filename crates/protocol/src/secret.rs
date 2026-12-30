@@ -8,6 +8,9 @@ use std::{borrow::Cow, fmt, ops::Range};
 pub struct Secret(String);
 
 impl Secret {
+    /// A shorter one is not hidden in text, where it would be an ordinary word.
+    pub const SHORTEST_HIDDEN: usize = 8;
+
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -40,7 +43,7 @@ impl fmt::Display for Secret {
 }
 
 /// Shorter values are ordinary words; hiding them would only garble text.
-const SHORTEST_KNOWN: usize = 8;
+const SHORTEST_KNOWN: usize = Secret::SHORTEST_HIDDEN;
 /// A secret longer than this is found in whole text, and may be missed in a stream.
 const LONGEST_IN_STREAM: usize = 8 * 1024;
 

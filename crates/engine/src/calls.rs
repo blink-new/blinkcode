@@ -489,6 +489,7 @@ impl AgentHost {
             reason,
             suggested_rule,
             destructive,
+            secret: None,
         };
         match self.shared.ask_permission(self, question, cancel).await {
             None => Err(not_run(id)),
