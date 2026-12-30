@@ -29,6 +29,7 @@ apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
 zbus-secret-service-keyring-store = { version = "2.1", default-features = false, features = ["crypto-rust", "rt-tokio"] }
 
 [dev-dependencies]

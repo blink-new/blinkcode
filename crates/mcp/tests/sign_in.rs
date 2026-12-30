@@ -5,11 +5,11 @@ mod support;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
-use blinkcode_mcp::{Error, Options, Scope, ServerState, Vault};
+use blinkcode_mcp::{Error, Kept, Options, Scope, ServerState, Vault, VaultError};
 use blinkcode_protocol::Secret;
 use serde_json::{Value, json};
 use support::{
@@ -50,7 +50,7 @@ async fn open(address: &Url) -> String {
     page[9..12].to_owned()
 }
 
-fn text(result: Result<(), Error>) -> String {
+fn text<T: std::fmt::Debug>(result: Result<T, Error>) -> String {
     result.unwrap_err().to_string()
 }
 
@@ -218,39 +218,47 @@ async fn a_client_registered_by_hand_or_by_document_needs_no_registration() {
     assert!(office.web.seen().iter().all(|request| request.path != "/register"));
 }
 
-/// Tokens in memory, as a keychain that works or that is broken.
+/// Tokens in memory, as a keychain that works or says this.
 #[derive(Default)]
 struct Chain {
     entries: Mutex<HashMap<String, String>>,
-    broken: bool,
+    says: Mutex<Option<VaultError>>,
+}
+
+impl Chain {
+    fn that_says(error: VaultError) -> Arc<Self> {
+        Arc::new(Self { says: Mutex::new(Some(error)), ..Self::default() })
+    }
+
+    fn entries(&self) -> Result<MutexGuard<'_, HashMap<String, String>>, VaultError> {
+        self.says.lock().unwrap().clone().map_or_else(|| Ok(self.entries.lock().unwrap()), Err)
+    }
 }
 
 impl Vault for Chain {
-    fn read(&self, account: &str) -> Result<Option<Secret>, String> {
-        if self.broken {
-            return Err("locked".into());
-        }
-        Ok(self.entries.lock().unwrap().get(account).map(Secret::new))
+    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError> {
+        Ok(self.entries()?.get(account).map(Secret::new))
     }
 
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), String> {
-        if self.broken {
-            return Err("locked".into());
-        }
-        self.entries.lock().unwrap().insert(account.into(), secret.expose().into());
+    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError> {
+        self.entries()?.insert(account.into(), secret.expose().into());
         Ok(())
     }
 
-    fn delete(&self, account: &str) -> Result<(), String> {
-        self.entries.lock().unwrap().remove(account);
+    fn delete(&self, account: &str) -> Result<(), VaultError> {
+        self.entries()?.remove(account);
         Ok(())
     }
 }
 
-async fn signed_in(office: &Office, bench: &Bench) {
+fn locked() -> VaultError {
+    VaultError::Refused("it is locked".into())
+}
+
+async fn signed_in(office: &Office, bench: &Bench) -> Kept {
     let sign_in = bench.mcp.sign_in("web").await.unwrap();
     sign_in.paste(office.visit(sign_in.url()).as_str()).unwrap();
-    sign_in.finish().await.unwrap();
+    sign_in.finish().await.unwrap()
 }
 
 /// SAFE-184, SAFE-185, CC-794
@@ -260,7 +268,7 @@ async fn tokens_are_kept_in_the_keychain_and_go_to_their_server_only() {
     let chain = Arc::new(Chain::default());
     let vault = chain.clone();
     let bench = bench_with(office.entry(), move |options| options.vault = Some(vault)).await;
-    signed_in(&office, &bench).await;
+    assert_eq!(signed_in(&office, &bench).await, Kept::Keychain);
     assert_eq!(chain.entries.lock().unwrap().len(), 1);
     assert!(!bench.path("data/mcp/tokens").exists());
     let access = office.books.lock().unwrap().valid.iter().next().unwrap().clone();
@@ -288,14 +296,14 @@ async fn tokens_are_kept_in_the_keychain_and_go_to_their_server_only() {
 async fn without_a_keychain_tokens_go_to_a_private_file() {
     use std::os::unix::fs::PermissionsExt;
     let office = Office::new(Manners::default()).await;
-    let broken = Arc::new(Chain { broken: true, ..Chain::default() });
-    let mut bench = bench_with(office.entry(), move |options| options.vault = Some(broken)).await;
-    signed_in(&office, &bench).await;
+    let none = Chain::that_says(VaultError::Missing);
+    let mut bench = bench_with(office.entry(), move |options| options.vault = Some(none)).await;
+    let kept = signed_in(&office, &bench).await;
     let folder = bench.path("data/mcp/tokens");
     let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&folder), 0o700);
     let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().path()).collect();
-    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!((files.len(), kept), (1, Kept::File(files[0].clone())), "{files:?}");
     assert_eq!(mode(&files[0]), 0o600);
     // The next time the program starts, nobody signs in again.
     bench.restart().await;
@@ -304,11 +312,36 @@ async fn without_a_keychain_tokens_go_to_a_private_file() {
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 
+/// Its no is respected: the tokens don't go to a file behind the person's back.
+#[tokio::test]
+async fn a_keychain_that_refuses_is_not_passed_by() {
+    let office = Office::new(Manners { lasts: 1, ..Manners::default() }).await;
+    let chain = Chain::that_says(locked());
+    let vault = chain.clone();
+    let bench = bench_with(office.entry(), move |options| options.vault = Some(vault)).await;
+    let sign_in = bench.mcp.sign_in("web").await.unwrap();
+    sign_in.paste(office.visit(sign_in.url()).as_str()).unwrap();
+    let error = sign_in.finish().await.unwrap_err().to_string();
+    assert!(error.contains("the keychain refused: it is locked. Unlock it"), "{error}");
+    assert!(!bench.path("data/mcp/tokens").exists());
+
+    // It says no only later, when a token is renewed: what runs goes on.
+    *chain.says.lock().unwrap() = None;
+    signed_in(&office, &bench).await;
+    *chain.says.lock().unwrap() = Some(locked());
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    for _ in 0..2 {
+        assert_eq!(bench.ok("mcp__web__echo", json!({"text": "hi"})).await, "hi");
+    }
+    assert!(bench.person.log.lock().unwrap().iter().any(|(_, text)| text.contains("could not be kept")));
+    assert!(!bench.path("data/mcp/tokens").exists());
+}
+
 /// A keychain that fails or hangs is no reason to lose servers that need no sign-in.
 #[tokio::test]
 async fn a_broken_keychain_stops_no_server() {
     let web = Web::new(plain).await;
-    let broken = Arc::new(Chain { broken: true, ..Chain::default() });
+    let broken = Chain::that_says(locked());
     let entry = json!({"type": "http", "url": web.url("/")});
     let bench = bench_with(entry, move |options| options.vault = Some(broken)).await;
     assert_eq!(bench.status("web").state, ServerState::Connected);

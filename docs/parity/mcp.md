@@ -24,7 +24,7 @@ How to read this list: [parity.md](../parity.md).
 
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
-| F-0335 | Sign in to a server with the browser; the sign-in renews itself | A scripted server gets a call with a valid key, also after the first one ran out, and the keys are in the keychain | core | CC-795 CX-192 OC-115 |
+| F-0335 | Sign in to a server with the browser; the sign-in renews itself | A scripted server gets a call with a valid key, also after the first one ran out. The keys are in the keychain. On a computer without one they are in a file only you can read, and the sign-in names it | core | CC-795 CX-192 OC-115 |
 | F-0336 | Sign in to a server over SSH by pasting an address | Without a browser, the pasted address ends the sign-in | core | ours |
 | F-0337 | Use a client id, a port and scopes the company gave you | They are in the request to the sign-in page | common | CC-796 CC-1361 CC-1368 |
 | F-0338 | Get headers from a command each time a server is connected | A new value is sent after a 401 | common | CC-797 |

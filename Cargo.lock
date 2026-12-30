@@ -312,6 +312,7 @@ dependencies = [
  "tokio",
  "url",
  "windows-native-keyring-store",
+ "zbus",
  "zbus-secret-service-keyring-store",
 ]
 

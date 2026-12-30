@@ -10,12 +10,16 @@ mod office;
 #[allow(dead_code, reason = "shared with the tests of the crate")]
 mod web;
 
-use std::{collections::HashMap, path::PathBuf, process::Stdio};
+use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
 
 use office::{Manners, Office};
 use serde_json::{Value, json};
 use support::*;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
+    net::TcpStream,
+    process::{Child, ChildStderr, Command},
+};
 use url::Url;
 
 /// A program that is an MCP server. The word after it says how it behaves.
@@ -174,6 +178,34 @@ async fn servers_come_over_from_claude_desktop_once() {
     assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("connected")));
 }
 
+/// Starts a sign-in and gives the address of its page.
+async fn login(mut command: Command) -> (Child, Lines<BufReader<ChildStderr>>, String) {
+    let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(child.stderr.take().unwrap()).lines();
+    loop {
+        let line = said.next_line().await.unwrap().expect("it shows an address");
+        if line.starts_with("http") {
+            return (child, said, line);
+        }
+    }
+}
+
+/// What it printed after that, when it ended well.
+async fn finished(mut child: Child, mut said: Lines<BufReader<ChildStderr>>) -> (String, String) {
+    let ends = async {
+        let mut result = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut result).await.unwrap();
+        let mut rest = String::new();
+        while let Some(line) = said.next_line().await.unwrap() {
+            rest.push_str(&line);
+            rest.push('\n');
+        }
+        assert!(child.wait().await.unwrap().success(), "{rest}");
+        (result, rest)
+    };
+    tokio::time::timeout(Duration::from_secs(20), ends).await.expect("the sign-in ends within 20 s")
+}
+
 /// F-0336, F-0337
 #[tokio::test]
 async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
@@ -185,15 +217,9 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     done(&stage, &["mcp", "add-json", "web", &entry.to_string()]).await;
     assert_eq!(servers(&stage).await[0]["state"], "needs_sign_in");
 
-    let mut login = stage.command(&["mcp", "login", "web"]);
-    let mut child = login.env("SSH_CONNECTION", "here").stdin(Stdio::piped()).spawn().unwrap();
-    let mut said = BufReader::new(child.stderr.take().unwrap()).lines();
-    let page = loop {
-        let line = said.next_line().await.unwrap().expect("it shows an address");
-        if line.starts_with("http") {
-            break line;
-        }
-    };
+    let mut command = stage.command(&["mcp", "login", "web"]);
+    command.env("SSH_CONNECTION", "here");
+    let (mut child, said, page) = login(command).await;
     let asked: HashMap<String, String> = Url::parse(&page).unwrap().query_pairs().into_owned().collect();
     assert_eq!((asked["client_id"].as_str(), asked["scope"].as_str()), ("of-the-company", "read write"));
     assert_eq!(asked["redirect_uri"], format!("http://localhost:{port}/callback"));
@@ -201,17 +227,69 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     let back = office.visit(&page);
     let mut paste = child.stdin.take().unwrap();
     paste.write_all(format!("https://example.com/other\n{back}\n").as_bytes()).await.unwrap();
-    let mut result = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut result).await.unwrap();
-    let mut rest = String::new();
-    while let Some(line) = said.next_line().await.unwrap() {
-        rest.push_str(&line);
-    }
-    assert!(child.wait().await.unwrap().success(), "{rest}");
+    let (result, rest) = finished(child, said).await;
     assert_eq!(result, "Signed in to web.\n");
     assert!(rest.contains("not the page the sign-in ends on"), "a wrong paste is no end: {rest}");
-    assert_eq!(servers(&stage).await[0]["state"], "connected", "the next start is signed in");
+}
 
-    done(&stage, &["mcp", "logout", "web"]).await;
-    assert_eq!(servers(&stage).await[0]["state"], "needs_sign_in");
+/// The program on a computer with the keychain of its system, or on a Linux server without one.
+/// A keychain belongs to the real home. Everything else stays in the stage.
+fn with_keychain(stage: &Stage, args: &[&str]) -> Command {
+    let mut command = stage.command(args);
+    if cfg!(target_os = "linux") {
+        command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    } else {
+        for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    command
+}
+
+/// F-0335: on macOS and Windows with the keychain, on Linux with the file.
+#[tokio::test]
+async fn a_sign_in_lasts_and_renews_itself() {
+    let stage = Stage::new([]).await;
+    let office = Office::new(Manners { lasts: 1, ..Manners::default() }).await;
+    let run = async |args: &[&str]| {
+        let ended = stage.end(with_keychain(&stage, args), None).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+        ended
+    };
+    run(&["mcp", "add", "web", &office.web.url("/mcp")]).await;
+    let (child, said, page) = login(with_keychain(&stage, &["mcp", "login", "web", "--no-browser"])).await;
+    // The browser comes back by itself.
+    let back = office.visit(&page);
+    let port = back.port().unwrap();
+    let get =
+        format!("GET {} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n", &back[url::Position::BeforePath..]);
+    TcpStream::connect(("127.0.0.1", port)).await.unwrap().write_all(get.as_bytes()).await.unwrap();
+    let (_, said) = finished(child, said).await;
+
+    let folder = stage.home.path().join("blinkcode/data/mcp/tokens");
+    if cfg!(target_os = "linux") {
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+        let sentence = format!("This computer has no keychain, so the sign-in is kept in {}", file.display());
+        assert!(said.contains(&sentence), "{said}");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions()) & 0o777,
+            0o600
+        );
+    } else {
+        assert!(!folder.exists() && !said.contains("keychain"), "{said}");
+    }
+    let renewals =
+        || office.tokens().iter().filter(|request| request.form()["grant_type"] == "refresh_token").count();
+    let before = renewals();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    assert_eq!(listed[0]["state"], "connected", "the next start is signed in: {listed}");
+    assert!(renewals() > before, "with a new key, because the first one ran out");
+
+    run(&["mcp", "logout", "web"]).await;
+    let listed: Value = serde_json::from_str(&run(&["mcp", "list", "--json"]).await.stdout).unwrap();
+    assert_eq!(listed[0]["state"], "needs_sign_in");
 }

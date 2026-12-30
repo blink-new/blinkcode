@@ -28,6 +28,28 @@ impl SystemKeychain {
     }
 }
 
+impl SystemKeychain {
+    /// Whether this computer has one, locked or not. Most servers have none. May block.
+    pub fn is_there(self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return zbus::block_on(has_secret_service()).unwrap_or(false);
+        #[cfg(any(not(unix), target_os = "macos"))]
+        true
+    }
+}
+
+/// Runs already, or starts when it is asked. Without a bus there is nobody to ask.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn has_secret_service() -> zbus::Result<bool> {
+    const NAME: &str = "org.freedesktop.secrets";
+    let bus = zbus::Connection::session().await?;
+    let bus = zbus::fdo::DBusProxy::new(&bus).await?;
+    if bus.name_has_owner(NAME.try_into()?).await? {
+        return Ok(true);
+    }
+    Ok(bus.list_activatable_names().await?.iter().any(|name| name.as_str() == NAME))
+}
+
 impl Keychain for SystemKeychain {
     fn read(&self, account: &str) -> Result<Option<Secret>, String> {
         match Self::entry(account)?.get_password() {

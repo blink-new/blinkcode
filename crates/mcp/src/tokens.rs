@@ -16,7 +16,7 @@ use rmcp::transport::auth::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{config::fingerprint, content::create_private};
+use crate::{Host, LogLevel, config::fingerprint, content::create_private};
 
 /// A keychain can wait for a person who isn't there.
 const VAULT_PATIENCE: Duration = Duration::from_secs(10);
@@ -26,9 +26,27 @@ const SOON: u64 = 60;
 
 /// A place for secrets. The program passes the system's keychain. Calls may block.
 pub trait Vault: Send + Sync {
-    fn read(&self, account: &str) -> Result<Option<Secret>, String>;
-    fn write(&self, account: &str, secret: &Secret) -> Result<(), String>;
-    fn delete(&self, account: &str) -> Result<(), String>;
+    fn read(&self, account: &str) -> Result<Option<Secret>, VaultError>;
+    fn write(&self, account: &str, secret: &Secret) -> Result<(), VaultError>;
+    fn delete(&self, account: &str) -> Result<(), VaultError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    /// This computer has no keychain. Then, and only then, tokens go to a private file.
+    #[error("there is no keychain")]
+    Missing,
+    /// There is one, and it is locked, broken, or the person said no.
+    #[error("the keychain refused: {0}")]
+    Refused(String),
+}
+
+/// Where the tokens of a sign-in are kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    Keychain,
+    /// This computer has no keychain. Tell the person about the file.
+    File(PathBuf),
 }
 
 /// Files only this person can read. Used where there is no keychain, as on many servers.
@@ -39,9 +57,7 @@ impl PrivateFiles {
     fn path(&self, account: &str) -> PathBuf {
         self.0.join(format!("{account}.json"))
     }
-}
 
-impl Vault for PrivateFiles {
     fn read(&self, account: &str) -> Result<Option<Secret>, String> {
         match fs::read_to_string(self.path(account)) {
             Ok(text) => Ok(Some(Secret::new(text))),
@@ -96,9 +112,11 @@ pub(crate) struct Record {
 pub(crate) struct Tokens(Arc<Inner>);
 
 struct Inner {
+    server: String,
     account: String,
     vault: Arc<dyn Vault>,
     files: PrivateFiles,
+    host: Arc<dyn Host>,
     /// Shared by all servers.
     hangs: Arc<AtomicBool>,
     known: Mutex<Known>,
@@ -111,6 +129,9 @@ struct Known {
     /// Kept aside until the tokens come.
     client_secret: Option<String>,
     metadata: Option<AuthorizationMetadata>,
+    /// The person is signing in right now, so they hear at once when nothing can be kept.
+    signing_in: bool,
+    kept: Option<Kept>,
 }
 
 /// Where all tokens are.
@@ -118,19 +139,21 @@ struct Known {
 pub(crate) struct TokenPlace {
     pub(crate) vault: Arc<dyn Vault>,
     pub(crate) folder: PathBuf,
+    host: Arc<dyn Host>,
     hangs: Arc<AtomicBool>,
 }
 
 impl TokenPlace {
-    pub(crate) fn new(vault: Arc<dyn Vault>, folder: PathBuf) -> Self {
-        Self { vault, folder, hangs: Arc::default() }
+    pub(crate) fn new(vault: Arc<dyn Vault>, folder: PathBuf, host: Arc<dyn Host>) -> Self {
+        Self { vault, folder, host, hangs: Arc::default() }
     }
 
     pub(crate) fn tokens(&self, server: &str, address: &url::Url) -> Tokens {
         let account = format!("mcp-{}", fingerprint(&serde_json::json!([server, address.as_str()])));
         let (vault, files) = (Arc::clone(&self.vault), PrivateFiles(self.folder.clone()));
-        let hangs = Arc::clone(&self.hangs);
-        Tokens(Arc::new(Inner { account, vault, files, hangs, known: Mutex::default() }))
+        let (host, hangs) = (Arc::clone(&self.host), Arc::clone(&self.hangs));
+        let server = server.to_owned();
+        Tokens(Arc::new(Inner { server, account, vault, files, host, hangs, known: Mutex::default() }))
     }
 }
 
@@ -139,16 +162,16 @@ impl TokenPlace {
 pub(crate) struct NoVault;
 
 impl Vault for NoVault {
-    fn read(&self, _account: &str) -> Result<Option<Secret>, String> {
-        Ok(None)
+    fn read(&self, _account: &str) -> Result<Option<Secret>, VaultError> {
+        Err(VaultError::Missing)
     }
 
-    fn write(&self, _account: &str, _secret: &Secret) -> Result<(), String> {
-        Err("there is no keychain".into())
+    fn write(&self, _account: &str, _secret: &Secret) -> Result<(), VaultError> {
+        Err(VaultError::Missing)
     }
 
-    fn delete(&self, _account: &str) -> Result<(), String> {
-        Ok(())
+    fn delete(&self, _account: &str) -> Result<(), VaultError> {
+        Err(VaultError::Missing)
     }
 }
 
@@ -171,12 +194,14 @@ impl Tokens {
         let from_vault = self.ask(|inner| inner.vault.read(&inner.account)).await;
         let from_file = self.0.files.read(&self.0.account);
         let parsed = |secret: Option<Secret>| serde_json::from_str::<Record>(secret?.expose()).ok();
+        let mut known = self.known();
+        // Locked since: what we have goes on.
+        let ours = known.record.clone().filter(|_| matches!(from_vault, Err(VaultError::Refused(_))));
         // A place that can't be read counts as empty. Most servers need no sign-in, and one that
         // does will say so.
         let (vault, file) = (from_vault.ok().flatten(), from_file.ok().flatten());
-        // Both when the keychain was locked once: the newer one counts.
-        let record = [parsed(vault), parsed(file)].into_iter().flatten().max_by_key(|record| record.saved_at);
-        let mut known = self.known();
+        let all = [ours, parsed(vault), parsed(file)];
+        let record = all.into_iter().flatten().max_by_key(|record| record.saved_at);
         known.read = true;
         known.record.clone_from(&record);
         record
@@ -187,6 +212,12 @@ impl Tokens {
         let mut known = self.known();
         known.client_secret = client_secret;
         known.metadata = Some(metadata);
+        known.signing_in = true;
+    }
+
+    /// Where the last ones went.
+    pub(crate) fn kept(&self) -> Option<Kept> {
+        self.known().kept.clone()
     }
 
     async fn write(&self, credentials: StoredCredentials) -> Result<(), String> {
@@ -206,53 +237,76 @@ impl Tokens {
         let in_vault = self
             .ask(move |inner| {
                 inner.vault.write(&inner.account, &kept)?;
-                match inner.vault.read(&inner.account)? {
-                    Some(there) if there.expose() == kept.expose() => Ok(()),
-                    _ => Err("it gave back something else".into()),
+                if inner.vault.read(&inner.account)?.is_some_and(|there| there.expose() == kept.expose()) {
+                    return Ok(());
                 }
+                inner.vault.delete(&inner.account)?;
+                Err(VaultError::Refused("it gave back something else".into()))
             })
             .await;
-        match in_vault {
-            // Fails when there is none, or it is older than what is in the keychain anyway.
-            Ok(()) => drop(self.0.files.delete(&self.0.account)),
-            Err(_) => self.0.files.write(&self.0.account, &secret)?,
-        }
+        let kept = match in_vault {
+            Ok(()) => {
+                // From a time without a keychain, and older than what is in it now.
+                self.0.files.delete(&self.0.account).ok();
+                Kept::Keychain
+            }
+            Err(VaultError::Missing) => {
+                self.0.files.write(&self.0.account, &secret)?;
+                Kept::File(self.0.files.path(&self.0.account))
+            }
+            Err(refused) if self.known().signing_in => {
+                return Err(format!("it could not be kept, because {refused}. Unlock it and sign in again"));
+            }
+            Err(refused) => {
+                // Renewed while nobody watches: it works until the program ends.
+                let text = format!("its renewed sign-in could not be kept, because {refused}");
+                self.0.host.log(&self.0.server, LogLevel::Warning, &text);
+                let mut known = self.known();
+                known.record = Some(record);
+                return Ok(());
+            }
+        };
         let mut known = self.known();
         known.read = true;
         known.record = Some(record);
+        known.signing_in = false;
+        known.kept = Some(kept);
         Ok(())
     }
 
     pub(crate) async fn forget(&self) -> Result<(), String> {
         *self.known() = Known { read: true, ..Known::default() };
-        let was_in_file = self.0.files.read(&self.0.account).is_ok_and(|record| record.is_some());
         self.0.files.delete(&self.0.account)?;
-        let in_vault = self.ask(|inner| inner.vault.delete(&inner.account)).await;
-        // They go to a file where there is no keychain, and then none has to answer.
-        if was_in_file { Ok(()) } else { in_vault }
+        match self.ask(|inner| inner.vault.delete(&inner.account)).await {
+            Ok(()) | Err(VaultError::Missing) => Ok(()),
+            Err(refused) => Err(refused.to_string()),
+        }
     }
 
     /// On a thread of its own, because it may never come back.
     async fn ask<T: Send + 'static>(
         &self,
-        question: impl FnOnce(&Inner) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
-        const HANGS: &str = "the keychain did not answer; it may be locked";
+        question: impl FnOnce(&Inner) -> Result<T, VaultError> + Send + 'static,
+    ) -> Result<T, VaultError> {
+        const HANGS: &str = "it did not answer, and may be locked";
         if self.0.hangs.load(Ordering::Relaxed) {
-            return Err(HANGS.into());
+            return Err(VaultError::Refused(HANGS.into()));
         }
         let (send, answer) = tokio::sync::oneshot::channel();
         let inner = Arc::clone(&self.0);
         // Nobody listens any more when we stopped waiting.
         let work = move || drop(send.send(question(&inner)));
-        std::thread::Builder::new().name("keychain".into()).spawn(work).map_err(|error| error.to_string())?;
+        std::thread::Builder::new()
+            .name("keychain".into())
+            .spawn(work)
+            .map_err(|error| VaultError::Refused(error.to_string()))?;
         match tokio::time::timeout(VAULT_PATIENCE, answer).await {
             Ok(Ok(answer)) => answer,
-            Ok(Err(_)) => Err("the keychain stopped working".into()),
+            Ok(Err(_)) => Err(VaultError::Refused("it stopped working".into())),
             Err(_) => {
                 // Waiting for it again with every server would take minutes.
                 self.0.hangs.store(true, Ordering::Relaxed);
-                Err(HANGS.into())
+                Err(VaultError::Refused(HANGS.into()))
             }
         }
     }
