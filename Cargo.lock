@@ -204,6 +204,7 @@ dependencies = [
  "blinkcode-account",
  "blinkcode-config",
  "blinkcode-net",
+ "blinkcode-protocol",
  "blinkcode-testkit",
  "blinkcode-update",
  "clap",
