@@ -207,6 +207,8 @@ pub enum Effect {
         text: String,
         paths: Vec<String>,
     },
+    /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
+    TakeClipboard,
     /// Keep a prompt for the next time.
     Remember(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
@@ -656,7 +658,6 @@ impl App {
         }
     }
 
-    /// Say something that goes away by itself.
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
         self.questions.preview(request_id, Diff::parse(path, change));
@@ -746,6 +747,7 @@ impl App {
         }
     }
 
+    /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

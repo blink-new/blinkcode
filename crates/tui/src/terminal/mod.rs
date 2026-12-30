@@ -297,6 +297,19 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::TakeClipboard => {
+                        let inbox = self.inbox.clone();
+                        thread::spawn(move || {
+                            inbox.system(match clipboard::take() {
+                                clipboard::Taken::Picture(bytes) => {
+                                    let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                                    Message::Dropped { text: String::new(), files }
+                                }
+                                clipboard::Taken::Text(text) => Message::Pasted(text),
+                                clipboard::Taken::Nothing(why) => Message::Said(why),
+                            });
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -397,6 +410,10 @@ impl Window<'_> {
                         app.say(&said);
                         self.is_dirty = true;
                     }
+                }
+                Message::Pasted(text) => {
+                    app.input(Input::Paste(text));
+                    self.is_dirty = true;
                 }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);

@@ -48,6 +48,8 @@ pub enum Message {
     Models(Vec<Choice>),
     Look(Look),
     StatusLine(String),
+    /// Text from the clipboard, as if the terminal had pasted it.
+    Pasted(String),
     /// The person's own keys, and what to say about it.
     Shortcuts(String, Option<String>),
     Changes {

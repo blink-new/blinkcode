@@ -27,7 +27,7 @@ impl App {
                 self.focused_at = is_front.then_some(self.now);
                 self.is_away = !is_front;
             }
-            Input::PasteKey => {}
+            Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
     }
 
@@ -241,6 +241,7 @@ impl App {
                 self.transcript.page(&keys_page(&self.shortcuts))
             }
             Code::Char('s') if key.ctrl => self.put_aside(),
+            Code::Char('v') if key.ctrl => self.effects.push(Effect::TakeClipboard),
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
@@ -1000,6 +1001,7 @@ const KEYS: &[(&str, &str)] = &[
     ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
     ("ctrl+c", "Stop, then clear the prompt, then leave"),
+    ("ctrl+v", "Put in what is in the clipboard, a picture too"),
     ("@", "Name a file or folder"),
     ("/", "Commands"),
     ("u", "After a turn that changed files: see what can go back, and take it back"),

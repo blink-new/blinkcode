@@ -371,3 +371,53 @@ async fn shortcuts_of_ones_own() {
     terminal.press(Key::Ctrl('b')).unwrap();
     terminal.wait_for("No other agents have worked here").unwrap();
 }
+
+/// A picture from the clipboard reaches the model whole, and one that was taken away again
+/// doesn't. Text comes in with the same key.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn a_picture_from_the_clipboard() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two."), Reply::text("Three.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    // A stand-in for the clipboard of Wayland, which a machine without a screen doesn't have.
+    let clipboard =
+        "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
+    std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
+    std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // One black point, as any program would copy it.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
+    std::fs::write(stage.home.path().join("picture"), png).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let terminal = open(&stage, &[], &[("WAYLAND_DISPLAY", "wayland-0"), ("PATH", &path)]);
+    terminal.wait_for("Model    model").unwrap();
+    let paste = |shows: &str| {
+        terminal.press(Key::Ctrl('v')).unwrap();
+        terminal.wait_for(shows).unwrap();
+    };
+    paste("[image from the clipboard]");
+    terminal.type_text("what is this?").unwrap();
+    terminal.wait_for("what is this?").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("One.").unwrap();
+    let request = stage.asked()[0].to_string();
+    assert!(
+        request.contains("data:image/png;base64,iVBORw0KGgo") && request.contains("ABJRU5ErkJggg=="),
+        "{request}"
+    );
+
+    paste("[image from the clipboard]");
+    for _ in 0..2 {
+        terminal.press(Key::Backspace).unwrap();
+    }
+    terminal.wait_until("it to go", |screen| !screen.contains("[image")).unwrap();
+    say(&terminal, "never mind");
+    terminal.wait_for("Two.").unwrap();
+    assert_eq!(stage.asked()[1].to_string().matches("data:image/png").count(), 1, "only the first one");
+
+    std::fs::remove_file(stage.home.path().join("picture")).unwrap();
+    paste("› copied text");
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "Three.", "copied text");
+}
