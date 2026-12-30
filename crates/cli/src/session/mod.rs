@@ -10,7 +10,7 @@ mod careful;
 mod changes;
 mod draft;
 mod extensions;
-pub mod facts;
+mod facts;
 mod files;
 mod ground;
 pub mod offered;
