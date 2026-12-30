@@ -22,8 +22,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, RewindWish, Spent,
-    WentBack,
+    AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
+    RewindWish, Spent, WentBack,
     agent::Agent,
     crew::{Crew, TASK},
     hooks::HookSet,
@@ -73,6 +73,8 @@ pub struct SessionOptions {
     pub resume: Option<Resume>,
     pub hooks: Hooks,
     pub agents: Agents,
+    /// Let an agent that hasn't seen the work check every change once. `None` is no.
+    pub review: Option<ReviewOptions>,
 }
 
 /// Agents this session may start.
@@ -133,6 +135,8 @@ impl Session {
             retry: options.retry,
             hooks,
             evidence: Evidence::default(),
+            plan: Mutex::default(),
+            review: options.review,
             crew,
             opening: opening.clone(),
             facts: options.agents.facts,
@@ -164,7 +168,12 @@ impl Session {
             );
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
-        let host = AgentHost::make(Arc::clone(&shared), |host| host.wanted = Mutex::new(wanted));
+        let window = shared.parts.catalog.info(&wanted.model).context_window;
+        let servers = shared.parts.servers.as_ref().map(|servers| servers.for_agent(window));
+        let host = AgentHost::make(Arc::clone(&shared), |host| {
+            host.wanted = Mutex::new(wanted);
+            host.tools = tools.with_servers(servers);
+        });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
         agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
@@ -314,6 +323,7 @@ impl Desk {
             Command::RetryNow => shared.try_now(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
+            Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
             Command::SetModel { model } => {
                 lock(&self.host.wanted).model = model;
@@ -469,6 +479,9 @@ impl Desk {
         }
         self.host.shared.crew.end(SHUTDOWN).await;
         self.host.end_hooks("other").await;
+        if let Some(servers) = &self.host.shared.parts.servers {
+            servers.end().await;
+        }
         self.host.shared.outbox.finish();
     }
 }
