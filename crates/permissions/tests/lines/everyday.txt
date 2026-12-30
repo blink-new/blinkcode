@@ -9,7 +9,8 @@
 #   online  the same, but it needs the network, which the sandbox can't open
 #   edits   runs without a question in `accept-edits` and in `auto`
 #   auto    runs without a question in the sandbox, in every mode
-#   temp    writes a temporary file: no question in the sandbox and in the modes for edits
+#   temp    writes a temporary file: no question in the sandbox and in the modes for edits,
+#           and refused while a plan is made
 #
 # `⏎` is a new line. ROOT is the full path of the project.
 
@@ -443,7 +444,7 @@ temp | git diff > /tmp/x.patch
 temp | mkdir -p /tmp/build && ls /tmp/build
 temp | git log 2>&1 | tee /tmp/log.txt
 auto | npm test
-auto | npm test > /tmp/test.log 2>&1; tail -20 /tmp/test.log
+temp | cat README.md > /tmp/a.txt; tail -20 /tmp/a.txt
 fine | gh --version
 fine | docker --version
 auto | npm start

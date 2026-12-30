@@ -63,6 +63,7 @@ fn expected(class: &str, mode: PermissionMode, sandbox: bool, rules: bool) -> Op
         ("edits", Plan) => vec![Deny],
         ("edits", _) => asks,
         ("fine", _) => vec![Allow],
+        ("temp", Plan) => vec![Deny],
         ("temp", _) if sandbox => vec![Allow],
         ("temp", AcceptEdits | Auto) => vec![Allow],
         ("temp", _) => return None,

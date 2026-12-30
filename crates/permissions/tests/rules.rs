@@ -555,6 +555,8 @@ fn the_sandbox_and_the_way_out_of_it() {
         assert_eq!(got(&shut, mode, "docker ps").0, Deny, "{mode:?}");
         assert_eq!(got(&shut, mode, "npm install").0, Deny, "{mode:?}");
     }
+    let shut = with(&[], Sandbox { may_leave: false, excluded: vec!["mytool".into()], ..on() });
+    assert_eq!(got(&shut, Default, "mytool x").0, Deny, "an exception is a way out too");
     let none = with(&[], Sandbox { required: true, ..Sandbox::default() });
     assert_eq!(got(&none, Bypass, "ls").0, Deny, "no sandbox, no commands");
     let excluded = with(&[], Sandbox { excluded: vec!["mytool".into()], ..on() });

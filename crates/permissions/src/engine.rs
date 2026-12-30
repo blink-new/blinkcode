@@ -90,7 +90,7 @@ pub enum Shell {
 pub struct Sandbox {
     /// It is switched on, and this computer can enforce it.
     pub works: bool,
-    /// Run nothing when it doesn't work.
+    /// Run nothing when it doesn't work, and nothing outside it.
     pub required: bool,
     /// What it holds needs no question. Off, only `auto` relies on it.
     pub auto_allow: bool,
@@ -128,7 +128,7 @@ impl Sandbox {
             works: can_confine && settings.enabled.unwrap_or(true),
             required: settings.required,
             auto_allow: settings.auto_allow.unwrap_or(true),
-            may_leave: settings.allow_unconfined.unwrap_or(true),
+            may_leave: settings.allow_unconfined.unwrap_or(true) && !settings.required,
             excluded: settings.excluded_commands.clone(),
             writable: settings.writable.iter().map(|text| config.paths().resolve(root, text)).collect(),
             online: false,
@@ -516,7 +516,7 @@ impl<'e> View<'e> {
         if mode == PermissionMode::Bypass {
             return Finding::new(Answer::Fine, "nothing is asked in this mode");
         }
-        if mode == PermissionMode::Plan && file.writes && !self.is_temporary(file) {
+        if mode == PermissionMode::Plan && file.writes {
             return Finding::new(
                 Answer::Deny,
                 format!("it changes {}, and nothing is changed while a plan is made", file.shown),
@@ -667,12 +667,6 @@ impl<'e> View<'e> {
             Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
         };
         Finding::new(Answer::Ask, why).about(file)
-    }
-
-    /// Whether it is in the folder for temporary files, which the sandbox leaves open in a plan.
-    fn is_temporary(self, file: &FileUse) -> bool {
-        self.engine.sandbox.works
-            && matches!(&file.place, Where::At(spots) if spots.iter().all(|spot| self.engine.places.in_temp(&spot.real)))
     }
 
     /// A folder that is read through can hold a file that a rule refuses. The sandbox hides it;
@@ -1017,7 +1011,7 @@ impl<'e> View<'e> {
 
     /// `bypass` takes away the questions. The settings about leaving the sandbox still hold.
     fn in_bypass(self, part: &Judged) -> Finding {
-        if self.leaves(part) && !self.engine.sandbox.may_leave && !self.excluded(part) {
+        if self.leaves(part) && !self.engine.sandbox.may_leave {
             return Finding::new(Answer::Deny, STAYS);
         }
         Finding::new(Answer::Fine, "nothing is asked in this mode")
@@ -1032,7 +1026,7 @@ impl<'e> View<'e> {
     ) -> Finding {
         let part = &all[index];
         let plan = mode == PermissionMode::Plan;
-        if let Some(file) = part.files.iter().find(|file| plan && file.writes && !self.is_temporary(file)) {
+        if let Some(file) = part.files.iter().find(|file| plan && file.writes) {
             return Finding::new(Answer::Deny, format!("it changes {}, {WHILE_PLANNING}", file.shown));
         }
         let (rule, named) = match (whole, self.permission(all, index, self.leaves(part))) {
@@ -1100,7 +1094,7 @@ impl<'e> View<'e> {
 
     /// A command that only works outside the sandbox. Nothing leaves it without a yes.
     fn leaving(self, mode: PermissionMode, part: &Judged, rule: Option<&Rule>) -> Finding {
-        if !self.engine.sandbox.may_leave && !self.excluded(part) {
+        if !self.engine.sandbox.may_leave {
             return Finding::new(Answer::Deny, STAYS);
         }
         if mode == PermissionMode::Plan && part.effect != Effect::Harmless {

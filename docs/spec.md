@@ -169,7 +169,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 |---|---|---|---|---|
 | `default` | asks | runs | asks | asks |
 | `accept-edits` | runs in the project | runs | asks | asks |
-| `plan` | refused | runs, and can write only temporary files | refused | refused |
+| `plan` | refused | runs, and can write only in a temporary folder of its own | refused | refused |
 | `auto` | runs in the project | runs | asks | asks |
 | `dont-ask` | refused | runs | refused | refused |
 | `bypass` | runs | runs, still in the sandbox | runs | runs |
