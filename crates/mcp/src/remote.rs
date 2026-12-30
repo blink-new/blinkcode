@@ -3,6 +3,7 @@
 
 use std::{collections::HashMap, error::Error as StdError, process::Stdio, sync::Arc, time::Duration};
 
+use blinkcode_config::Cleared;
 use blinkcode_net::{
     Net,
     reqwest::{
@@ -29,7 +30,8 @@ use url::Url;
 use crate::{
     Remote,
     client::Client as McpClient,
-    connection::Failure,
+    connection::{Clear, Failure},
+    process::CHANGED,
     sign_in,
     text::one_line,
     tokens::TokenPlace,
@@ -55,6 +57,7 @@ impl Site {
     pub(crate) async fn new(
         name: &str,
         remote: &Remote,
+        clear: Clear<'_>,
         variables: &Variables,
         net: &Net,
         place: &TokenPlace,
@@ -67,7 +70,7 @@ impl Site {
             add_header(&mut all, &name, &value)?;
         }
         if let Some(command) = &remote.headers_helper {
-            for (header, value) in ask_helper(command, name, &url, variables).await? {
+            for (header, value) in ask_helper(clear()?, command, name, &url, variables).await? {
                 let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
                 add_header(&mut all, &header, &value)?;
             }
@@ -309,6 +312,22 @@ fn shell(command: &str) -> tokio::process::Command {
 
 /// Run the person's command that prints headers, such as a token that lives five minutes.
 async fn ask_helper(
+    cleared: Cleared,
+    command: &str,
+    server: &str,
+    url: &Url,
+    variables: &Variables,
+) -> Result<Map<String, Value>, String> {
+    let printed = cleared.start(async |program| {
+        if program.args.is_some() || program.command != command {
+            return Err(CHANGED.to_owned());
+        }
+        print_headers(&program.command, server, url, variables).await
+    });
+    printed.await.map_err(|error| error.to_string())
+}
+
+async fn print_headers(
     command: &str,
     server: &str,
     url: &Url,

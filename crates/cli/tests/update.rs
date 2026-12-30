@@ -116,12 +116,22 @@ async fn it_tells_installs_after_a_yes_and_goes_back() {
     terminal.wait_for(&format!("Installed 9.0.0 in place of {NOW}")).unwrap();
     assert_eq!(computer.says(), "blinkcode 9.0.0");
 
-    // The new one is a stand-in that can't go back, so a kept copy of this program does it.
-    let kept = computer.home.path().join(format!("data/update/before-{NOW}"));
+    // The new one is a stand-in that can't go back. So this program is put in its place again, and
+    // finds a version before it.
+    let folder = computer.home.path().join("data/update");
+    let kept = folder.join(format!("before-{NOW}"));
     assert!(fs::metadata(&kept).unwrap().permissions().mode() & 0o100 != 0);
-    fs::copy(kept, computer.program()).unwrap();
+    fs::rename(&kept, computer.program()).unwrap();
+    fs::write(folder.join("before-0.0.1"), "#!/bin/sh\necho blinkcode 0.0.1\n").unwrap();
     let back = computer.run(computer.program(), &["update", "--back"]);
-    assert!(out(&back).contains(&format!("Installed {NOW}")), "{}", String::from_utf8_lossy(&back.stderr));
+    let words = String::from_utf8_lossy(&back.stderr);
+    assert_eq!(
+        out(&back),
+        format!("Installed 0.0.1 in place of {NOW}. It is used from the next start on."),
+        "{words}"
+    );
+    assert_eq!(computer.says(), "blinkcode 0.0.1");
+    assert!(kept.exists(), "and there is a way back to this one");
 }
 
 /// CC-429, CC-944

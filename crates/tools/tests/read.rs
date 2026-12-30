@@ -110,6 +110,22 @@ async fn files_that_hide_their_size_are_read() {
     assert!(bench.ok("Read", json!({"file_path": "/proc/self/status"})).await.starts_with("1\tName:"));
 }
 
+/// The program's own variables can hold keys.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_variables_of_a_program_are_not_read() {
+    let bench = Bench::new();
+    std::os::unix::fs::symlink("/proc/self/environ", bench.root().join("notes")).unwrap();
+    for path in ["/proc/self/environ", "/proc/self/task/../environ", "notes"] {
+        assert!(bench.err("Read", json!({"file_path": path})).await.contains("may not be read"), "{path}");
+        assert!(
+            bench.err("Grep", json!({"pattern": "PATH", "path": path})).await.contains("may not be read")
+        );
+    }
+    let all = json!({"pattern": "PATH=", "path": "/proc/self", "output_mode": "content"});
+    assert!(!bench.ok("Grep", all).await.contains("PATH="));
+}
+
 #[tokio::test]
 async fn a_wrong_path_gets_a_helpful_answer() {
     let bench = Bench::new();
@@ -388,4 +404,27 @@ async fn a_folder_with_an_unreadable_name_is_listed() {
     let bench = Bench::new();
     std::fs::write(bench.root().join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
     assert!(bench.ok("Read", json!({"file_path": "."})).await.contains("bad\u{fffd}"));
+}
+
+/// STATE-095: a file that never stops growing is read as it was when it was opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_growing_file_is_read_to_where_it_was() {
+    use std::io::Write as _;
+    let bench = Bench::new();
+    // Over 10 MB, so that it is read as a stream.
+    let path = bench.write("grows.log", "x\n".repeat(6_000_000));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = stop.clone();
+    let writer = std::thread::spawn(move || {
+        let mut file = std::fs::File::options().append(true).open(path).unwrap();
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            file.write_all(&b"y\n".repeat(1000)).unwrap();
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    });
+    let read = bench.ok("Read", json!({"file_path": "grows.log", "limit": 1}));
+    let text = tokio::time::timeout(std::time::Duration::from_secs(20), read).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(text.unwrap().starts_with("1\tx\n[lines 1-1 of "));
 }
