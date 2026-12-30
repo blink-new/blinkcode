@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::HeldBack;
 use serde_json::Value;
 use tokio::{
     sync::{Semaphore, watch},
@@ -22,6 +23,7 @@ use crate::{
     memory::Memory,
     offer::{Held, Offer, ToolDef},
     sign_in,
+    start::Gatekeeper,
     tokens::Tokens,
     variables::{Variables, names_in},
 };
@@ -92,7 +94,9 @@ impl Live {
         self.again = failure.again;
         self.output.clone_from(&failure.output);
         self.challenge.clone_from(&failure.challenge);
-        self.phase = if failure.challenge.is_some() {
+        self.phase = if let Some(question) = &failure.held {
+            Phase::HeldBack(question.clone())
+        } else if failure.challenge.is_some() {
             Phase::NeedsSignIn
         } else {
             Phase::Failed(failure.reason.clone())
@@ -117,6 +121,7 @@ enum Phase {
     Connected,
     Failed(String),
     NeedsSignIn,
+    HeldBack(Box<HeldBack>),
 }
 
 /// Why a server may not run.
@@ -210,6 +215,7 @@ impl Server {
             (Ok(()), Phase::Connected) => ServerState::Connected,
             (Ok(()), Phase::Failed(reason)) => ServerState::Failed { reason: reason.clone() },
             (Ok(()), Phase::NeedsSignIn) => ServerState::NeedsSignIn,
+            (Ok(()), Phase::HeldBack(question)) => ServerState::HeldBack { question: question.clone() },
         };
         let off = choices.disabled_tools.get(&self.entry.name);
         let config = self.config.as_ref().ok();
@@ -248,6 +254,11 @@ impl Server {
     pub(crate) fn should_start(&self) -> bool {
         let first = {
             let mut live = self.live();
+            if matches!(live.phase, Phase::HeldBack(_)) {
+                // Asked again: the person may have said yes since.
+                live.phase = Phase::Idle;
+                return true;
+            }
             live.phase == Phase::Idle && !std::mem::replace(&mut live.looked, true)
         };
         first && !self.recall()
@@ -348,12 +359,12 @@ impl Server {
         let clues = Clues::default();
         let open = async {
             let _place = self.shared.places.acquire().await;
-            let clear = || self.shared.settings.clear_to_start(&self.entry);
+            let gate = Gatekeeper::new(&self.shared.settings, &self.entry);
             let work = async {
                 let connection = Connection::open(
                     &self.entry.name,
                     config,
-                    &clear,
+                    &gate,
                     &self.shared.context,
                     memory.era,
                     &clues,

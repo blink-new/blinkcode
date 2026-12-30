@@ -225,8 +225,11 @@ impl Tokens {
 
     pub(crate) async fn forget(&self) -> Result<(), String> {
         *self.known() = Known { read: true, ..Known::default() };
+        let was_in_file = self.0.files.read(&self.0.account).is_ok_and(|record| record.is_some());
         self.0.files.delete(&self.0.account)?;
-        self.ask(|inner| inner.vault.delete(&inner.account)).await
+        let in_vault = self.ask(|inner| inner.vault.delete(&inner.account)).await;
+        // They go to a file where there is no keychain, and then none has to answer.
+        if was_in_file { Ok(()) } else { in_vault }
     }
 
     /// On a thread of its own, because it may never come back.

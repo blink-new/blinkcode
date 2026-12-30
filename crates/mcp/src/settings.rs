@@ -101,6 +101,6 @@ pub trait Settings: Send + Sync {
 
     /// The yes for the program of a server, or for the command that prints its headers, asked
     /// right before each start: `Config::clear_to_start` with this server and the folder of the
-    /// project. Pass on what it holds back as it is: that is the question for the person.
+    /// project. What it holds back is shown as [`ServerState::HeldBack`](crate::ServerState).
     fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal>;
 }
