@@ -136,12 +136,13 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 | `NotebookEdit` | `file_path`, `cell_id`, `new_source`, `cell_type`, `edit_mode` |
 | `Glob` | `pattern`, `path` |
 | `Grep` | `pattern`, `path`, `glob`, `type`, `output_mode`, `-i`, `-n`, `-A`, `-B`, `-C`, `multiline`, `head_limit`, `offset` |
-| `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason` |
+| `Bash` | `command`, `timeout`, `description`, `run_in_background`, `wake_on`, `wake_after`, `tty`, `unconfined_reason`, `secrets` |
 | `BashOutput`, `KillShell` | `shell_id`, `filter`, `input`, `timeout`; `shell_id` |
 | `WebFetch`, `WebSearch` | `url`, `offset`; `query`, `allowed_domains`, `blocked_domains` |
 | `TodoWrite`, `AskUserQuestion`, `ExitPlanMode` | the forms in `protocol` |
 | `Task` | `description`, `prompt`, `subagent_type`, `model`, `run_in_background`, `isolation`, `resume` |
 | `Skill`, `ToolSearch` | `skill`, `args`; `query` |
+| `RequestSecret` | `name`, `label`, `why`, `page`, `command`, `unconfined_reason`, `replace` |
 
 - **Forgiving, never guessing.** Known other names of an argument are accepted (`path`, `cmd`, `old_str`), and numbers written as text. An unclear edit fails and says what would make it clear.
 - **An edit looks for the exact text first.** If it is nowhere, line ends, typographic quotes, spaces at line ends, the indentation of a whole block and copied line numbers may differ, in that order. Two possible places at any step are an error. A model profile can switch to `EditForm::Anchors`, where `Read` shows lines as `12:k3f|text` and `Edit` names them, or to `EditForm::Patch`, where GPT models get `apply_patch` instead of `Edit`.

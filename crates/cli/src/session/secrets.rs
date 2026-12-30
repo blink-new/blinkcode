@@ -40,7 +40,19 @@ pub unsafe fn take_from_environment(names: &[String]) -> Result<Vec<(String, Sec
 }
 
 pub fn options(given: &[(String, Secret)], attended: bool) -> SecretOptions {
+    leave_no_memory_behind();
     SecretOptions { can_ask: attended && SCREEN_ASKS, given: given.to_vec(), safe: None }
+}
+
+/// The system can write the memory of a program that crashes to the disk, with every key in it.
+fn leave_no_memory_behind() {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let maximum = getrlimit(Resource::Core).maximum;
+        // Lowering it is always allowed.
+        setrlimit(Resource::Core, Rlimit { current: Some(0), maximum }).ok();
+    }
 }
 
 /// Whether the agent gets the tool that asks for one. In a script it ends the run with the name.

@@ -2,7 +2,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "a test may stop at the first surprise")]
 
-use std::path::Path;
+use std::{path::Path, process::Stdio};
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 mod support;
 use support::{
     Ended, Stage,
-    calls::{plan, results},
+    calls::{GO, plan, results},
 };
 
 const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
@@ -221,6 +221,29 @@ async fn no_command_beside_it_can_look_into_it() {
         assert!(!seen.is_empty());
         assert_eq!(seen.contains(VALUE), is_seen, "with the reason {reason:?}");
     }
+}
+
+/// When we crash, the system must not write our memory to the disk.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_crash_leaves_no_memory_behind() {
+    let stage = stage().await;
+    let limits = "grep 'core file size' \"/proc/$PPID/limits\"";
+    plan(&stage, &[("Bash", json!({"command": limits, "unconfined_reason": "the test wants it"}))]);
+    let program = stage.command(GO);
+    let mut command = tokio::process::Command::new("bash");
+    command.args(["-c", "ulimit -Sc $(ulimit -Hc); ulimit -c >&2; exec \"$0\" \"$@\""]);
+    command.arg(program.as_std().get_program()).args(GO).current_dir(stage.project.path()).env_clear();
+    for (name, value) in program.as_std().get_envs() {
+        command.env(name, value.unwrap());
+    }
+    let ended = support::ended(
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap(),
+    );
+    let before = ended.await.stderr;
+    let words: Vec<String> = results(&stage)[0].split_whitespace().map(str::to_owned).collect();
+    assert_eq!(words[4], "0", "{words:?}");
+    assert!(!before.starts_with("0\n"), "the system would have written it: {before}");
 }
 
 /// F-0692. Without it the run ends at once, with the name and what to do.
