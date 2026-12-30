@@ -4,6 +4,10 @@ use blinkcode_testkit::{Answers, Key, Terminal, TerminalOptions};
 
 use super::Stage;
 
+/// The mode a session starts in depends on whether commands can be confined on this system. A
+/// test that sees the mode or waits for a question says which one it means.
+pub const ASKS: &[&str] = &["--permission-mode", "default"];
+
 /// The program in a terminal, with the home and the project of the stage.
 pub fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
     open_in(Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15"), stage, args, more)
