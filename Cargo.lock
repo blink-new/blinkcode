@@ -276,6 +276,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "ignore",
+ "image",
  "jiff",
  "jsonschema",
  "rcgen",
