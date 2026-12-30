@@ -38,6 +38,8 @@ class Arm:
     #: The name of Harbor's adapter, or `module:Class` for our own.
     agent: str
     version: str
+    #: How it runs without a person, in words for the result.
+    unattended: str
     format: Format
     #: Goes behind the proxy's address, because clients add different ends to it.
     path: str = ""
@@ -67,8 +69,13 @@ def harbor() -> str:
     return str(command)
 
 
-def _filled(settings: dict[str, Any], effort: str) -> dict[str, Any]:
-    return {name: effort if value == "{effort}" else value for name, value in settings.items()}
+def _filled(settings: Any, words: dict[str, str]) -> Any:
+    """The settings of an arm with `{effort}` and `{model}` put in, also in names."""
+    if isinstance(settings, dict):
+        return {_filled(name, words): _filled(value, words) for name, value in settings.items()}
+    if isinstance(settings, list):
+        return [_filled(value, words) for value in settings]
+    return words.get(settings, settings) if isinstance(settings, str) else settings
 
 
 def config(
@@ -83,14 +90,15 @@ def config(
     environment: str,
 ) -> dict[str, Any]:
     """The job file. Nothing of the task is changed: not its time, its machine or its network."""
+    words = {"{effort}": effort, "{model}": model}
     agent: dict[str, Any] = {
         ("import_path" if ":" in arm.agent else "name"): arm.agent,
         "model_name": f"deepseek/{model}",
         "base_url": address + arm.path,
         "model_api_key_name": TOKEN,
         "model_api_format": _FORMATS[arm.format],
-        "kwargs": {"version": arm.version, **_filled(arm.kwargs, effort)},
-        "env": _filled(arm.env, effort),
+        "kwargs": {"version": arm.version, **_filled(arm.kwargs, words)},
+        "env": _filled(arm.env, words),
     }
     return {
         "job_name": name,
@@ -130,6 +138,8 @@ class Finished:
     message: str
     #: False if the harness itself was never started.
     agent_ran: bool
+    #: When the harness was done, in seconds since 1970.
+    agent_ended: float | None
     agent_seconds: float | None
     trial_seconds: float | None
     #: The harness's own trajectory in ATIF, if it wrote one.
@@ -150,6 +160,7 @@ def read(job: Path) -> Finished | None:
             exception=trouble.get("exception_type"),
             message=(trouble.get("exception_message") or "")[:500],
             agent_ran=bool((result.get("agent_execution") or {}).get("started_at")),
+            agent_ended=_moment((result.get("agent_execution") or {}).get("finished_at")),
             agent_seconds=_seconds(result.get("agent_execution")),
             trial_seconds=_seconds(result),
             trajectory=trajectory if trajectory.exists() else None,
@@ -157,13 +168,13 @@ def read(job: Path) -> Finished | None:
     return None
 
 
+def _moment(text: str | None) -> float | None:
+    return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() if text else None
+
+
 def _seconds(span: dict[str, Any] | None) -> float | None:
-    if not span or not span.get("started_at") or not span.get("finished_at"):
-        return None
-    begin, end = (
-        datetime.fromisoformat(span[key].replace("Z", "+00:00")) for key in ("started_at", "finished_at")
-    )
-    return (end - begin).total_seconds()
+    begin, end = (_moment((span or {}).get(key)) for key in ("started_at", "finished_at"))
+    return None if begin is None or end is None else end - begin
 
 
 async def fetch(package: str, home: Path, target: Path | None = None) -> None:

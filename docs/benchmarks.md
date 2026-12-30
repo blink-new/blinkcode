@@ -9,6 +9,7 @@ Made by `bench/` from its result files; don't edit it by hand. What isn't measur
 ### How it is measured
 
 - **Every harness gets the same** model, provider, effort, time, machine and network. A proxy outside the containers sets the first three, counts tokens and dollars the same way for all, and takes out tools that would search the web from the provider's side.
+- **Every harness knows the model's true size:** context, longest answer, and that it sees images, with the settings the model's vendor publishes for that harness. By default Codex would work with a quarter of the context, and Claude Code and OpenCode would cut answers at 32,000 tokens. All of it is in [`arms.toml`](../bench/arms.toml).
 - **[Harbor](https://github.com/harbor-framework/harbor) runs everything:** the task's own container, Harbor's own adapter for each rival, the task's own grader. Nothing of a task is changed.
 - **The tasks** were written down with a hash before any tuning: [`tasks.json`](../bench/sets/tasks.json). The held-out ones are the other DeepSWE tasks and all of Terminal-Bench 4.1. Nobody looks at them, or at public runs of them.
 - **Every trial counts.** A harness that crashes or runs out of time gets 0. A failure of the provider or the machine is tried again, at most twice, by one rule for all that doesn't look at the result, and has a column of its own.

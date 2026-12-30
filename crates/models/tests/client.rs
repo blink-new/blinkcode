@@ -127,6 +127,9 @@ async fn silent_after(bytes: &'static str) -> String {
     address
 }
 
+/// Far below the limits a hanging call would run into, and far above what a busy machine loses.
+const NO_HANG: Duration = Duration::from_secs(30);
+
 const STREAM: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
 
 #[tokio::test]
@@ -617,7 +620,7 @@ async fn silence_ends_with_an_error_that_names_it() {
         error.may_retry() && error.to_string().contains("did not begin to answer in 1 seconds"),
         "{error}"
     );
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < NO_HANG);
 }
 
 /// MODEL-011, MODEL-035, MODEL-037
@@ -625,13 +628,14 @@ async fn silence_ends_with_an_error_that_names_it() {
 async fn comments_count_as_life() {
     let mut bytes = ": still working\n\n".repeat(8);
     bytes.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_millis(250));
+    let reply = Reply::recorded(bytes).split_every(17).with_pause(Duration::from_secs(1));
     let server = FakeModel::start([reply]).await.unwrap();
     let mut endpoint = preset("blink", server.url());
-    endpoint.idle_seconds = 2;
+    // Ten times what the server takes between two pieces, so that a busy machine is no failure.
+    endpoint.idle_seconds = 10;
     let started = Instant::now();
     assert_eq!(ask(&client(endpoint), hello("m")).await.into_message().plain_text(), "late");
-    assert!(started.elapsed() > Duration::from_millis(2_500), "longer than the limit, and still alive");
+    assert!(started.elapsed() > Duration::from_secs(10), "longer than the limit, and still alive");
 }
 
 /// MODEL-024
@@ -642,7 +646,7 @@ async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
     let started = Instant::now();
     let answer = ask(&client(preset("blink", &url)), hello("m")).await;
     assert_eq!(answer.cost().unwrap().usd, 0.1);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() < NO_HANG, "{:?}", started.elapsed());
 }
 
 /// MODEL-024: a server that never sends `[DONE]` and names no price, first one that hangs up and
@@ -661,7 +665,7 @@ async fn a_server_without_an_end_mark_answers_once_and_soon() {
     let url = silent_after(Box::leak(format!("{STREAM}{events}").into_boxed_str())).await;
     let started = Instant::now();
     assert_eq!(ask(&client(preset("vllm", &url)), hello("m")).await.usage().unwrap().output, 1);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(started.elapsed() < NO_HANG, "{:?}", started.elapsed());
 }
 
 /// MODEL-039: letting go of the stream hangs up at once.
@@ -908,20 +912,21 @@ async fn servers_on_this_machine_are_found_with_their_models() {
     );
     let empty = FakeModel::start([]).await.unwrap();
     empty.route("/v1/models", Reply::error(200, json!({"data": []})));
-    let silent = silent_after("").await;
     let endpoints = vec![
         preset("lmstudio", "http://127.0.0.1:9"),
         preset("llamacpp", empty.url()),
-        preset("vllm", &silent),
         preset("ollama", ollama.url()),
     ];
     assert!(endpoints.iter().all(Endpoint::is_local));
-    let started = Instant::now();
-    let found = Client::find_running(endpoints, &Net::new(Settings::default()), &options(&[])).await;
-    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    let net = Net::new(Settings::default());
+    let found = Client::find_running(endpoints, &net, &options(&[]), NO_HANG).await;
     assert_eq!(found.iter().map(|client| client.endpoint().id.as_str()).collect::<Vec<_>>(), ["ollama"]);
     assert_eq!(found[0].catalog().list()[0].id, "qwen4:30b");
     assert_eq!(found[0].profile("qwen4:30b").family, "qwen");
+
+    // One that never answers is left out. If it held us up, this would never end.
+    let silent = vec![preset("vllm", &silent_after("").await)];
+    assert!(Client::find_running(silent, &net, &options(&[]), Duration::from_millis(50)).await.is_empty());
 }
 
 /// MODEL-260

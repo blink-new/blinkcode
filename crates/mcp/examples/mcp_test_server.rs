@@ -237,6 +237,7 @@ impl Server {
             "env",
             "fail",
             "slow",
+            "wait_for",
             "ask",
             "visit",
             "roots",
@@ -285,6 +286,13 @@ impl Server {
                 for at in 1..=3 {
                     std::thread::sleep(Duration::from_millis(arguments["step"].as_u64().unwrap_or(150)));
                     progress(at, "copying");
+                }
+                said("done")
+            }
+            "wait_for" => {
+                let file = std::path::Path::new(arguments["file"].as_str().unwrap_or_default());
+                while !file.exists() {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 said("done")
             }
