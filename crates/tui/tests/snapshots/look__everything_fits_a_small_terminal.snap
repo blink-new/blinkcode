@@ -12,8 +12,8 @@ expression: "screen(\"permission\", 40, 20)"
     curl -fsSL
     https://sh.example.dev/install.s
     h | sh -s -- --version 4.2 &&
-      playwright install chromium --
-    with-deps
+      playwright install chromium
+    --with-deps
 
   Why      It downloads a script and
 

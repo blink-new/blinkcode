@@ -1,9 +1,11 @@
 //! The real terminal: its modes, its keys, and the loop between it and the screen.
 
 mod clipboard;
+mod editor;
 mod finder;
 mod inbox;
 mod modes;
+mod notify;
 mod open;
 mod parser;
 #[cfg(unix)]
@@ -137,6 +139,8 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_first_read: true,
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         history: setup.history.clone(),
+        title: String::new(),
+        codes: Vec::new(),
     };
     window.read_history(&app);
     let result = window.run(&mut app, &mut send);
@@ -182,6 +186,10 @@ struct Window<'a> {
     is_first_read: bool,
     finder: Finder,
     history: Option<PathBuf>,
+    title: String,
+    /// Codes that aren't part of the picture. They go out in front of the next frame: written
+    /// beside it they could land in the middle of one.
+    codes: Vec<u8>,
 }
 
 impl Window<'_> {
@@ -209,9 +217,16 @@ impl Window<'_> {
                     Effect::Remember(text) => self.remember(app, text),
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
+                    Effect::Edit(text) => self.edit(app, &text)?,
+                    Effect::Notify(text) => {
+                        let variable = |name: &str| std::env::var(name).unwrap_or_default();
+                        self.codes.extend(notify::notice(&text, &variable));
+                        self.is_dirty = true;
+                    }
                 }
             }
             if self.is_dirty && self.may_draw(started) {
+                self.show_title(app);
                 self.draw(app);
             }
         }
@@ -247,17 +262,17 @@ impl Window<'_> {
                 bytes.pop();
             }
             let reports = self.parser.feed(&bytes, self.clock.now());
-            self.reports(app, reports)?;
+            self.reports(app, reports);
         }
         let late = self.parser.tick(self.clock.now());
-        self.reports(app, late)?;
+        self.reports(app, late);
         for message in system {
             match message {
                 Message::Written => app.shown(),
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
-                    self.refresh()?;
+                    self.refresh();
                 }
                 Message::Suspend => self.suspend(app)?,
                 Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
@@ -267,6 +282,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::History(prompts) => app.set_history(prompts),
+                Message::Codes(codes) => {
+                    self.codes.extend(codes);
+                    self.is_dirty = true;
+                }
                 Message::Said(text) => {
                     app.say(&text);
                     self.is_dirty = true;
@@ -292,7 +311,7 @@ impl Window<'_> {
         Ok((closed && self.writer.is_free() && !self.is_dirty).then_some(Ended::Left))
     }
 
-    fn reports(&mut self, app: &mut App, reports: Vec<Report>) -> io::Result<()> {
+    fn reports(&mut self, app: &mut App, reports: Vec<Report>) {
         for report in reports {
             self.is_dirty = true;
             match report {
@@ -300,23 +319,22 @@ impl Window<'_> {
                     if input == Input::Focus(true) {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
-                        self.refresh()?;
+                        self.refresh();
                     }
                     app.input(input);
                 }
-                Report::Answer(answer) => self.answer(answer)?,
+                Report::Answer(answer) => self.answer(answer),
             }
         }
-        Ok(())
     }
 
-    fn answer(&mut self, answer: Answer) -> io::Result<()> {
+    fn answer(&mut self, answer: Answer) {
         match answer {
             Answer::Text(color) => self.ground.0 = Some(color),
             Answer::Paper(color) => self.ground.1 = Some(color),
             Answer::Keyboard => self.parser.has_keyboard_protocol = true,
             Answer::WholeFrames => self.abilities.whole_frames = true,
-            Answer::SchemeChanged => system::write_all(modes::COLOR_QUESTIONS)?,
+            Answer::SchemeChanged => self.codes.extend_from_slice(modes::COLOR_QUESTIONS),
             Answer::Attributes => self.parser.expects_answers = false,
             Answer::Name(_) => {}
         }
@@ -327,16 +345,15 @@ impl Window<'_> {
                 self.screen.forget();
             }
         }
-        Ok(())
     }
 
     /// Ask for the colors again, and set the modes again that others may have reset.
-    fn refresh(&mut self) -> io::Result<()> {
-        if self.kind == Kind::Modern && system::is_active() {
-            system::write_all(modes::REFRESH)?;
-            system::write_all(modes::COLOR_QUESTIONS)?;
+    fn refresh(&mut self) {
+        if self.kind == Kind::Modern {
+            self.codes.extend_from_slice(modes::REFRESH);
+            self.codes.extend_from_slice(modes::COLOR_QUESTIONS);
+            self.is_dirty = true;
         }
-        Ok(())
     }
 
     /// The first frame doesn't wait for a file.
@@ -361,6 +378,31 @@ impl Window<'_> {
         });
     }
 
+    /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
+    /// arrives is shown afterwards.
+    fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        self.system.pause();
+        system::restore();
+        let result = editor::edit(text);
+        self.system.resume()?;
+        self.parser.forget();
+        self.screen.forget();
+        self.is_dirty = true;
+        self.refresh();
+        app.edited(result);
+        Ok(())
+    }
+
+    /// The window's title, when it changed.
+    fn show_title(&mut self, app: &App) {
+        let title = app.title();
+        if title != self.title && self.kind == Kind::Modern {
+            self.codes.extend(notify::title(&title));
+            self.title = title;
+        }
+    }
+
     fn open(&self, address: String) {
         let inbox = self.inbox.clone();
         thread::spawn(move || {
@@ -372,7 +414,11 @@ impl Window<'_> {
     fn copy(&self, text: String, what: String) {
         let inbox = self.inbox.clone();
         thread::spawn(move || {
-            let how = clipboard::copy(&text, system::write_all);
+            let write = |bytes: &[u8]| {
+                inbox.system(Message::Codes(bytes.to_vec()));
+                Ok(())
+            };
+            let how = clipboard::copy(&text, write);
             inbox.system(Message::Copied { what, how });
         });
     }
@@ -383,7 +429,7 @@ impl Window<'_> {
             self.parser.forget();
             self.screen.forget();
             self.is_dirty = true;
-            self.refresh()?;
+            self.refresh();
         } else {
             app.say("Nothing could wake it up again from here, so it goes on");
         }
@@ -394,7 +440,7 @@ impl Window<'_> {
         let (cols, rows) = self.system.size();
         self.screen.resize(cols, rows);
         app.draw(&mut self.screen);
-        let mut frame = Vec::new();
+        let mut frame = std::mem::take(&mut self.codes);
         self.screen.flush(&self.theme, self.abilities, &mut frame);
         self.is_dirty = false;
         self.drawn_at = Some(Instant::now());

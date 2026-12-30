@@ -33,6 +33,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("help", &["?"], "", "Keys and commands"),
     builtin("undo", &["rewind", "checkpoint"], "", "Take back the last turn, files and conversation"),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
+    builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
     builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
     builtin(
@@ -60,6 +61,7 @@ pub enum Asked {
     Copy,
     Exit,
     Redo,
+    Agents,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -83,6 +85,7 @@ pub fn read(line: &str) -> Asked {
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
+        "agents" => Asked::Agents,
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
         "compact" => {
             Asked::Engine(Command::Compact { instructions: (!rest.is_empty()).then(|| rest.to_owned()) })

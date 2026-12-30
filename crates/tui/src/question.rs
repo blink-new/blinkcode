@@ -98,6 +98,15 @@ impl Questions {
         self.reset();
     }
 
+    /// The agents that wait for an answer.
+    pub fn agents(&self) -> Vec<String> {
+        let agent = |pending: &Pending| match pending {
+            Pending::Permission(permission) => permission.agent.clone(),
+            Pending::Ask(ask) => ask.agent.clone(),
+        };
+        self.waiting.iter().filter_map(agent).collect()
+    }
+
     pub fn len(&self) -> usize {
         self.waiting.len()
     }

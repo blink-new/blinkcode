@@ -7,6 +7,7 @@ use blinkcode_protocol::{
 };
 use serde::Deserialize;
 
+mod agent_keys;
 mod draw;
 mod keys;
 mod reading;
@@ -15,6 +16,7 @@ pub use keys::RESULTS;
 use reading::Reading;
 
 use crate::{
+    agents::{Agent, AgentList, Agents},
     ask::Ask,
     attach::{self, Dropped},
     commands::CustomCommand,
@@ -25,7 +27,7 @@ use crate::{
     meter::Meter,
     question::{self, Pending, Permission, Questions},
     screen::Screen,
-    style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
@@ -41,7 +43,7 @@ const MARGIN: usize = 4;
 const SILENCE_MS: u64 = 10_000;
 
 /// How long a passing line stays.
-const SAID_MS: u64 = 4_000;
+const SAID_MS: u64 = 3_000;
 /// How long the second press that leaves may take.
 const LEAVE_MS: u64 = 2_000;
 
@@ -98,7 +100,15 @@ pub struct App {
     questions: Questions,
     meter: Meter,
     turn: Option<Turn>,
-    agents_running: usize,
+    agents: Agents,
+    /// The list of agents is on screen.
+    agent_list: Option<AgentList>,
+    /// The agent whose conversation is on screen. `transcript` is then its, and the main
+    /// one waits in `parked`, together with its draft.
+    shown_agent: Option<String>,
+    parked: (Transcript, Composer),
+    /// Prompts for after this turn. They are here until then, so they can still be changed.
+    queue: Vec<Composer>,
     draft: Composer,
     commands: Vec<Command>,
     effects: Vec<Effect>,
@@ -120,6 +130,8 @@ pub struct App {
     /// The draft that waits while an earlier prompt is shown.
     unsent: Option<Composer>,
     focused_at: Option<u64>,
+    /// The window is in the back, as far as the terminal says.
+    is_away: bool,
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
@@ -147,6 +159,10 @@ pub enum Effect {
     },
     /// Keep a prompt for the next time.
     Remember(String),
+    /// Write the prompt in the person's own editor; answer with [`App::edited`].
+    Edit(String),
+    /// Tell somebody who looks elsewhere.
+    Notify(String),
     /// Open a web address or a file of the project.
     Open(String),
     /// Put text into the person's clipboard.
@@ -198,7 +214,11 @@ impl App {
             questions: Questions::default(),
             meter,
             turn: None,
-            agents_running: 0,
+            agents: Agents::default(),
+            agent_list: None,
+            shown_agent: None,
+            parked: Default::default(),
+            queue: Vec::new(),
             draft: Composer::default(),
             commands: Vec::new(),
             effects: Vec::new(),
@@ -213,6 +233,7 @@ impl App {
             browsing: None,
             unsent: None,
             focused_at: None,
+            is_away: false,
             places: Places::default(),
             reading: None,
             tokens_this_turn: 0,
@@ -238,10 +259,16 @@ impl App {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
-        self.transcript.at_event(event.seq);
+        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
-                self.meter.add(event.agent_id.as_deref(), &model, usage, cost);
+                let who = event.agent_id.as_deref();
+                if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
+                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                }
+                let name =
+                    who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
+                self.meter.add(name.as_deref(), &model, usage, cost);
                 self.tokens_this_turn += usage.output;
                 if is_main {
                     self.meter.context = usage.context();
@@ -250,6 +277,7 @@ impl App {
             }
             EventBody::PermissionRequested { request_id, call, access, reason, suggested_rule } => {
                 let agent = event.agent_id;
+                self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
                     agent,
@@ -264,16 +292,65 @@ impl App {
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = event.agent_id;
+                self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
-            EventBody::AgentStarted { .. } => self.agents_running += 1,
-            EventBody::AgentFinished { .. } => self.agents_running = self.agents_running.saturating_sub(1),
+            EventBody::AgentStarted { id, name, model, task } => {
+                self.agents.add(Agent::new(id, name, model, task, self.now));
+            }
+            EventBody::AgentFinished { id, ok, summary } => {
+                let now = self.now;
+                if let Some(agent) = self.agents.get(&id) {
+                    agent.ended = Some((now, ok, summary));
+                }
+            }
             EventBody::Rewound { to_event, files, conversation } => {
                 self.rewound(event.seq, to_event, files.len() as u64, conversation);
             }
             body if is_main => self.main_event(body),
+            body => self.agent_event(event.agent_id.as_deref().unwrap_or(""), body),
+        }
+    }
+
+    /// The conversation of the main agent, or of another one, wherever it is kept.
+    fn transcript_of(&mut self, agent: Option<&str>) -> &mut Transcript {
+        if self.shown_agent.as_deref() == agent {
+            return &mut self.transcript;
+        }
+        let Some(id) = agent else { return &mut self.parked.0 };
+        if self.agents.get(id).is_none() {
+            // Heard of before it was introduced.
+            self.agents.add(Agent::new(id.to_owned(), id.to_owned(), String::new(), String::new(), self.now));
+        }
+        match self.agents.get(id) {
+            Some(agent) => &mut agent.transcript,
+            None => &mut self.parked.0,
+        }
+    }
+
+    /// What an agent beside the main one does goes into its own conversation.
+    fn agent_event(&mut self, id: &str, body: EventBody) {
+        let now = self.now;
+        let transcript = self.transcript_of(Some(id));
+        match body {
+            EventBody::MessageAdded { message } => transcript.message(&message, now),
+            EventBody::TextDelta { text } => transcript.text_delta(&text, now),
+            EventBody::ReasoningDelta { text } => transcript.reasoning_delta(&text, now),
+            EventBody::ToolCallDelta { call_id, name, .. } => transcript.tool_delta(&call_id, &name, now),
+            EventBody::ToolStarted { call, access, title } => {
+                transcript.tool_started(&call, &access, &title, now);
+            }
+            EventBody::ToolOutputDelta { call_id, text } => transcript.tool_output(&call_id, &text),
+            EventBody::ToolFinished { call_id, result, duration_ms, display } => {
+                transcript.tool_finished(&call_id, &result, duration_ms, display.as_ref());
+            }
+            EventBody::PermissionDenied { call, reason, .. } => transcript.refused(&call, &reason),
+            EventBody::Retrying { .. } => transcript.void_live(),
+            EventBody::TodosChanged { todos } => transcript.todos(&todos),
+            EventBody::Notice { text } => transcript.note(&text, SOFT),
+            EventBody::Error { message, .. } => transcript.note(&message, BAD),
             _ => {}
         }
     }
@@ -297,7 +374,7 @@ impl App {
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => self.end_turn(outcome, duration_ms),
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt),
-            EventBody::MessageAdded { message } => self.transcript.message(&message, now),
+            EventBody::MessageAdded { message } => self.transcript_of(None).message(&message, now),
             EventBody::PromptsReturned { prompts } => {
                 for text in prompts.iter().flatten().filter_map(|part| match part {
                     Part::Text { text } => Some(text),
@@ -307,25 +384,27 @@ impl App {
                     self.draft.paste(&format!("{gap}{text}"));
                 }
             }
-            EventBody::TextDelta { text } => self.transcript.text_delta(&text, now),
-            EventBody::ReasoningDelta { text } => self.transcript.reasoning_delta(&text, now),
+            EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
+            EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
-                self.transcript.tool_delta(&call_id, &name, now)
+                self.transcript_of(None).tool_delta(&call_id, &name, now)
             }
             EventBody::ToolStarted { call, access, title } => {
-                self.transcript.tool_started(&call, &access, &title, now);
+                self.transcript_of(None).tool_started(&call, &access, &title, now);
             }
-            EventBody::ToolOutputDelta { call_id, text } => self.transcript.tool_output(&call_id, &text),
+            EventBody::ToolOutputDelta { call_id, text } => {
+                self.transcript_of(None).tool_output(&call_id, &text)
+            }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
-                self.transcript.tool_finished(&call_id, &result, duration_ms, display.as_ref());
+                self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason } => {
-                self.transcript.void_live();
+                self.transcript_of(None).void_live();
                 if let Some(turn) = &mut self.turn {
                     turn.retry = Some(Retry { attempt, of: max_attempts, at: now + delay_ms, reason });
                 }
             }
-            EventBody::TodosChanged { todos } => self.transcript.todos(&todos),
+            EventBody::TodosChanged { todos } => self.transcript_of(None).todos(&todos),
             EventBody::Compacted { before_tokens, after_tokens, .. } => {
                 self.meter.context = after_tokens;
                 let (before, after) = (format::count(before_tokens), format::count(after_tokens));
@@ -335,13 +414,15 @@ impl App {
             EventBody::ModelChanged { model } => self.model = model,
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => self.mode = mode,
-            EventBody::Notice { text } => self.transcript.note(&text, SOFT),
-            EventBody::PermissionDenied { call, reason, .. } => self.transcript.refused(&call, &reason),
-            EventBody::BackgroundFinished { note, .. } => self.transcript.note(&note, SOFT),
+            EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),
+            EventBody::PermissionDenied { call, reason, .. } => {
+                self.transcript_of(None).refused(&call, &reason)
+            }
+            EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
             EventBody::Error { message, url, .. } => {
-                self.transcript.note(&message, BAD);
+                self.transcript_of(None).note(&message, BAD);
                 if let Some(url) = url {
-                    self.transcript.note(&url, TEXT.underline());
+                    self.transcript_of(None).note(&url, TEXT.underline());
                 }
             }
             _ => {}
@@ -350,27 +431,73 @@ impl App {
 
     fn rewound(&mut self, seq: u64, to_event: u64, files: u64, conversation: bool) {
         self.redo = Some(seq);
-        if conversation && let Some(prompt) = self.transcript.rewind(to_event) {
+        if conversation && let Some(prompt) = self.transcript_of(None).rewind(to_event) {
             // The words that led there can be changed and sent again.
             if self.draft.is_empty() {
                 self.draft.set(&prompt);
             }
         }
-        self.transcript.files_are_back(files, self.now);
+        let now = self.now;
+        self.transcript_of(None).files_are_back(files, now);
     }
 
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
+        self.notify_about_turn(outcome, ms);
         self.turn = None;
         let took = format::took(ms);
         if let Some(receipt) = self.receipt.take() {
-            self.transcript.receipt(receipt, ms, self.now);
+            {
+                let now = self.now;
+                self.transcript_of(None).receipt(receipt, ms, now)
+            };
         }
         match outcome {
             TurnOutcome::Done => {}
-            TurnOutcome::Interrupted => self.transcript.note(&format!("Stopped after {took}"), WARN),
-            TurnOutcome::Failed => self.transcript.note(&format!("Failed after {took}"), BAD),
-            TurnOutcome::TurnLimit => self.transcript.note("Stopped at the turn limit", WARN),
-            TurnOutcome::BudgetLimit => self.transcript.note("Stopped at the budget", WARN),
+            TurnOutcome::Interrupted => self.transcript_of(None).note(&format!("Stopped after {took}"), WARN),
+            TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
+            TurnOutcome::TurnLimit => self.transcript_of(None).note("Stopped at the turn limit", WARN),
+            TurnOutcome::BudgetLimit => self.transcript_of(None).note("Stopped at the budget", WARN),
+        }
+    }
+
+    /// Only for somebody who looks elsewhere, and once for each thing.
+    fn notify(&mut self, text: String) {
+        if self.is_away {
+            self.effects.push(Effect::Notify(text));
+        }
+    }
+
+    fn notify_about_turn(&mut self, outcome: TurnOutcome, ms: u64) {
+        if outcome == TurnOutcome::Done && self.queue.is_empty() {
+            self.notify(format!("Done after {}", format::took(ms)));
+        } else if outcome != TurnOutcome::Interrupted && outcome != TurnOutcome::Done {
+            self.notify("Stopped before the work was done".to_owned());
+        }
+        // After a stop nothing goes out by itself: the person had a reason.
+        if outcome == TurnOutcome::Done && !self.queue.is_empty() {
+            let mut next = self.queue.remove(0);
+            self.commands.push(Command::Prompt { parts: next.take() });
+        }
+    }
+
+    /// For the title of the window: what it is about, and whether somebody is needed.
+    pub fn title(&self) -> String {
+        let folder = self.options.folder.rsplit(['/', '\\']).next().unwrap_or("");
+        let state = if !self.questions.is_empty() {
+            "needs you: "
+        } else if self.turn.is_some() {
+            "working: "
+        } else {
+            ""
+        };
+        format!("{state}{}", if folder.is_empty() { "Blink Code" } else { folder })
+    }
+
+    /// The text for the editor outside, and what came back from it.
+    pub fn edited(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => self.draft.take_from_editor(&text),
+            Err(why) => self.say(&why),
         }
     }
 
@@ -427,7 +554,8 @@ impl App {
 
     /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
-        self.said = Some((text.to_owned(), self.now + SAID_MS));
+        // Long enough to be read.
+        self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));
     }
 
     /// When the screen changes although nothing arrives. `None` lets the program sleep.

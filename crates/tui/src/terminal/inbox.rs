@@ -39,6 +39,8 @@ pub enum Message {
         what: String,
         how: Copied,
     },
+    /// For the terminal itself, such as text for its clipboard.
+    Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
     /// What dropped files turned out to be, or `None` when they don't exist.

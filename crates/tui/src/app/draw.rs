@@ -37,11 +37,15 @@ impl App {
                 let rows = undo::rows(plan, *selected, self.panel_is_armed(), place.width, height);
                 draw_rows(screen, &place, bottom, rows)
             }
+            _ if self.agent_list.is_some() => self.draw_agent_filter(screen, &place, bottom),
             _ if self.reading.is_some() => self.draw_reading(screen, &place, bottom),
             _ => self.draw_prompt(screen, &place, bottom),
         };
         bottom = self.draw_rule(screen, &place, bottom);
         let above_rule = bottom;
+        if !self.queue.is_empty() {
+            bottom = self.draw_queue(screen, &place, bottom.saturating_sub(1));
+        }
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
@@ -56,15 +60,51 @@ impl App {
         if let Some(effort) = self.effort {
             left.push(&format!(" {}", effort_name(effort)), SOFT);
         }
-        if self.agents_running > 0 {
+        let agents = self.agents.running();
+        if agents > 0 {
             left.push("   ", TEXT);
-            left.push(&format::plural(self.agents_running, "agent", "agents"), TEXT);
+            left.push(&format::plural(agents, "agent", "agents"), TEXT);
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = self.meter.line(room);
         let end = screen.put_line(place.left, row, place.right, &left);
         let start = (place.right.saturating_sub(right.width())).max(end + 1);
         screen.put_line(start, row, place.right, &right);
+        row
+    }
+
+    /// Typing narrows the list down.
+    fn draw_agent_filter(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let Some(list) = &mut self.agent_list else { return bottom };
+        let row = bottom.saturating_sub(2);
+        let rows = list.filter.rows(place.width);
+        let (col, at) = list.filter.place(&rows);
+        if list.filter.is_empty() {
+            let keys = "Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back";
+            screen.put(place.left, row, place.right, &text::shorten(keys, place.width), SOFT);
+        } else {
+            screen.put_line(place.left, row, place.right, &rows[at].line);
+        }
+        screen.put(place.mark, row, place.left, "›", ACCENT);
+        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), row));
+        row
+    }
+
+    /// Prompts for after this turn, over the line, where they were typed.
+    fn draw_queue(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        const MOST: usize = 3;
+        let shown = self.queue.len().min(MOST).min(bottom / 4);
+        let mut row = bottom;
+        for (at, queued) in self.queue.iter().enumerate().rev().take(shown) {
+            row -= 1;
+            let mut line = Line::new(&format!("{:<VERBS$}", if at == 0 { "Next" } else { "Then" }), SOFT);
+            let text = text::prose(&queued.for_editor()).replace('\n', " ");
+            let hint = if at + 1 == self.queue.len() { "up takes it back" } else { "" };
+            line.push(&text::shorten(&text, place.width.saturating_sub(VERBS + hint.len() + 2)), TEXT);
+            line.push(&" ".repeat(place.width.saturating_sub(line.width() + hint.len())), TEXT);
+            line.push(hint, SOFT);
+            screen.put_line(place.left, row, place.right, &line);
+        }
         row
     }
 
@@ -80,7 +120,14 @@ impl App {
             screen.put_line(place.left, top + at, place.right, &row.line);
         }
         if self.draft.is_empty() {
-            let hint = if self.panel.is_some() {
+            let agent = self
+                .shown_agent
+                .as_deref()
+                .and_then(|id| self.agents.get(id))
+                .map(|agent| agent.name.clone());
+            let hint = if let Some(name) = &agent {
+                &format!("Tell {} something, esc goes back", text::exact(name))
+            } else if self.panel.is_some() {
                 "Or ask for something else"
             } else if self.turn.is_some() {
                 "Say more while it works"
@@ -152,8 +199,15 @@ impl App {
     fn draw_now(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 12 { 2 } else { 1 }) else { return 0 };
         if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
-            screen.put(place.left, row, place.right, &text::shorten(said, place.width), SOFT);
-            return row;
+            let none = Line::default();
+            let mut rows = Vec::new();
+            wrap(&Line::new(&text::prose(said), SOFT), place.width, &none, &none, &mut rows);
+            rows.truncate(4);
+            let top = row.saturating_sub(rows.len() - 1);
+            for (at, line) in rows.iter().enumerate() {
+                screen.put_line(place.left, top + at, place.right, line);
+            }
+            return top;
         }
         let Some(turn) = &self.turn else {
             // A row less than while it works: nothing is said here when nothing goes on.
@@ -200,6 +254,9 @@ impl App {
 
     fn draw_transcript(&mut self, screen: &mut Screen, place: &Place, bottom: usize) {
         let Some(height) = bottom.checked_sub(1).filter(|height| *height > 0) else { return };
+        if self.agent_list.is_some() {
+            return self.draw_agents(screen, place, height);
+        }
         if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
             let armed = self.panel_is_armed() && self.draft.is_empty();
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);

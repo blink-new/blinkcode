@@ -47,7 +47,7 @@ fn is_drive(text: &str) -> bool {
 }
 
 /// Words as a shell reads them. `None` when a quote is left open.
-fn split(line: &str) -> Option<Vec<String>> {
+pub fn split(line: &str) -> Option<Vec<String>> {
     let (mut words, mut word, mut quote, mut has_word) = (Vec::new(), String::new(), None, false);
     let mut letters = line.trim().chars();
     while let Some(letter) = letters.next() {

@@ -268,6 +268,69 @@ fn a_terminal_that_stops_reading_stops_nothing() {
     played.terminal.wait_for("Ask for anything").unwrap();
 }
 
+/// TUI-245, TUI-246, TUI-247, TUI-248, TUI-249, TUI-252
+#[test]
+#[cfg(unix)]
+fn the_prompt_can_be_written_in_an_editor() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let editor = home.path().join("my editor");
+    let start = |script: &str| {
+        fs::write(&editor, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+        let options = TerminalOptions {
+            program: program(),
+            args: vec![format!("{SESSIONS}/first-start.jsonl")],
+            cwd: home.path().into(),
+            env: [environment(), vec![("EDITOR".into(), format!("'{}' --wait", editor.display()))]].concat(),
+            rows: 30,
+            cols: 100,
+        };
+        let terminal = Terminal::start_with(options, light()).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("my draft").unwrap();
+        terminal.paste(&"line\n".repeat(30)).unwrap();
+        terminal.wait_for("[pasted 30 lines]").unwrap();
+        terminal.press(Key::Ctrl('g')).unwrap();
+        terminal
+    };
+    // It has the keyboard to itself, and sees the paste by its name.
+    let good = start(
+        "[ \"$1\" = --wait ] || exit 9; cp \"$2\" seen; echo editing; read word; printf '%s and\\nmore\\n' \"$word\" >> \"$2\"",
+    );
+    good.wait_for("editing").unwrap();
+    good.type_text("typed\r").unwrap();
+    good.wait_for("typed and").unwrap();
+    good.wait_for("[pasted 30 lines]").unwrap();
+    good.type_text("!").unwrap();
+    good.wait_for("more!").unwrap();
+    assert_eq!(fs::read_to_string(home.path().join("seen")).unwrap(), "my draft[pasted 30 lines]");
+
+    let gives_up = start("echo ruined > \"$2\"; exit 1");
+    gives_up.wait_for("The editor gave up").unwrap();
+    gives_up.wait_for("my draft[pasted 30 lines]").unwrap();
+
+    let window = start("exit 0");
+    window.wait_for("closed at once").unwrap();
+    window.wait_for("--wait").unwrap();
+}
+
+/// TUI-337, TUI-336
+#[test]
+#[cfg(unix)]
+fn a_notice_comes_only_when_nobody_looks() {
+    let away = play("permission", &["--speed", "20"], light());
+    away.terminal.send(b"\x1b[O").unwrap();
+    away.terminal.wait_for("Run this outside the sandbox?").unwrap();
+    away.terminal.wait_until("a bell", |_| raw(&away.terminal).contains('\x07')).unwrap();
+    assert!(raw(&away.terminal).contains("\x1b]2;needs you: orders\x1b\\"));
+
+    let here = play("permission", &["--speed", "20"], light());
+    here.terminal.wait_for("Run this outside the sandbox?").unwrap();
+    here.terminal.wait_for("enter").unwrap();
+    assert!(!raw(&here.terminal).contains('\x07'));
+}
+
 #[cfg(unix)]
 mod leaving {
     use super::*;

@@ -61,6 +61,121 @@ fn everything_fits_a_small_terminal() {
     insta::assert_snapshot!(screen("permission", 40, 20));
 }
 
+mod several_agents {
+    use blinkcode_protocol::{Command, Event};
+    use blinkcode_tui::{App, Code, Input, Key, Options, Screen};
+
+    fn app() -> App {
+        let mut app = App::new(Options::default());
+        let mut seq = 0;
+        let mut send = |app: &mut App, agent: Option<&str>, body: &str| {
+            seq += 1;
+            let agent = agent.map(|id| format!(r#""agent_id":"{id}","#)).unwrap_or_default();
+            let line = format!(r#"{{"seq":{seq},"at":{},{agent}{body}}}"#, seq * 1_000);
+            app.event(serde_json::from_str::<Event>(&line).unwrap());
+        };
+        let say = |role: &str, text: &str| {
+            format!(
+                r#""type":"message_added","message":{{"role":"{role}","parts":[{{"type":"text","text":"{text}"}}]}}"#
+            )
+        };
+        send(&mut app, None, r#""type":"turn_started","turn":1"#);
+        send(&mut app, None, &say("user", "move the handlers"));
+        for (id, name) in [("a1", "orders"), ("a2", "invoices"), ("a3", "users")] {
+            send(
+                &mut app,
+                None,
+                &format!(
+                    r#""type":"agent_started","id":"{id}","name":"{name}","model":"m","task":"move {name}""#
+                ),
+            );
+            send(&mut app, Some(id), &say("assistant", &format!("I read {name}.rs")));
+        }
+        send(&mut app, None, r#""type":"agent_finished","id":"a3","ok":true,"summary":"Moved it""#);
+        send(&mut app, None, &say("assistant", "three agents are at work"));
+        app
+    }
+
+    fn draw(app: &mut App) -> String {
+        let mut screen = Screen::new(90, 24);
+        app.draw(&mut screen);
+        app.shown();
+        screen.text()
+    }
+
+    fn press(app: &mut App, code: Code, ctrl: bool) -> String {
+        app.input(Input::Key(Key { ctrl, ..Key::new(code) }));
+        draw(app)
+    }
+
+    /// TUI-331, TUI-332, TUI-097
+    #[test]
+    fn an_agent_is_opened_told_something_and_left_again() {
+        let mut app = app();
+        assert!(!draw(&mut app).contains("orders.rs"), "agents don't talk into the main conversation");
+        press(&mut app, Code::Char('d'), false);
+        insta::assert_snapshot!(press(&mut app, Code::Char('t'), true));
+        press(&mut app, Code::Down, false);
+        let inside = press(&mut app, Code::Enter, false);
+        assert!(
+            inside.contains("I read invoices.rs") && inside.contains("Tell invoices something"),
+            "{inside}"
+        );
+        for letter in "stop there".chars() {
+            press(&mut app, Code::Char(letter), false);
+        }
+        press(&mut app, Code::Enter, false);
+        let told = Command::AgentMessage { agent_id: "a2".into(), text: "stop there".into() };
+        assert_eq!(app.take_commands(), [told]);
+        let back = press(&mut app, Code::Escape, false);
+        assert!(
+            back.contains("three agents are at work") && back.contains("› d"),
+            "the draft waited: {back}"
+        );
+        assert_eq!(app.take_commands(), []);
+    }
+
+    #[test]
+    fn stopping_an_agent_takes_two_keys() {
+        let mut app = app();
+        press(&mut app, Code::Char('t'), true);
+        assert!(press(&mut app, Code::Char('x'), true).contains("ctrl+x again stops orders"));
+        assert_eq!(app.take_commands(), []);
+        press(&mut app, Code::Char('x'), true);
+        assert_eq!(app.take_commands(), [Command::AgentStop { agent_id: "a1".into() }]);
+    }
+
+    /// TUI-266, TUI-267, TUI-268
+    #[test]
+    fn a_prompt_for_later_waits_and_can_be_taken_back() {
+        let mut app = app();
+        let queue = |app: &mut App, text: &str| {
+            for letter in text.chars() {
+                press(app, Code::Char(letter), false);
+            }
+            press(app, Code::Tab, false)
+        };
+        queue(&mut app, "first");
+        let both = queue(&mut app, "second");
+        assert!(both.contains("Next     first") && both.contains("Then     second"), "{both}");
+        assert!(press(&mut app, Code::Up, false).contains("› second"));
+        press(&mut app, Code::Char('c'), true);
+        assert_eq!(app.take_commands(), [Command::Interrupt]);
+        let end = |outcome: &str| {
+            let line = format!(
+                r#"{{"seq":90,"at":90000,"type":"turn_finished","turn":1,"outcome":"{outcome}","duration_ms":5}}"#
+            );
+            serde_json::from_str::<Event>(&line).unwrap()
+        };
+        app.event(end("interrupted"));
+        assert_eq!(app.take_commands(), [], "after a stop nothing goes out by itself");
+        app.event(end("done"));
+        assert!(
+            matches!(&app.take_commands()[..], [Command::Prompt { parts }] if format!("{parts:?}").contains("first"))
+        );
+    }
+}
+
 mod moments {
     use blinkcode_protocol::Event;
     use blinkcode_tui::{App, Options, Screen};

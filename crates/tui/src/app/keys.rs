@@ -23,6 +23,7 @@ impl App {
             Input::Focus(is_front) => {
                 self.questions.key_pressed(self.now);
                 self.focused_at = is_front.then_some(self.now);
+                self.is_away = !is_front;
             }
             Input::PasteKey => {}
         }
@@ -34,6 +35,8 @@ impl App {
         }
         if !self.questions.is_empty() {
             self.question_key(key);
+        } else if self.agent_list.is_some() {
+            self.agents_key(key);
         } else if self.reading.is_some() {
             self.reading_key(key);
         } else if self.menu.is_some() && self.menu_key(key) {
@@ -154,13 +157,24 @@ impl App {
         let is_plain = !(key.shift || key.alt || key.ctrl);
         match key.code {
             Code::Enter if is_plain => self.send(),
-            Code::Escape if self.turn.is_some() => self.stop(),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
+            // From an agent the way back is to the main conversation, not to stop its work.
+            Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
+            Code::Escape if self.turn.is_some() => self.stop(),
+            Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => self.queue_draft(),
+            Code::Char('t') if key.ctrl => self.open_agents(),
+            Code::Char('g') if key.ctrl => self.effects.push(Effect::Edit(self.draft.for_editor())),
             Code::Char('r') if key.ctrl => self.open_history(),
             Code::Char('o') if key.ctrl => {
                 if !self.draft.open_chip() {
                     self.start_reading();
                 }
+            }
+            Code::Up
+                if is_plain && self.draft.is_empty() && !self.queue.is_empty() && self.browsing.is_none() =>
+            {
+                // The last queued prompt is the one that is thought better of.
+                self.draft = self.queue.pop().unwrap_or_default();
             }
             Code::Up if is_plain && !self.draft.go_row(false) => self.older(),
             Code::Down if is_plain && !self.draft.go_row(true) => self.newer(),
@@ -196,7 +210,25 @@ impl App {
         }
         self.remember(&text);
         self.transcript.go_to_end();
+        if let Some(agent_id) = self.shown_agent.clone() {
+            self.draft.take();
+            let ended = self.agents.get(&agent_id).is_some_and(|agent| agent.ended.is_some());
+            if ended {
+                // It can't hear it. The words stay, and the screen says so.
+                self.draft.set(&text);
+                return self.say("This agent has ended. esc goes to the main one");
+            }
+            self.commands.push(Command::AgentMessage { agent_id, text });
+            return;
+        }
         self.commands.push(Command::Prompt { parts: self.draft.take() });
+    }
+
+    /// For when this turn is done. Until then it is ours, and can be taken back.
+    fn queue_draft(&mut self) {
+        let text = self.draft.full_text();
+        self.remember(&text);
+        self.queue.push(std::mem::take(&mut self.draft));
     }
 
     fn remember(&mut self, text: &str) {
@@ -251,6 +283,7 @@ impl App {
                 }),
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
+            Asked::Agents => self.open_agents(),
             Asked::Help => self.show_help(),
             Asked::Usage => self.show_usage(),
             Asked::Wrong(_) | Asked::Unknown => {}
@@ -592,6 +625,9 @@ impl App {
 const KEYS: &[(&str, &str)] = &[
     ("enter", "Send. While it works: add to what it is doing"),
     ("shift+enter, ctrl+j", "New line"),
+    ("tab", "While it works: send this after it is done. Up takes it back"),
+    ("ctrl+t", "The agents: open one, answer it, stop it"),
+    ("ctrl+g", "Write the prompt in your own editor"),
     ("esc", "Stop the work, or close what is open"),
     ("ctrl+c", "Stop, then clear the prompt, then leave"),
     ("@", "Name a file or folder"),

@@ -121,6 +121,27 @@ impl Composer {
         out
     }
 
+    /// The text for an editor outside: chips stand in it by their names.
+    pub fn for_editor(&self) -> String {
+        let name = |letter: char| match self.chip(letter) {
+            Some(chip) => chip.label.clone(),
+            None => letter.to_string(),
+        };
+        self.now.text.chars().map(name).collect()
+    }
+
+    /// Take the text back. Names of chips that are still there stand for them again.
+    pub fn take_from_editor(&mut self, text: &str) {
+        let mut out = typed(text);
+        for letter in self.now.text.clone().chars() {
+            if let Some(chip) = self.chip(letter) {
+                out = out.replacen(&chip.label, &letter.to_string(), 1);
+            }
+        }
+        self.change(Last::Other);
+        self.now = State { cursor: out.len(), text: out };
+    }
+
     /// What is sent: text and images in the order they stand in.
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
@@ -580,6 +601,20 @@ mod tests {
         assert_eq!(composer.rows(80).len(), 501);
         assert!(composer.full_text().ends_with("\tline 499\n"));
         assert_eq!(with("\u{f0000}x").text(), "x", "nobody can type a chip");
+    }
+
+    /// TUI-252
+    #[test]
+    fn chips_survive_an_editor_outside() {
+        let mut composer = with("before ");
+        composer.paste(&"line\n".repeat(30));
+        composer.type_text(" after");
+        let outside = composer.for_editor();
+        assert_eq!(outside, "before [pasted 30 lines] after");
+        composer.take_from_editor(&outside.replace("before", "changed"));
+        assert_eq!(composer.full_text(), format!("changed {} after", "line\n".repeat(30)));
+        composer.undo();
+        assert!(composer.full_text().starts_with("before"));
     }
 
     /// TUI-205

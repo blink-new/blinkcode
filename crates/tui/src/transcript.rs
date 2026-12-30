@@ -541,6 +541,15 @@ impl Transcript {
         self.anchor = None;
     }
 
+    /// What was done last, in one line.
+    pub fn last_line(&self) -> Option<String> {
+        self.items.iter().rev().take(8).find_map(|item| match &item.body {
+            Body::Tool(tool) => Some(format!("{} {}", tool.verb, tool.object)),
+            Body::Answer(document) => document.source().trim().lines().next_back().map(str::to_owned),
+            _ => None,
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

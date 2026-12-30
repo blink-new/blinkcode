@@ -5,6 +5,7 @@
 //! clock, so every screen can be tested as text. [`run`] connects it to the real terminal:
 //! put events into an [`Inbox`], and get the person's commands back.
 
+mod agents;
 mod app;
 mod ask;
 mod attach;
