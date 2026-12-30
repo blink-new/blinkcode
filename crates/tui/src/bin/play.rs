@@ -19,7 +19,7 @@ use std::{
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
     App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, ServerOrder,
-    Setup, Theme, Trusted, end_by, picture, run, run_plain,
+    Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -41,6 +41,8 @@ struct Arguments {
     held: Option<String>,
     /// Servers for `/mcp`, from a file.
     servers: Option<String>,
+    /// What `/diff` shows in a picture, from a file.
+    changes: Option<String>,
     /// Lines in words instead of a screen.
     plain: bool,
     /// In the terminal's own scrollback.
@@ -87,6 +89,7 @@ fn arguments() -> Result<Arguments, String> {
         typed: String::new(),
         held: None,
         servers: None,
+        changes: None,
         plain: false,
         inline: false,
         history: None,
@@ -104,6 +107,7 @@ fn arguments() -> Result<Arguments, String> {
             "--agents" => out.agents = true,
             "--servers" => out.servers = Some(value()?),
             "--held" => out.held = Some(value()?),
+            "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
             "--light" => out.ground = Ground::LIGHT,
             "--commands" => out.commands = Some(value()?),
@@ -151,6 +155,9 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
     app.set_models(ThisFolder.models());
+    if let Some(path) = &arguments.changes {
+        app.show_changes(&Since::Commit, Ok(read(path)?));
+    }
     for letter in arguments.typed.chars() {
         let code = if letter == '\n' { Code::Enter } else { Code::Char(letter) };
         app.input(Input::Key(Key::new(code)));
