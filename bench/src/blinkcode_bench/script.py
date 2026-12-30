@@ -146,6 +146,10 @@ def _size(request: Request) -> int:
     return sum(len(item.text) for item in request.items) // 4 + len(json.dumps(request.raw_tools)) // 4
 
 
+#: The end of what Blink Code asks a reviewer, in `crates/engine/src/review.rs`.
+REVIEWS = "Check the change against the task."
+
+
 def play(scenes: Sequence[Scene], request: Request) -> Turn:
     """The answer to this request."""
     size = _size(request)
@@ -156,6 +160,10 @@ def play(scenes: Sequence[Scene], request: Request) -> Turn:
     # Titles, summaries and other side calls come without tools.
     if not request.tools:
         return say("Scripted work")
+
+    # Blink Code lets a fresh agent review what was done. It is told the task, and can't write.
+    if any(item.kind == "user" and item.text.rstrip().endswith(REVIEWS) for item in request.items):
+        return say("The change does what was asked.\n\nVERDICT: ok")
 
     last = scene = None
     for index, item in enumerate(request.items):
