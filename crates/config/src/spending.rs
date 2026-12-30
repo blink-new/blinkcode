@@ -1,0 +1,678 @@
+//! What all sessions of this computer spend, by day and month, and the limits on it.
+//!
+//! The sums are in one small file that every program changes under a lock. The least a call will
+//! cost is written down before it is sent. So no two sessions cross a limit together, and what a
+//! program spent counts also when it was killed in the middle.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use jiff::{ToSpan, ZonedDateTime, civil::Date};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Config,
+    files::{self, Unread},
+};
+
+/// Its name in the data folder.
+const FILE: &str = "spending.json";
+const LARGEST: u64 = 4 << 20;
+/// From this share of a limit on the person is told.
+const NEARLY: f64 = 0.8;
+/// A call that is older may have died with its program, and nobody waits for it.
+const STILL_RUNS: i64 = 10 * 60 * 1000;
+/// Then what was set aside counts as spent for good.
+const NEVER_SETTLED: i64 = 24 * 60 * 60 * 1000;
+/// By number and not by age: a clock that jumps ahead must not make us forget today.
+const MOST_DAYS: usize = 400;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Period {
+    Day,
+    Month,
+}
+
+impl Period {
+    fn first_day(self, today: Date) -> Date {
+        match self {
+            Self::Day => today,
+            Self::Month => today.first_of_month(),
+        }
+    }
+
+    /// When it begins anew, on this computer's clock.
+    fn end(self, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let next = match self {
+            Self::Day => now.date().tomorrow().ok()?,
+            Self::Month => now.date().first_of_month().checked_add(1.month()).ok()?,
+        };
+        next.to_zoned_datetime(now.time_zone().clone()).ok()
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Day => "a day",
+            Self::Month => "a month",
+        }
+    }
+
+    fn now(self) -> &'static str {
+        match self {
+            Self::Day => "today",
+            Self::Month => "this month",
+        }
+    }
+
+    /// The setting a person can change.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Day => "budget.dayUsd",
+            Self::Month => "budget.monthUsd",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpendingLimit {
+    pub period: Period,
+    pub usd: f64,
+    /// The company's file, when the limit is the company's.
+    pub by_company: Option<String>,
+}
+
+impl Config {
+    /// The limits for a day and a month that count now: of each the smallest.
+    pub fn spending_limits(&self) -> Vec<SpendingLimit> {
+        let budget = &self.settings().budget;
+        [(Period::Day, budget.day_usd), (Period::Month, budget.month_usd)]
+            .into_iter()
+            .filter_map(|(period, usd)| {
+                let usd = usd?;
+                let company = self.companys_limit(period).filter(|(limit, _)| *limit <= usd);
+                Some(SpendingLimit { period, usd, by_company: company.map(|(_, source)| source) })
+            })
+            .collect()
+    }
+
+    fn companys_limit(&self, period: Period) -> Option<(f64, String)> {
+        let by_policy = self.policy().sources().iter().filter_map(|source| {
+            let spending = &source.policy.spending;
+            let limit = match period {
+                Period::Day => spending.day_usd,
+                Period::Month => spending.month_usd,
+            };
+            Some((limit?, source.name.clone()))
+        });
+        let theirs = self.explain(period.key()).into_iter();
+        let theirs = theirs.filter(|found| found.origin.level == crate::Level::Company);
+        let by_settings =
+            theirs.filter_map(|found| Some((found.value.as_f64()?, found.origin.file.display().to_string())));
+        by_policy.chain(by_settings).min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Day {
+    /// Billionths of a dollar, so that many small sums add up exactly.
+    nano: u64,
+    /// Calls whose price nobody knows.
+    #[serde(default)]
+    uncounted: u64,
+}
+
+/// Money for a call that is on its way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Waiting {
+    id: String,
+    nano: u64,
+    /// Milliseconds since 1970.
+    at: i64,
+    day: Date,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Book {
+    #[serde(default)]
+    days: BTreeMap<Date, Day>,
+    #[serde(default)]
+    waiting: Vec<Waiting>,
+}
+
+impl Book {
+    /// All that was spent since then, and also what was written down for later days: whoever sets
+    /// the clock back has spent it all the same. The second sum is for calls that still run.
+    fn since(&self, first: Date, now: i64) -> (Day, u64) {
+        let mut all = Day::default();
+        for day in self.days.range(first..).map(|(_, day)| day) {
+            all.nano = all.nano.saturating_add(day.nano);
+            all.uncounted += day.uncounted;
+        }
+        let mut running = 0u64;
+        for call in self.waiting.iter().filter(|call| call.day >= first) {
+            if (0..STILL_RUNS).contains(&(now - call.at)) {
+                running = running.saturating_add(call.nano);
+            } else {
+                all.nano = all.nano.saturating_add(call.nano);
+            }
+        }
+        (all, running)
+    }
+
+    fn tidy(&mut self, today: Date, now: i64) {
+        let (left, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|call| (now - call.at).abs() < NEVER_SETTLED);
+        self.waiting = left;
+        for call in gone {
+            let day = self.days.entry(call.day).or_default();
+            day.nano = day.nano.saturating_add(call.nano);
+        }
+        // A clock that was a year ahead must not take from every day until then.
+        if let Ok(far) = today.checked_add(1.year()) {
+            for (_, late) in self.days.split_off(&far) {
+                let day = self.days.entry(today).or_default();
+                day.nano = day.nano.saturating_add(late.nano);
+                day.uncounted += late.uncounted;
+            }
+        }
+        while self.days.len() > MOST_DAYS {
+            self.days.pop_first();
+        }
+    }
+}
+
+/// Whether a call may be made.
+#[derive(Debug)]
+pub enum Room {
+    Yes(SetAside),
+    /// Calls that still run stand in the way. When they end there may be room.
+    Wait,
+    /// Why not, until when, and what helps.
+    No(String),
+}
+
+/// What was spent on this computer.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Totals {
+    pub today_usd: f64,
+    pub month_usd: f64,
+    /// Calls of this month whose price nobody knows. They are in neither sum.
+    pub uncounted: u64,
+}
+
+type Clock = Arc<dyn Fn() -> ZonedDateTime + Send + Sync>;
+
+/// The count of this computer. Every call may take as long as the disk does.
+pub struct Spending {
+    data: PathBuf,
+    file: PathBuf,
+    clock: Clock,
+    /// One thread of this program at a time, before the programs take turns.
+    turn: Mutex<()>,
+    /// What this session has said already.
+    told: Mutex<HashSet<(Period, Date, &'static str)>>,
+}
+
+impl std::fmt::Debug for Spending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Spending").field("file", &self.file).finish_non_exhaustive()
+    }
+}
+
+impl Spending {
+    pub fn new(data: &Path) -> Arc<Self> {
+        Self::with_clock(data, Arc::new(ZonedDateTime::now))
+    }
+
+    fn with_clock(data: &Path, clock: Clock) -> Arc<Self> {
+        let (turn, told) = (Mutex::default(), Mutex::default());
+        Arc::new(Self { data: data.into(), file: data.join(FILE), clock, turn, told })
+    }
+
+    /// Sets aside the least a call will cost, or says why it can't be made. `None` is a call
+    /// whose price nobody knows.
+    pub fn set_aside(self: &Arc<Self>, limits: &[SpendingLimit], least_usd: Option<f64>) -> Room {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let nano = nano(least_usd.unwrap_or_default());
+        let now = (self.clock)();
+        let at = now.timestamp().as_millisecond();
+        let id = format!("{}-{count}-{at}", std::process::id());
+        let unknown = least_usd.is_none().then(|| limits.iter().find(|limit| limit.by_company.is_some()));
+        if let Some(limit) = unknown.flatten() {
+            return Room::No(format!(
+                "Nobody knows the price of this model, so the limit of {} for {} can't be kept. {} Choose a model with a price.",
+                dollars(limit.usd),
+                limit.period.name(),
+                set_by(limit),
+            ));
+        }
+        let mut room = None;
+        let done = self.change(|book| {
+            // What costs nothing crosses no limit.
+            if least_usd != Some(0.0)
+                && let Some(answer) = limits.iter().find_map(|limit| in_the_way(book, limit, nano, &now))
+            {
+                room = Some(answer);
+                return;
+            }
+            book.waiting.push(Waiting { id: id.clone(), nano, at, day: now.date() });
+        });
+        match (done, room) {
+            (_, Some(room)) => room,
+            (Err(why), None) if !limits.is_empty() => {
+                Room::No(format!("The limit on spending can't be kept, so nothing is sent: {why}"))
+            }
+            // Without a limit a broken count is no reason to stop working.
+            _ => Room::Yes(SetAside { spending: Arc::clone(self), id, is_open: true }),
+        }
+    }
+
+    pub fn totals(&self) -> io::Result<Totals> {
+        let now = (self.clock)();
+        let at = now.timestamp().as_millisecond();
+        let book = self.read()?;
+        let (today, running_today) = book.since(now.date(), at);
+        let (month, running) = book.since(now.date().first_of_month(), at);
+        Ok(Totals {
+            today_usd: usd(today.nano + running_today),
+            month_usd: usd(month.nano + running),
+            uncounted: month.uncounted,
+        })
+    }
+
+    fn read(&self) -> io::Result<Book> {
+        let content = match files::read(&self.file, LARGEST) {
+            Ok(content) => content,
+            Err(Unread::Missing) => return Ok(Book::default()),
+            Err(Unread::Unusable(why)) => {
+                return Err(io::Error::other(format!("{}: {why}", self.file.display())));
+            }
+        };
+        // Starting again at nothing would give the limit a second time.
+        serde_json::from_slice(&content.bytes)
+            .map_err(|error| io::Error::other(format!("{} is damaged: {error}", self.file.display())))
+    }
+
+    fn change(&self, work: impl FnOnce(&mut Book)) -> io::Result<()> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        files::locked(&self.data, &self.file, || {
+            let old = self.read()?;
+            let mut new = old.clone();
+            work(&mut new);
+            if new == old {
+                return Ok(());
+            }
+            files::write_quickly(&self.file, serde_json::to_string(&new)?.as_bytes())
+        })
+    }
+
+    /// What the person should hear after a call, each once in its period.
+    fn news(&self, book: &Book, limits: &[SpendingLimit], now: &ZonedDateTime) -> Vec<String> {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut news = Vec::new();
+        for limit in limits {
+            let first = limit.period.first_day(now.date());
+            let (spent, _) = book.since(first, now.timestamp().as_millisecond());
+            let share = usd(spent.nano) / limit.usd;
+            if share >= NEARLY && told.insert((limit.period, first, "nearly")) {
+                news.push(format!(
+                    "{:.0}% of the limit for {} is spent: {} of {} on this computer {}.",
+                    (share * 100.0).floor(),
+                    limit.period.name(),
+                    in_words(spent.nano),
+                    dollars(limit.usd),
+                    limit.period.now(),
+                ));
+            }
+            if spent.uncounted > 0 && told.insert((limit.period, first, "uncounted")) {
+                news.push(format!(
+                    "Calls whose price nobody knows are not in the limit for {}: {} so far {}.",
+                    limit.period.name(),
+                    spent.uncounted,
+                    limit.period.now(),
+                ));
+            }
+        }
+        news
+    }
+}
+
+/// Money set aside for one call. Dropping it without a price gives it back.
+#[derive(Debug)]
+pub struct SetAside {
+    spending: Arc<Spending>,
+    id: String,
+    is_open: bool,
+}
+
+impl SetAside {
+    /// Counts the finished call. Returns what the person should hear now.
+    pub fn settle(mut self, limits: &[SpendingLimit], cost_usd: Option<f64>) -> Vec<String> {
+        self.is_open = false;
+        let now = (self.spending.clock)();
+        let mut news = Vec::new();
+        let done = self.spending.change(|book| {
+            // The day it began: its money was set aside there.
+            let day = book.waiting.iter().position(|call| call.id == self.id);
+            let day = day.map_or_else(|| now.date(), |at| book.waiting.swap_remove(at).day);
+            let day = book.days.entry(day).or_default();
+            match cost_usd {
+                Some(cost) => day.nano = day.nano.saturating_add(nano(cost)),
+                None => day.uncounted += 1,
+            }
+            book.tidy(now.date(), now.timestamp().as_millisecond());
+            news = self.spending.news(book, limits, &now);
+        });
+        if let Err(why) = done
+            && !limits.is_empty()
+        {
+            news.push(format!("What this call cost couldn't be written down: {why}"));
+        }
+        news
+    }
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        if self.is_open {
+            // When that fails it counts as spent, which is the careful side.
+            let _ = self.spending.change(|book| book.waiting.retain(|call| call.id != self.id));
+        }
+    }
+}
+
+fn in_the_way(book: &Book, limit: &SpendingLimit, nano_usd: u64, now: &ZonedDateTime) -> Option<Room> {
+    let (spent, running) = book.since(limit.period.first_day(now.date()), now.timestamp().as_millisecond());
+    let most = nano(limit.usd);
+    if spent.nano < most && spent.nano.saturating_add(running).saturating_add(nano_usd) <= most {
+        return None;
+    }
+    if spent.nano < most && spent.nano.saturating_add(nano_usd) <= most {
+        return Some(Room::Wait);
+    }
+    let next = if nano_usd > 0 {
+        format!(", and the next call costs at least {}", in_words(nano_usd))
+    } else {
+        String::new()
+    };
+    let end = limit.period.end(now).map(|end| end.strftime("%A, %-d %B, %H:%M").to_string());
+    let help = if limit.by_company.is_some() {
+        "Then the work can go on where it stopped.".into()
+    } else {
+        format!(
+            "Then, or with a higher `{}` in your settings, the work goes on where it stopped.",
+            limit.period.key()
+        )
+    };
+    Some(Room::No(format!(
+        "The limit of {} for {} is reached: {} was spent on this computer {}{next}. {} It holds until {}. {help}",
+        dollars(limit.usd),
+        limit.period.name(),
+        in_words(spent.nano),
+        limit.period.now(),
+        set_by(limit),
+        end.unwrap_or_else(|| "the next one".into()),
+    )))
+}
+
+fn set_by(limit: &SpendingLimit) -> String {
+    match &limit.by_company {
+        Some(source) => format!("Your company set it, in {source}."),
+        None => "You set it.".into(),
+    }
+}
+
+fn nano(usd: f64) -> u64 {
+    (usd * 1e9).round().max(0.0) as u64
+}
+
+fn usd(nano: u64) -> f64 {
+    nano as f64 / 1e9
+}
+
+fn dollars(usd: f64) -> String {
+    format!("${usd:.2}")
+}
+
+/// A sum above nothing is never shown as nothing.
+fn in_words(nano: u64) -> String {
+    match nano {
+        0 => "$0".into(),
+        1..10_000_000 => format!("${:.4}", usd(nano).max(0.0001)),
+        _ => dollars(usd(nano)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A computer whose clock the test sets.
+    struct Computer {
+        folder: tempfile::TempDir,
+        now: Arc<Mutex<ZonedDateTime>>,
+    }
+
+    impl Computer {
+        fn at(time: &str) -> Self {
+            let now = Arc::new(Mutex::new(zoned(time)));
+            Self { folder: tempfile::tempdir().unwrap(), now }
+        }
+
+        fn set(&self, time: &str) {
+            *self.now.lock().unwrap() = zoned(time);
+        }
+
+        /// One more program on it.
+        fn program(&self) -> Arc<Spending> {
+            let now = Arc::clone(&self.now);
+            Spending::with_clock(self.folder.path(), Arc::new(move || now.lock().unwrap().clone()))
+        }
+    }
+
+    fn zoned(time: &str) -> ZonedDateTime {
+        format!("{time}[America/New_York]").parse().unwrap()
+    }
+
+    fn limit(period: Period, usd: f64) -> SpendingLimit {
+        SpendingLimit { period, usd, by_company: None }
+    }
+
+    fn day(usd: f64) -> [SpendingLimit; 1] {
+        [limit(Period::Day, usd)]
+    }
+
+    #[track_caller]
+    fn spend(program: &Arc<Spending>, limits: &[SpendingLimit], usd: f64) -> Vec<String> {
+        match program.set_aside(limits, Some(usd)) {
+            Room::Yes(aside) => aside.settle(limits, Some(usd)),
+            other => panic!("{usd} can't be spent: {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn refusal(program: &Arc<Spending>, limits: &[SpendingLimit], usd: f64) -> String {
+        match program.set_aside(limits, Some(usd)) {
+            Room::No(why) => why,
+            other => panic!("{usd} may be spent: {other:?}"),
+        }
+    }
+
+    /// STATE-186: what one program spent counts for the next one, until the day is over.
+    #[test]
+    fn all_programs_count_together_until_a_new_day() {
+        let computer = Computer::at("2026-12-30T15:00");
+        spend(&computer.program(), &day(5.0), 3.0);
+        let next = computer.program();
+        assert_eq!(
+            refusal(&next, &day(5.0), 2.5),
+            "The limit of $5.00 for a day is reached: $3.00 was spent on this computer today, and the next call costs at least $2.50. You set it. It holds until Thursday, 31 December, 00:00. Then, or with a higher `budget.dayUsd` in your settings, the work goes on where it stopped."
+        );
+        spend(&next, &day(6.0), 2.5);
+        computer.set("2026-12-31T00:01");
+        spend(&next, &day(5.0), 4.5);
+        let month = [limit(Period::Month, 11.0)];
+        let why = refusal(&next, &month, 1.5);
+        assert!(
+            why.contains("for a month is reached: $10.00") && why.contains("Friday, 1 January, 00:00"),
+            "{why}"
+        );
+        computer.set("2027-01-01T00:00");
+        spend(&next, &month, 10.5);
+        assert_eq!(next.totals().unwrap().month_usd, 10.5);
+    }
+
+    /// Setting the clock back, or ahead and back again, gives nobody a second limit.
+    #[test]
+    fn a_clock_that_is_changed_wins_nothing() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let limits = [limit(Period::Day, 5.0), limit(Period::Month, 50.0)];
+        spend(&program, &limits, 4.0);
+        for back in ["2026-12-30T01:00", "2026-12-29T15:00", "2026-11-02T15:00"] {
+            computer.set(back);
+            refusal(&program, &limits, 2.0);
+        }
+        // Tomorrow's money can be spent today, and is gone tomorrow.
+        computer.set("2026-12-31T15:00");
+        spend(&program, &limits, 4.0);
+        computer.set("2026-12-30T16:00");
+        refusal(&program, &limits, 0.5);
+        computer.set("2026-12-31T08:00");
+        refusal(&program, &limits, 2.0);
+        // Far back and forward again forgets nothing.
+        computer.set("2026-12-30T17:00");
+        computer.set("2026-10-30T17:00");
+        spend(&program, &[], 0.1);
+        computer.set("2026-12-31T09:00");
+        refusal(&program, &limits, 2.0);
+    }
+
+    /// A computer that woke up in the wrong year takes from one day, and not from all of them.
+    #[test]
+    fn a_clock_that_was_years_ahead_is_no_limit_for_ever() {
+        let computer = Computer::at("2037-01-01T00:00");
+        let program = computer.program();
+        spend(&program, &day(5.0), 4.0);
+        computer.set("2026-12-30T15:00");
+        refusal(&program, &day(5.0), 2.0);
+        spend(&program, &day(5.0), 0.5);
+        computer.set("2026-12-31T15:00");
+        spend(&program, &day(5.0), 4.5);
+    }
+
+    /// The hour that comes twice in autumn, and the one that is missing in spring.
+    #[test]
+    fn a_day_with_another_length_is_one_day() {
+        for (before, after, end) in [
+            ("2026-11-01T00:30", "2026-11-01T23:30", "Monday, 2 November, 00:00"),
+            ("2027-03-14T00:30", "2027-03-14T23:30", "Monday, 15 March, 00:00"),
+        ] {
+            let computer = Computer::at(before);
+            let program = computer.program();
+            spend(&program, &day(5.0), 4.0);
+            computer.set(after);
+            assert!(refusal(&program, &day(5.0), 2.0).contains(end));
+        }
+    }
+
+    #[test]
+    fn a_call_that_still_runs_is_waited_for() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let (one, two) = (computer.program(), computer.program());
+        let Room::Yes(first) = one.set_aside(&day(5.0), Some(3.0)) else { panic!() };
+        assert!(matches!(two.set_aside(&day(5.0), Some(3.0)), Room::Wait), "the first may cost less");
+        first.settle(&day(5.0), Some(1.0));
+        let Room::Yes(second) = two.set_aside(&day(5.0), Some(3.0)) else { panic!() };
+        drop(second);
+        assert_eq!(two.totals().unwrap().today_usd, 1.0, "a call that wasn't made gives its money back");
+        // One whose program was killed counts with what was set aside, and nobody waits for ever.
+        let Room::Yes(killed) = one.set_aside(&day(5.0), Some(3.0)) else { panic!() };
+        std::mem::forget(killed);
+        assert!(matches!(two.set_aside(&day(5.0), Some(2.0)), Room::Wait));
+        computer.set("2026-12-30T15:11");
+        refusal(&two, &day(5.0), 2.0);
+        computer.set("2027-01-05T15:00");
+        spend(&two, &day(5.0), 5.0);
+        assert!(two.read().unwrap().waiting.is_empty(), "it is in the sum of its day by now");
+        assert_eq!(two.read().unwrap().days[&"2026-12-30".parse().unwrap()].nano, 4_000_000_000);
+    }
+
+    #[test]
+    fn many_at_once_never_pass_the_limit() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let made = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let program = computer.program();
+                    let mut left = 10;
+                    while left > 0 {
+                        match program.set_aside(&day(1.0), Some(0.05)) {
+                            Room::Yes(aside) => {
+                                aside.settle(&day(1.0), Some(0.05));
+                                made.fetch_add(1, Ordering::Relaxed);
+                                left -= 1;
+                            }
+                            Room::Wait => std::thread::yield_now(),
+                            Room::No(_) => break,
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(made.load(Ordering::Relaxed), 20);
+        assert_eq!(computer.program().totals().unwrap().today_usd, 1.0);
+    }
+
+    #[test]
+    fn a_limit_that_is_nearly_reached_is_said_once() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        assert!(spend(&program, &day(5.0), 3.9).is_empty());
+        let said = spend(&program, &day(5.0), 0.2);
+        assert_eq!(said, ["82% of the limit for a day is spent: $4.10 of $5.00 on this computer today."]);
+        assert!(spend(&program, &day(5.0), 0.2).is_empty());
+        computer.set("2026-12-31T15:00");
+        assert_eq!(spend(&program, &day(5.0), 4.5).len(), 1, "a new day has a line of its own");
+    }
+
+    /// MODEL-267: a price nobody knows is never nothing.
+    #[test]
+    fn a_call_without_a_price_is_said_and_not_counted() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        let Room::Yes(aside) = program.set_aside(&day(5.0), None) else { panic!() };
+        let said = aside.settle(&day(5.0), None);
+        assert_eq!(said, ["Calls whose price nobody knows are not in the limit for a day: 1 so far today."]);
+        assert_eq!(program.totals().unwrap().uncounted, 1);
+        let company = [SpendingLimit { by_company: Some("managed.json".into()), ..limit(Period::Day, 5.0) }];
+        let Room::No(why) = program.set_aside(&company, None) else { panic!("nobody could keep it") };
+        assert!(why.contains("Nobody knows the price") && why.contains("managed.json"), "{why}");
+        // A model on this computer costs nothing and goes on.
+        spend(&program, &day(5.0), 5.0);
+        assert!(matches!(program.set_aside(&day(5.0), Some(0.0)), Room::Yes(_)));
+        assert!(matches!(program.set_aside(&day(5.0), None), Room::No(_)));
+    }
+
+    /// Half a file is no reason to begin at nothing.
+    #[test]
+    fn a_damaged_count_stops_only_who_has_a_limit() {
+        let computer = Computer::at("2026-12-30T15:00");
+        let program = computer.program();
+        std::fs::write(computer.folder.path().join(FILE), r#"{"days": {"2026-12-30": {"na"#).unwrap();
+        let why = refusal(&program, &day(5.0), 0.1);
+        assert!(why.contains("nothing is sent") && why.contains(FILE), "{why}");
+        let Room::Yes(aside) = program.set_aside(&[], Some(0.1)) else { panic!() };
+        assert!(aside.settle(&[], Some(0.1)).is_empty());
+    }
+}

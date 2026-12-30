@@ -32,7 +32,31 @@ pub struct Parts {
     pub permissions: Arc<dyn Permissions>,
     pub surroundings: Arc<dyn Surroundings>,
     pub servers: Option<Arc<dyn Servers>>,
+    /// Where money is counted beyond this session. Without one only the session has a limit.
+    pub till: Option<Arc<dyn Till>>,
     pub log: Arc<dyn SessionLog>,
+}
+
+/// The money of all sessions of this computer, with the limits on it. Every call may take as long
+/// as the disk does.
+pub trait Till: Send + Sync {
+    /// Sets aside the least a call will cost. `None` is a call whose price nobody knows.
+    fn set_aside(&self, least_usd: Option<f64>) -> Room;
+}
+
+/// Whether a call may be made.
+pub enum Room {
+    Yes(Box<dyn FromTill>),
+    /// Calls that still run stand in the way. It is asked again a little later.
+    Wait,
+    /// Why not, until when, and what helps, in words for the person.
+    No(String),
+}
+
+/// Money of the [`Till`] for one call. Dropping it gives it back.
+pub trait FromTill: Send + Sync {
+    /// Counts the finished call. Returns lines the person should read now.
+    fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
 
 /// What is known about each model.

@@ -4,6 +4,8 @@
 use blinkcode_config::{Behavior, Config, Level, Severity};
 use serde_json::Value;
 
+use crate::session::cash_desk;
+
 /// Names and values, from the first line of the session and from the settings.
 pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
@@ -23,6 +25,7 @@ pub fn rows(start: &Value, config: &Config) -> Vec<(String, String)> {
         .map(|file| file.display().to_string());
     out.push(("Settings".to_owned(), files.collect::<Vec<_>>().join(", ")));
     out.push(("Rules".to_owned(), rules(config)));
+    out.push(("Spent here".to_owned(), cash_desk::in_words(config)));
     let folders = &config.settings().permissions.additional_directories;
     out.push(("More folders".to_owned(), folders.join(", ")));
     let trust = match (config.held_back().len(), config.trust().trusted) {

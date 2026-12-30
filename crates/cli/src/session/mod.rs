@@ -3,6 +3,7 @@
 
 mod around;
 mod careful;
+pub mod cash_desk;
 mod changes;
 mod extensions;
 mod facts;
@@ -49,6 +50,7 @@ use crate::{
 };
 use around::Around;
 use careful::CarefulPermissions;
+use cash_desk::CashDesk;
 use files::ProjectFiles;
 use parts::{Log, Models};
 use servers::SessionServers;
@@ -155,7 +157,8 @@ pub async fn assemble(
     let client = provider.client;
     let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
-    if budget.is_some() && client.model(&model).prices.is_none() {
+    let has_limit = budget.is_some() || !config.spending_limits().is_empty();
+    if has_limit && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
         client.refresh_models().await.ok();
     } else {
@@ -278,6 +281,7 @@ pub async fn assemble(
                 beginning,
             ))
         },
+        till: Some(Arc::new(CashDesk::new(&config, cli.no_session_persistence))),
         log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
