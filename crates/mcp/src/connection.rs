@@ -113,12 +113,6 @@ impl From<Refusal> for Failure {
     }
 }
 
-impl From<Refusal> for Failure {
-    fn from(refusal: Refusal) -> Self {
-        Self::from(refusal.to_string())
-    }
-}
-
 impl Failure {
     pub(crate) fn sign_in(challenge: String) -> Self {
         Self { challenge: Some(challenge), ..Self::from("it needs a sign-in".to_owned()) }
