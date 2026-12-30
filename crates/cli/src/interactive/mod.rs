@@ -94,7 +94,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
-    let folder = Folder::new(here, waiting.clone());
+    let folder = Folder::new(here, waiting.clone(), args.clone());
     let mut app = App::new(Options {
         folder: folder.name(),
         branch: folder.branch(),

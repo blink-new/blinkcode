@@ -16,7 +16,7 @@ pub struct Switch {
     pub cli: Arc<RunArgs>,
     pub config: Arc<Config>,
     pub providers: Providers,
-    /// The new key is hidden from here on, like the first one.
+    /// The client of the new provider tells it the new key.
     pub masker: Masker,
 }
 
@@ -31,7 +31,7 @@ impl Switch {
         if !is_known || self.providers.get(provider).is_some() {
             return Ok(command);
         }
-        let notes = Notes { attended: true, kept: Mutex::default() };
+        let notes = Notes { attended: true, kept: Mutex::default(), masker: self.masker.clone() };
         let new = connect(&self.cli, &self.config, named, &notes).await.map_err(|failure| {
             let next = match failure.exit {
                 Exit::SignIn => format!(" `blinkcode login {provider}` saves a key for it."),
@@ -43,7 +43,6 @@ impl Switch {
             .policy()
             .model(&new.name, new.client.name_there(&new.model))
             .map_err(|refused| format!("The model stays as it was. {refused}."))?;
-        self.masker.add(new.key);
         // Without a list the window and the price would be guesses.
         if new.client.model(&new.model).context_window.is_none() {
             new.client.refresh_models().await.ok();

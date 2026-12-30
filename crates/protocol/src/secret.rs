@@ -68,8 +68,13 @@ impl Masker {
 
     /// From now on these are hidden too.
     pub fn add(&self, more: impl IntoIterator<Item = Secret>) {
+        let known = self.known();
+        let is_new = |secret: &Secret| secret.expose().len() >= SHORTEST_KNOWN && !known.contains(secret);
+        let more: Vec<Secret> = more.into_iter().filter(is_new).collect();
+        if more.is_empty() {
+            return;
+        }
         let mut known = self.known.write().unwrap_or_else(PoisonError::into_inner);
-        let more = more.into_iter().filter(|secret| secret.expose().len() >= SHORTEST_KNOWN);
         let mut all: Vec<Secret> = known.iter().cloned().chain(more).collect();
         all.sort_by_key(|secret| std::cmp::Reverse(secret.expose().len()));
         all.dedup();

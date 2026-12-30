@@ -168,6 +168,34 @@ async fn a_change_that_cannot_be_leaves_everything_as_it_was() {
     assert!(asked(&openai).is_empty());
 }
 
+/// F-0373: the list behind `/model` has the models of every provider with a key, and those of a server
+/// on this computer that nobody set up, each with its window and its price. One of them is chosen and
+/// answers in the same session.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_the_models_of_every_provider() {
+    let stage = Stage::new([]).await;
+    let openai = other().await;
+    let ollama = FakeModel::start([Reply::text("From this computer.")]).await.unwrap();
+    ollama.route("/v1/models", Reply::json(json!({"data": [{"id": "qwen4:30b", "context_length": 64_000}]})));
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let place = ollama.url().replace("http://", "");
+    let env = [("OPENAI_API_KEY", OTHER_KEY), ("OLLAMA_HOST", place.as_str())];
+    let terminal = open(&stage, &[], &env);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/model o").unwrap();
+    terminal.wait_for("openai:gpt-6-luna").unwrap();
+    terminal.wait_for("200k context").unwrap();
+    terminal.type_text("llama").unwrap();
+    terminal.wait_for("64k context   local").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Asks first   ollama:qwen4:30b").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("From this computer.").unwrap();
+    assert_eq!(asked(&ollama)[0].body["model"], "qwen4:30b");
+    assert!(asked(&ollama)[0].header("authorization").is_none(), "no key of anybody");
+    assert_eq!(leave(terminal), 0);
+}
+
 /// F-0395: another model has read nothing yet, and one line says what that costs before anything is
 /// sent. A short talk is not worth one.
 #[tokio::test(flavor = "multi_thread")]

@@ -48,8 +48,10 @@ const WAIT_FOR_END: Duration = Duration::from_secs(2);
 const WAIT_AFTER_SLEEP: Duration = Duration::from_secs(10);
 /// How long a server on this machine may take to list its models.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
-const COMMAND_KEY_LASTS: Duration = Duration::from_secs(30 * 60);
-const COMMAND_HEADERS_LAST: Duration = Duration::from_secs(5 * 60);
+/// What a program printed is used this long, when nobody said another time.
+const PRINTED_LASTS: Duration = Duration::from_secs(5 * 60);
+/// Keys of ours that a program for another provider has no business with.
+const OUR_KEYS: [&str; 3] = ["BLINK_API_KEY", "BLINK_PROJECT_KEY", "BLINKCODE_API_KEY"];
 
 /// Where values of the environment come from.
 pub type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -66,6 +68,9 @@ pub struct ClientOptions {
     pub effort: Option<Effort>,
     /// Nobody gets more than this, whatever they ask for.
     pub max_effort: Option<Effort>,
+    /// Is told every key this client uses, whenever it comes, so that all are hidden in what the
+    /// session shows and saves.
+    pub masker: Masker,
     /// What the person set for single models, by the name this endpoint knows them by.
     pub own: Arc<BTreeMap<String, Own>>,
 }
@@ -78,6 +83,7 @@ impl Default for ClientOptions {
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
             max_effort: None,
+            masker: Masker::default(),
             own: Arc::default(),
         }
     }
@@ -156,7 +162,10 @@ impl Client {
         // Asked before the key moves to its place.
         let is_ones_own = endpoint.is_ones_own();
         let signed_in = match std::mem::take(&mut endpoint.key) {
-            Key::Value(key) => Some(SignedIn { key, account: endpoint.account.take() }),
+            Key::Value(key) => {
+                options.masker.add([key.clone()]);
+                Some(SignedIn { key, account: endpoint.account.take() })
+            }
             other => {
                 endpoint.key = other;
                 None
@@ -217,6 +226,7 @@ impl Client {
     /// From now on this key pays, for every clone of this client. A call that is on its way ends
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
+        self.0.options.masker.add([key.clone()]);
         *self.signed_in() = Some(SignedIn { key, account });
     }
 
@@ -431,8 +441,11 @@ impl Client {
                 let set = names.iter().find_map(|name| {
                     (self.0.options.variables)(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
                 });
-                match set {
-                    Some(key) => Ok(Some(Secret::new(key))),
+                match set.map(Secret::new) {
+                    Some(key) => {
+                        self.0.options.masker.add([key.clone()]);
+                        Ok(Some(key))
+                    }
                     None => Err(ModelError::SignIn {
                         message: format!(
                             "There is no key for {}. Set {}.",
@@ -449,8 +462,9 @@ impl Client {
     /// The lock is held while the program runs, so many agents ask it once.
     async fn key_from(&self, command: &[String], renew: bool) -> Result<Secret, ModelError> {
         let mut held = self.0.command_key.lock().await;
+        let usual = self.0.endpoint.key_seconds.map_or(PRINTED_LASTS, Duration::from_secs);
         if let Some((key, since)) = held.as_ref()
-            && since.elapsed() < if renew { Duration::from_secs(5) } else { COMMAND_KEY_LASTS }
+            && since.elapsed() < if renew { usual.min(Duration::from_secs(5)) } else { usual }
         {
             return Ok(key.clone());
         }
@@ -461,6 +475,7 @@ impl Client {
             return Err(self.gave_none(command, "key", "it did not print one word"));
         }
         let key = Secret::new(key);
+        self.0.options.masker.add([key.clone()]);
         *held = Some((key.clone(), Instant::now()));
         Ok(key)
     }
@@ -475,11 +490,10 @@ impl Client {
     /// What a program of the person prints.
     async fn printed_by(&self, command: &[String], what: &str) -> Result<String, ModelError> {
         let failed = |why: &str| self.gave_none(command, what, why);
-        let run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default())
-            .args(command.iter().skip(1))
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
+        let mut run = tokio::process::Command::new(command.first().map(String::as_str).unwrap_or_default());
+        run.args(command.iter().skip(1)).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        OUR_KEYS.iter().for_each(|name| drop(run.env_remove(name)));
+        let run = run.output();
         let output = tokio::time::timeout(Duration::from_secs(30), run)
             .await
             .map_err(|_| failed("it took longer than 30 seconds"))?
@@ -498,7 +512,7 @@ impl Client {
         }
         // Held while the program runs, so many agents ask it once.
         let mut asked = self.0.headers_asked.lock().await;
-        let lasts = if renew { Duration::from_secs(5) } else { COMMAND_HEADERS_LAST };
+        let lasts = if renew { Duration::from_secs(5) } else { PRINTED_LASTS };
         if asked.is_some_and(|since| since.elapsed() < lasts) {
             return Ok(());
         }
@@ -510,6 +524,7 @@ impl Client {
                 "it has to print a JSON object with texts, such as {\"X-Token\": \"…\"}",
             )
         })?;
+        self.0.options.masker.add(headers.values().map(Secret::new));
         *self.fetched_headers() = headers;
         *asked = Some(Instant::now());
         Ok(())

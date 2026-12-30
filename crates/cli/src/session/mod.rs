@@ -55,7 +55,7 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// The name of the Blink gateway among the providers.
-const BLINK: &str = "blink";
+pub const BLINK: &str = "blink";
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// The model list is asked for again when it is older than this. It holds the prices, and those are
@@ -80,6 +80,8 @@ impl Failure {
 struct Notes {
     attended: bool,
     kept: Mutex<Vec<String>>,
+    /// Every client that is made tells it the keys it uses.
+    masker: Masker,
 }
 
 impl Notes {
@@ -130,7 +132,7 @@ pub struct Assembled {
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
 /// sent to a model.
 pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<Assembled, Failure> {
-    let notes = Notes { attended, kept: Mutex::default() };
+    let notes = Notes { attended, kept: Mutex::default(), masker: Masker::default() };
     let cwd =
         std::env::current_dir().map_err(|error| usage(format!("This folder can't be read: {error}")))?;
     let paths = Paths::from_env().map_err(usage)?;
@@ -227,7 +229,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let providers = Providers::new(provider.name, client);
-    let masker = Masker::new(provider.key.into_iter().chain(stand_ins.keys));
+    let masker = notes.masker.clone();
     let shared = Arc::new(config.clone());
     let switch = Switch {
         cli: Arc::new(cli.clone()),
@@ -421,7 +423,8 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options = own_models::options(cli, config);
+    let mut options = own_models::options(cli, config);
+    options.masker = notes.masker.clone();
     let of_blink = named.strip_prefix("blink:");
     if of_blink.is_none()
         && let Some((name, model)) = named.split_once(':')

@@ -12,7 +12,11 @@ use blinkcode_tui::{Choice, Host, Trusted};
 use ignore::WalkBuilder;
 
 use super::{look, trust::Waiting};
-use crate::models;
+use crate::{
+    headless::args::RunArgs,
+    models,
+    session::{BLINK, offered::offered},
+};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -20,11 +24,12 @@ const PIECE: usize = 2_000;
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    args: RunArgs,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+    pub fn new(path: PathBuf, waiting: Waiting, args: RunArgs) -> Self {
+        Self { path, waiting, args }
     }
 
     /// `~/code/orders`
@@ -114,20 +119,42 @@ impl Host for Folder {
         self.waiting.trust(which)
     }
 
-    /// The models of the Blink gateway as this program knows them, without asking anybody.
-    fn models(&self) -> Vec<Choice> {
+    /// First those of Blink as this program knows them, at once. Then those of every provider that
+    /// is set up, asked now: Blink's first, and each other one's together.
+    fn models(&self, found: &mut dyn FnMut(Vec<Choice>)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
-        let catalog = Catalog::new(&Endpoint::blink().id, cache);
-        let mut models = catalog.list();
-        // The newest are what people look for.
-        models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        let short = short_names().map(|(short, full)| {
-            let Choice { detail, .. } = choice(&catalog.get(full));
-            Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
-        });
-        let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
-        short.chain(all).collect()
+        let known = Catalog::new(&Endpoint::blink().id, cache).list();
+        let known: Vec<ModelInfo> = known.iter().map(|model| (**model).clone()).collect();
+        found(of_blink(known.into_iter().filter(|model| model.tools != Some(false)).collect()));
+        let asked = || {
+            let config = look::load(&self.path).ok()?;
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            Some(runtime.block_on(offered(&self.args, &config)))
+        };
+        // Whoever has no key at all keeps the first list, to see what there is.
+        let Some(all) = asked().filter(|all| all.iter().any(|one| !one.models.is_empty())) else { return };
+        let mut list = Vec::new();
+        for one in all {
+            if one.provider == BLINK {
+                list.extend(of_blink(one.models.into_iter().map(|(_, model)| model).collect()));
+            } else {
+                let is_local = one.is_local;
+                list.extend(one.models.into_iter().map(|(name, model)| choice(name, &model, is_local)));
+            }
+        }
+        found(list);
     }
+}
+
+/// The short names first, then the newest, which is what people look for.
+fn of_blink(mut models: Vec<ModelInfo>) -> Vec<Choice> {
+    models.sort_by_key(|model| std::cmp::Reverse(model.released));
+    let short = short_names().filter_map(|(short, full)| {
+        let Choice { detail, .. } = choice(String::new(), models.iter().find(|m| m.id == full)?, false);
+        Some(Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") })
+    });
+    let all = models.iter().map(|model| choice(model.id.clone(), model, false));
+    short.chain(all).collect()
 }
 
 /// `Retry payments that time out   2 hours ago   $0.41`
@@ -154,14 +181,14 @@ fn ago(ms: u64) -> String {
 }
 
 /// `1M context   $0.25 in, $1.00 out`
-fn choice(model: &ModelInfo) -> Choice {
+fn choice(value: String, model: &ModelInfo, is_local: bool) -> Choice {
     let mut detail = Vec::new();
     detail.extend(models::window(model).map(|window| format!("{window} context")));
-    detail.extend(models::price(model));
+    detail.extend(models::price_or_place(model, is_local));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }
-    Choice { value: model.id.clone(), label: None, detail: detail.join("   ") }
+    Choice { value, label: None, detail: detail.join("   ") }
 }
 
 #[cfg(test)]

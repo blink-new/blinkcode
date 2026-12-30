@@ -227,6 +227,8 @@ pub struct Endpoint {
     /// Whole address of the model list, or empty when there is none.
     pub models_url: Option<String>,
     pub key: Key,
+    /// How long a key a program printed is used before it is asked again. Absent, five minutes.
+    pub key_seconds: Option<u64>,
     /// The header for the key. Without one it is `Authorization: Bearer …`.
     pub key_header: Option<String>,
     pub headers: BTreeMap<String, String>,
@@ -266,6 +268,7 @@ impl fmt::Debug for Endpoint {
             .field("formats", &self.formats)
             .field("urls", &urls)
             .field("key", &key_kind)
+            .field("key_seconds", &self.key_seconds)
             .field("key_header", &self.key_header)
             .field("header_names", &self.headers.keys().collect::<Vec<_>>())
             .field("has_headers_command", &!self.headers_command.is_empty())
@@ -290,6 +293,7 @@ impl Default for Endpoint {
             urls: BTreeMap::new(),
             models_url: None,
             key: Key::None,
+            key_seconds: None,
             key_header: None,
             headers: BTreeMap::new(),
             headers_command: Vec::new(),

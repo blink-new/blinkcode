@@ -37,11 +37,7 @@ pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
             let width = models().map(|(_, (id, _))| id.chars().count()).max().unwrap_or_default();
             for (one, (id, model)) in models() {
                 let window = window(model).unwrap_or_else(|| "?".into());
-                let price = match price(model) {
-                    _ if one.is_local && is_free(model) => "local".into(),
-                    Some(price) => price,
-                    None => "no price".into(),
-                };
+                let price = price_or_place(model, one.is_local).unwrap_or_else(|| "no price".into());
                 out::line(&format!("{id:<width$}  {window:>5}  {price}"));
             }
             for problem in &problems {
@@ -73,8 +69,13 @@ pub fn window(model: &ModelInfo) -> Option<String> {
     })
 }
 
+/// The price, or `local` for a model on this computer, which has none.
+pub fn price_or_place(model: &ModelInfo, is_local: bool) -> Option<String> {
+    if is_local && is_free(model) { Some("local".to_owned()) } else { price(model) }
+}
+
 /// `$0.25 in, $1.00 out`, for a million tokens each.
-pub fn price(model: &ModelInfo) -> Option<String> {
+fn price(model: &ModelInfo) -> Option<String> {
     let prices = model.prices.as_ref()?;
     Some(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output))
 }

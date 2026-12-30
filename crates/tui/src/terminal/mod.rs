@@ -153,7 +153,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     };
     window.read_history(&app);
     let (host, models) = (Arc::clone(&setup.host), inbox.clone());
-    thread::spawn(move || models.system(Message::Models(host.models())));
+    thread::spawn(move || host.models(&mut |list| models.system(Message::Models(list))));
     let result = window.run(&mut app, &mut send);
     window.writer.stop();
     system.close(inbox);
