@@ -11,7 +11,7 @@ pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage,
                               schema, 10 out of time, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// What to do. Put it before options that take several values, or behind `--`
     pub prompt: Option<String>,
@@ -131,6 +131,15 @@ pub struct RunArgs {
     /// More settings for this run: a file, or JSON
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
+
+    /// Agents the model may start: a file, or JSON such as
+    /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
+    #[arg(long, value_name = "FILE|JSON")]
+    pub agents: Option<String>,
+
+    /// Let what this folder brings count for this run: its hooks, servers, rules and settings
+    #[arg(long)]
+    pub trust: bool,
 
     /// The saved sign-in to use
     #[arg(long, value_name = "NAME")]

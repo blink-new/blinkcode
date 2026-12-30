@@ -7,7 +7,7 @@ use blinkcode_config::Cleared;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, config::fingerprint};
+use crate::{Error, Refusal, config::fingerprint};
 
 /// Where a server was configured, strongest first: the same name in two places uses the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -35,6 +35,10 @@ pub struct ServerEntry {
     /// The entry as it is written, in the form of `.mcp.json`. Variables are not filled in.
     pub definition: Value,
     pub file: Option<PathBuf>,
+    /// The settings hold the person's yes for exactly this entry, so it isn't asked about again.
+    /// Without it an entry from the project folder waits for
+    /// [`Mcp::approve_server`](crate::Mcp::approve_server).
+    pub approved: bool,
 }
 
 impl ServerEntry {
@@ -97,6 +101,6 @@ pub trait Settings: Send + Sync {
 
     /// The yes for the program of a server, or for the command that prints its headers, asked
     /// right before each start: `Config::clear_to_start` with this server and the folder of the
-    /// project. The error is for the person and says what to do.
-    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, String>;
+    /// project. Pass on what it holds back as it is: that is the question for the person.
+    fn clear_to_start(&self, server: &ServerEntry) -> Result<Cleared, Refusal>;
 }

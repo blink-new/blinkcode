@@ -9,11 +9,15 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | `blinkcode_bench.sets` | Which public tasks are for tuning, and which nobody opens before the final run: [`sets/tasks.json`](sets/tasks.json) |
 | `blinkcode_bench.proxy` | The only way from a harness to a model: counts every call the same way in all three formats, sets model and effort, holds the only copy of the key, stops at a limit in dollars |
 | [`prices.toml`](prices.toml) | Prices and providers; no price is anywhere else |
+| `blinkcode_bench.trials` | Runs every arm on every task through `harbor run`, says what each trial is worth by one rule, and never runs a finished one twice |
+| `blinkcode_bench.prove` | The same with the scripted model: real harnesses, containers and graders, no cost |
+| [`arms.toml`](arms.toml) | The harnesses that are compared, all run by Harbor's own adapters |
 | `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
 
 ```sh
-uv run pytest               # needs Docker; costs nothing
+uv run --group harbor pytest               # needs Docker; costs nothing
+uv run --group harbor python -m blinkcode_bench.prove --arms pi --out /tmp/proof
 uv run ruff check . && uv run ruff format --check .
 ```
 

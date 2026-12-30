@@ -131,6 +131,7 @@ fn kind_of(name: &str, role: Option<Role>, of_agent: bool) -> EventKind {
         | "model_changed"
         | "effort_changed"
         | "permission_mode_changed"
+        | "agent_started"
         | "todos_changed"
         | "permission_requested"
         | "permission_resolved" => EventKind::State,
@@ -153,6 +154,7 @@ pub(crate) fn kind_of_body(body: &EventBody, of_agent: bool) -> EventKind {
         | EventBody::ModelChanged { .. }
         | EventBody::EffortChanged { .. }
         | EventBody::PermissionModeChanged { .. }
+        | EventBody::AgentStarted { .. }
         | EventBody::TodosChanged { .. }
         | EventBody::PermissionRequested { .. }
         | EventBody::PermissionResolved { .. } => EventKind::State,
