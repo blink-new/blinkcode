@@ -15,7 +15,7 @@ Results and method: [docs/benchmarks.md](../docs/benchmarks.md).
 | `blinkcode_bench.estimate` | Dollars and hours from the tokens real runs used: ours first, then public ones ([`token-use.json`](token-use.json)) |
 | `blinkcode_bench.analysis` | Who solves more, by how much, and which sentences that allows |
 | [`arms.toml`](arms.toml) | The harnesses that are compared, all run by Harbor's own adapters |
-| `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/` |
+| `blinkcode_bench.report` | Writes `docs/benchmarks.md` from the files in `results/`; `--add` takes in a finished run |
 | `harnesses/` | The pinned releases, one container image for all of them, and their settings |
 
 ```sh
