@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, atomic::AtomicU64},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -34,6 +37,8 @@ use crate::{
 
 /// Commands a front end can send ahead before it has to wait.
 const COMMAND_QUEUE: usize = 64;
+/// Counting changes and writing the receipt takes less, unless something is wrong with the disk.
+const ENDING: Duration = Duration::from_secs(3);
 /// How long a session may take to end its running tools.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 
@@ -359,6 +364,13 @@ impl Desk {
             }
             _ => return,
         };
+        if self.running.is_some() && self.host.is_ending.load(Ordering::Relaxed) {
+            // The answer is there, so for the person the work is done.
+            let end = tokio::time::timeout(ENDING, finished(&mut self.running)).await;
+            if let Ok(done) = end {
+                self.rest(done);
+            }
+        }
         if self.running.is_some() || shared.crew.is_busy() {
             failed("Stop the work first, then go back.".into());
             return;
