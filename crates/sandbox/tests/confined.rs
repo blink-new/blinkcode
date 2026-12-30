@@ -530,8 +530,21 @@ async fn our_settings_stay_as_they_are_wherever_they_lie() {
     for place in ["data/new", "data/cache/new", "data/cache/sandbox/0123456789abcdef/go-build/new"] {
         let place = own.join(place);
         let command = format!("echo x > {}", quoted(&place));
-        ground.only_without(&command, || place.exists(), || std::fs::remove_file(&place).unwrap()).await;
+        ground.without(&command).await.ok();
+        std::fs::remove_file(&place).unwrap();
+        // On Linux it can write there, into an empty folder that nobody else sees.
+        ground.inside(&command).await;
+        assert!(!place.exists(), "{}", place.display());
     }
+
+    // Our data lies there too, with rules of its own: the program opens the folder for long outputs.
+    let outputs = own.join("data/outputs/commands");
+    std::fs::create_dir_all(&outputs).unwrap();
+    ground.writable.push(outputs.clone());
+    let command = format!("echo x > {0}/x && cat {0}/x", quoted(&outputs));
+    assert_eq!(ground.inside(&command).await.ok(), "x\n");
+    assert!(outputs.join("x").exists());
+    assert_ne!(ground.inside(&change).await.code, 0, "it opens nothing else");
 
     write(&settings, "old");
     write(&own.join("skills/x/run.sh"), "echo works");
