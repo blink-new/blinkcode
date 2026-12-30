@@ -1,6 +1,8 @@
 //! `blinkcode uninstall` with a real copy of the program and folders full of a person's things.
 #![allow(clippy::unwrap_used)]
 
+mod support;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -9,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_testkit::{Key, Terminal, TerminalOptions};
+use blinkcode_testkit::{Key, Reply, Terminal, TerminalOptions};
+use serde_json::json;
 use tempfile::TempDir;
 
 const EXE: &str = std::env::consts::EXE_SUFFIX;
@@ -290,4 +293,40 @@ fn a_person_is_asked_and_enter_is_a_no() {
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
     terminal.wait_for("Blink Code is removed.").unwrap();
     computer.program_goes();
+}
+
+/// STATE-137: whoever adds a new file to our folders learns here that `uninstall` must know it.
+#[tokio::test]
+async fn nothing_of_ours_is_left_after_real_work() {
+    let stage = support::Stage::new([]).await;
+    let path = stage.write("a.txt", "one\n");
+    let calls = [
+        ("c1", "Read", json!({"file_path": path})),
+        ("c2", "Write", json!({"file_path": path, "content": "x"})),
+    ];
+    stage.model.push(Reply::tool_calls(&calls));
+    stage.model.push(Reply::tool_calls(&[("c3", "Bash", json!({"command": "echo done"}))]));
+    stage.model.push(Reply::text("Done."));
+    let worked = stage.run(&["-p", "work", "--permission-mode", "bypass"]).await;
+    assert_eq!(worked.code, Some(0), "{}", worked.stderr);
+    let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-one").await;
+    assert_eq!(saved.code, Some(0), "{}", saved.stderr);
+    let folder = stage.home.path().join("blinkcode");
+    assert!(folder.join("data/sessions").exists() && folder.join("provider-keys.json").exists());
+
+    // A copy, because the program removes itself.
+    let program = stage.home.path().join(format!("programs/blinkcode{EXE}"));
+    fs::create_dir(program.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_blinkcode"), &program).unwrap();
+    let like = stage.command(&[]);
+    let environment = like.as_std().get_envs().filter_map(|(name, value)| Some((name, value?)));
+    let mut command = Command::new(&program);
+    command.args(["uninstall", "--yes", "--all"]).current_dir(stage.project.path()).env_clear();
+    let removed = command.envs(environment).stdin(Stdio::null()).output().unwrap();
+    assert!(removed.status.success(), "{}", err(&removed));
+    let left = |folder: &Path| -> Vec<_> {
+        fs::read_dir(folder).into_iter().flatten().map(|entry| entry.unwrap().path()).collect()
+    };
+    assert!(!folder.exists(), "still there: {:?} {:?}", left(&folder), left(&folder.join("data")));
+    assert_eq!(stage.read("a.txt"), "x", "the project is the person's");
 }

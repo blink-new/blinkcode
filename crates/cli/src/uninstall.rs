@@ -16,7 +16,8 @@ use blinkcode_update::Installation;
 use crate::{account::Failure, exit::Exit, out};
 
 /// What we write in the two folders. Only these names are ever deleted, never a whole folder:
-/// `BLINKCODE_HOME` can be a folder with other things in it.
+/// `BLINKCODE_HOME` can be a folder with other things in it. A name that is missing here fails the
+/// test `nothing_of_ours_is_left_after_real_work`.
 const SETTINGS: [&str; 10] = [
     "settings.json",
     "provider-keys.json",
@@ -29,8 +30,19 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 9] =
-    ["sessions", "changes", "logs", "memory", "plugins", "locks", "trust.json", "profile", ".blinkcode.lock"];
+const DATA: [&str; 11] = [
+    "sessions",
+    "changes",
+    "outputs",
+    "cache",
+    "logs",
+    "memory",
+    "plugins",
+    "locks",
+    "trust.json",
+    "profile",
+    ".blinkcode.lock",
+];
 
 #[derive(clap::Args)]
 pub struct Arguments {
@@ -100,6 +112,10 @@ fn uninstall(arguments: &Arguments) -> Result<Exit, Failure> {
     if managed.is_none() {
         plan.installation.remove()?;
         remove_if_empty(&plan.paths.data);
+        if settings {
+            // `BLINKCODE_HOME` holds the data folder too, so it is empty only now.
+            remove_if_empty(&plan.paths.config);
+        }
         out::line("Blink Code is removed.");
     }
     Ok(Exit::Done)
