@@ -1,12 +1,13 @@
 use std::{
     io::{Read, Write},
+    num::NonZero,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 pub struct TerminalOptions {
@@ -84,7 +85,8 @@ impl Terminal {
         // Held open here, the slave would keep the reader below from ever ending.
         drop(pair.slave);
 
-        let screen = Arc::new(Mutex::new(vt100::Parser::new(options.rows, options.cols, 10_000)));
+        let screen =
+            Arc::new(Mutex::new(vt100::Parser::new(cells(options.rows)?, cells(options.cols)?, 10_000)));
         let raw = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
         let mut reader = pair.master.try_clone_reader()?;
@@ -131,7 +133,7 @@ impl Terminal {
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
-        lock(&self.screen).screen_mut().set_size(rows, cols);
+        lock(&self.screen).screen_mut().set_size(cells(rows)?, cells(cols)?);
         Ok(())
     }
 
@@ -141,7 +143,7 @@ impl Terminal {
     }
 
     /// The screen with its colors, as escape codes, for turning into a picture.
-    pub fn screen_with_colors(&self) -> Vec<u8> {
+    pub fn screen_with_colors(&self) -> String {
         lock(&self.screen).screen().contents_formatted()
     }
 
@@ -188,11 +190,16 @@ impl Drop for Terminal {
     }
 }
 
+fn cells(count: u16) -> Result<NonZero<u16>> {
+    NonZero::new(count).context("a terminal has at least one row and one column")
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

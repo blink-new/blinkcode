@@ -66,10 +66,7 @@ pub enum ToolContent {
 
 impl Message {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
-        Self {
-            role,
-            parts: vec![Part::Text { text: text.into() }],
-        }
+        Self { role, parts: vec![Part::Text { text: text.into() }] }
     }
 
     pub fn user(text: impl Into<String>) -> Self {
@@ -110,9 +107,6 @@ impl ToolResult {
     }
 
     pub fn error(call_id: impl Into<String>, text: impl Into<String>) -> Self {
-        Self {
-            is_error: true,
-            ..Self::ok(call_id, text)
-        }
+        Self { is_error: true, ..Self::ok(call_id, text) }
     }
 }

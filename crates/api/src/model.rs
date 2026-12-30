@@ -1,0 +1,50 @@
+use std::{pin::Pin, time::Duration};
+
+use blinkcode_protocol::{ModelEvent, ModelRequest};
+use futures_core::Stream;
+
+pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>> + Send>>;
+
+/// Answers a request with a stream. Dropping the stream hangs up.
+///
+/// A client reports; it does not retry. Only the engine knows whether something was already
+/// shown to the person or run on their machine, so only the engine may send a call again.
+#[async_trait::async_trait]
+pub trait ModelClient: Send + Sync {
+    async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError>;
+}
+
+/// Why a call failed, sorted by what should happen next. `message` is written for a person.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ModelError {
+    #[error("{message}")]
+    SignIn { message: String },
+    /// No money, no plan, or a limit somebody set. Trying again can't help.
+    #[error("{message}")]
+    Payment { message: String, url: Option<String> },
+    #[error("{message}")]
+    RateLimited { message: String, retry_after: Option<Duration> },
+    /// The conversation no longer fits. Compact, then send again.
+    #[error("{message}")]
+    ContextTooLong { message: String },
+    #[error("{message}")]
+    Refused { message: String },
+    #[error("{message}")]
+    BadRequest { message: String },
+    /// The provider is down or busy, or the network failed before or during the answer.
+    #[error("{message}")]
+    Unavailable { message: String, retry_after: Option<Duration> },
+}
+
+impl ModelError {
+    pub fn may_retry(&self) -> bool {
+        matches!(self, Self::RateLimited { .. } | Self::Unavailable { .. })
+    }
+
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after, .. } | Self::Unavailable { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
+}

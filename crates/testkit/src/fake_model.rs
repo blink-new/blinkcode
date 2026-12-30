@@ -41,10 +41,8 @@ impl Reply {
 
     /// A streamed text answer in Chat Completions form, one word at a time.
     pub fn text(text: &str) -> Self {
-        let mut chunks: Vec<Value> = text
-            .split_inclusive(' ')
-            .map(|word| delta(json!({"content": word})))
-            .collect();
+        let mut chunks: Vec<Value> =
+            text.split_inclusive(' ').map(|word| delta(json!({"content": word}))).collect();
         chunks.push(finish("stop"));
         chunks.push(usage(100, 10));
         Self::sse(chunks)
@@ -170,7 +168,8 @@ impl FakeModel {
     pub async fn start(replies: impl IntoIterator<Item = Reply>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("http://{}", listener.local_addr()?);
-        let state = Arc::new(Mutex::new(State { replies: replies.into_iter().collect(), ..State::default() }));
+        let state =
+            Arc::new(Mutex::new(State { replies: replies.into_iter().collect(), ..State::default() }));
         let shared = Arc::clone(&state);
         let server = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -290,7 +289,8 @@ mod tests {
 
     async fn ask(url: &str, body: &str) -> String {
         let mut stream = TcpStream::connect(url.trim_start_matches("http://")).await.unwrap();
-        let request = format!("POST /v1/chat HTTP/1.1\r\nX-Test: yes\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let request =
+            format!("POST /v1/chat HTTP/1.1\r\nX-Test: yes\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();

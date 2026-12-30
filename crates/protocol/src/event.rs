@@ -30,15 +30,34 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forked_from: Option<String>,
     },
-    TurnStarted { turn: u64 },
+    TurnStarted {
+        turn: u64,
+    },
     /// A whole message that is now part of the conversation. Replaying these rebuilds it.
-    MessageAdded { message: Message },
+    MessageAdded {
+        message: Message,
+    },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
-    TextDelta { text: String },
-    ReasoningDelta { text: String },
-    ToolCallDelta { call_id: String, name: String, arguments: String },
-    ToolStarted { call: ToolCall, access: Access, title: String },
-    ToolOutputDelta { call_id: String, text: String },
+    TextDelta {
+        text: String,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    ToolCallDelta {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    ToolStarted {
+        call: ToolCall,
+        access: Access,
+        title: String,
+    },
+    ToolOutputDelta {
+        call_id: String,
+        text: String,
+    },
     ToolFinished {
         call_id: String,
         result: ToolResult,
@@ -56,10 +75,22 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggested_rule: Option<String>,
     },
-    PermissionResolved { request_id: String, allowed: bool, by: String },
-    QuestionAsked { request_id: String, questions: Vec<Question> },
-    QuestionAnswered { request_id: String, answers: Vec<String> },
-    TodosChanged { todos: Vec<Todo> },
+    PermissionResolved {
+        request_id: String,
+        allowed: bool,
+        by: String,
+    },
+    QuestionAsked {
+        request_id: String,
+        questions: Vec<Question>,
+    },
+    QuestionAnswered {
+        request_id: String,
+        answers: Vec<String>,
+    },
+    TodosChanged {
+        todos: Vec<Todo>,
+    },
     UsageUpdated {
         model: String,
         usage: Usage,
@@ -67,17 +98,52 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
-    Retrying { attempt: u32, delay_ms: u64, reason: String },
-    Compacted { before_tokens: u64, after_tokens: u64, summary: String },
-    ModelChanged { model: String },
-    EffortChanged { effort: Effort },
-    PermissionModeChanged { mode: PermissionMode },
-    Rewound { to_event: u64, files: Vec<String> },
-    AgentStarted { id: String, name: String, model: String, task: String },
-    AgentFinished { id: String, ok: bool, summary: String },
-    Notice { text: String },
-    Error { message: String, retryable: bool },
-    TurnFinished { turn: u64, outcome: TurnOutcome, duration_ms: u64 },
+    Retrying {
+        attempt: u32,
+        delay_ms: u64,
+        reason: String,
+    },
+    Compacted {
+        before_tokens: u64,
+        after_tokens: u64,
+        summary: String,
+    },
+    ModelChanged {
+        model: String,
+    },
+    EffortChanged {
+        effort: Effort,
+    },
+    PermissionModeChanged {
+        mode: PermissionMode,
+    },
+    Rewound {
+        to_event: u64,
+        files: Vec<String>,
+    },
+    AgentStarted {
+        id: String,
+        name: String,
+        model: String,
+        task: String,
+    },
+    AgentFinished {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
+    Notice {
+        text: String,
+    },
+    Error {
+        message: String,
+        retryable: bool,
+    },
+    TurnFinished {
+        turn: u64,
+        outcome: TurnOutcome,
+        duration_ms: u64,
+    },
 }
 
 impl EventBody {
@@ -152,7 +218,11 @@ mod tests {
             parts: vec![
                 Part::Reasoning { text: "hm".into(), opaque: Some(serde_json::json!({"sig": "x"})) },
                 Part::Text { text: "two\nlines".into() },
-                Part::ToolCall(ToolCall { id: "c1".into(), name: "read".into(), arguments: "{broken".into() }),
+                Part::ToolCall(ToolCall {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    arguments: "{broken".into(),
+                }),
             ],
         };
         let json = round_trip(EventBody::MessageAdded { message });

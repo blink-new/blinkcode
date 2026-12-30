@@ -1,0 +1,72 @@
+use std::{path::PathBuf, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+/// Runs shell commands, held to a [`Confinement`] by the operating system.
+#[async_trait::async_trait]
+pub trait CommandRunner: Send + Sync {
+    async fn start(&self, request: CommandRequest) -> Result<Box<dyn RunningCommand>, CommandError>;
+
+    /// Whether this machine can enforce a confinement. When it can't, a command that needs
+    /// one is asked about, and never run without it in silence.
+    fn can_confine(&self) -> bool;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandRequest {
+    pub command: String,
+    pub cwd: PathBuf,
+    /// Added to a cleaned environment. Our own keys are never in it.
+    pub env: Vec<(String, String)>,
+    pub confinement: Confinement,
+    /// Give it a pseudo-terminal of this size, for programs that insist on one.
+    pub terminal: Option<(u16, u16)>,
+}
+
+/// What a command may touch. Everything else is refused by the system, not by us.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Confinement {
+    /// The person, or a rule they wrote, let this run freely.
+    None,
+    Sandbox {
+        writable: Vec<PathBuf>,
+        /// Hidden, also from reading: keys, other people's logins, our own sign-in.
+        unreadable: Vec<PathBuf>,
+        network: bool,
+    },
+}
+
+/// A command and everything it started. Dropping it ends the whole group.
+#[async_trait::async_trait]
+pub trait RunningCommand: Send {
+    fn output(&mut self) -> &mut UnboundedReceiver<CommandOutput>;
+    async fn write(&mut self, input: &[u8]) -> Result<(), CommandError>;
+    /// Ask it to stop, then force it after `grace`.
+    async fn stop(&mut self, grace: Duration) -> Result<(), CommandError>;
+    /// The exit code, or 128 plus the signal that ended it.
+    async fn wait(&mut self) -> Result<i32, CommandError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandOutput {
+    pub stream: Stream,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stream {
+    Out,
+    Err,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum CommandError {
+    #[error("could not start the command: {0}")]
+    Start(String),
+    #[error("the sandbox refused: {0}")]
+    Sandbox(String),
+    #[error("{0}")]
+    Io(String),
+}

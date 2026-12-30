@@ -11,11 +11,26 @@ use serde::{Deserialize, Serialize};
 pub enum Access {
     /// Touches nothing outside the conversation, such as a to-do list.
     None,
-    Read { paths: Vec<PathBuf> },
-    Write { paths: Vec<PathBuf> },
-    Execute { command: String, cwd: PathBuf },
-    Network { url: String },
-    Mcp { server: String, tool: String },
+    Read {
+        paths: Vec<PathBuf>,
+    },
+    Write {
+        paths: Vec<PathBuf>,
+    },
+    Execute {
+        command: String,
+        cwd: PathBuf,
+        /// Why it must run outside the sandbox. Asking for that is always a question.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unconfined_reason: Option<String>,
+    },
+    Network {
+        url: String,
+    },
+    Mcp {
+        server: String,
+        tool: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
