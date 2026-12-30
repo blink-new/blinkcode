@@ -48,8 +48,27 @@ pub struct Walls {
     hidden: Vec<PathBuf>,
     is_on: bool,
     may_leave: bool,
-    unconfined_because: Option<String>,
+    sandbox: Sandbox,
     cautious: bool,
+}
+
+/// Whether commands can be confined here. The answer takes the time of a trial, so nobody waits
+/// for it at the start who doesn't need it.
+#[derive(Debug, Clone)]
+enum Sandbox {
+    Ours(SandboxRunner),
+    #[cfg(test)]
+    Known(Option<&'static str>),
+}
+
+impl Sandbox {
+    fn why_unconfined(&self) -> Option<&'static str> {
+        match self {
+            Self::Ours(runner) => runner.why_unconfined(),
+            #[cfg(test)]
+            Self::Known(answer) => *answer,
+        }
+    }
 }
 
 /// Runs the commands of a session. It tries the sandbox out once, beside whatever comes next.
@@ -80,7 +99,7 @@ impl Walls {
             hidden,
             is_on: cautious || !may_leave || settings.enabled != Some(false),
             may_leave,
-            unconfined_because: runner.why_unconfined().map(Into::into),
+            sandbox: Sandbox::Ours(runner.clone()),
             cautious,
         }
     }
@@ -95,9 +114,9 @@ impl Walls {
     /// the folder, commands are confined, and every change can be taken back.
     pub fn start_mode(&self, config: &Config) -> PermissionMode {
         let (edits, settings) = (PermissionMode::AcceptEdits, config.settings());
-        let is_confined = self.is_on && self.unconfined_because.is_none() && !self.cautious;
-        let is_safe = is_confined && config.trust().trusted && settings.sessions.undo != Some(false);
-        if settings.permissions.default_mode.is_none() && is_safe && config.may_use_mode(edits).is_ok() {
+        let is_free = settings.permissions.default_mode.is_none() && config.may_use_mode(edits).is_ok();
+        let is_safe = config.trust().trusted && settings.sessions.undo != Some(false) && !self.cautious;
+        if is_free && is_safe && self.is_on && self.sandbox.why_unconfined().is_none() {
             return edits;
         }
         config.start_mode()
@@ -105,8 +124,11 @@ impl Walls {
 
     /// They run code of the project, so only in one the person trusts, and confined like commands.
     pub fn language_servers(&self, config: &Config) -> Option<Arc<Servers>> {
+        if !config.trust().trusted {
+            return None;
+        }
         let confinement = self.confinement(PermissionMode::Default, &Hold::sandbox(), &[]).ok()?;
-        config.trust().trusted.then(|| Arc::new(Servers::new(confinement)))
+        Some(Arc::new(Servers::new(confinement)))
     }
 
     /// `refused_files` are those a rule keeps from being read.
@@ -126,9 +148,9 @@ impl Walls {
             Hold::Sandbox { .. } if !self.is_on => return Ok(Confinement::None),
             Hold::Sandbox { also_writable } => also_writable,
         };
-        if let Some(why) = &self.unconfined_because {
+        if let Some(why) = self.sandbox.why_unconfined() {
             return Err(if self.may_leave {
-                Refused::NeedsYes(why.clone())
+                Refused::NeedsYes(why.to_owned())
             } else {
                 Refused::Never(format!("{why} The settings let none run without the sandbox."))
             });
@@ -170,13 +192,13 @@ pub mod tests {
             hidden: vec!["/data".into()],
             is_on: true,
             may_leave: true,
-            unconfined_because: None,
+            sandbox: Sandbox::Known(None),
             cautious: false,
         }
     }
 
     pub fn without_a_sandbox(walls: Walls) -> Walls {
-        Walls { unconfined_because: Some("There is no sandbox here.".into()), ..walls }
+        Walls { sandbox: Sandbox::Known(Some("There is no sandbox here.")), ..walls }
     }
 
     pub fn nothing_leaves(walls: Walls) -> Walls {
