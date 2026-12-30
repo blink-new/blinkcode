@@ -7,7 +7,7 @@ use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Masker};
 
 use super::{BLINK, Notes, connect, other_provider};
-use crate::{exit::Exit, headless::args::RunArgs};
+use crate::headless::args::RunArgs;
 
 /// Gets a provider ready before the engine hears of its model, so that nothing there waits for a
 /// keychain and no request is sent without a key.
@@ -40,13 +40,8 @@ impl Switch {
             return Ok(command);
         }
         let notes = Notes { attended: true, kept: Mutex::default(), masker: self.masker.clone() };
-        let new = connect(&self.cli, &config, named, &notes).await.map_err(|failure| {
-            let next = match failure.exit {
-                Exit::SignIn => format!(" `blinkcode login {provider}` saves a key for it."),
-                _ => String::new(),
-            };
-            stays(&format!("{}{next}", failure.message))
-        })?;
+        let connected = connect(&self.cli, &config, named, &notes).await;
+        let new = connected.map_err(|failure| stays(&failure.message))?;
         let there = new.client.name_there(&new.model);
         config.policy().model(&new.name, there).map_err(|refused| stays(&format!("{refused}.")))?;
         // Without a list the window and the price would be guesses.
