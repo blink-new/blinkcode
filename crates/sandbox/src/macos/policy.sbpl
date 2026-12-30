@@ -1,0 +1,94 @@
+(version 1)
+
+; What every command in the sandbox may do. Adapted from seatbelt_base_policy.sbpl of
+; codex-sandboxing (Apache-2.0, see NOTICE), which follows Chrome's sandbox policy. The rules for
+; folders and the network are added in mod.rs. The last rule that fits counts.
+
+(deny default)
+
+(allow process-exec process-fork)
+(allow signal process-info* (target same-sandbox))
+
+; Everything can be read, except what the rules for folders hide.
+(allow file-read* file-test-existence file-map-executable)
+
+(allow file-write-data file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/dtracehelper"))
+(allow file-write-data (subpath "/dev/fd"))
+
+; Terminals that a command makes itself.
+(allow pseudo-tty)
+(allow file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-write* file-ioctl
+  (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+
+; Facts about the computer. `kern.procargs2` is left out on purpose: it shows the variables of
+; other programs, and keys among them.
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name-prefix "machdep.cpu.")
+  (sysctl-name-prefix "kern.os")
+  (sysctl-name-prefix "net.routetable.")
+  (sysctl-name-prefix "sysctl.")
+  (sysctl-name "kern.argmax")
+  (sysctl-name "kern.bootargs")
+  (sysctl-name "kern.boottime")
+  (sysctl-name "kern.clockrate")
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.iossupportversion")
+  (sysctl-name "kern.maxfiles")
+  (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.maxproc")
+  (sysctl-name "kern.maxprocperuid")
+  (sysctl-name "kern.ngroups")
+  (sysctl-name "kern.secure_kernel")
+  (sysctl-name "kern.sysv.semmns")
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.version")
+  (sysctl-name "kern.willshutdown")
+  (sysctl-name "kern.ipc.somaxconn")
+  (sysctl-name "vm.loadavg")
+  (sysctl-name "vm.pagesize")
+  (sysctl-name "vm.swapusage"))
+; Java asks about the processor in a way that counts as writing.
+(allow sysctl-write (sysctl-name "kern.grade_cputype"))
+
+; Services by name, and only those that normal tools need and that do nothing for a command that
+; it can't do itself. Left out are the keychain (SecurityServer, securityd), what opens other
+; programs (launchservicesd, appleevents), the clipboard, and trustd, which loads addresses that
+; a certificate names.
+(allow mach-lookup
+  (global-name "com.apple.FSEvents")
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.system.DirectoryService.libinfo_v1")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership"))
+(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
+
+; Preferences can be read, as their files can.
+(allow user-preference-read)
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow mach-lookup
+  (global-name "com.apple.cfprefsd.agent")
+  (global-name "com.apple.cfprefsd.daemon")
+  (local-name "com.apple.cfprefsd.agent"))
+
+; Locks between processes, and those of OpenMP.
+(allow ipc-posix-sem)
+(allow ipc-posix-shm-read-data ipc-posix-shm-write-create ipc-posix-shm-write-unlink
+  (ipc-posix-name-regex #"^/__KMP_REGISTERED_LIB_[0-9]+$"))
+(allow iokit-open (iokit-registry-entry-class "RootDomainUserClient"))
+
+; Unix sockets between its own processes. Which files it may use as one follows in mod.rs.
+(allow system-socket (socket-domain AF_UNIX))
+
+; Any address can be taken, but only this computer can connect to it, and only it can be
+; connected to.
+(allow network-bind (local ip "*:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))

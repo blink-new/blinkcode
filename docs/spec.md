@@ -156,7 +156,7 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - The question shows exactly what will run. If the command changes after the answer, it is asked again.
 - `.git`, `.blinkcode`, `.claude`, `.agents`, `.vscode`, `.mcp.json` and shell start-up files are always asked about, also in the sandbox.
 
-**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and a temporary folder of its own, no network, and keys and logins can't be read. [What it covers and what it doesn't](sandbox.md). Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 

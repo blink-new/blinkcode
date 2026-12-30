@@ -1,0 +1,203 @@
+//! Keeps protected places that don't exist from being made.
+//!
+//! A mount needs something to lie on. So for the time a command runs, an empty folder stands in
+//! the project where `.claude` or `.git` could be made, and a read-only mount covers it. Git
+//! doesn't see empty folders. The folder goes with the last command that needs it, also when that
+//! one belongs to another run of the program, or when an earlier run was killed.
+//!
+//! How that is known: `locks/made/<number>` holds the path of each folder that is ours, and who
+//! uses it holds a shared lock on the byte with that number in `locks/used`. The sandbox itself
+//! holds on to that lock, so it lasts as long as anything runs in there.
+
+use std::{
+    fs::File,
+    io::{self, ErrorKind},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::{ffi::OsStrExt, fs::DirBuilderExt},
+    },
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use crate::folders::number;
+
+/// Nobody has the turn for longer than it takes to make and remove a few folders.
+const LONGEST_TURN: Duration = Duration::from_secs(10);
+
+/// The right to look at and change what exists. One command at a time has it.
+pub struct Turn {
+    folder: PathBuf,
+    _turn: File,
+}
+
+#[derive(Debug)]
+pub struct Placeholders {
+    folder: PathBuf,
+    pub places: Vec<PathBuf>,
+    used: Option<File>,
+}
+
+impl Placeholders {
+    pub fn turn(folder: &Path) -> io::Result<Turn> {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder.join("made"))?;
+        let turn = open(&folder.join("turn"))?;
+        let start = Instant::now();
+        while !lock(&turn, libc::F_WRLCK, 0)? {
+            if start.elapsed() > LONGEST_TURN {
+                return Err(io::Error::new(ErrorKind::TimedOut, "another program holds the lock"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Turn { folder: folder.to_owned(), _turn: turn })
+    }
+
+    /// For the sandbox to hold, if there is anything to hold.
+    pub fn lock(&self) -> io::Result<Option<OwnedFd>> {
+        self.used.as_ref().map(|used| Ok(used.try_clone()?.into())).transpose()
+    }
+}
+
+impl Drop for Placeholders {
+    fn drop(&mut self) {
+        if self.used.take().is_some()
+            && let Ok(turn) = Self::turn(&self.folder)
+        {
+            turn.sweep();
+        }
+    }
+}
+
+impl Turn {
+    pub fn is_placeholder(&self, place: &Path) -> bool {
+        self.mark(place).exists()
+    }
+
+    fn mark(&self, place: &Path) -> PathBuf {
+        self.folder.join("made").join(format!("{:016x}", number(place)))
+    }
+
+    /// Puts a folder in each place, and keeps it there until this and the sandbox are gone.
+    pub fn hold(self, missing: &[PathBuf]) -> Result<Placeholders, String> {
+        let mut held = Placeholders { folder: self.folder.clone(), places: Vec::new(), used: None };
+        if missing.is_empty() {
+            return Ok(held);
+        }
+        let used = open(&self.folder.join("used")).map_err(|error| error.to_string())?;
+        for place in missing {
+            // Whoever sweeps takes the same turn, so the lock is free or shared.
+            lock(&used, libc::F_RDLCK, byte(place)).map_err(|error| error.to_string())?;
+            let mark = self.mark(place);
+            let made = std::fs::write(&mark, place.as_os_str().as_bytes())
+                .and_then(|()| std::fs::DirBuilder::new().mode(0o755).create(place));
+            match made {
+                Ok(()) => held.places.push(place.clone()),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => held.places.push(place.clone()),
+                Err(error) => {
+                    // Only marked by us, so nobody misses the mark.
+                    let _ = std::fs::remove_file(&mark);
+                    // Where we can't make anything, the command can't either.
+                    let refused = [
+                        ErrorKind::PermissionDenied,
+                        ErrorKind::ReadOnlyFilesystem,
+                        ErrorKind::NotFound,
+                        ErrorKind::NotADirectory,
+                    ];
+                    if !refused.contains(&error.kind()) {
+                        return Err(format!("{} can't be protected: {error}", place.display()));
+                    }
+                }
+            }
+        }
+        held.used = Some(used);
+        Ok(held)
+    }
+
+    /// Removes every folder of ours that nobody uses.
+    fn sweep(self) {
+        let Ok(used) = open(&self.folder.join("used")) else { return };
+        for mark in std::fs::read_dir(self.folder.join("made")).into_iter().flatten().flatten() {
+            let Ok(place) = std::fs::read(mark.path()) else { continue };
+            let place = Path::new(std::ffi::OsStr::from_bytes(&place));
+            if lock(&used, libc::F_WRLCK, byte(place)).unwrap_or(false) {
+                // It stays when the person has put something in it, and is theirs from then on.
+                let _ = std::fs::remove_dir(place);
+                let _ = std::fs::remove_file(mark.path());
+            }
+        }
+    }
+}
+
+fn open(path: &Path) -> io::Result<File> {
+    File::options().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// Its place in the file of locks. The first byte is for nobody.
+fn byte(place: &Path) -> i64 {
+    (number(place) >> 2) as i64 + 1
+}
+
+/// Locks one byte for this open file, whichever processes hold it. `false` when somebody else
+/// has it.
+fn lock(file: &File, kind: libc::c_int, byte: i64) -> io::Result<bool> {
+    // SAFETY: the struct is plain numbers, and the call only reads it.
+    let result = unsafe {
+        let mut wanted: libc::flock = std::mem::zeroed();
+        wanted.l_type = kind as libc::c_short;
+        wanted.l_whence = libc::SEEK_SET as libc::c_short;
+        wanted.l_start = byte;
+        wanted.l_len = 1;
+        libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &raw const wanted)
+    };
+    if result == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::EAGAIN | libc::EACCES) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_stays_until_its_last_user_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".claude"));
+        let hold = || Placeholders::turn(&locks).unwrap().hold(std::slice::from_ref(&place)).unwrap();
+        let first = hold();
+        assert!(place.is_dir() && Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+        let second = hold();
+        let sandbox = second.lock().unwrap();
+        drop(first);
+        assert!(place.is_dir(), "the second still needs it");
+        drop(second);
+        assert!(place.is_dir(), "what runs in the sandbox still needs it");
+        drop(sandbox);
+        drop(hold());
+        assert!(!place.exists() && !Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    #[test]
+    fn what_the_person_puts_there_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let (locks, place) = (folder.path().join("locks"), folder.path().join(".vscode"));
+        let held = Placeholders::turn(&locks).unwrap().hold(std::slice::from_ref(&place)).unwrap();
+        std::fs::write(place.join("settings.json"), "{}").unwrap();
+        drop(held);
+        assert!(place.join("settings.json").exists());
+        assert!(!Placeholders::turn(&locks).unwrap().is_placeholder(&place));
+    }
+
+    #[test]
+    fn where_nothing_can_be_made_nothing_is_needed() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("file"), "").unwrap();
+        let places = [folder.path().join("gone/.git"), folder.path().join("file/.git")];
+        let held = Placeholders::turn(&folder.path().join("locks")).unwrap().hold(&places).unwrap();
+        assert!(held.places.is_empty());
+    }
+}
