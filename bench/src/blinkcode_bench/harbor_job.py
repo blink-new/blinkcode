@@ -116,7 +116,7 @@ def clean_environment(home: Path, token: str) -> dict[str, str]:
 
 
 class Refused(RuntimeError):
-    """Harbor didn't take the job. Trying again can't help, and no harness is to blame."""
+    """Harbor itself gave up. No harness is to blame, and trying again doesn't help before that is solved."""
 
 
 @dataclass(frozen=True)
@@ -206,7 +206,8 @@ async def run(job: dict[str, Any], home: Path, token: str) -> Finished | None:
             process.send_signal(signal.SIGINT)
             await process.wait()
             raise
-    if not folder.exists():
+    finished = read(folder)
+    if finished is None and process.returncode:
         said = log_file.read_text(errors="replace").strip()[-1500:]
-        raise Refused(f"Harbor refused {file.name}:\n{said}")
-    return read(folder)
+        raise Refused(f"Harbor gave up on {file.name}:\n{said}")
+    return finished

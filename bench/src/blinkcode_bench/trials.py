@@ -214,6 +214,10 @@ class Bench:
         self.ledger.write("begun", trial.key, attempt)
         try:
             finished = await self.start(job, self._home(), token)
+        except harbor_job.Refused as reason:
+            # The trial has no end in the book, so the next start of the run takes it up again.
+            self.halted = str(reason)
+            return
         finally:
             self.proxy.dismiss(token)
         self._end(trial, attempt, finished)

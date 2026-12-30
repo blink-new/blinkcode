@@ -103,6 +103,8 @@ async def prove(
     finally:
         await proxy.stop()
         await server.stop()
+    if bench.halted:
+        sys.exit(f"Stopped: {bench.halted}")
     return [line for ended in bench.ledger.ended.values() for line in ended]
 
 

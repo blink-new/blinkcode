@@ -183,6 +183,16 @@ def test_a_container_that_broke_once_costs_nobody_anything(tmp_path):
     assert [line["score"] for line in lines] == [None, 1]
 
 
+def test_a_job_harbor_gives_up_on_stops_the_run_and_blames_nobody(tmp_path):
+    bench = a_bench(tmp_path, Scripted(lambda name: harbor_job.Refused("no network rules in this kernel")))
+    asyncio.run(bench.run(trials.plan(ARMS, TASKS, 1), at_once=1, hours=1))
+    assert "no network rules" in bench.halted
+    assert bench.ledger.ended == {} and len(bench.start.started) == 1
+    again = Scripted(lambda name: finished())
+    work(a_bench(tmp_path, again))
+    assert len(again.started) == 12
+
+
 def test_each_task_is_fetched_once_and_before_any_trial(tmp_path):
     """Four trials that fetched one task at once deleted it under each other."""
     seen = []
