@@ -1,5 +1,6 @@
 //! `blinkcode connect`: use any provider of models, from what somebody has at hand.
 
+mod attempt;
 mod found;
 mod key;
 mod list;
@@ -9,7 +10,8 @@ mod read;
 
 use std::io::{self, IsTerminal, Read};
 
-use blinkcode_config::{Config, Edit, Level, Protocol};
+use blinkcode_account::usual_variable;
+use blinkcode_config::{Edit, Level, Protocol};
 use blinkcode_models::{
     Endpoint,
     look::{Kind, Trouble},
@@ -20,10 +22,9 @@ use crate::{
     account::{self, Failure, Here},
     exit::Exit,
     out,
-    session::other_provider,
 };
+use attempt::{Attempt, endpoint};
 use key::{Holder, Source};
-use look::has;
 use plan::Plan;
 
 const EXAMPLES: &str = "Examples:
@@ -182,10 +183,6 @@ fn is_a_name(what: &str) -> bool {
 }
 
 async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<Exit, Failure> {
-    if plan.id == "blink" {
-        return Err(wrong("That is Blink itself. To use it, sign in: blinkcode login".into()));
-    }
-    here.config.policy().provider(&plan.id)?;
     if let Some(protocol) = arguments.protocol {
         plan.entry.insert("protocol".into(), json!(plan::word_for(protocol)));
     }
@@ -193,78 +190,49 @@ async fn connect(here: &Here, arguments: &Arguments, mut plan: Plan) -> Result<E
         plan.entry.insert("apiKeyEnv".into(), json!(variable));
         plan.key = read::Key::Variable(variable.clone());
     }
-    let endpoint = endpoint(&here.config, &plan)?;
+    let mut attempt = Attempt::new(here, plan)?;
     if arguments.dry_run {
-        report(arguments, &plan, &endpoint, None);
+        report(arguments, &attempt, false);
         return Ok(Exit::Done);
     }
-    let holder = Holder { here, plan: &plan, endpoint: &endpoint };
-    let mut key = holder.find(arguments.with_key).await?;
-    let seen = loop {
-        match look::ask(here, &endpoint, key.as_ref().map(|key| &key.secret)).await {
-            Ok(seen) => break seen,
-            // Only now is it known that a server of somebody's own wants one.
-            Err(trouble) if trouble.kind == Kind::NeedsKey && key.is_none() => {
-                key = Some(holder.ask_person().await?);
-            }
-            Err(trouble) => return Err(not_connected(&plan, &endpoint, &trouble)),
-        }
-    };
-    plan.has_key = key.is_some();
-    look::correct(&mut plan, &endpoint, &seen);
-    let endpoint = self::endpoint(&here.config, &plan)?;
-    let models = seen.models;
-    // What the address says about its models needs no line in the settings.
-    if !models.is_empty() {
-        plan.entry.remove("models");
-        let unlisted = plan.models.iter().filter(|id| !has(&models, id));
-        let words = "is not in its list of models, so it was left out.";
-        plan.notes.extend(unlisted.map(|id| format!("{id} {words}")));
-        plan.models = models.iter().map(|model| model.id.clone()).collect();
+    if arguments.with_key {
+        attempt.take_key(crate::provider_key::from_input()?)?;
+    } else if attempt.wants_key().await? {
+        ask_for_key(&mut attempt).await?;
     }
-    if let Some(model) = &arguments.model
-        && !has(&models, model)
-    {
-        if !models.is_empty() {
-            let words = format!("{} has no model named {model}. Its models: blinkcode models", plan.title);
-            return Err(Failure::new(words, Exit::Usage));
+    while let Err(trouble) = attempt.look().await {
+        // Only now is it known that a server of somebody's own wants one.
+        if trouble.kind != Kind::NeedsKey || attempt.key.is_some() {
+            return Err(not_connected(&attempt.plan, &attempt.endpoint, &trouble));
         }
-        plan.models.insert(0, model.clone());
-        plan.entry.insert("models".into(), json!(plan.models));
-    }
-    let was_there = here.config.settings().providers.contains_key(&plan.id);
-    let holder = Holder { here, plan: &plan, endpoint: &endpoint };
-    let mut is_new = false;
-    if let Some(found) = &mut key
-        && found.source == Source::New
-    {
-        holder.save(&found.secret, arguments.in_file).await?;
-        found.source = Source::Saved(if arguments.in_file { "file" } else { "keychain" }.into());
-        is_new = true;
-    }
-    if !plan.entry.is_empty() {
-        let tried = here.config.for_session(&plan.edits())?;
-        if let Some(own) = tried.settings().providers.get(&plan.id)
-            && let Err(error) = here.config.save_provider(&plan.id, own)
-        {
-            if is_new && !was_there {
-                holder.forget().await;
-            }
-            return Err(error.into());
-        }
+        ask_for_key(&mut attempt).await?;
     }
     if let Some(model) = &arguments.model {
-        let model = json!(format!("{}:{model}", plan.id));
-        here.config.write(Level::User, &[Edit::Set(vec!["model".into()], model)])?;
+        attempt.choose(model)?;
     }
-    report(arguments, &plan, &endpoint, Some(key.as_ref().map(|key| &key.source)));
+    attempt.save(arguments.model.as_deref(), arguments.in_file).await?;
+    report(arguments, &attempt, true);
     Ok(Exit::Done)
 }
 
-/// The address with everything the settings would say about it.
-fn endpoint(config: &Config, plan: &Plan) -> Result<Endpoint, Failure> {
-    let tried = config.for_session(&plan.edits())?;
-    other_provider(&tried, &plan.id).ok_or_else(|| wrong(format!("{} has no address.", plan.title)))
+async fn ask_for_key(attempt: &mut Attempt<'_>) -> Result<(), Failure> {
+    let plan = &attempt.plan;
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+        let variable = match &plan.key {
+            read::Key::Variable(name) => name.clone(),
+            _ => usual_variable(&plan.id),
+        };
+        let words = format!(
+            "{} wants a key. Set {variable}, or give it through a pipe: printenv KEY | blinkcode connect {} \
+             --with-key",
+            plan.title, plan.id
+        );
+        return Err(Failure::new(words, Exit::SignIn));
+    }
+    match crate::provider_key::typed(&plan.title).await? {
+        Some(key) => attempt.take_key(key),
+        None => Err(Failure::new("Cancelled. Nothing was changed.", Exit::Failed)),
+    }
 }
 
 fn not_connected(plan: &Plan, endpoint: &Endpoint, trouble: &Trouble) -> Failure {
@@ -276,8 +244,9 @@ fn not_connected(plan: &Plan, endpoint: &Endpoint, trouble: &Trouble) -> Failure
     Failure::new(words, look::exit_for(&trouble.kind))
 }
 
-/// `key` is `None` when nothing was saved.
-fn report(arguments: &Arguments, plan: &Plan, endpoint: &Endpoint, key: Option<Option<&Source>>) {
+fn report(arguments: &Arguments, attempt: &Attempt<'_>, is_saved: bool) {
+    let (plan, endpoint) = (&attempt.plan, &attempt.endpoint);
+    let key = is_saved.then(|| attempt.key.as_ref().map(|key| &key.source));
     let settings = plan.lines();
     if arguments.json {
         let address = endpoint.resolve(&endpoint.base_url, "", |_| None);
@@ -339,7 +308,7 @@ async fn test(here: &Here, name: &str, json: bool) -> Result<Exit, Failure> {
         .ok_or_else(|| wrong(format!("There is no provider named {name}. See: blinkcode connect --list")))?;
     here.config.policy().provider(&plan.id)?;
     let endpoint = endpoint(&here.config, &plan)?;
-    let key = Holder { here, plan: &plan, endpoint: &endpoint }.find(false).await?;
+    let key = Holder { here, plan: &plan, endpoint: &endpoint }.find().await?;
     let started = std::time::Instant::now();
     let answer = look::ask(here, &endpoint, key.as_ref().map(|key| &key.secret)).await;
     let took = started.elapsed().as_millis();
@@ -398,9 +367,4 @@ async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
         out::line(&format!("Nothing of {name} is saved here."));
     }
     Ok(Exit::Done)
-}
-
-/// Whether a person can be asked.
-fn is_attended() -> bool {
-    io::stdin().is_terminal() && io::stderr().is_terminal()
 }

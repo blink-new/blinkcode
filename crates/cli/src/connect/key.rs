@@ -44,11 +44,8 @@ pub struct Holder<'a> {
 }
 
 impl Holder<'_> {
-    /// `None` when there is none, and nothing says that one is needed.
-    pub async fn find(&self, from_pipe: bool) -> Result<Option<Found>, Failure> {
-        if from_pipe {
-            return Ok(Some(self.new_one(provider_key::from_input()?)?));
-        }
+    /// Where a key is already: in what was given, in a variable, or saved for this address.
+    pub async fn find(&self) -> Result<Option<Found>, Failure> {
         if let Key::Given(secret) = &self.plan.key {
             // `curl` on a command line gets the value: the shell has filled in the variable.
             return Ok(Some(match self.variable_with(secret) {
@@ -73,36 +70,16 @@ impl Holder<'_> {
                 Ok(Some(Found { secret: key.secret().clone(), source: Source::Saved(key.source.clone()) }))
             }
             Err(error @ ProviderKeyError::BlinkKey(_)) => Err(error.into()),
-            Err(_) if self.needs_one() => self.ask_person().await.map(Some),
             Err(_) => Ok(None),
         }
     }
 
-    fn needs_one(&self) -> bool {
+    /// Whether it is known without asking that nothing goes without one.
+    pub fn needs_one(&self) -> bool {
         match (&self.plan.key, &self.endpoint.key) {
             (Key::Needed | Key::Variable(_), _) => !self.endpoint.is_local(),
             (_, blinkcode_models::Key::Env(_)) => !self.endpoint.is_local(),
             _ => false,
-        }
-    }
-
-    pub async fn ask_person(&self) -> Result<Found, Failure> {
-        let id = &self.plan.id;
-        if !super::is_attended() {
-            let variable = match &self.plan.key {
-                Key::Variable(name) => name.clone(),
-                _ => usual_variable(id),
-            };
-            let words = format!(
-                "{} wants a key. Set {variable}, or give it through a pipe: printenv KEY | blinkcode connect {id} \
-                 --with-key",
-                self.plan.title
-            );
-            return Err(Failure::new(words, Exit::SignIn));
-        }
-        match provider_key::typed(&self.plan.title).await? {
-            Some(key) => self.new_one(key),
-            None => Err(Failure::new("Cancelled. Nothing was changed.", Exit::Failed)),
         }
     }
 
@@ -128,7 +105,7 @@ impl Holder<'_> {
         let _ = keys.forget(&self.plan.id).await;
     }
 
-    fn new_one(&self, secret: Secret) -> Result<Found, Failure> {
+    pub fn new_one(&self, secret: Secret) -> Result<Found, Failure> {
         Ok(Found { secret: self.checked(secret)?, source: Source::New })
     }
 
