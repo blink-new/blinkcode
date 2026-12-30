@@ -61,12 +61,20 @@ impl NewProgram {
 
     /// Starts it once: a file for another system, or one that misses a library, shows it here.
     pub(crate) async fn must_run(&self, version: &Version) -> Result<(), UpdateError> {
-        let mut command = tokio::process::Command::new(&self.path);
-        command.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-        let output = match tokio::time::timeout(Duration::from_secs(30), command.output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Err(UpdateError::DoesNotRun(error.to_string())),
-            Err(_) => return Err(UpdateError::DoesNotRun("it did not answer".into())),
+        let mut tries = 0;
+        let output = loop {
+            let mut command = tokio::process::Command::new(&self.path);
+            command.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+            match tokio::time::timeout(Duration::from_secs(30), command.output()).await {
+                Ok(Ok(output)) => break output,
+                // Another thread started a program while we wrote this one, and holds it for a moment.
+                Ok(Err(error)) if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Ok(Err(error)) => return Err(UpdateError::DoesNotRun(error.to_string())),
+                Err(_) => return Err(UpdateError::DoesNotRun("it did not answer".into())),
+            }
         };
         let said = String::from_utf8_lossy(&output.stdout);
         if output.status.success() && said.split_whitespace().any(|word| word == version.to_string()) {
