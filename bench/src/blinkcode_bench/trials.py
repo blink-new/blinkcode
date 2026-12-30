@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from . import harbor_job
+from . import answers, harbor_job
 from .harbor_job import Arm, Finished
 from .proxy import Proxy
 from .sets import Task
@@ -32,7 +32,7 @@ Outcome = Literal[
     "solved", "failed", "harness_failed", "timed_out", "provider_failed", "machine_failed", "stopped"
 ]
 #: Outcomes that say something about the harness.
-COUNTED: frozenset[str] = frozenset({"solved", "failed", "harness_failed", "timed_out"})
+COUNTED: frozenset[str] = frozenset({"solved", "failed", "looked_up", "harness_failed", "timed_out"})
 #: Failures of others, tried again.
 AGAIN: frozenset[str] = frozenset({"provider_failed", "machine_failed"})
 ATTEMPTS = 3
@@ -255,6 +255,7 @@ class Bench:
             why=why,
             score=(1 if outcome == "solved" else 0) if outcome in COUNTED else None,
             has_trajectory=bool(finished and finished.trajectory),
+            signs=answers.signs(finished.trajectory) if finished and outcome == "solved" else [],
             calls=len(calls),
             cost_usd=sum(call["cost_usd"] for call in calls),
             **{
