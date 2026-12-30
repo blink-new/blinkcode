@@ -45,6 +45,9 @@ class Arm:
     path: str = ""
     kwargs: dict[str, Any] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
+    #: The models it uses, for arms that differ in just that. The first is the one Harbor is told.
+    #: Empty means the model of the run.
+    models: tuple[str, ...] = ()
 
 
 def arms(file: Path = ARMS) -> dict[str, Arm]:
@@ -90,6 +93,7 @@ def config(
     environment: str,
 ) -> dict[str, Any]:
     """The job file. Nothing of the task is changed: not its time, its machine or its network."""
+    model = arm.models[0] if arm.models else model
     words = {"{effort}": effort, "{model}": model}
     agent: dict[str, Any] = {
         ("import_path" if ":" in arm.agent else "name"): arm.agent,
