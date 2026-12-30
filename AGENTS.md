@@ -37,9 +37,11 @@ cargo run -p xtask -- ledger              # which features and edge cases a test
 
 `bench/` is Python and measures the finished program and its rivals from outside: [bench/README.md](bench/README.md).
 
-Add a row when you add a crate. Dependencies point one way: front ends → engine → `api` → `protocol`; models, tools and sandboxes implement `api` and never see the engine. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.
+Add a row when you add a crate. Dependencies point one way: front ends → engine → `api` → `protocol`; models, tools and sandboxes implement `api` and never see the engine. `config` depends on `protocol` only, so any crate may use it. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.
 
 ## Rules
+
+**A command that comes from a file starts only through `Config::clear_to_start`.** Hooks, MCP servers, the status line, key helpers, commands of plugins: the function that starts one takes the `Cleared` it gives, never a text, and starts it inside `Cleared::start`.
 
 **A feature is done when its own end-to-end test passes.**
 - Test the real binary: `FakeModel` answers, `Terminal` types and reads the screen. Unit tests come on top; they don't replace it.
