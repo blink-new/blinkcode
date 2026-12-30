@@ -286,6 +286,15 @@ fn facts_for_command(text: &str) -> CommandFacts {
     if name == "git" && lower.contains("clean") && (lower.contains(" -f") || lower.contains("--force")) {
         facts.destructive = true;
     }
+    if name == "git"
+        && (lower.contains("branch -d")
+            || lower.contains("branch --delete")
+            || lower.contains("commit --amend")
+            || lower.contains("checkout -- .")
+            || lower.contains("rebase"))
+    {
+        facts.destructive = true;
+    }
     if lower.contains("terraform destroy")
         || lower.contains("drop database")
         || lower.contains("dropdb")
