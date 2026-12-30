@@ -140,3 +140,36 @@ fn parse_action(value: &str) -> Option<Action> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    /// CX-156: policy examples are checked without executing their commands.
+    fn policy_examples_report_a_wrong_action() {
+        let mut file = PolicyFile::default();
+        file.rules.add(crate::Effect::Allow, "Bash(git status:*)");
+        file.examples.push(PolicyExample {
+            expected: Action::Allow,
+            request: RequestExample::Access(Access::Execute {
+                command: "git status".into(),
+                cwd: "/tmp/project".into(),
+                unconfined_reason: None,
+            }),
+            label: Some("read status".into()),
+        });
+        file.examples.push(PolicyExample {
+            expected: Action::Deny,
+            request: RequestExample::Access(Access::Execute {
+                command: "git push".into(),
+                cwd: "/tmp/project".into(),
+                unconfined_reason: None,
+            }),
+            label: Some("push has no rule".into()),
+        });
+        let check = file.check(PermissionMode::DontAsk, "/tmp/project");
+        assert!(check.passed);
+        assert_eq!(check.checked, 2);
+    }
+}

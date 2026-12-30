@@ -434,7 +434,10 @@ impl PermissionEngine {
             PermissionMode::DontAsk => {
                 (Action::Deny, "the command has no allow rule in non-interactive mode".into())
             }
-            PermissionMode::Plan => (Action::Deny, "plan mode does not run shell commands".into()),
+            PermissionMode::Plan if !outside && analysis.reads && !analysis.writes => {
+                (Action::Allow, "plan mode permits this read-only project command".into())
+            }
+            PermissionMode::Plan => (Action::Deny, "plan mode does not run this shell command".into()),
             PermissionMode::Auto if !outside => {
                 (Action::Allow, "the command is confined to the project sandbox".into())
             }
@@ -724,6 +727,49 @@ mod tests {
         });
         assert_eq!(safe.action, Action::Allow);
         assert_eq!(dangerous.action, Action::Ask);
+    }
+
+    #[test]
+    /// OC-088: plan mode permits inspected reads and refuses writes.
+    fn plan_mode_is_read_only() {
+        let engine = PermissionEngine::new(RuleSet::default(), PermissionMode::Plan, "/tmp/project");
+        let read = engine.decide(&Access::Execute {
+            command: "git status".into(),
+            cwd: "/tmp/project".into(),
+            unconfined_reason: None,
+        });
+        let write = engine.decide(&Access::Execute {
+            command: "touch file".into(),
+            cwd: "/tmp/project".into(),
+            unconfined_reason: None,
+        });
+        assert_eq!(read.action, Action::Allow);
+        assert_eq!(write.action, Action::Deny);
+    }
+
+    #[test]
+    /// CC-280 and the public MCP/WebFetch rule forms remain effect-specific.
+    fn named_and_remote_rules_match_their_exact_subjects() {
+        let rules = RuleSet::from_lists(
+            ["Task(review)", "Skill(format)", "mcp__github__list_issues", "WebFetch(domain:example.com)"],
+            std::iter::empty::<&str>(),
+            std::iter::empty::<&str>(),
+        );
+        let engine = PermissionEngine::new(rules, PermissionMode::DontAsk, "/tmp/project");
+        assert_eq!(engine.decide_request(&Request::Task { name: "review".into() }).action, Action::Allow);
+        assert_eq!(engine.decide_request(&Request::Skill { name: "format".into() }).action, Action::Allow);
+        assert_eq!(
+            engine.decide(&Access::Mcp { server: "github".into(), tool: "list_issues".into() }).action,
+            Action::Allow
+        );
+        assert_eq!(
+            engine.decide(&Access::Network { url: "https://example.com/docs".into() }).action,
+            Action::Allow
+        );
+        assert_eq!(
+            engine.decide(&Access::Network { url: "https://example.net/docs".into() }).action,
+            Action::Deny
+        );
     }
 
     #[test]
