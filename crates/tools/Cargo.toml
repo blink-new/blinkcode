@@ -12,12 +12,16 @@ publish.workspace = true
 async-trait.workspace = true
 base64 = "0.23"
 blinkcode-api.workspace = true
+blinkcode-lsp.workspace = true
+blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
+encoding_rs = "0.8"
 globset = "0.4"
 grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 hayro-interpret = "0.10"
+htmd = "0.8"
 ignore = "0.4.35"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 memchr = "2.8"
@@ -29,6 +33,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+blinkcode-models.workspace = true
 libc = "0.2"
 tempfile = "3.27"
 tokio = { workspace = true, features = ["io-util", "process"] }

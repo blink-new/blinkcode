@@ -11,22 +11,22 @@ use std::{
 };
 
 use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
-use blinkcode_protocol::{Access, ToolSpec};
+use blinkcode_protocol::Access;
 use globset::{GlobBuilder, GlobMatcher};
-use ignore::{WalkBuilder, WalkState};
+use ignore::{DirEntry, WalkBuilder, WalkState};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::LONGEST;
 use crate::{
     args::parse,
-    tool::{Shared, from_spec, lock, shown, spec},
+    tool::{Form, Shared, from_spec, lock, shown, spec},
 };
 
 const MOST: usize = 100;
 
 pub struct Glob {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -41,11 +41,10 @@ impl Glob {
         Self {
             spec: spec(
                 "Glob",
-                "Find files by name, such as `*.rs` or `src/**/*.{ts,tsx}`. Newest first, 100 at most, \
-                 without ignored files.",
+                "Find files by name, newest first.",
                 json!({
                     "pattern": {"type": "string"},
-                    "path": {"type": "string", "description": "Folder to look in"},
+                    "path": {"type": "string"},
                 }),
                 &["pattern"],
             ),
@@ -54,7 +53,7 @@ impl Glob {
     }
 
     /// An absolute pattern brings its own folder.
-    fn place(args: &Args) -> (PathBuf, String) {
+    fn place(args: &Args) -> (PathBuf, Pattern) {
         let folder =
             PathBuf::from(args.path.as_deref().filter(|path| !path.trim().is_empty()).unwrap_or("."));
         let pattern = args.pattern.trim().trim_start_matches("./");
@@ -76,7 +75,7 @@ impl Glob {
         }
         // Start as deep as the pattern allows: a million files elsewhere cost nothing.
         let is_anywhere = !pattern.contains(['/', '\\']);
-        let rest = if is_anywhere { format!("**/{}", rest.join("/")) } else { rest.join("/") };
+        let rest = Pattern { text: rest.join("/"), is_name: is_anywhere };
         (
             if fixed.components().any(|part| part != Component::CurDir) {
                 folder.join(fixed)
@@ -109,11 +108,12 @@ impl Tool for Glob {
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let args: Args = parse(&self.spec, input)?;
         let (folder, pattern) = Self::place(&args);
-        let glob = GlobBuilder::new(&pattern)
+        let glob = GlobBuilder::new(&pattern.text)
             .literal_separator(true)
             .build()
             .map_err(|error| ToolError::Failed(format!("`pattern` is not a file pattern: {}", error.kind())))?
             .compile_matcher();
+        let glob = Wanted { glob, is_name: pattern.is_name };
         let root = self.shared.claim(&folder.to_string_lossy(), &context)?;
         let shared = Arc::clone(&self.shared);
         crate::tool::blocking(move || {
@@ -126,12 +126,7 @@ impl Tool for Glob {
     }
 }
 
-fn find(
-    shared: &Shared,
-    root: &Path,
-    glob: &GlobMatcher,
-    context: &ToolContext,
-) -> Result<ToolOutput, ToolError> {
+fn find(shared: &Shared, root: &Path, glob: &Wanted, context: &ToolContext) -> Result<ToolOutput, ToolError> {
     let found = look(&crate::walk::files(root, &context.confinement), root, glob, LONGEST, context);
     if context.cancel.is_cancelled() {
         return Err(ToolError::Interrupted("the search was stopped".into()));
@@ -168,6 +163,26 @@ fn find(
     Ok(ToolOutput::text(text))
 }
 
+struct Pattern {
+    text: String,
+    /// Without a folder in it, so it fits a name in any folder.
+    is_name: bool,
+}
+
+struct Wanted {
+    glob: GlobMatcher,
+    is_name: bool,
+}
+
+impl Wanted {
+    fn fits(&self, entry: &DirEntry, root: &Path) -> bool {
+        if self.is_name {
+            return self.glob.is_match(entry.file_name());
+        }
+        self.glob.is_match(entry.path().strip_prefix(root).unwrap_or(entry.path()))
+    }
+}
+
 struct Found {
     newest: Vec<PathBuf>,
     count: usize,
@@ -175,13 +190,7 @@ struct Found {
     unfinished: bool,
 }
 
-fn look(
-    walk: &WalkBuilder,
-    root: &Path,
-    glob: &GlobMatcher,
-    limit: Duration,
-    context: &ToolContext,
-) -> Found {
+fn look(walk: &WalkBuilder, root: &Path, glob: &Wanted, limit: Duration, context: &ToolContext) -> Found {
     let until = Instant::now() + limit;
     let (count, unfinished) = (AtomicUsize::new(0), AtomicBool::new(false));
     let best: Mutex<Vec<(Reverse<SystemTime>, PathBuf)>> = Mutex::default();
@@ -197,8 +206,7 @@ fn look(
             }
             // A folder that can't be read is passed by.
             let Ok(entry) = entry else { return WalkState::Continue };
-            let inside = entry.path().strip_prefix(root).unwrap_or(entry.path());
-            if inside.as_os_str().is_empty() || !glob.is_match(inside) {
+            if entry.depth() == 0 || !glob.fits(&entry, root) {
                 return WalkState::Continue;
             }
             if entry.file_type().is_some_and(|kind| kind.is_dir()) {
