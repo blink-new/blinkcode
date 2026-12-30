@@ -10,6 +10,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+/// A frame that takes longer than this has lost its end, and is shown as it is.
+const FRAME: Duration = Duration::from_secs(1);
+/// More than the largest frame of any test.
+const LONGEST_FRAME: usize = 256 * 1024;
+
 pub struct TerminalOptions {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -194,13 +199,14 @@ impl Terminal {
             let mut looked_at = 0;
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
                 let bytes = &buffer[..count];
-                let cursor = {
-                    let mut screen = lock(&screen_in);
-                    screen.process(bytes);
-                    screen.screen().cursor_position()
-                };
                 let found = {
+                    // Both together, so that nobody sees the one without the other.
                     let mut raw = lock(&raw_in);
+                    let cursor = {
+                        let mut screen = lock(&screen_in);
+                        screen.process(bytes);
+                        screen.screen().cursor_position()
+                    };
                     raw.extend_from_slice(bytes);
                     let (found, next) = answers.find(&raw, looked_at, cursor);
                     looked_at = next;
@@ -251,9 +257,23 @@ impl Terminal {
         Ok(())
     }
 
-    /// What is on the screen now, one line per row, without trailing spaces.
+    /// What is on the screen now, one line per row, without trailing spaces. A program that says
+    /// where its frames begin and end is only seen between them, as in a real terminal.
     pub fn screen(&self) -> String {
-        lock(&self.screen).screen().contents()
+        let last = |raw: &[u8], code: &[u8]| raw.windows(code.len()).rposition(|part| part == code);
+        let deadline = Instant::now() + FRAME;
+        loop {
+            {
+                let raw = lock(&self.raw);
+                // Only the end is looked at: the frames before it are complete.
+                let end = &raw[raw.len().saturating_sub(LONGEST_FRAME)..];
+                let is_whole = last(end, b"\x1b[?2026h") <= last(end, b"\x1b[?2026l");
+                if is_whole || Instant::now() > deadline {
+                    return lock(&self.screen).screen().contents();
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// The screen with its colors, as escape codes, for turning into a picture.
