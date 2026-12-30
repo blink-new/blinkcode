@@ -102,7 +102,9 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 6. If files changed, and the settings or the model's profile say so, a fresh reviewer checks the work against the task once. It sees the task and the difference, never how the work was done, and changes nothing. What it finds goes back to the agent. The receipt keeps the finding also after a repair, because nobody looked again.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
-**The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages. A turn that changed files and checked nothing says so too: nothing was run, or a check ran before the last change and none after it.
+**The receipt** is made from exit codes and files, never from the model's words. A command counts as a check when it runs tests, a compiler or a linter, its exit code can't be that of another part of the line (`cargo test | tail` proves nothing), and no file changed since. When the last answer says that tests pass, the code builds or the linter is clean, and no check shows it, the model is told once; what it still claims then is listed as unproved. Claims are found in ten languages. A turn that changed files and checked nothing says so too: nothing was run, or a check ran before the last change and none after it. A run without a screen writes it to standard error, below the answer.
+
+**Words in the middle of the work** stand at the end of a result, so that everything before them stays cached. The first change after a check comes back with a line that nothing has checked it yet; the model's profile or `remindToCheck` in its settings switches that off. When half and when 80% of the money or time of a run is used, the model hears how much, and at 80% that it should bring the work to a good end.
 
 **Attachments.** `@path` in a prompt, `-f` and `-i` add a file as it is now, `@path#20-45` some lines, a folder its list of names, and `@agent` asks for that agent. What a rule forbids to read isn't attached. What can't be attached is said to the person, and the prompt goes on without it. An attached file counts as read.
 
@@ -127,6 +129,10 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 **Commits** follow the project: the model sees the state of the repository and its last five subject lines, and which line to put at the end of a commit message and a pull request (`attribution`; empty text means none).
 
 **A question on the side** (`/btw`) is answered from the conversation as it is, while the work goes on. No tool runs for it, and neither the question nor the answer becomes a part of the conversation. The agent kind `fork` begins with a copy of the whole conversation, byte for byte, so the provider's cache counts.
+
+**Commands of the person** (`!` at the screen) run as in their own terminal: outside the sandbox, without a question, without hooks and rules, and without our keys. They work beside a turn and never start one. The next request has the command and what it printed. Only an interface with a person at it can send one: the type for it can't be read from a line that another program wrote.
+
+**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 

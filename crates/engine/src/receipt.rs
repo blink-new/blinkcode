@@ -28,6 +28,8 @@ struct State {
     now: u64,
     last_change: u64,
     checks: Vec<Checked>,
+    /// How many ran in the whole session, whatever became of them.
+    checks_so_far: u64,
     /// The last check that a change made worthless, and when it began.
     outdated: Option<(String, u64)>,
 }
@@ -55,6 +57,12 @@ pub(crate) struct Standing {
     pub failed: Vec<String>,
     /// Grows with every check and every change.
     pub noted: u64,
+}
+
+impl Standing {
+    pub fn is_empty(&self) -> bool {
+        self.passed.is_empty() && self.failed.is_empty()
+    }
 }
 
 /// Where a turn began.
@@ -111,12 +119,17 @@ impl Evidence {
         }
         // A check may leave files behind, such as reports. It still saw the work as it is.
         let mut state = lock(&self.0);
+        state.checks_so_far += 1;
         if began <= state.last_change {
             return;
         }
         state.checks.retain(|check| check.command != command);
         let summary = found.iter().any(|found| found.kind == Kind::Tests).then(|| summary(output)).flatten();
         state.checks.push(Checked { command: command.into(), exit_code, found, summary, began });
+    }
+
+    pub fn checks_so_far(&self) -> u64 {
+        lock(&self.0).checks_so_far
     }
 
     /// What the checks say about the work as it is now.

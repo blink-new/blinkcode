@@ -67,6 +67,11 @@ async fn agents_work_side_by_side_and_bring_back_results() {
     let sent = stage.asked().last().unwrap().to_string();
     assert!(sent.contains("Three apples.") && sent.contains("Two pears."), "{sent}");
     assert!(!sent.contains("a detail nobody asked about"));
+    // One address for the whole session, so the provider finds what the agents share in its cache.
+    let addresses: std::collections::BTreeSet<String> =
+        stage.asked().iter().map(|request| request["session_id"].to_string()).collect();
+    assert_eq!(addresses.len(), 1, "{addresses:?}");
+    assert!(!addresses.first().unwrap().contains("null"));
 }
 
 /// F-0228: an agent in the background holds up neither the person nor its own result.

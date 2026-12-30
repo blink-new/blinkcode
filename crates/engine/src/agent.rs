@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
+    asides::Told,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
     filling::estimate_spec,
@@ -85,6 +86,7 @@ pub(crate) struct Agent {
     pub last_error: Option<String>,
     /// Told to the model with the next message.
     pub notes: Vec<String>,
+    pub told: Told,
     /// Whether the model was told that plan mode is on.
     pub is_planning: bool,
     /// Whether a turn has run since the program started.
@@ -153,6 +155,7 @@ impl Agent {
             answered_by: None,
             last_error: None,
             notes: Vec::new(),
+            told: Told::default(),
             is_planning: false,
             has_begun: false,
             began: None,
@@ -877,7 +880,10 @@ impl Agent {
     async fn run_calls(&mut self, answer: &Answer, tries: &mut Tries, cancel: &CancellationToken) -> Step {
         let calls = answer.message.tool_calls().cloned().collect();
         let host = Arc::clone(&self.host);
+        let began = host.shared.evidence.now();
         let done = host.run_calls(calls, &mut self.guard, cancel).await;
+        let asides = self.asides(began);
+        self.notes.extend(asides);
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
         self.add_results(done.results);

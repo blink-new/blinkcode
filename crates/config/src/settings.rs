@@ -114,6 +114,9 @@ settings! {
         max_output_tokens "maxOutputTokens": Option<u64> = Replace, Trusted;
         /// How much answers vary. Zero is the least.
         temperature "temperature": Option<f64> = Replace, Trusted;
+        /// Tell the model after a change that nothing has checked it yet. This is on unless you
+        /// switch it off.
+        remind_to_check "remindToCheck": Option<bool> = Replace, Trusted;
     }
 
     /// A place to get models from.

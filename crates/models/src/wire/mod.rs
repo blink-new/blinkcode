@@ -101,12 +101,13 @@ impl Call<'_> {
         self.request.output_schema.as_ref().filter(|_| known)
     }
 
-    /// The conversation, for the field that names it.
+    /// The conversation, for the field that names it. Those of one session are named alike, so
+    /// that they reach the machine that has their common start in its cache.
     fn add_conversation(&self, body: &mut Map<String, Value>) {
         if let (Some(field), Some(id)) =
             (&self.endpoint.dialect.conversation_field, &self.request.conversation)
         {
-            let id: String = id.chars().take(128).collect();
+            let id: String = id.split('/').next().unwrap_or(id).chars().take(128).collect();
             body.insert(field.clone(), json!(id));
         }
     }

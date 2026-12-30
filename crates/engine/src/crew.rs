@@ -534,8 +534,11 @@ impl AgentHost {
             }
             None => {
                 let mut agent = Agent::new(Arc::clone(&host), prompt.text(), opening, limits);
+                // Agents of a session share their start and ask at the same address, where it is in the
+                // provider's cache. One with a place of its own has a start of its own.
+                let mark = if host.is_apart() { '-' } else { '/' };
                 agent.conversation =
-                    self.shared.conversation.as_ref().map(|session| format!("{session}-{id}"));
+                    self.shared.conversation.as_ref().map(|session| format!("{session}{mark}{id}"));
                 agent
             }
         };

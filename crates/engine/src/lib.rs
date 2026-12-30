@@ -16,6 +16,7 @@ extern crate self as blinkcode_engine;
 mod agent;
 mod answer;
 mod arguments;
+mod asides;
 mod calls;
 mod checks;
 mod compaction;

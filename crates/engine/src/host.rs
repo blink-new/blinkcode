@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
+    asides::RunLimits,
     crew::{Crew, held_to},
     hooks::HookSet,
     lock,
@@ -40,6 +41,7 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    pub limits: RunLimits,
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,

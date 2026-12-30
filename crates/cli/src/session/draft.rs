@@ -77,6 +77,7 @@ impl Draft {
             usd: settings.budget.session_usd,
             tokens: ground.cli.max_tokens,
         };
+        options.max_time = ground.cli.max_time;
         options.compaction = Compaction {
             auto: settings.compaction.auto.unwrap_or(true),
             at_percent: settings.compaction.at_percent,

@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
@@ -27,6 +27,7 @@ use crate::{
     AgentDefinition, Compaction, CrewLimits, Hook, Hooks, Limits, Parts, RetryPolicy, ReviewOptions,
     RewindWish, Spent, WentBack,
     agent::{Agent, from_program},
+    asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
     goal::{After, Pursuit},
@@ -69,6 +70,9 @@ pub struct SessionOptions {
     /// session starts without it, and the first turn waits.
     pub opening_rest: Option<Pin<Box<dyn Future<Output = Option<String>> + Send>>>,
     pub limits: Limits,
+    /// How long the whole run may take. Whoever starts the session ends it then; here the model
+    /// only hears of it in time.
+    pub max_time: Option<Duration>,
     pub compaction: Compaction,
     /// Whether a person can answer questions. Without one, what needs a question is refused.
     pub attended: bool,
@@ -102,6 +106,7 @@ impl SessionOptions {
             opening: None,
             opening_rest: None,
             limits: Limits::default(),
+            max_time: None,
             compaction: Compaction::default(),
             attended: false,
             retry: RetryPolicy::default(),
@@ -181,6 +186,7 @@ impl Session {
         let shared = Arc::new(Shared {
             outbox: Outbox::new(Arc::clone(&parts.log)),
             meter: Meter::new(options.limits, spent),
+            limits: RunLimits { usd: options.limits.usd, time: options.max_time, began: Instant::now() },
             usage: Mutex::new(resume.as_ref().map(|resume| resume.usage.clone()).unwrap_or_default()),
             masker: options.masker,
             retry: options.retry,

@@ -144,6 +144,20 @@ async fn a_run_in_plain_text_ends_with_its_receipt() {
     assert_eq!(ended.stderr, "", "a question that changed nothing needs no receipt");
 }
 
+/// The model hears after a change that nothing checked it, unless the settings say otherwise.
+#[tokio::test]
+async fn a_change_comes_back_with_a_word_about_checking() {
+    for (settings, is_said) in [("{}", true), (r#"{"models":{"test/model":{"remindToCheck":false}}}"#, false)]
+    {
+        let stage = stage().await;
+        write(&stage, "12");
+        stage.model.push(Reply::text("Set."));
+        stage.run(&["-p", "Set the price to 12", "--settings", settings]).await;
+        let result = last_text(&stage.asked()[1]);
+        assert_eq!(result.contains("This change is not checked yet"), is_said, "{result}");
+    }
+}
+
 /// F-0209: twenty steps that edit and test in the project need no yes with the settings we ship.
 #[tokio::test]
 async fn twenty_steps_of_editing_and_testing_ask_for_nothing() {
