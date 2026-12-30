@@ -140,10 +140,11 @@ async fn a_plan_is_changed_in_the_editor_and_found_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forbidden_mode_is_not_offered() {
     let stage = Stage::new([propose("p1", "1. Change it."), Reply::text("Changed.")]).await;
-    let policy = stage.home.path().join("policy.json");
-    std::fs::write(&policy, r#"{"permissions": {"modes": ["default", "plan"]}}"#).unwrap();
-    let terminal =
-        open(&stage, &["--permission-mode", "plan"], &[("BLINKCODE_POLICY", policy.to_str().unwrap())]);
+    let company = stage.home.path().join("company");
+    std::fs::create_dir_all(&company).unwrap();
+    std::fs::write(company.join("managed.json"), r#"{"policy": {"deniedModes": ["accept-edits"]}}"#).unwrap();
+    let company = company.to_str().unwrap();
+    let terminal = open(&stage, &["--permission-mode", "plan"], &[("BLINKCODE_TEST_SYSTEM_FOLDER", company)]);
     terminal.wait_for("Plans only").unwrap();
     say(&terminal, "change it");
     terminal.wait_for("Yes, and ask before each change").unwrap();
