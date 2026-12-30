@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_config::Cleared;
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::{io::AsyncReadExt, process::Command, time::Instant};
@@ -97,12 +98,16 @@ impl ProviderKey {
 
 type Printed = Arc<tokio::sync::Mutex<Option<(Secret, Instant)>>>;
 
+/// Asks `config` for one start of a key command.
+type Clear = dyn Fn(&str) -> Result<Cleared, String> + Send + Sync;
+
 /// Finds and keeps the keys of other providers. Share one; many agents then run a key command once.
 pub struct ProviderKeys {
     environment: Environment,
     keychain: Arc<dyn Keychain>,
     file: PathBuf,
     printed: Mutex<HashMap<String, Printed>>,
+    clear: Option<Box<Clear>>,
 }
 
 impl ProviderKeys {
@@ -117,7 +122,17 @@ impl ProviderKeys {
         file: impl Into<PathBuf>,
         keychain: Arc<dyn Keychain>,
     ) -> Self {
-        Self { environment, keychain, file: file.into(), printed: Mutex::default() }
+        Self { environment, keychain, file: file.into(), printed: Mutex::default(), clear: None }
+    }
+
+    /// Lets commands print keys. `clear` is `Config::clear_to_start` with the line, asked right
+    /// before each run; without it no command runs. Its error is for the person.
+    pub fn with_commands(
+        mut self,
+        clear: impl Fn(&str) -> Result<Cleared, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.clear = Some(Box::new(clear));
+        self
     }
 
     /// Whether a provider can have this name.
@@ -257,9 +272,15 @@ impl ProviderKeys {
         {
             return Ok(secret.clone());
         }
-        let secret = print_key(run)
-            .await
-            .map_err(|reason| ProviderKeyError::Command { provider: provider.into(), reason })?;
+        let failed = |reason| ProviderKeyError::Command { provider: provider.into(), reason };
+        let clear = self.clear.as_ref().ok_or_else(|| failed("commands are not used here".into()))?;
+        let printed = clear(run).map_err(failed)?.start(async |program| {
+            if program.args.is_some() || program.command != run {
+                return Err("the settings have changed".to_owned());
+            }
+            print_key(&program.command).await
+        });
+        let secret = printed.await.map_err(|error| failed(error.to_string()))?;
         let life = seconds.map_or(COMMAND_KEY_LIFE, Duration::from_secs).min(Duration::from_secs(86_400));
         *kept = Some((secret.clone(), Instant::now() + life));
         Ok(secret)

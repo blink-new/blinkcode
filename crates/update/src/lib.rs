@@ -9,6 +9,13 @@ mod install;
 mod release;
 mod rules;
 mod state;
+#[cfg(windows)]
+mod swap;
+
+#[cfg(test)]
+mod crash;
+#[cfg(test)]
+extern crate self as blinkcode_update;
 
 pub use install::{How, install_method};
 pub use release::Releases;
@@ -30,6 +37,14 @@ pub fn this_version() -> Version {
 
 /// The name of the system this program was built for, as in the names of the release files.
 pub const TARGET: &str = env!("BLINKCODE_TARGET");
+
+/// Names a moment of an update. A test ends the process at each of them, as a power cut would.
+fn at(_moment: &str) {
+    #[cfg(test)]
+    if std::env::var("BLINKCODE_DIE_AT").is_ok_and(|moment| moment == _moment) {
+        std::process::abort();
+    }
+}
 
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -153,36 +168,48 @@ impl Updater {
         self.rules.may_install(version)?;
         self.how().must_be_ours(version)?;
         let _lock = files::lock(&self.folder)?;
+        files::clear_leftovers(&self.program);
         // First of all: is there any point in downloading?
         files::check_writable(&self.program)?;
         let packed = self.releases.download(version, TARGET, progress).await?;
         let new = files::unpack_beside(&self.program, packed).await?;
+        at("unpacked");
         new.must_run(version).await?;
-        files::keep(&self.folder, &self.program, &self.current)?;
-        new.put_in_place(&self.program)?;
+        self.swap(new)?;
         state::remember(&self.folder, |state| state.left = None);
         Ok(Changed { from: self.current.clone(), to: version.clone() })
     }
 
     /// The version that [`Updater::go_back`] would bring back.
     pub fn before(&self) -> Option<Version> {
-        files::kept(&self.folder).map(|(version, _)| version)
+        files::kept(&self.folder, &self.current).map(|(version, _)| version)
     }
 
     /// Brings the version before this one back, without the network. Doing it twice undoes it.
     /// It works too when updates are forbidden, as long as the company allows that version.
     pub async fn go_back(&self) -> Result<Changed, UpdateError> {
-        let (version, old) = files::kept(&self.folder).ok_or(UpdateError::NothingBefore)?;
+        let (version, old) = files::kept(&self.folder, &self.current).ok_or(UpdateError::NothingBefore)?;
         self.rules.company_allows(&version)?;
         self.how().must_be_ours(&version)?;
         let _lock = files::lock(&self.folder)?;
+        files::clear_leftovers(&self.program);
         files::check_writable(&self.program)?;
         let new = files::copy_beside(&self.program, &old)?;
+        at("unpacked");
         new.must_run(&version).await?;
-        files::keep(&self.folder, &self.program, &self.current)?;
-        new.put_in_place(&self.program)?;
+        self.swap(new)?;
         state::remember(&self.folder, |state| state.left = Some(self.current.clone()));
         Ok(Changed { from: self.current.clone(), to: version })
+    }
+
+    /// Killed at any moment, it leaves a program that starts and a version to go back to.
+    fn swap(&self, new: files::NewProgram) -> Result<(), UpdateError> {
+        files::keep(&self.folder, &self.program, &self.current)?;
+        at("kept");
+        new.put_in_place(&self.program)?;
+        at("placed");
+        files::forget_older(&self.folder, &self.current);
+        Ok(())
     }
 }
 

@@ -104,7 +104,7 @@ fn err(output: &Output) -> String {
     String::from_utf8(output.stderr.clone()).unwrap()
 }
 
-/// CC-010, CC-011, CC-012, CX-027, CX-028, MODEL-294
+/// F-0003, CC-010, CC-011, CC-012, CX-028, MODEL-294
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_from_a_pipe_signs_in_and_out() {
     let computer = Computer::new("starter").await;
@@ -212,7 +212,7 @@ async fn a_company_can_name_its_workspaces() {
     assert_eq!(computer.saved(), "");
 }
 
-/// MODEL-275, MODEL-276, TUI-198, TUI-139
+/// F-0002, MODEL-275, MODEL-276, TUI-198, TUI-139
 #[tokio::test(flavor = "multi_thread")]
 async fn over_ssh_the_address_of_the_last_page_is_pasted() {
     let computer = Computer::new("pro").await;

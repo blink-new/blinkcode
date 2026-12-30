@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+blinkcode-config.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 getrandom = "0.4"
