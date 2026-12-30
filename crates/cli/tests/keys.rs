@@ -99,6 +99,8 @@ async fn with_a_keychain_no_file_holds_the_key() {
 }
 
 async fn ask_openai(stage: &Stage, server: &FakeModel) -> Ended {
+    // Asked for in the background, so it must not take the answer.
+    server.route("/v1/models", Reply::json(json!({"data": [{"id": "gpt-x"}]})));
     let provider =
         json!({"providers": {"openai": {"baseUrl": format!("{}/v1", server.url()), "protocol": "chat"}}});
     stage.run(&["-p", "go", "--model", "openai:test", "--settings", &provider.to_string()]).await
@@ -109,8 +111,6 @@ async fn ask_openai(stage: &Stage, server: &FakeModel) -> Ended {
 async fn the_key_of_a_second_provider_reaches_only_that_provider() {
     let stage = Stage::new([Reply::text("from Blink")]).await;
     let other = FakeModel::start([Reply::text("from the other")]).await.unwrap();
-    // Asked for in the background, so it must not take the answer.
-    other.route("/v1/models", Reply::json(json!({"data": [{"id": "gpt-x"}]})));
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--in-file"], "sk-second\n").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let ended = ask_openai(&stage, &other).await;
