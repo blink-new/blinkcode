@@ -106,7 +106,7 @@ fn linux_capabilities() -> SandboxCapabilities {
     } else if !user_namespaces {
         Some("Linux user namespaces are disabled; enable them or use a kernel with user namespaces before running sandboxed commands".into())
     } else if !seccomp {
-        Some("this Linux kernel does not expose seccomp filtering; refusing an unsafe fallback".into())
+        Some("This host cannot confine commands because bubblewrap cannot install seccomp. In a Rig box, nested seccomp is refused, so a run there proves nothing about the sandbox.".into())
     } else if privileged_container {
         Some(
             "a privileged Docker container removes the host isolation boundary; refusing sandbox execution"

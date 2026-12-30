@@ -17,6 +17,13 @@ keeps the head and tail and writes the complete stream to its size-limited file.
 - Windows reports `can_confine = false` until the restricted-token and job-object boundary is
   available. Unconfined commands still use a fresh process group.
 
+## Proof boundaries
+
+Linux CI proves the bubblewrap, namespace and seccomp boundary. macOS CI proves the Seatbelt
+boundary. Windows CI proves the explicit `can_confine = false` refusal. The Rig box runs inside
+E2B, where nested seccomp is refused, so no command can be confined there and a Rig run proves
+nothing about the sandbox. `blinkcode` shows that same refusal sentence to a person in that host.
+
 The `NetworkPolicy` type performs domain-boundary and post-resolution private-address checks for
 the local egress proxy. A network-enabled request without a policy is refused. The proxy is
 created for that command and its `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` values disappear
