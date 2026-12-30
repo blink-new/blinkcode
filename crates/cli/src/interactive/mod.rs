@@ -3,6 +3,8 @@
 //! The screen opens at once. The session is put together meanwhile, and what the person types
 //! before it is ready waits for it.
 
+mod changes;
+mod commands;
 mod earlier;
 mod first_start;
 mod folder;
@@ -17,7 +19,9 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
-use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{
+    App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
+};
 use clap::Args;
 use folder::Folder;
 use tempfile::TempDir;
@@ -43,6 +47,10 @@ pub struct ScreenArgs {
     #[arg(long, conflicts_with = "print")]
     pub plain: bool,
 
+    /// Keep to the terminal's own scrollback instead of using the whole window
+    #[arg(long, conflicts_with_all = ["print", "plain"])]
+    pub inline: bool,
+
     /// Nothing on the screen moves by itself
     #[arg(long, conflicts_with = "print")]
     pub no_motion: bool,
@@ -63,11 +71,12 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return exit;
     }
     let look = config.as_ref().map(look::of).unwrap_or_default();
+    let inline = screen.inline || config.as_ref().is_some_and(look::is_inline);
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, &look, waits.take()) {
+        match one_session(&args, screen, inline, &look, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -85,7 +94,13 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
+fn one_session(
+    args: &RunArgs,
+    screen: &ScreenArgs,
+    inline: bool,
+    look: &Look,
+    waits: Option<String>,
+) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
     let waiting = Waiting::default();
@@ -108,6 +123,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<S
         setup.log = Some(paths.data.join("logs").join("screen.log")).filter(|log| make_folder_of(log));
     }
     setup.host = Arc::new(folder);
+    setup.inline = inline;
     let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
     let plain = screen.plain || setup.term == "dumb";
     show(app, &setup, &inbox, plain, first, start(args.clone(), waiting))
@@ -126,6 +142,7 @@ struct Started {
     before: Vec<Event>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    commands: Vec<CustomCommand>,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -134,7 +151,7 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held, payer } =
+    let Assembled { session, session_id, start, notes, scratch, config, held, skills, payer } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -157,7 +174,8 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
     let held = waiting.hold(config.clone(), held, start);
-    Ok(Started { session, id, before, held, facts, config, _scratch: scratch })
+    let commands = commands::of(skills);
+    Ok(Started { session, id, before, held, commands, facts, config, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -229,7 +247,8 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, mut facts, config, _scratch } = match start.await {
+    let Started { session, id, before, held, commands: own, mut facts, config, _scratch } = match start.await
+    {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -242,6 +261,7 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    inbox.commands(own);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
     let mut is_leaving = false;

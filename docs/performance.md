@@ -58,6 +58,7 @@ Checked by [`crates/tui/tests/load.rs`](../crates/tui/tests/load.rs). The measur
 | Start to first frame, terminal that says its colors | 50 ms | 6 ms |
 | The same, terminal that answers nothing | 50 ms | 37 ms |
 | Key to screen while 1,000 tokens a second arrive | 25 ms in the middle, 60 ms at most | 10 ms, 16 ms |
+| Written to the terminal while 1,000 tokens a second arrive | 40 KB a second | 19 KB a second; 159 with every changed row written again |
 | Session of 100,000 events and 1 GB of output: first frame, one key, one page | 5 ms, 2 ms, 4 ms | 0.4 ms, 0.07 ms, 0.13 ms |
 | The same: memory | 150 MB | 97 MB |
 | Answer of 2 MB: the last frame of the stream | 5 ms | 0.8 ms |

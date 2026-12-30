@@ -104,7 +104,10 @@ impl Meter {
         let mut parts: Vec<Line> = Vec::new();
         let mut money = Line::new(&format::dollars(self.dollars), TEXT);
         if let Some(budget) = self.budget {
-            money.push(&format!(" of {}", format::dollars(budget)), SOFT);
+            let of_budget = format!(" of {}", format::dollars(budget));
+            if money.width() + of_budget.len() <= room {
+                money.push(&of_budget, SOFT);
+            }
             let share = self.dollars / budget.max(f64::EPSILON);
             if share >= NEARLY_FULL {
                 let end = money.text.len();
@@ -155,7 +158,8 @@ mod tests {
     fn the_meter_says_what_was_used() {
         assert_eq!(meter().line(80).text, "38k of 200k   91% cached   $0.041 of $2.00");
         assert_eq!(meter().line(30).text, "38k of 200k   $0.041 of $2.00");
-        assert_eq!(meter().line(5).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(15).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(5).text, "$0.041");
         assert_eq!(meter().rule(10).text, "━━────────");
     }
 

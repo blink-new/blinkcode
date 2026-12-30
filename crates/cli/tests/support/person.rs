@@ -11,6 +11,18 @@ pub fn open(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
 
 /// The same in a terminal that gives these answers.
 pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    start(env!("CARGO_BIN_EXE_blinkcode"), answers, stage, args, more)
+}
+
+/// A shell of the person's, in which `$BLINKCODE` is the program.
+#[cfg(unix)]
+pub fn open_shell(stage: &Stage, script: &str, more: &[(&str, &str)]) -> Terminal {
+    let more = [more, &[("BLINKCODE", env!("CARGO_BIN_EXE_blinkcode"))]].concat();
+    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15");
+    start("/bin/sh", answers, stage, &["-c", script], &more)
+}
+
+fn start(program: &str, answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
     let given = stage.command(&[]);
     let mut env: Vec<(String, String)> = given
         .as_std()
@@ -21,7 +33,7 @@ pub fn open_in(answers: Answers, stage: &Stage, args: &[&str], more: &[(&str, &s
     env.extend(more.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())));
     env.retain(|(_, value)| !value.is_empty());
     let options = TerminalOptions {
-        program: env!("CARGO_BIN_EXE_blinkcode").into(),
+        program: program.into(),
         args: args.iter().map(|argument| (*argument).to_owned()).collect(),
         cwd: stage.project.path().into(),
         env,

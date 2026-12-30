@@ -20,6 +20,7 @@ use crate::{
     ansi,
     ask::Ask,
     attach::{self, Dropped},
+    changes::{self, Since},
     commands::{self, CustomCommand},
     composer::Composer,
     diff::Diff,
@@ -29,6 +30,7 @@ use crate::{
     meter::Meter,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
@@ -159,6 +161,11 @@ pub struct App {
     covered: Option<Composer>,
     /// When a letter was last put into the prompt.
     typed_at: u64,
+    shortcuts: Shortcuts,
+    /// The next key is a new one for this action.
+    rekeying: Option<&'static str>,
+    /// `u` was pressed for undo. When letters follow it was the beginning of a word.
+    asked_with_u: bool,
     /// Drafts put aside for later, the newest last.
     aside: Vec<Composer>,
     /// A second Esc until then does more.
@@ -200,6 +207,8 @@ pub enum Effect {
         text: String,
         paths: Vec<String>,
     },
+    /// Take what is in the clipboard; answer with [`App::dropped`] or a paste.
+    TakeClipboard,
     /// Keep a prompt for the next time.
     Remember(String),
     /// Write the prompt in the person's own editor; answer with [`App::edited`].
@@ -218,8 +227,15 @@ pub enum Effect {
         key: &'static str,
         value: String,
     },
+    /// Find out what changed in the folder; answer with [`App::show_changes`].
+    Changes(Since),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
+    /// Give an action this key from now on; answer with [`App::set_shortcuts`].
+    SaveKey {
+        key: String,
+        action: &'static str,
+    },
     /// The person said yes to these things that the project would run.
     Trust(Vec<usize>),
     /// Draw every cell again.
@@ -291,6 +307,9 @@ impl App {
             unsent: None,
             covered: None,
             typed_at: 0,
+            shortcuts: Shortcuts::default(),
+            rekeying: None,
+            asked_with_u: false,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -306,7 +325,8 @@ impl App {
     }
 
     /// Commands from files, skills and plugins, for the list after `/`.
-    pub fn set_commands(&mut self, commands: Vec<CustomCommand>) {
+    pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
+        commands.retain(|custom| !commands::is_builtin(&custom.name));
         self.custom = commands;
     }
 
@@ -360,6 +380,8 @@ impl App {
                 });
             }
             EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
+            // Whoever went on writing after `u` never meant undo.
+            EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = self.asker(event.agent_id);
@@ -561,7 +583,7 @@ impl App {
         // After a stop nothing goes out by itself: the person had a reason.
         if outcome == TurnOutcome::Done && !self.queue.is_empty() {
             let mut next = self.queue.remove(0);
-            self.commands.push(Command::Prompt { parts: next.take() });
+            self.send_parts(next.take());
         }
     }
 
@@ -627,6 +649,7 @@ impl App {
                 Dropped::Image(chip) => {
                     self.draft.attach(chip);
                     self.draft.type_text(" ");
+                    self.warn_of_blind_model();
                 }
                 Dropped::File(path) if path.contains(char::is_whitespace) => {
                     self.draft.paste(&format!("@\"{path}\" "));
@@ -637,7 +660,6 @@ impl App {
         }
     }
 
-    /// Say something that goes away by itself.
     /// The change that a question asks about, as a unified diff with its place in the file.
     pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
         self.questions.preview(request_id, Diff::parse(path, change));
@@ -664,11 +686,38 @@ impl App {
         self.own_lines = ansi::lines(text, OWN_LINES);
     }
 
+    /// The person's own keys, as their file has them.
+    pub fn set_shortcuts(&mut self, text: &str) {
+        let (shortcuts, problems) = Shortcuts::read(text);
+        self.shortcuts = shortcuts;
+        for problem in problems {
+            self.transcript.note(&problem, WARN);
+        }
+    }
+
     /// The colors to draw with now: while the list of themes is open, those of the marked one.
     pub fn colors(&self) -> theme::Wish {
         let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
         let name = marked.map_or(&self.look.theme, |item| &item.label);
         if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+    }
+
+    /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.
+    pub fn show_changes(&mut self, since: &Since, found: Result<String, String>) {
+        match found {
+            Ok(unified) => self.show_files(since, changes::read(&unified)),
+            Err(why) => self.say(&why),
+        }
+    }
+
+    fn show_files(&mut self, since: &Since, files: Vec<changes::Changed>) {
+        if files.is_empty() {
+            let title = since.title();
+            return self.say(&format!("Nothing {}{}", title[..1].to_lowercase(), &title[1..]));
+        }
+        let first = self.transcript.changes(&since.title(), files);
+        // Open, close, copy and search work here as they do everywhere.
+        self.read_from(first);
     }
 
     /// What the session runs on, together with what only the outside knows.
@@ -700,6 +749,7 @@ impl App {
         }
     }
 
+    /// Say something that goes away by itself.
     pub fn say(&mut self, text: &str) {
         // Long enough to be read.
         self.said = Some((text.to_owned(), self.now + SAID_MS + text.len() as u64 * 40));

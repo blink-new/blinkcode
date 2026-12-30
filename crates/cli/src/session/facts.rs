@@ -24,20 +24,25 @@ pub fn opening(cwd: &Path, attended: bool) -> Opening {
 /// The branch and the changed files, cut short. `None` outside a repository. It can take as long
 /// as [`GIT_TIME`], so nothing waits for it before the first prompt.
 pub async fn git(cwd: &Path) -> Option<String> {
-    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
-    let filters = run_git(cwd, &filters).await.unwrap_or_default();
-    if filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree")) {
+    if brings_filters(cwd).await {
         // `git status` would run them, and they came with the folder.
-        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"]).await?;
+        let branch = run_git(cwd, &["symbolic-ref", "--short", "HEAD"], GIT_TIME).await?;
         return Some(format!("branch {}", branch.trim()));
     }
     let status = ["status", "--porcelain=v1", "--branch", "--ignore-submodules=all"];
-    run_git(cwd, &status).await.map(|status| shorten(&status))
+    run_git(cwd, &status, GIT_TIME).await.map(|status| shorten(&status))
+}
+
+/// Whether the repository's own configuration names programs that Git runs on its files.
+pub async fn brings_filters(cwd: &Path) -> bool {
+    let filters = ["config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"];
+    let filters = run_git(cwd, &filters, GIT_TIME).await.unwrap_or_default();
+    filters.lines().any(|line| line.starts_with("local") || line.starts_with("worktree"))
 }
 
 /// The configuration of a repository can name programs to run. None of them may run just
 /// because a folder was opened.
-async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
+pub async fn run_git(cwd: &Path, arguments: &[&str], time: Duration) -> Option<String> {
     let mut command = Command::new("git");
     command
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks"])
@@ -50,7 +55,7 @@ async fn run_git(cwd: &Path, arguments: &[&str]) -> Option<String> {
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = tokio::time::timeout(GIT_TIME, command.output()).await.ok()?.ok()?;
+    let output = tokio::time::timeout(time, command.output()).await.ok()?.ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
