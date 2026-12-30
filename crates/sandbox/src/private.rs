@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::Grant;
+use crate::{Grant, plan::real};
 
 /// Below the home folder, on every system.
 const HOME: &[&str] = &[
@@ -187,6 +187,20 @@ pub(crate) fn kept() -> Vec<PathBuf> {
     all.extend(folder("BLINKCODE_HOME"));
     all.push(crate::folders::cache());
     all
+}
+
+/// Takes those off the list that the caller names, and gives what is to be shown then: they, and
+/// what was named inside a hidden place that stays.
+pub(crate) fn open(hidden: &mut Vec<PathBuf>, readable: &[PathBuf], unreadable: &[PathBuf]) -> Vec<PathBuf> {
+    // Looking up all of them takes a while, and nearly nobody names any.
+    if readable.is_empty() {
+        return Vec::new();
+    }
+    let around: Vec<_> = hidden.iter().chain(unreadable).map(|place| real(place)).collect();
+    let mut named: Vec<_> = readable.iter().map(|place| real(place)).collect();
+    hidden.retain(|place| !named.contains(&real(place)));
+    named.retain(|path| around.iter().any(|place| path.starts_with(place)));
+    named
 }
 
 /// The socket of the agent that holds the person's SSH keys.

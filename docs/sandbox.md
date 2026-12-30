@@ -19,6 +19,12 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 **Of two rules the more exact path counts.** For the same path, hidden beats protected beats writable. Something protected in a hidden folder stays hidden with it; only a writable folder that the caller names opens one.
 
+**What the caller names beside that**, usually from the settings:
+
+- `read_only`: places that stay as they are. This beats every permission to write, also one for a place inside and one that the person gave with a yes. A place that doesn't exist can't be made. On Linux a symbolic link there refuses the command, because it could be replaced.
+- `readable`: places that we hide, or some in them, which may be read all the same. A folder around a hidden place doesn't name it. What the caller hides beats this for the same path.
+- `unix_sockets`: sockets of programs outside. On Linux each has to exist when the command starts. Whoever listens there acts without a sandbox, so the socket of Docker or of the desktop's bus takes most of the sandbox away.
+
 **`/tmp`** is shared with every program, so what a command writes there is there for all. Closed in it are the sockets of other programs and the temporary folders of other sessions.
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.

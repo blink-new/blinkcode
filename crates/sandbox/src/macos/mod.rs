@@ -74,6 +74,7 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
     let plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
+        read_only: confined.read_only,
         hidden: confined.hidden,
         shown: confined.shown,
         ours: confined.ours,

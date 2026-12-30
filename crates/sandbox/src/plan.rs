@@ -114,6 +114,8 @@ pub struct Plan {
 pub struct Wanted<'a> {
     pub cwd: &'a Path,
     pub writable: &'a [PathBuf],
+    /// Beats those, also where one of them names a place inside.
+    pub read_only: &'a [PathBuf],
     pub hidden: &'a [PathBuf],
     /// Readable, though they lie in a hidden folder.
     pub shown: &'a [PathBuf],
@@ -134,8 +136,17 @@ impl Plan {
         let known = RefCell::default();
         let absolute = |path: &PathBuf| real_among(&known, &wanted.cwd.join(path));
         let cwd = real(wanted.cwd);
+        // By its name, and where that leads.
+        let by_name = |path: &PathBuf| match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => real(&wanted.cwd.join(folder)).join(name),
+            _ => absolute(path),
+        };
+        let fixed: Vec<_> =
+            wanted.read_only.iter().flat_map(|path| [by_name(path), absolute(path)]).collect();
+        let is_fixed = |path: &Path| fixed.iter().any(|place| path.starts_with(place));
         // What isn't there can't be written to. The command says so itself when it tries.
-        let named: Vec<_> = wanted.writable.iter().map(|path| (absolute(path), kind(path))).collect();
+        let named = wanted.writable.iter().map(|path| (absolute(path), kind(path)));
+        let named: Vec<_> = named.filter(|(path, _)| !is_fixed(path)).collect();
         let roots: Vec<_> = named.iter().map(|(path, _)| path.clone()).filter(|root| root.exists()).collect();
         plan.rules.extend(roots.iter().map(|root| (root.clone(), Rule::Writable)));
         plan.rules.extend(wanted.ours.iter().map(|folder| (real(folder), Rule::Writable)));
@@ -158,9 +169,14 @@ impl Plan {
         }
         guard.strict = true;
         guard.homes(&roots, &cwd)?;
+        for place in &fixed {
+            guard.inside(&roots, place, Filler::Folder, Yes::ChangesNothing)?;
+        }
         let Guard { found, closed, .. } = guard;
         plan.rules.retain(|(path, rule)| *rule != Rule::Writable || !closed.contains(path));
-        plan.rules.extend(found.rules);
+        // The part of a repository that belongs to a worktree is opened without being named.
+        let holds = |(path, rule): &(PathBuf, Rule)| *rule != Rule::Writable || !is_fixed(path);
+        plan.rules.extend(found.rules.into_iter().filter(holds));
         plan.missing = found.missing;
         plan.opened = found.opened;
         plan.around = found.around;
@@ -471,6 +487,7 @@ mod tests {
         Plan::new(&Wanted {
             cwd: root,
             writable: &at(writable),
+            read_only: &[],
             hidden: &at(hidden),
             shown: &[],
             ours: &[],
@@ -501,6 +518,7 @@ mod tests {
         let both = super::Plan::new(&Wanted {
             cwd: &root,
             writable: &[root.join("d")],
+            read_only: &[],
             hidden: &[root.join("d")],
             shown: &[],
             ours: &[],
