@@ -59,6 +59,32 @@ pub trait FromTill: Send + Sync {
     fn settle(self: Box<Self>, cost_usd: Option<f64>) -> Vec<String>;
 }
 
+impl Parts {
+    /// Without tools, servers, skills and files of instructions. Those are added to the fields.
+    pub fn new(
+        model: Arc<dyn ModelClient>,
+        catalog: Arc<dyn ModelCatalog>,
+        commands: Arc<dyn CommandRunner>,
+        files: Arc<dyn Files>,
+        permissions: Arc<dyn Permissions>,
+        log: Arc<dyn SessionLog>,
+    ) -> Self {
+        Self {
+            model,
+            catalog,
+            tools: Vec::new(),
+            later_tools: Vec::new(),
+            commands,
+            files,
+            permissions,
+            surroundings: Arc::new(Nothing),
+            servers: None,
+            till: None,
+            log,
+        }
+    }
+}
+
 /// What is known about each model.
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.

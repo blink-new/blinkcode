@@ -210,7 +210,8 @@ class Bench:
                 task.check()
             else:
                 await self.fetch(task.package, self._home())
-        waiting = iter([dataclasses.replace(trial, arm=await self.fit(trial, self._home())) for trial in due])
+        arms = await asyncio.gather(*(self.fit(trial, self._home()) for trial in due))
+        waiting = iter([dataclasses.replace(trial, arm=arm) for trial, arm in zip(due, arms, strict=True)])
 
         async def worker() -> None:
             for trial in waiting:

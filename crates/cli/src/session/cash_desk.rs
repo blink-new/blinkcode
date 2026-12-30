@@ -5,8 +5,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blinkcode_config::{Config, Period, Room as Found, SetAside, Spending, SpendingLimit};
 use blinkcode_engine::{FromTill, Room, Till};
 
+use super::{Draft, Ground};
+
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    let desk = CashDesk::new(&ground.config, ground.cli.no_session_persistence);
+    draft.parts.till = Some(Arc::new(desk));
+}
+
 /// Knows the limits as they are now: a higher one in the settings counts at the next call.
-pub struct CashDesk(Arc<Inner>);
+struct CashDesk(Arc<Inner>);
 
 struct Inner {
     spending: Arc<Spending>,
@@ -22,7 +29,7 @@ struct Money {
 }
 
 impl CashDesk {
-    pub fn new(config: &Config, leaves_nothing: bool) -> Self {
+    fn new(config: &Config, leaves_nothing: bool) -> Self {
         let spending = Spending::new(&config.paths().data);
         Self(Arc::new(Inner { spending, config: Mutex::new(config.clone()), leaves_nothing }))
     }
