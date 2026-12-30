@@ -3,6 +3,7 @@
 
 mod account;
 mod auth;
+mod debug_log;
 mod exit;
 mod headless;
 mod interactive;
@@ -56,6 +57,16 @@ enum Command {
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let arguments = Arguments::parse();
+    if arguments.run.debug.is_some() || arguments.run.debug_file.is_some() {
+        let wanted = arguments.run.debug.clone().unwrap_or_default();
+        match debug_log::start(wanted, arguments.run.debug_file.as_deref()) {
+            Ok(file) => out::note(&format!("What happens is written to {}", file.display())),
+            Err(problem) => {
+                out::error(&format!("--debug: {problem}"));
+                return Exit::Usage;
+            }
+        }
+    }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),

@@ -31,6 +31,7 @@ serde_json.workspace = true
 similar = "3.3"
 tempfile.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
