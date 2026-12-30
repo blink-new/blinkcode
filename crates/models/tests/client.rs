@@ -250,29 +250,47 @@ async fn claude_gets_its_own_form_with_marks_for_the_cache() {
     );
 }
 
-/// MODEL-210, MODEL-216: a cache mark is part of the cached prefix and must stay put.
+/// MODEL-210, MODEL-216: each request has a mark where the one before it wrote the cache, and
+/// besides the marks it begins with the same bytes.
 #[tokio::test]
-async fn claude_cache_marks_do_not_rewrite_an_older_turn() {
-    let answer = || {
-        Reply::chunks(vec![
-            json!({"type": "message_start", "message": {"model": "claude-opus-5-6"}}),
-            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
-            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
-            json!({"type": "content_block_stop", "index": 0}),
-            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
-            json!({"type": "message_stop"}),
-        ])
-    };
-    let server = FakeModel::start([answer(), answer(), answer()]).await.unwrap();
+async fn claude_finds_what_the_last_request_cached_after_a_long_step() {
+    let server = FakeModel::start([]).await.unwrap();
+    let end = json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}});
+    server.route("/v1/messages", Reply::chunks(vec![end]));
     let client = client(preset("anthropic", server.url()));
-    let first = ask(&client, request("claude-opus-5-6", vec![Message::user("one")])).await.into_message();
-    let second_messages = vec![Message::user("one"), first, Message::user("two")];
-    let second = ask(&client, request("claude-opus-5-6", second_messages.clone())).await.into_message();
-    let third_messages = [second_messages, vec![second, Message::user("three")]].concat();
-    ask(&client, request("claude-opus-5-6", third_messages)).await;
-    let second_body = &server.requests()[1].body;
-    let third_body = &server.requests()[2].body;
-    assert_eq!(second_body["messages"][0], third_body["messages"][0]);
+    let mut messages = vec![Message::user("look at everything")];
+    for step in 0..4 {
+        ask(&client, request("claude-opus-5-6", messages.clone())).await;
+        // More results than the 20 blocks the provider looks back over.
+        let ids: Vec<String> = (0..30).map(|n| format!("c{step}_{n}")).collect();
+        messages.push(Message {
+            role: Role::Assistant,
+            parts: ids.iter().map(|id| call(id, "Read", "{}")).collect(),
+        });
+        messages.extend(ids.iter().map(|id| result(id, "text")));
+    }
+    let blocks = |body: &Value| -> Vec<Value> {
+        let messages = body["messages"].as_array().unwrap().iter();
+        messages.flat_map(|message| message["content"].as_array().unwrap().clone()).collect()
+    };
+    let marked = |blocks: &[Value]| -> Vec<usize> {
+        (0..blocks.len()).filter(|at| blocks[*at].get("cache_control").is_some()).collect()
+    };
+    let without_marks = |mut blocks: Vec<Value>| -> Vec<Value> {
+        for block in &mut blocks {
+            block.as_object_mut().unwrap().shift_remove("cache_control");
+        }
+        blocks
+    };
+    let requests = server.requests();
+    for pair in requests.windows(2) {
+        let (before, now) = (blocks(&pair[0].body), blocks(&pair[1].body));
+        let written = *marked(&before).last().unwrap();
+        assert_eq!(written, before.len() - 1);
+        assert!(marked(&now).contains(&written) && marked(&now).len() <= 3, "{:?}", marked(&now));
+        assert_eq!(without_marks(now)[..=written], without_marks(before));
+        assert_eq!(pair[0].body["system"], pair[1].body["system"]);
+    }
 }
 
 /// MODEL-148
@@ -619,11 +637,30 @@ async fn comments_count_as_life() {
 /// MODEL-024
 #[tokio::test]
 async fn an_answer_that_is_complete_does_not_wait_for_the_line_to_close() {
-    let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.1}}\n\ndata: [DONE]\n\n";
+    let last = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"cost\":0.1}}\n\n";
     let url = silent_after(Box::leak(format!("{STREAM}{last}").into_boxed_str())).await;
     let started = Instant::now();
     let answer = ask(&client(preset("blink", &url)), hello("m")).await;
     assert_eq!(answer.cost().unwrap().usd, 0.1);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// MODEL-024: a server that never sends `[DONE]` and names no price, first one that hangs up and
+/// then one that keeps the line open.
+#[tokio::test]
+async fn a_server_without_an_end_mark_answers_once_and_soon() {
+    let events = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1}}\n\n";
+    let server =
+        FakeModel::start([Reply::recorded(events), Reply::recorded(events).cut_after(1)]).await.unwrap();
+    let closing = client(preset("vllm", server.url()));
+    assert_eq!(ask(&closing, hello("m")).await.into_message().plain_text(), "a");
+    // The line breaks, but only behind the end of the answer.
+    assert_eq!(ask(&closing, hello("m")).await.into_message().plain_text(), "a");
+    assert_eq!(server.requests().len(), 2);
+
+    let url = silent_after(Box::leak(format!("{STREAM}{events}").into_boxed_str())).await;
+    let started = Instant::now();
+    assert_eq!(ask(&client(preset("vllm", &url)), hello("m")).await.usage().unwrap().output, 1);
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
