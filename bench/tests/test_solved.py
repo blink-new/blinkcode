@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 from test_analysis import ARMS, LABELS, made_up
@@ -25,7 +26,10 @@ def a_run(folder, name, design, rows, which="held_out"):
         ],
     }
     (run / "run.json").write_text(json.dumps(described))
-    lines = [{"event": "ended", "at": 1798650000.0, **row} for row in rows]
+    lines = [
+        {"event": "ended", "at": 1798650000.0, "key": f"{row['arm']}|{row['task']}|{row['repeat']}", **row}
+        for row in rows
+    ]
     (run / "trials.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     return run
 
@@ -76,7 +80,38 @@ def test_the_newest_run_of_each_set_is_shown(tmp_path):
         ("2027-01-01-f", "held_out"),
     ):
         a_run(tmp_path, name, design, rows, which)
-    assert [folder.name for folder in solved.newest(tmp_path)] == ["2027-01-01-f", "2027-01-02"]
+    assert [[f.name for f in folders] for folders in solved.newest(tmp_path)] == [
+        ["2027-01-01-f"],
+        ["2027-01-02"],
+    ]
+
+
+def test_runs_of_one_design_on_several_models_are_one_result(tmp_path):
+    design, rows = made_up(25, gains={"blinkcode": 0.2}, repeats=2)
+    for model in design.models:
+        alone = dataclasses.replace(design, models=(model,))
+        a_run(tmp_path, f"final-{model}", alone, [row for row in rows if row["model"] == model])
+    # Another number of tries is another design, and isn't mixed in.
+    other, more = made_up(26, repeats=1, models=("m4",))
+    a_run(tmp_path, "a-first-try", other, more)
+    assert [[f.name for f in folders] for folders in solved.newest(tmp_path)] == [
+        ["final-m1", "final-m2", "final-m3"]
+    ]
+    text = solved.document(tmp_path)
+    assert "with m1 and m2 and m3 on 144 tasks" in text
+    assert "| Solved, by model | m1 | m2 | m3 |" in text
+
+
+def test_the_rivals_can_be_shown_before_blink_code_is_measured(tmp_path):
+    design, rows = made_up(27, repeats=1, models=("m1",))
+    rivals = dataclasses.replace(design, arms=("claude-code", "opencode"))
+    run = a_run(tmp_path, "rivals", rivals, [row for row in rows if row["arm"] != "blinkcode"])
+    described = json.loads((run / "run.json").read_text())
+    del described["arms"]["blinkcode"]
+    (run / "run.json").write_text(json.dumps(described))
+    text = solved.document(tmp_path)
+    assert "Blink Code isn't part of this run." in text and "| Claude Code 1.0 | **" in text
+    assert "What this shows" not in text
 
 
 def test_a_published_run_names_no_folder_of_the_machine(tmp_path, monkeypatch):
