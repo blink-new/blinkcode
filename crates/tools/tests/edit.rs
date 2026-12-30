@@ -1,0 +1,189 @@
+//! `Edit` and `Write` against real files.
+
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use blinkcode_tools::EditForm;
+use serde_json::json;
+use support::Bench;
+
+/// CC-261, OC-062
+#[tokio::test]
+async fn an_edit_shows_its_diff() {
+    let bench = Bench::new();
+    bench.write("a.rs", "fn a() {\n    one();\n}\n");
+    let input = json!({"path": "a.rs", "old_str": "one()", "new_str": "two()"});
+    let output = bench.call("Edit", input).await.unwrap();
+    assert_eq!(
+        support::text(&output),
+        "Edited a.rs, +1 -1\n@@ -1,3 +1,3 @@\n fn a() {\n-    one();\n+    two();\n }\n"
+    );
+    assert_eq!(bench.read("a.rs"), "fn a() {\n    two();\n}\n");
+    let display = output.display.unwrap();
+    assert_eq!(
+        (&display["kind"], &display["added"], &display["path"]),
+        (&json!("diff"), &json!(1), &json!("a.rs"))
+    );
+}
+
+/// CC-261
+#[tokio::test]
+async fn two_places_are_a_question() {
+    let bench = Bench::new();
+    bench.write("a", "x\ny\nx\n");
+    let error = bench.err("Edit", json!({"file_path": "a", "old_string": "x", "new_string": "z"})).await;
+    assert!(error.contains("2 times, at lines 1, 3") && error.contains("replace_all"), "{error}");
+    assert_eq!(bench.read("a"), "x\ny\nx\n");
+    bench
+        .ok("Edit", json!({"file_path": "a", "old_string": "x", "new_string": "z", "replace_all": "true"}))
+        .await;
+    assert_eq!(bench.read("a"), "z\ny\nz\n");
+}
+
+#[tokio::test]
+async fn several_edits_are_made_together_or_not_at_all() {
+    let bench = Bench::new();
+    bench.write("a", "one\ntwo\nthree\n");
+    let edits = |last: &str| {
+        json!({"file_path": "a", "edits": [
+            {"old_string": "one", "new_string": "1"},
+            {"old_string": "1\ntwo", "new_string": "1\n2"},
+            {"old_string": last, "new_string": "3"},
+        ]})
+    };
+    let error = bench.err("Edit", edits("four")).await;
+    assert!(error.contains("edit 3 of 3") && error.contains("Nothing was changed"), "{error}");
+    assert_eq!(bench.read("a"), "one\ntwo\nthree\n");
+    bench.ok("Edit", edits("three")).await;
+    assert_eq!(bench.read("a"), "1\n2\n3\n");
+}
+
+#[tokio::test]
+async fn a_near_miss_is_repaired_and_said() {
+    let bench = Bench::new();
+    bench.write("a.py", "class A:\r\n    def f(self):\r\n        return 1\r\n");
+    let input = json!({"file_path": "a.py", "old_string": "def f(self):\n    return 1", "new_string": "def f(self):\n    return 2"});
+    let text = bench.ok("Edit", input).await;
+    assert!(text.starts_with("Edited a.py, +1 -1 (indentation adjusted)"), "{text}");
+    assert_eq!(bench.read("a.py"), "class A:\r\n    def f(self):\r\n        return 2\r\n");
+}
+
+/// MODEL-112: the answer to a wrong or repeated edit gives a way on.
+#[tokio::test]
+async fn a_miss_shows_what_is_really_there() {
+    let bench = Bench::new();
+    bench.write("a.rs", "fn add(a: u32) -> u32 {\n    a + 1\n}\n");
+    let edit = |old: &str, new: &str| json!({"file_path": "a.rs", "old_string": old, "new_string": new});
+    let error = bench.err("Edit", edit("fn add(a: i32) -> i32 {\n    a + 1", "x")).await;
+    assert!(error.contains("The closest text is:\n1\tfn add(a: u32) -> u32 {\n2\t    a + 1"), "{error}");
+    let error = bench.err("Edit", edit("    a + 2", "    a + 1")).await;
+    assert!(error.contains("already there, at line 2"), "{error}");
+    let error = bench.err("Edit", edit("something else entirely", "")).await;
+    assert!(error.contains("search for the place"), "{error}");
+    let error = bench.err("Edit", json!({"file_path": "a.rs", "old_string": "a"})).await;
+    assert!(error.contains("`new_string` is missing") && error.contains("replace_all"), "{error}");
+    let error = bench.err("Edit", json!({"file_path": "b.rs", "old_string": "a", "new_string": "b"})).await;
+    assert_eq!(error, "b.rs does not exist.");
+}
+
+/// CC-263
+#[tokio::test]
+async fn a_file_that_would_be_damaged_is_left_alone() {
+    let bench = Bench::new();
+    bench.write("latin.txt", b"caf\xe9 one\n");
+    let input = json!({"file_path": "latin.txt", "old_string": "one", "new_string": "two"});
+    assert!(bench.err("Edit", input).await.contains("not UTF-8"));
+    assert_eq!(bench.bytes("latin.txt"), b"caf\xe9 one\n");
+
+    bench.write("mark.txt", b"\xef\xbb\xbfone\n");
+    bench.ok("Edit", json!({"file_path": "mark.txt", "old_string": "one", "new_string": "two"})).await;
+    assert_eq!(bench.bytes("mark.txt"), b"\xef\xbb\xbftwo\n");
+
+    bench.write("zip", b"PK\x03\x04");
+    assert!(
+        bench
+            .err("Edit", json!({"file_path": "zip", "old_string": "P", "new_string": "Q"}))
+            .await
+            .contains("archive")
+    );
+}
+
+/// STATE-106
+#[tokio::test]
+async fn one_letter_in_a_line_of_10_mb() {
+    let bench = Bench::new();
+    bench.write("a.json", "x".repeat(10_000_000) + "END");
+    let started = std::time::Instant::now();
+    let text =
+        bench.ok("Edit", json!({"file_path": "a.json", "old_string": "END", "new_string": "end"})).await;
+    assert!(text.len() < 5_000 && bench.read("a.json").ends_with("xend"));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+/// CC-264, OC-063
+#[tokio::test]
+async fn write_creates_folders_and_exact_bytes() {
+    let bench = Bench::new();
+    let text = bench.ok("Write", json!({"file_path": "a/b/c.txt", "content": "x\r\ny"})).await;
+    assert_eq!(bench.bytes("a/b/c.txt"), b"x\r\ny");
+    assert!(text.starts_with("Created") && text.ends_with("2 lines."), "{text}");
+    bench.ok("Write", json!({"file_path": "p.json", "content": {"a": [1]}})).await;
+    assert_eq!(bench.read("p.json"), "{\n  \"a\": [\n    1\n  ]\n}\n");
+    bench.ok("Edit", json!({"file_path": "new.txt", "old_string": "", "new_string": "made"})).await;
+    assert_eq!(bench.read("new.txt"), "made");
+    assert!(bench.err("Write", json!({"file_path": "a", "content": ""})).await.contains("is a folder"));
+}
+
+/// CC-262, STATE-094
+#[tokio::test]
+async fn a_file_the_agent_has_not_seen_is_not_overwritten() {
+    let bench = Bench::new();
+    bench.write("a", "yours\n");
+    let write = json!({"file_path": "a", "content": "mine\n"});
+    assert!(bench.err("Write", write.clone()).await.contains("Read it again"));
+    bench.ok("Read", json!({"file_path": "a"})).await;
+    bench.write("a", "changed meanwhile\n");
+    assert!(bench.err("Write", write.clone()).await.contains("Read it again"));
+    assert_eq!(bench.read("a"), "changed meanwhile\n");
+    bench.ok("Read", json!({"file_path": "a"})).await;
+    let text = bench.ok("Write", write.clone()).await;
+    assert_eq!(text, "Wrote a, +1 -1\n@@ -1,1 +1,1 @@\n-changed meanwhile\n+mine\n");
+    assert!(bench.ok("Write", write).await.contains("already has exactly this content"));
+}
+
+#[tokio::test]
+async fn windows_line_ends_survive_a_rewrite() {
+    let bench = Bench::new();
+    bench.write("a", "x\r\ny\r\n");
+    bench.ok("Read", json!({"file_path": "a"})).await;
+    bench.ok("Write", json!({"file_path": "a", "content": "x\nz\n"})).await;
+    assert_eq!(bench.bytes("a"), b"x\r\nz\r\n");
+}
+
+/// The form that names lines, end to end: read, change, change again from the answer.
+#[tokio::test]
+async fn lines_are_changed_by_their_names() {
+    let bench = Bench::with(|options| options.edit_form = EditForm::Anchors);
+    bench.write("a", "one\ntwo\nthree\nfour\n");
+    let read = bench.ok("Read", json!({"file_path": "a"})).await;
+    let names: Vec<&str> = read.lines().map(|line| line.split('|').next().unwrap()).collect();
+    assert!(read.starts_with("1:") && read.contains("|one\n"), "{read}");
+
+    let edits = json!({"file_path": "a", "edits": [
+        {"from": names[1], "to": format!("{}|three", names[2]), "text": "2\n2.5\n3"},
+        {"after": "0", "text": "zero"},
+        {"from": names[3], "text": ""},
+    ]});
+    let answer = bench.ok("Edit", edits.clone()).await;
+    assert_eq!(bench.read("a"), "zero\none\n2\n2.5\n3\n");
+    let three = answer.lines().find(|line| line.ends_with("|3")).unwrap();
+    bench.ok("Edit", json!({"file_path": "a", "edits": [{"from": three, "text": "drei"}]})).await;
+    assert_eq!(bench.read("a"), "zero\none\n2\n2.5\ndrei\n");
+
+    let error = bench.err("Edit", edits).await;
+    assert!(error.contains("has changed. It is now:") && error.contains("|2.5"), "{error}");
+    let both = json!({"file_path": "a", "edits": [{"from": "1", "after": "0", "text": ""}]});
+    assert!(bench.err("Edit", both).await.contains("either `from` or `after`"));
+    assert_eq!(bench.read("a"), "zero\none\n2\n2.5\ndrei\n");
+}
