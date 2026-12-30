@@ -1,0 +1,40 @@
+//! The loop that turns a model, tools and a person's words into finished work.
+//!
+//! A front end starts a [`Session`], sends it [`Command`](blinkcode_protocol::Command)s and
+//! reads [`Event`](blinkcode_protocol::Event)s. Everything the engine needs from outside comes
+//! in through [`Parts`], so each part can be replaced, also by a fake in a test.
+//!
+//! ```text
+//! Session ─▶ Agent ─▶ ask the model ─▶ run its calls ─▶ ask again … until it stops calling
+//!               └── Outbox: every event, numbered, to the session file and the front end
+//! ```
+
+mod agent;
+mod answer;
+mod arguments;
+mod calls;
+mod history;
+mod host;
+mod loop_guard;
+mod meter;
+mod outbox;
+mod ports;
+mod repeat;
+mod retry;
+mod session;
+mod tokens;
+
+pub use arguments::parse_arguments;
+pub use meter::{Limits, Spent};
+pub use ports::{
+    ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, SessionLog, Verdict,
+};
+pub use retry::RetryPolicy;
+pub use session::{Session, SessionOptions};
+pub use tokens::estimate_tokens;
+
+/// Locks without caring whether another thread panicked: the data is still whole, because
+/// nothing here panics between two related changes.
+fn lock<T: ?Sized>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
