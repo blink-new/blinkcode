@@ -20,5 +20,6 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Undo `rm -rf` of 50,000 files | 2 s where the disk can clone files, 6 s elsewhere (same) |
 | Look at 50,000 files before and after a command that changes nothing | 600 ms (same) |
 | Save a project of 50,000 files for the first time, in the background | 20 s (same) |
+| Reading 1,000 events of an answer | 5 ms ([benchmark](../crates/models/benches/decode.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.

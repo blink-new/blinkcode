@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  # The merge queue tests each pull request together with those ahead of it.
+  merge_group:
   push:
     branches: [main]
 
