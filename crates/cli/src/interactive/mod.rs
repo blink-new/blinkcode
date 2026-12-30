@@ -148,6 +148,7 @@ struct Started {
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
+    paying: Paying,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -178,7 +179,7 @@ async fn start(args: RunArgs, waiting: Waiting, paying: Paying) -> Result<Starte
     let held = waiting.hold(config.clone(), held, start);
     paying.hold(payer);
     let commands = commands::of(skills);
-    Ok(Started { session, id, before, held, commands, facts, config, _scratch: scratch })
+    Ok(Started { session, id, before, held, commands, facts, config, paying, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -250,23 +251,30 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, commands: own, mut facts, config, _scratch } = match start.await
-    {
-        Ok(started) => started,
-        Err(Failure { exit, message }) => {
-            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-            // The person reads it, and leaves when they want to.
-            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
-        }
-    };
+    let Started { session, id, before, held, commands: own, mut facts, config, paying, _scratch } =
+        match start.await {
+            Ok(started) => started,
+            Err(Failure { exit, message }) => {
+                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+                // The person reads it, and leaves when they want to.
+                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+                return Over { exit, again: None };
+            }
+        };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
     inbox.commands(own);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
+    let (called, calls) = watch::channel(0);
+    let warned = inbox.clone();
+    tokio::spawn(async move {
+        let say =
+            |text| warned.send(Event { seq: 0, at: 0, agent_id: None, body: EventBody::Notice { text } });
+        paying.warn_once(calls, say).await;
+    });
     let mut is_leaving = false;
     loop {
         tokio::select! {
@@ -277,6 +285,9 @@ async fn relay(
                     }
                     if let Some((request_id, path, change)) = preview::of(&event.body).await {
                         inbox.preview(request_id, path, change);
+                    }
+                    if matches!(event.body, EventBody::UsageUpdated { .. }) {
+                        called.send_modify(|count| *count += 1);
                     }
                     inbox.send(event);
                 }

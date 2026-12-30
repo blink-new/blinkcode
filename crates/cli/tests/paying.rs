@@ -223,3 +223,54 @@ async fn logout_forgets_the_key_and_the_next_prompt_offers_to_sign_in() {
     assert_eq!(keys_of(&stage), [NEW]);
     assert_eq!(leave(terminal), 0);
 }
+
+/// F-0014: one line when the balance is nearly used up, once, and the turn goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_balance_that_runs_out_is_said_once() {
+    let stage = signed_in().await;
+    account(&stage, 0.8, "wsp_1");
+    stage.model.push(Reply::text("One."));
+    stage.model.push(Reply::text("Two."));
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "first");
+    terminal.wait_for("Your AI balance is down to $0.80").unwrap();
+    terminal.wait_for("/ai/balance").unwrap();
+    say(&terminal, "second");
+    terminal.wait_for("Two.").unwrap();
+    assert_eq!(terminal.screen().matches("is down to").count(), 1, "{}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0014: the same for the limit of a key, with the time when it starts again. A full one is no news.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_that_runs_out_is_said_and_a_full_one_is_not() {
+    for (left, warns) in [(4.0, true), (40.0, false)] {
+        let stage = signed_in().await;
+        let key = json!({"plan": "pro", "is_free_tier": false, "limit": 50, "limit_remaining": left,
+            "limit_resets_at": "2027-01-01"});
+        stage.model.route("/api/v1/ai/key", Reply::json(json!({"data": key})));
+        stage.model.push(Reply::text("One."));
+        let terminal = open(&stage, &[], &OVER_SSH);
+        say(&terminal, "first");
+        terminal.wait_for("One.").unwrap();
+        if warns {
+            terminal.wait_for("$4.00 are left of the $50.00 limit").unwrap();
+            terminal.wait_for("2027-01-01").unwrap();
+        } else {
+            let asked = |_: &str| {
+                stage.model.requests().iter().any(|request| request.path.starts_with("/api/usage/summary"))
+            };
+            terminal.wait_until("the account to be asked", asked).unwrap();
+            stage.model.push(Reply::text("Two."));
+            say(&terminal, "second");
+            terminal.wait_for("Two.").unwrap();
+        }
+        assert_eq!(leave_and_read(terminal).contains("are left of"), warns);
+    }
+}
+
+fn leave_and_read(terminal: Terminal) -> String {
+    let screen = terminal.screen();
+    assert_eq!(leave(terminal), 0);
+    screen
+}

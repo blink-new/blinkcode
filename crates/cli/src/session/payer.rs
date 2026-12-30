@@ -159,6 +159,25 @@ impl Payer {
         }
     }
 
+    /// Something is nearly used up: the words for it, or `None`. A key that only runs AI can't see
+    /// the balance, but it knows its limit.
+    pub async fn warning(&self) -> Option<String> {
+        let key = self.now().key.clone();
+        let standing = self.account.standing(&key).await.ok()?;
+        if let (Some(limit), Some(left)) = (standing.key.limit, standing.key.limit_remaining)
+            && left.0 > 0.0
+            && left.0 <= limit.0 * NEARLY
+        {
+            let again = standing.key.limit_resets_at.map(|when| format!(". It starts again at {when}"));
+            let again = again.unwrap_or_default();
+            return Some(format!("{left} are left of the {limit} limit of your key{again}"));
+        }
+        let balance = standing.credits?.balance;
+        let page = self.account.hosts().add_money_page(self.now().workspace_id.as_deref());
+        (balance.0 > 0.0 && balance <= LITTLE)
+            .then(|| format!("Your AI balance is down to {balance}. Add money: {page}"))
+    }
+
     /// Ends when there is more money than when the call was refused, also when it came before
     /// anybody waited. Drop it to stop waiting.
     pub async fn money(&self) -> Result<Standing, AccountError> {
@@ -168,6 +187,9 @@ impl Payer {
     }
 }
 
+/// The part of a limit, and the balance, from which a person is warned.
+const NEARLY: f64 = 0.1;
+const LITTLE: Dollars = Dollars(1.0);
 /// Between two looks at the balance. The pauses grow.
 const FIRST_PAUSE: std::time::Duration = std::time::Duration::from_secs(3);
 /// Whoever hasn't paid by then says when to go on.

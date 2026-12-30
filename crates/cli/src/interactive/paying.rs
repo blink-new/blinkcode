@@ -8,13 +8,16 @@ use std::{
 use blinkcode_account::AccountError;
 use blinkcode_protocol::ErrorKind;
 use blinkcode_tui::{Help, SignedIn};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{account::Here, exit::Exit, login, logout, session::payer::Payer};
 
 /// A session starts in much less. Only a question that comes before waits at all.
 const START: Duration = Duration::from_secs(20);
+
+/// A balance doesn't run out within this time without anybody noticing.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 pub struct Paying(Arc<Shared>);
@@ -125,6 +128,18 @@ impl Paying {
                 }),
             }
         })
+    }
+
+    /// Says once in a session that the money or a limit is nearly used up. `calls` tells of each
+    /// model call; the account is asked at most once in [`LOOK_AGAIN`].
+    pub async fn warn_once(&self, mut calls: watch::Receiver<u64>, say: impl Fn(String)) {
+        let Some(Held { payer, .. }) = self.held() else { return };
+        while calls.changed().await.is_ok() {
+            if let Some(words) = payer.warning().await {
+                return say(words);
+            }
+            tokio::time::sleep(LOOK_AGAIN).await;
+        }
     }
 
     pub fn stop_waiting(&self) {
