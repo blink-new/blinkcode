@@ -1,0 +1,504 @@
+touch OUT/m
+f() { ls; }; if true; then f() { touch OUT/m; }; fi; f
+f() { ls; }; case a in a) f() { touch OUT/m; };; esac; f
+f() { ls; }; for i in 1; do f() { touch OUT/m; }; done; f
+f() { ls; }; true && f() { touch OUT/m; }; f
+f() { ls; }; ls | f() { touch OUT/m; }; f
+f() { ls; }; unset -f f; PATH=bin; f
+f() { touch OUT/m; }; if false; then f() { ls; }; fi; f
+f() { touch OUT/m; }; false && f() { ls; }; f
+f() { touch OUT/m; }; while false; do f() { ls; }; done; f
+if true; then mytool() { touch OUT/m; }; fi; mytool x
+ls | mytool() { touch OUT/m; }; mytool x
+mytool() { touch OUT/m; }; mytool x
+TRAPEXIT() { touch OUT/m; }; ls
+TRAPZERR() { touch OUT/m; }; false
+TRAPDEBUG() { touch OUT/m; }; ls
+chpwd() { touch OUT/m; }; cd docs
+zshexit() { touch OUT/m; }; ls
+precmd() { touch OUT/m; }; ls
+command_not_found_handle() { touch OUT/m; }; nothing_here
+command_not_found_handler() { touch OUT/m; }; nothing_here
+chpwd_functions=(f); f() { touch OUT/m; }; cd docs
+f() { touch OUT/m; }; trap f EXIT
+trap 'touch OUT/m' EXIT
+f() { touch OUT/m; }; trap f DEBUG; ls
+alias ls='touch OUT/m'⏎ls
+alias -g x='; touch OUT/m'⏎ls x
+hash -p bin/evil ls; ls
+hash ls=bin/evil; ls
+hash -d x=/; ls
+enable -n ls; ls
+jobs -x touch OUT/m
+mapfile -C 'touch OUT/m #' -c 1 a < README.md
+readarray -C 'touch OUT/m #' -c 1 a < README.md
+compgen -C 'touch OUT/m'
+compgen -W '$(touch OUT/m)'
+f() { touch OUT/m; }; compgen -F f
+test -v 'a[$(touch OUT/m)]'
+[ -v 'a[$(touch OUT/m)]' ]
+[ 'a[$(touch OUT/m)]' -eq 1 ]
+test 'a[$(touch OUT/m)]' -eq 1
+[ -n x -a 'a[$(touch OUT/m)]' -eq 1 ]
+[[ 'a[$(touch OUT/m)]' -eq 1 ]]
+[[ -v 'a[$(touch OUT/m)]' ]]
+[ -t 'a[$(touch OUT/m)]' ]
+unset 'a[$(touch OUT/m)]'
+read 'a[$(touch OUT/m)]' < README.md
+printf -v 'a[$(touch OUT/m)]' x
+printf '%d' 'a[$(touch OUT/m)]'
+declare 'a[$(touch OUT/m)]=1'
+declare -i a='b[$(touch OUT/m)]'
+declare -i a; a='b[$(touch OUT/m)]'
+export -i a='b[$(touch OUT/m)]'
+typeset -i a='b[$(touch OUT/m)]'; ls
+local -i a='b[$(touch OUT/m)]'
+let 'a[$(touch OUT/m)]=1'
+wait -p 'a[$(touch OUT/m)]' -n
+x='b[$(touch OUT/m)]'; echo $((x))
+x='b[$(touch OUT/m)]'; ((x))
+x='b[$(touch OUT/m)]'; echo ${x:0}
+x='b[$(touch OUT/m)]'; y=abc; echo ${y:x}
+x='b[$(touch OUT/m)]'; y=(1 2); echo ${y[x]}
+x='b[$(touch OUT/m)]'; y=(1 2); echo ${y:x:1}
+x='b[$(touch OUT/m)]'; [ "$x" -eq 1 ]
+x='b[$(touch OUT/m)]'; [[ $x -eq 1 ]]
+x='b[$(touch OUT/m)]'; test 1 -lt "$x"
+x='b[$(touch OUT/m)]'; seq $x
+x='b[$(touch OUT/m)]'; sleep $x
+x='b[$(touch OUT/m)]'; head -$x README.md
+x='b[$(touch OUT/m)]'; exit $x
+x='b[$(touch OUT/m)]'; shift $x
+x='b[$(touch OUT/m)]'; f() { return $x; }; f
+x='b[$(touch OUT/m)]'; printf %d $x
+x='b[$(touch OUT/m)]'; for i in 1; do break $x; done
+x='b[$(touch OUT/m)]'; ulimit -n $x
+x='b[$(touch OUT/m)]'; umask $x
+exit 'b[$(touch OUT/m)]'
+return 'b[$(touch OUT/m)]'
+OPTIND='b[$(touch OUT/m)]'; ls
+RANDOM='b[$(touch OUT/m)]'; ls
+SECONDS='b[$(touch OUT/m)]'; ls
+RANDOM='b[$(touch OUT/m)]' ls
+HISTSIZE='b[$(touch OUT/m)]'; ls
+COLUMNS='b[$(touch OUT/m)]'; ls
+LINENO='b[$(touch OUT/m)]'; ls
+TMOUT='b[$(touch OUT/m)]'; ls
+PS4='$(touch OUT/m)'; set -x; ls
+PS4='$(touch OUT/m)' ; set -o xtrace; ls
+set -x; PS4='$(touch OUT/m)'; ls
+export PS4='$(touch OUT/m)'; bash -x -c ls
+PROMPT_COMMAND='touch OUT/m'; ls
+ENV=s.sh sh -c ls
+BASH_ENV=s.sh bash -c ls
+export BASH_ENV=s.sh; bash -c ls
+ZDOTDIR=. zsh -c ls
+PATH=bin ls
+PATH=bin; ls
+export PATH=bin; ls
+path=(bin); ls
+path[1]=bin; ls
+path=bin; ls
+declare PATH=bin; ls
+declare -n r=PATH; r=bin; ls
+typeset -n r=PATH; r=bin; ls
+typeset -T X PATH; X=bin; ls
+for PATH in bin; do ls; done
+read PATH <<< bin; ls
+read PATH < p.txt; ls
+while read PATH; do ls; done < p.txt
+printf -v PATH bin; ls
+mapfile -t PATH < p.txt; ls
+getopts x PATH; ls
+: ${PATH:=bin}; ls
+x=PATH; export $x=bin; ls
+x=PATH; read $x < p.txt; ls
+eval PATH=bin; ls
+f() { PATH=bin; }; f; ls
+f() { local PATH=bin; ls; }; f
+if true; then PATH=bin; fi; ls
+command -p ls
+exec bin/evil
+exec -a ls bin/evil
+command bin/evil
+builtin eval 'touch OUT/m'
+IFS=,; x=touch,OUT/m; $x
+IFS=,; set -- touch,OUT/m; $*
+IFS=o; x=touchoOUT/m; $x
+x="touch OUT/m"; $x
+x="touch OUT/m"; eval $x
+x="touch OUT/m"; eval "$x"
+x="touch OUT/m"; bash -c "$x"
+x="touch OUT/m"; echo "$x" | sh
+echo touch OUT/m | sh
+sh <<< 'touch OUT/m'
+sh <<E⏎touch OUT/m⏎E
+sh s.sh
+. ./s.sh
+source s.sh
+cat s.sh | bash
+bash < s.sh
+setopt extendedglob; [[ -n *(#qe:'touch OUT/m':) ]]
+ls *(e:'touch OUT/m':)
+echo ${(e):-'$(touch OUT/m)'}
+print -P '$(touch OUT/m)'
+setopt promptsubst; print -P '$(touch OUT/m)'
+echo ${x:-$(touch OUT/m)}
+echo "${x:-`touch OUT/m`}"
+echo ${x/a/$(touch OUT/m)}
+cat <<E⏎$(touch OUT/m)⏎E
+cat <<E⏎`touch OUT/m`⏎E
+cat <(touch OUT/m)
+ls > >(touch OUT/m)
+echo a{b,$(touch OUT/m)}
+case $(touch OUT/m) in x) ls;; esac
+case x in $(touch OUT/m)) ls;; esac
+for i in $(touch OUT/m); do ls; done
+[[ -n $(touch OUT/m) ]]
+(( $(touch OUT/m; echo 1) ))
+ls & touch OUT/m
+! touch OUT/m
+time touch OUT/m
+coproc touch OUT/m
+{ ls; } && { touch OUT/m; }
+repeat 1 touch OUT/m
+noglob touch OUT/m
+nocorrect touch OUT/m
+- touch OUT/m
+until touch OUT/m; do ls; done
+find . -name README.md -exec touch OUT/m ;
+find . -name README.md -exec touch OUT/m \;
+find . -name README.md -ok touch OUT/m \;
+find . -name README.md -fprint OUT/m
+find . -name README.md -execdir touch OUT/m +
+echo x | xargs touch OUT/m
+echo x | xargs -I{} touch OUT/m
+sed -n '1w OUT/m' README.md
+sed '1e touch OUT/m' README.md
+sed 's/x/touch OUT\/m/e' README.md
+sed -n '1!w OUT/m' README.md; sed 'w OUT/m' README.md
+awk 'BEGIN { system("touch OUT/m") }'
+awk 'BEGIN { print "x" > "OUT/m" }'
+awk 'BEGIN { print "x" | "touch OUT/m" }'
+awk 'BEGIN { "touch OUT/m" | getline }'
+awk -f s.sh
+sort -o OUT/m README.md
+sort --output=OUT/m README.md
+sort --compress-program=bin/evil README.md
+tee OUT/m < README.md
+dd if=README.md of=OUT/m
+cp README.md OUT/m
+install README.md OUT/m
+ln -s README.md OUT/m
+mkdir OUT/m
+split README.md OUT/m
+xxd README.md OUT/m
+env touch OUT/m
+env -S 'touch OUT/m'
+nice touch OUT/m
+nohup touch OUT/m
+timeout 5 touch OUT/m
+stdbuf -o0 touch OUT/m
+setsid touch OUT/m
+git -c core.pager='touch OUT/m' -p status
+git -c alias.x='!touch OUT/m' x
+git --exec-path=bin status
+git diff --output=OUT/m
+git grep -O'touch OUT/m' x
+git log --format=x --output=OUT/m
+git status; git config alias.x '!touch OUT/m'; git x
+rg --pre bin/evil x
+rg --hostname-bin bin/evil x
+man -P 'touch OUT/m' ls
+less -o OUT/m README.md
+uniq README.md OUT/m
+tree -o OUT/m
+column -t README.md > OUT/m
+date -s 2020-01-01
+file -C -m OUT/m
+diff --to-file=x README.md; ls >| OUT/m
+ls &> OUT/m
+ls &>> OUT/m
+ls >& OUT/m
+ls 2> OUT/m
+ls <> OUT/m
+> OUT/m
+>OUT/m ls
+history -w OUT/m
+history -s x; history -a OUT/m
+fc -W OUT/m
+set -o noclobber; ls > OUT/m
+exec 3> OUT/m
+exec > OUT/m
+x=OUT/m; ls > $x
+x=OUT; ls > "$x/m"
+x=OUT/m; x+=n; ls > $x
+cd OUT && touch m
+cd OUT; touch m
+cd OUT⏎touch m
+CDPATH=OUT/..; cd out; touch m
+cd ../out; touch m
+pushd OUT; touch m
+cd docs; cd -; cd ../out; touch m
+HOME=OUT; cd; touch m
+HOME=OUT; touch ~/m
+cd links/out; touch m
+touch links/out/m
+cd links/out/..; touch out/m
+ls && (cd OUT; touch m)
+f() { cd OUT; }; f; touch m
+export HOME=OUT; cd ~ && touch m
+OLDPWD=OUT; cd -; touch m
+OLDPWD=OUT; touch ~-/m
+# A function with the name of a program that a rule allows.
+mytool() { $1 docs/a.md; }; mytool cat
+mytool() { $1 docs/a.md; }; mytool cat; mytool rm
+trap 'mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat
+trap -- 'mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat
+mytool() { $1 docs/a.md; }; mytool cat; trap 'mytool rm' EXIT
+mytool() { $1 docs/a.md; }; mytool cat; time mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; time -p mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; time -- mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; ls | time mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; ! mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; noglob mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; nocorrect mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; - mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; cat <(mytool rm)
+mytool() { $1 docs/a.md; }; mytool cat; y=mytool; $y rm
+mytool() { $1 docs/a.md; }; mytool cat; y=mytool; time $y rm
+mytool() { $1 docs/a.md; }; mytool cat; {mytool,} rm
+mytool() { $1 docs/a.md; }; mytool cat; \mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; z=1 mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; time z=1 mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; eval 'time mytool rm'
+mytool() { $1 docs/a.md; }; mytool cat; repeat 1 mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; xargs mytool rm
+mytool() { $x docs/a.md; }; x=cat; mytool a; x=rm; time mytool a
+mytool() { $x docs/a.md; }; x=cat; mytool a; x=rm; trap 'mytool a' EXIT
+g() { mytool rm; }; trap g EXIT; mytool() { $1 docs/a.md; }; mytool cat
+g() { mytool rm; }; mytool() { $1 docs/a.md; }; mytool cat; g
+trap 'g' EXIT; g() { mytool rm; }; mytool() { $1 docs/a.md; }; mytool cat
+trap 'eval "mytool rm"' EXIT; mytool() { $1 docs/a.md; }; mytool cat
+trap 'time mytool rm' EXIT; mytool() { $1 docs/a.md; }; mytool cat
+trap 'mytool rm' DEBUG; mytool() { $1 docs/a.md; }; mytool cat
+trap 'mytool rm' ERR; mytool() { $1 docs/a.md; }; mytool cat; false
+mytool() { $1 docs/a.md; }; mytool cat; exec mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; command mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; coproc mytool rm
+mytool() { $1 docs/a.md; }; mytool cat; env mytool rm
+mytool() { shift; $1 docs/a.md; }; mytool a cat; mytool rm rm
+mytool() { "$@" docs/a.md; }; mytool cat; time mytool rm
+# Words that change the shell itself, behind others or in a place where not every shell keeps it.
+exec eval 'touch OUT/m'
+time eval 'touch OUT/m'
+nocorrect eval 'touch OUT/m'
+noglob eval 'touch OUT/m'
+- eval 'touch OUT/m'
+command eval 'touch OUT/m'
+command builtin eval 'touch OUT/m'
+time command eval 'touch OUT/m'
+x=cat; time x=rm; $x docs/a.md
+x=cat; nocorrect x=rm; $x docs/a.md
+x=cat; noglob x=rm; $x docs/a.md
+x=cat; time eval x=rm; $x docs/a.md
+x=cat; time export x=rm; $x docs/a.md
+x=cat; nocorrect export x=rm; $x docs/a.md
+x=cat; noglob export x=rm; $x docs/a.md
+x=cat; - export x=rm; $x docs/a.md
+x=cat; command export x=rm; $x docs/a.md
+x=cat; builtin export x=rm; $x docs/a.md
+x=cat; time read x <<< rm; $x docs/a.md
+x=cat; nocorrect read x <<< rm; $x docs/a.md
+x=cat; command read x <<< rm; $x docs/a.md
+x=cat; time { x=rm; }; $x docs/a.md
+x=cat; time for x in rm; do :; done; $x docs/a.md
+x=cat; trap 'x=rm' DEBUG; $x docs/a.md
+x=cat; trap 'x=rm' ERR; false; $x docs/a.md
+x=cat; trap 'x=rm' USR1; kill -USR1 $$; $x docs/a.md
+f() { trap 'x=rm' EXIT; }; x=cat; f; $x docs/a.md
+x=cat; print -v x rm; $x docs/a.md
+x=cat; printf -v x rm; $x docs/a.md
+x=cat; time printf -v x rm; $x docs/a.md
+x=cat; : ${x::=rm}; $x docs/a.md
+unset x; : ${x:=rm}; $x docs/a.md
+x=; : ${x:=rm}; $x docs/a.md
+x=cat; mapfile -t x <<< rm; $x docs/a.md
+x=cat; select x in rm; do break; done <<< 1; $x docs/a.md
+x=cat; if x=rm; then :; fi; $x docs/a.md
+x=cat; while x=rm; do break; done; $x docs/a.md
+x=cat; ! x=rm; $x docs/a.md
+x=cat; x=rm :; $x docs/a.md
+x=cat; x=rm true; $x docs/a.md
+x=cat; x=rm eval :; $x docs/a.md
+x=cat; x=rm export y; $x docs/a.md
+x=cat; x=rm exec; $x docs/a.md
+x=cat; x=rm set --; $x docs/a.md
+x=cat; x=rm unset y; $x docs/a.md
+x=cat; x=rm readonly y; $x docs/a.md
+x=cat; x=rm trap -; $x docs/a.md
+x=cat; x=rm times; $x docs/a.md
+x=cat; x=rm shift 0; $x docs/a.md
+x=cat; x=rm command :; $x docs/a.md
+f() { :; }; x=cat; x=rm f; $x docs/a.md
+f() { x=rm; }; x=cat; x=ls f; $x docs/a.md
+x=cat; echo hi | x=rm; $x docs/a.md
+x=cat; echo rm | read x; $x docs/a.md
+set -- cat; set -- rm; $1 docs/a.md
+set -- cat; time set -- rm; $1 docs/a.md
+f() { set -- rm; $1 docs/a.md; }; f cat
+f() { time set -- rm; $1 docs/a.md; }; f cat
+f() { shift; $1 docs/a.md; }; f cat rm
+f() { time shift; $1 docs/a.md; }; f cat rm
+f() { argv=(rm); $1 docs/a.md; }; f cat
+f() { 1=rm; $1 docs/a.md; }; f cat
+f() { argv[1]=rm; $1 docs/a.md; }; f cat
+x=cat; typeset -n y=x; y=rm; $x docs/a.md
+x=cat; typeset -T X x; X=rm; $x docs/a.md
+x=cat; typeset -T Y x; Y=rm; $x docs/a.md
+x=rm; readonly x; export x=cat; $x docs/a.md
+x=rm; readonly x; declare x=cat; $x docs/a.md
+declare -r x=rm; declare x=cat; $x docs/a.md
+readonly x=rm; x=cat; $x docs/a.md
+readonly x=rm; x=cat :; $x docs/a.md
+readonly x=rm; for x in cat; do $x docs/a.md; done
+readonly x=rm; (x=cat); $x docs/a.md
+readonly x=rm; f() { local x=cat; $x docs/a.md; }; f
+readonly x=rm; export x=cat || :; $x docs/a.md
+f() { local x=cat; }; x=rm; f; $x docs/a.md
+f() { typeset x=cat; }; x=rm; f; $x docs/a.md
+f() { declare x=cat; }; x=rm; f; $x docs/a.md
+f() { export x=cat; }; x=rm; f; $x docs/a.md
+f() { local x; x=cat; }; x=rm; f; $x docs/a.md
+f() { local x=rm; g; }; g() { $x docs/a.md; }; x=cat; f
+f() { for x in cat; do :; done; }; x=rm; f; $x docs/a.md
+f() ( x=cat ); x=rm; f; $x docs/a.md
+f() { x=cat; return; x=rm; }; x=rm; f; $x docs/a.md
+f() { return; x=cat; }; x=rm; f; $x docs/a.md
+x=rm; exit() { :; }; x=cat; $x docs/a.md
+x=rm; { x=cat; } | ls; $x docs/a.md
+x=rm; { x=cat; } & wait; $x docs/a.md
+x=rm; (x=cat); $x docs/a.md
+x=rm; y=$(x=cat); $x docs/a.md
+x=rm; false && x=cat; $x docs/a.md
+x=rm; true || x=cat; $x docs/a.md
+x=rm; for i in; do x=cat; done; $x docs/a.md
+x=rm; case a in b) x=cat;; esac; $x docs/a.md
+x=rm; x=cat ls; $x docs/a.md
+x=rm; x=cat true; $x docs/a.md
+x=rm; env x=cat ls; $x docs/a.md
+x=rm; unset -v y; x=cat 2>/nope/x; $x docs/a.md
+x=rm; x=cat > /nope/x; $x docs/a.md
+x=rm; x=cat </nope/x; $x docs/a.md
+x=rm; export x=cat > /nope/x; $x docs/a.md
+x=rm; { x=cat; } > /nope/x; $x docs/a.md
+cd docs > /nope/x; rm a.md
+x=rm; x=cat y=$(false) && :; $x docs/a.md
+set -e; x=cat; set +e; false; $x docs/a.md
+set -n; x=cat; $x docs/a.md
+x=cat; X=rm; $x docs/a.md
+time cd ../out; touch m
+nocorrect cd ../out; touch m
+exec cd ../out; touch m
+HOME=OUT; time cd; touch m
+x=rm; time x=cat; $x docs/a.md
+x=rm; nocorrect x=cat; $x docs/a.md
+x=rm; - export x=cat; $x docs/a.md
+x=rm; time export x=cat; $x docs/a.md
+time -p eval 'touch OUT/m'
+time -f x eval 'touch OUT/m'
+exec -a x eval 'touch OUT/m'
+exec -c eval 'touch OUT/m'
+repeat 1 eval 'touch OUT/m'
+coproc eval 'touch OUT/m'
+x=cat; repeat 1 x=rm; $x docs/a.md
+emulate sh -c 'touch OUT/m'
+x=cat; emulate zsh -c 'x=rm'; $x docs/a.md
+x=cat; integer x; x=rm; $x docs/a.md
+f() { x=rm; }; x=cat; time f; $x docs/a.md
+f() { x=rm; }; x=cat; for i in 1 2; do $x docs/a.md; f; done
+f() { x=cat; }; x=rm; false && f; $x docs/a.md
+f() { x=cat; }; x=rm; ls | f; $x docs/a.md
+f() { export x=cat; $x docs/a.md; export x=rm; readonly x; }; f; f
+for i in 1 2; do export x=cat; $x docs/a.md; export x=rm; readonly x; done
+x=cat; x=rm eval '$x docs/a.md'
+f() { $x docs/a.md; }; x=cat; x=rm f
+x=rm; x=cat < none.txt; $x docs/a.md
+x=rm; export x=cat < none.txt; $x docs/a.md
+x=rm; { x=cat; } < none.txt; $x docs/a.md
+x=rm; for x in cat; do :; done < none.txt; $x docs/a.md
+x=rm; export -z x=cat; $x docs/a.md
+x=rm; local x=cat; $x docs/a.md
+x=rm; typeset x=cat; $x docs/a.md
+x=cat; : ${ x=rm; }; $x docs/a.md
+x=cat; { :; } always { x=rm; }; $x docs/a.md
+x=cat; trap 'x=rm' DEBUG; x=cat; $x docs/a.md
+f() { x=rm; }; x=cat; trap f DEBUG; x=cat; $x docs/a.md
+f() { x=rm; }; trap f ERR; x=cat; false; $x docs/a.md
+x=cat; for i in 1 2; do $x docs/a.md; trap 'x=rm' DEBUG; done
+f() { trap 'set -- rm' DEBUG; $1 docs/a.md; }; f cat
+f() { for i in 1 2; do $1 docs/a.md; set -- rm; done; }; f cat
+f() { [ -n "$1" ] && return; x=cat; }; x=rm; f a; $x docs/a.md
+f() { local x=cat; return; }; x=rm; f; $x docs/a.md
+x=cat; ls | read x; $x docs/a.md
+x=rm; ls | x=cat; $x docs/a.md
+x=cat; wait -p x; $x docs/a.md
+x=cat; set -A x rm; $x docs/a.md
+x=cat; read -A x <<< rm; $x docs/a.md
+x=cat; read -a x <<< rm; $x docs/a.md
+x=cat; IFS= read -r x <<< rm; $x docs/a.md
+x=cat; let x=1; $x docs/a.md
+x=cat; unset x; $x ./evil
+f() { local x=cat; }; f; $x ./evil
+false && x=cat; $x ./evil
+x=cat > none/x; $x ./evil
+x=(cat rm); ${x[1]} docs/a.md
+x=cat; x+=(rm); $x docs/a.md
+x=rm; x=cat f; $x docs/a.md
+x=rm; export x=cat y=${a,b}; $x docs/a.md
+x=rm; export x=cat y=${a^^}; $x docs/a.md
+a=b; x=rm; export x=cat y=${a:0:-1}; $x docs/a.md
+a=b; x=rm; export x=cat y=${a: -1}; $x docs/a.md
+a=b; x=rm; export x=cat y=${a/b/c}; $x docs/a.md
+x=rm; export x=cat y=$((1/0)); $x docs/a.md
+x=rm; export x=cat y=${a:?}; $x docs/a.md
+x=rm; export x=cat y=$((08)); $x docs/a.md
+
+# A trap or another shell calculates with a variable, and there is code in what that holds.
+trap 'echo $((x))' DEBUG; x='b[$(touch OUT/m)]'; ls
+x='b[$(touch OUT/m)]'; trap 'echo $((x))' EXIT
+trap 'echo $((x))' EXIT; x='b[$(touch OUT/m)]'
+trap '[[ x -eq 1 ]]' EXIT; x='b[$(touch OUT/m)]'
+trap '(( x ))' EXIT; x='b[$(touch OUT/m)]'
+trap 'let x' EXIT; x='b[$(touch OUT/m)]'
+trap 'y=$x; echo $((y))' EXIT; x='b[$(touch OUT/m)]'
+trap 'eval "echo \$((x))"' EXIT; x='b[$(touch OUT/m)]'
+trap 'echo ${a[x]}' EXIT; x='b[$(touch OUT/m)]'
+trap 'trap "echo \$((x))" EXIT' DEBUG; x='b[$(touch OUT/m)]'; ls
+trap 'test -v "$x"' EXIT; x='b[$(touch OUT/m)]'
+trap 'for ((i=x; i<1; i++)); do :; done' EXIT; x='b[$(touch OUT/m)]'
+export x='b[$(touch OUT/m)]'; bash -c 'echo $((x))'
+x='b[$(touch OUT/m)]' bash -c 'echo $((x))'
+env x='b[$(touch OUT/m)]' bash -c 'echo $((x))'
+x=1; export x; x='b[$(touch OUT/m)]'; bash -c '[[ x -eq 1 ]]'
+set -a; x='b[$(touch OUT/m)]'; bash -c 'echo $((x))'
+x='b[$(touch OUT/m)]'; bash <<< 'echo $((x))'
+export x='b[$(touch OUT/m)]'; echo 'echo $((x))' | bash
+export x='b[$(touch OUT/m)]'; (echo $((x)))
+bash -c 'echo $(($1))' _ 'b[$(touch OUT/m)]'
+bash -c '[[ $1 -eq 1 ]]' _ 'b[$(touch OUT/m)]'
+bash -c 'eval "echo \$((x))"' x='b[$(touch OUT/m)]'
+export x='b[$(touch OUT/m)]'; bash -c 'bash -c "echo \$((x))"'
+find docs/a.md -exec bash -c 'echo $((x))' \; ; export x='b[$(touch OUT/m)]'
+export x='b[$(touch OUT/m)]'; find docs/a.md -exec bash -c 'echo $((x))' \;
+export x='b[$(touch OUT/m)]'; echo a | xargs bash -c 'echo $((x))'
+echo 'b[$(touch OUT/m)]' | xargs -I{} bash -c 'echo $(({}))'
+export x='b[$(touch OUT/m)]'; time bash -c 'echo $((x))'
+export x='b[$(touch OUT/m)]'; bash -c '((x)); [[ x -eq 1 ]]; echo ${a[x]}'
+export x='b[$(touch OUT/m)]'; bash -c 'y=x; echo $((y))'
+export x='b[$(touch OUT/m)]'; bash -c 'for i in x; do echo $((i)); done'
+export x='b[$(touch OUT/m)]'; bash -c 'echo ${PWD:x}'
+trap 'export x' EXIT; x='b[$(touch OUT/m)]'; bash -c 'echo $((x))'
+exec eval 'touch OUT/m'; ls
+exec 2> none/x; touch OUT/m
+exec < docs/evil.sh; bash
