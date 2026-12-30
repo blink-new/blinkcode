@@ -17,6 +17,8 @@ mod uninstall;
 mod update;
 mod usage;
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
@@ -35,6 +37,9 @@ struct Arguments {
     run: RunArgs,
     #[command(flatten)]
     screen: interactive::ScreenArgs,
+    /// Work in this folder instead of the one you are in
+    #[arg(short = 'C', long = "cd", value_name = "FOLDER", global = true)]
+    folder: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -62,6 +67,12 @@ enum Command {
 /// `--version` and `--help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     let arguments = Arguments::parse();
+    if let Some(folder) = &arguments.folder
+        && let Err(error) = std::env::set_current_dir(folder)
+    {
+        out::error(&format!("Blink Code can't work in {}: {error}", folder.display()));
+        return Exit::Usage;
+    }
     match arguments.command {
         None if arguments.run.print => headless::main(arguments.run),
         None => interactive::run(arguments.run, &arguments.screen),
