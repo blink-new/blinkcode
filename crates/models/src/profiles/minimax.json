@@ -1,0 +1,22 @@
+{
+  "family": "minimax",
+  "match": ["minimax"],
+  "sources": [
+    "https://platform.minimax.io/docs/api-reference/text-anthropic-api (2026-12-30): thinking is always on for M4, effort low to max, temperature and top_p are fixed, thinking blocks go back whole"
+  ],
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": ["low", "medium", "high", "xhigh", "max"] },
+  "thinking": "always",
+  "temperature": "fixed",
+  "replay": "keep",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 131072,
+  "system_midway": false,
+  "review": true,
+  "tool_call_marks": ["<minimax:tool_call>", "<invoke name="],
+  "think_tags": true,
+  "variants": [
+    { "match": ["minimax-m2", "minimax-m3"], "effort": { "values": [] }, "output_tokens": 65536 }
+  ]
+}

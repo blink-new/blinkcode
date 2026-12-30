@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import itertools
 import json
+import math
 import os
 import platform
 import re
@@ -21,14 +22,14 @@ import tomllib
 import urllib.request
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from .. import tokens, wire
 from ..model_server import ModelServer
-from ..script import Scene
+from ..script import Scene, streamed_words
 from .screen import Replay, shows
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -52,26 +53,27 @@ SCENES = (
 class Program:
     key: str
     label: str
-    version: str
     argv: list[str]
+    version: str = ""
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     files: dict[str, str] = field(default_factory=dict)
     packages: list[str] = field(default_factory=list)
     note: str = ""
+    from_source: bool = False
 
     @property
     def image(self) -> str:
         return f"blinkcode-speed/{self.key}"
 
 
-class NotThere(Exception):
-    """There is no such program to measure yet."""
-
-
 def programs() -> dict[str, Program]:
     listed = tomllib.loads((HARNESSES / "programs.toml").read_text())
     return {key: Program(key=key, **entry) for key, entry in listed.items()}
+
+
+def _source_version() -> str:
+    return tomllib.loads((ROOT.parent / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 
 
 def docker(*arguments: str, check: bool = True) -> str:
@@ -81,7 +83,18 @@ def docker(*arguments: str, check: bool = True) -> str:
     return done.stdout.strip()
 
 
+def _compile() -> None:
+    """Blink Code has no release yet, so its release build is made from this checkout."""
+    target = "x86_64-unknown-linux-musl"
+    subprocess.run(["rustup", "target", "add", target], cwd=ROOT.parent, check=True)
+    command = ["cargo", "build", "--release", "--locked", "--bin", "blinkcode", "--target", target]
+    subprocess.run(command, cwd=ROOT.parent, check=True)
+    shutil.copy(ROOT.parent / "target" / target / "release" / "blinkcode", HARNESSES / "blinkcode")
+
+
 def build(program: Program) -> None:
+    if program.from_source:
+        _compile()
     docker("build", "-q", "--build-arg", f"PROGRAM={program.key}", "-t", program.image, str(HARNESSES))
 
 
@@ -172,7 +185,7 @@ def _failed(*reasons: str) -> dict[str, Any]:
 
 
 def read_version(result: dict[str, Any], program: Program) -> dict[str, Any]:
-    if program.version not in result["version_text"]:
+    if program.version.split(",")[0] not in result["version_text"]:
         return _failed(f"expected version {program.version}, got {result['version_text']!r}")
     return {"version_ms": statistics.median(result["version_ms"])}
 
@@ -223,11 +236,25 @@ def read_session(result: dict[str, Any], _: Program) -> dict[str, Any]:
     }
 
 
+def _shown_after(result: dict[str, Any], sent_from: float) -> list[float]:
+    """For each heading of the stream, the milliseconds from when it was sent until it was on the screen."""
+    scene = SCENES[1]
+    pieces = streamed_words(scene.stream_words)
+    sent = {
+        int(pieces[place + 1]): sent_from * 1e9 + place / scene.words_per_second * 1e9
+        for place, piece in enumerate(pieces[:-1])
+        if piece == " Step"
+    }
+    seen = result["screen"].first_seen(re.compile(r"Step (\d+)\b"))
+    return [
+        (seen[str(number)] - at) / 1e6 if str(number) in seen else math.inf for number, at in sent.items()
+    ]
+
+
 def read_stream(result: dict[str, Any], _: Program) -> dict[str, Any]:
     turn = result["last_turn"]
-    words = SCENES[1].stream_words
-    rate = words / (turn["answered_at"] - turn["streaming"])
-    shown = result["screen"].until(shows(SCENES[1].say), result["asked_at"])
+    rate = SCENES[1].stream_words / (turn["answered_at"] - turn["streaming"])
+    shown = _shown_after(result, turn["streaming"])
     problems = []
     if _typed_letters_left(result):
         problems.append("the letters typed during start were still in the prompt")
@@ -235,14 +262,14 @@ def read_stream(result: dict[str, Any], _: Program) -> dict[str, Any]:
         problems.append(f"the server sent {rate:.0f} tokens a second")
     if result["window_ended_at"] / 1e9 > turn["answered_at"]:
         problems.append("the stream ended before the measurement did")
-    if shown is None:
-        problems.append("the end of the answer never showed on the screen")
-    if problems or shown is None:
+    if missed := shown.count(math.inf):
+        problems.append(f"{missed} of the {len(shown)} headings of the answer never showed on the screen")
+    if problems:
         return _failed(*problems)
     return {
         "stream_cpu_percent": result["stream_cpu_percent"],
         "stream_kb_per_second": result["stream_bytes"] / result["stream_seconds"] / 1024,
-        "end_shown_after_ms": shown / 1e6 - turn["answered_at"] * 1000,
+        "shown_after_ms": statistics.median(shown),
     }
 
 
@@ -250,9 +277,10 @@ READERS = {"version": read_version, "session": read_session, "stream": read_stre
 
 
 def read(kind: str, result: dict[str, Any], program: Program) -> dict[str, Any]:
-    """The numbers of one run, or the reason why there are none."""
+    """The numbers of one run, or the reason why there are none, with the program's own last words."""
     if "failed" in result:
-        return _failed(result["failed"])
+        words = " ".join(result["screen"].screen_at().split())[-200:] if "screen" in result else ""
+        return _failed(result["failed"] + (f'. It said: "{words}"' if words else ""))
     return READERS[kind](result, program)
 
 
@@ -261,7 +289,7 @@ def summary(samples: Sequence[dict[str, Any]]) -> dict[str, dict[str, float]]:
     values: dict[str, list[float]] = {}
     for sample in samples:
         for name, value in sample.items():
-            if isinstance(value, (int, float)):
+            if name != "repeat" and isinstance(value, (int, float)):
                 values.setdefault(name, []).append(value)
     return {
         name: {"median": statistics.median(found), "low": min(found), "high": max(found), "runs": len(found)}
@@ -310,28 +338,11 @@ def machine() -> dict[str, Any]:
     }
 
 
-def _commit() -> str:
-    done = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False)
-    return done.stdout.strip() or "unknown"
-
-
-def blinkcode() -> Program:
-    """Blink Code has no release, so it is built from this checkout, as soon as it holds a program."""
-    listed = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-        cwd=ROOT.parent, capture_output=True, text=True, check=True,
-    )  # fmt: skip
-    targets = [
-        target
-        for package in json.loads(listed.stdout)["packages"]
-        for target in package["targets"]
-        if "bin" in target["kind"] and target["name"] == "blinkcode"
-    ]
-    if not targets:
-        raise NotThere(f"There is no `blinkcode` program in the code at {_commit()[:7]} yet.")
-    raise NotImplementedError(
-        "Blink Code can be built now: add it to programs.toml, with settings for a model server."
-    )
+def _commit(*paths: str) -> str:
+    """The commit measured, or the last one that changed these paths."""
+    command = ["git", "log", "-1", "--format=%H", "--", *paths]
+    done = subprocess.run(command, cwd=ROOT.parent, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
 
 
 async def measure_all(chosen: Sequence[Program], repeats: int, idle: float) -> dict[str, Any]:
@@ -372,17 +383,19 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True, help="write the result file here")
     options = parser.parse_args()
     known = programs()
-    if unknown := set(options.only or []) - {*known, "blinkcode"}:
+    if unknown := set(options.only or []) - set(known):
         parser.error(f"unknown programs: {', '.join(sorted(unknown))}")
-    chosen = [program for key, program in known.items() if not options.only or key in options.only]
+    chosen = [
+        replace(program, version=f"{_source_version()}, main at {_commit('crates', 'Cargo.lock')[:7]}")
+        if program.from_source
+        else program
+        for key, program in known.items()
+        if not options.only or key in options.only
+    ]
     described = machine()
     for program in chosen:
         build(program)
     samples = asyncio.run(measure_all(chosen, options.repeats, options.idle))
-    try:
-        blinkcode()
-    except NotThere as reason:
-        missing = {"label": "Blink Code", "not_there": str(reason)}
     result = {
         "schema": 1,
         "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -394,18 +407,15 @@ def main() -> None:
         "model": MODEL,
         "tokenizer": f"{tokens.REPOSITORY}@{tokens.REVISION[:7]}",
         "programs": {
-            "blinkcode": missing,
-            **{
-                program.key: {
-                    "label": program.label,
-                    "version": program.version,
-                    "note": program.note,
-                    "download_bytes": download_bytes(program),
-                    "summary": summary(samples[program.key]),
-                    "samples": samples[program.key],
-                }
-                for program in chosen
-            },
+            program.key: {
+                "label": program.label,
+                "version": program.version,
+                "note": program.note,
+                "download_bytes": None if program.from_source else download_bytes(program),
+                "summary": summary(samples[program.key]),
+                "samples": samples[program.key],
+            }
+            for program in chosen
         },
     }
     options.out.parent.mkdir(parents=True, exist_ok=True)

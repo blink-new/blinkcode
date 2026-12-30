@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  # The merge queue tests each pull request together with those ahead of it.
+  merge_group:
   push:
     branches: [main]
 
@@ -49,3 +51,12 @@ jobs:
       - run: uv run ruff check . && uv run ruff format --check .
       - run: uv run pytest
       - run: uv run python -m blinkcode_bench.report --check
+
+  # The limits of docs/performance.md. Each lives in a test file called `load`.
+  limits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --workspace --locked --cargo-profile limits --run-ignored only -E 'binary(load)' --no-capture

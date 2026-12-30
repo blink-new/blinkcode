@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ SPEED_ROWS = (
     ("memory_after_start_mb", "Memory after start", "MB", 0),
     ("memory_after_calls_mb", "Memory after 24 tool calls", "MB", 0),
     ("stream_cpu_percent", "CPU while 1,000 tokens a second stream in", "% of a core", 0),
+    ("shown_after_ms", "From a word sent to the word on the screen, in that stream", "ms", 0),
     ("idle_cpu_percent", "CPU while idle", "% of a core", 1),
     ("idle_bytes_per_minute", "Written to the terminal while idle", "bytes a minute", 0),
     ("step_ms", "From a tool call to the next request, `cat` included", "ms", 0),
@@ -49,10 +51,6 @@ def _row(cells: list[str]) -> str:
     return f"| {' | '.join(cells)} |"
 
 
-def _version(program: dict[str, Any]) -> str:
-    return program.get("version") or "not built yet"
-
-
 def speed_section(result: dict[str, Any]) -> list[str]:
     programs = list(result["programs"].values())
     machine = result["machine"]
@@ -61,29 +59,24 @@ def speed_section(result: dict[str, Any]) -> list[str]:
         f"{result['repeats']} rounds, each run in a new container without a login. "
         "Each cell is the median, with the lowest and the highest run.",
         "",
-        _row(["", *(f"{program['label']}<br>{_version(program)}" for program in programs)]),
+        _row(["", *(f"{program['label']}<br>{program['version']}" for program in programs)]),
         _row(["---", *("---:" for _ in programs)]),
     ]
     for name, label, unit, digits in SPEED_ROWS:
         title = f"{label}, {unit}" if unit else label
         lines.append(_row([title, *(_cell(program, name, digits) for program in programs)]))
     sizes = [
-        f"{program['download_bytes'] / 1e6:,.0f}" if "download_bytes" in program else EMPTY
+        f"{program['download_bytes'] / 1e6:,.0f}" if program["download_bytes"] else EMPTY
         for program in programs
     ]
     lines += [_row(["Download for 64-bit Linux, MB", *sizes]), ""]
     for program in programs:
-        if reason := program.get("not_there"):
-            lines += [f"**{program['label']}: not measured yet.** {reason}", ""]
-        if note := program.get("note"):
+        if note := program["note"]:
             lines += [f"**{program['label']}:** {note}", ""]
-        problems = [s for s in program.get("samples", []) if "problem" in s]
-        if problems:
-            lines += [
-                f"**{program['label']}:** {len(problems)} of {len(program['samples'])} runs gave no number. "
-                f"First reason: {problems[0]['problem']}.",
-                "",
-            ]
+        reasons = Counter(sample["problem"] for sample in program["samples"] if "problem" in sample)
+        for reason, times in reasons.items():
+            runs = f"{times} of {len(program['samples'])} runs"
+            lines += [f"**{program['label']}, {runs} without a number:** {reason}", ""]
     virtual = (
         ""
         if machine["virtual_machine"] == "none"

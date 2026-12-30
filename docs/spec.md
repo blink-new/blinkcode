@@ -24,9 +24,26 @@ It is for a developer who runs coding agents for hours a day and wants open mode
 | Environment | `BLINKCODE_*`; `BLINKCODE_HOME` moves settings and data together, for tests |
 | Sign-in shared with the `blink` CLI | `~/.config/blink/config.toml` |
 
-Settings are JSON with comments. A wrong key or value is reported with its line and ignored; the rest still applies. **Precedence, strongest first:** company policy, command line, project local, project, user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins.
+Settings are JSON with comments. A wrong key or value is reported with its line and left out; the rest still applies. Every value knows its file and line. [settings.schema.json](settings.schema.json) is made from the code and completes keys in an editor.
+
+**Precedence, strongest first:** company policy, command line, `BLINKCODE_*` variables, project local, project (the nearest folder first), user, defaults. Lists of permission rules add up across levels, and a `deny` anywhere wins. Of a spending limit the smallest counts. A person's own "off" beats a project's "on".
+
+**A mistake never switches off a protection.** This holds for `deny`, `ask`, the sandbox, spending limits and company policy:
+- A misspelled key such as `dney` is read as the one that was meant, and the person is told.
+- If a refusal can't be read at all, or the file is cut off, the program becomes careful until it is corrected: no allow rule counts, the sandbox stays on, and every call is asked about.
+- A company policy with any mistake in it stops the start, and the message names the file.
+- A file that breaks while a session runs keeps its last good content.
 
 **No migration.** Where another tool's public format exists, we read it as it is: `AGENTS.md`, `CLAUDE.md`, `.claude/{settings.json,agents,skills,commands,rules}`, `.agents/skills`, `.mcp.json`. Our own file wins over a foreign one with the same name. The `/context` screen shows which file each instruction came from.
+
+**Instruction files**, in the order the model gets them, where a later one counts more: the company's; yours (`~/.config/blinkcode/AGENTS.md`, `~/.claude/CLAUDE.md`, and `rules/`); then each folder from the root of the repository down to where you work: `AGENTS.md`, `CLAUDE.md`, the same in `.blinkcode` and `.claude`, their `rules/*.md`, and `AGENTS.local.md` and `CLAUDE.local.md`.
+- Nothing above the repository is read. A deeper folder's files are read when work gets there, except in folders of dependencies such as `node_modules` and `vendor`.
+- `@path` imports a file, five steps deep at most, each file once. A project can import a file outside itself only after you said yes to that file. Keys, logins and `.env` files are never read, and neither is an address.
+- One file gives at most 64 KB and all together 160 KB. What was cut is told to you and to the model.
+- Characters nobody can see are written out, so you can read everything the model gets.
+- A change during a session is added at the end of the conversation, so the cache stays.
+
+**Notes** the agent keeps are Markdown files under `memory/`, never in the repository: one folder for you, one for each project. Worktrees share the notes of their main folder; clones have their own. `MEMORY.md` lists them, newest first, and the model gets the first 200 lines. Nothing that looks like a key is saved.
 
 ## Parts
 
@@ -67,12 +84,18 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 1. Collect the prompt, attachments, and notes about what changed since the last turn.
 2. Send the request. The system prompt and tool list stay byte for byte the same during a session, and history is only added to. This is what makes caching work.
 3. Stream the answer to the screen. An answer that ends without a finish reason is a failure to retry, never a finished turn.
-4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side.
+4. For each tool call: repair and validate the arguments (`prepare`), run `PreToolUse` hooks, ask `access`, ask the permission engine, run it, run `PostToolUse` hooks. A hook comes first because it may change the arguments, and what is asked is what runs. Calls that only read run side by side, ten at a time; the others run one after another. The same writing call twice in one answer runs once.
 5. Send results back, and any message the person typed meanwhile. Repeat until the model stops calling tools.
 6. If files changed, and the profile says so, a fresh reviewer with the same model checks the work against the task once.
 7. End with a receipt: the commands that proved the work as it is now, what nothing proved, what the reviewer said, the files, the tokens and the dollars. A claim without a check is shown as unproved.
 
 **Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
+
+**Answers that aren't one.** An empty answer is asked for twice more. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
+
+**Limits** count model calls for one prompt, and dollars and tokens for the whole session. The least a call will cost is set aside before it is sent, so agents that work side by side can't cross a limit together. Without a known price a limit in dollars refuses to start.
+
+**Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
 **Compaction** first clears old tool output, then summarises. It begins at 90% of the context window or a size the person sets, is prepared before it is needed, keeps the person's own messages word for word, and shows its summary. The full history stays in the session file.
 
@@ -112,11 +135,13 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command. A command that fails because of the sandbox can ask to run outside it, with a reason.
 
-**Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings.
+**Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
+
+**Company policy** is `managed.json`, then `managed.d/*.json` in order of name. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits.
 
 ## Files on disk
 
-**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is dropped and reported. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
+**Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search, and can be rebuilt from the files at any time.
 
 **Changes:** before a file is changed its old content is saved, once per content, compressed. A command that may write is covered by comparing the project before and after it. Undo and redo move files and conversation together, or either alone. They work without Git, never touch Git's own state, and stay under a disk limit.
 

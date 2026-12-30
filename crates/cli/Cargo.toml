@@ -1,0 +1,18 @@
+[package]
+name = "blinkcode"
+description = "The program: its commands, and what connects the parts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { version = "4", default-features = false, features = ["derive", "error-context", "help", "std", "suggestions", "usage"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

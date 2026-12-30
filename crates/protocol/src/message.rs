@@ -84,6 +84,25 @@ impl Message {
         })
     }
 
+    /// Makes room: long tool results are replaced by a line that says so. Whoever replays a
+    /// session does the same, so that a resumed conversation is byte for byte what it was.
+    pub fn clear_results(&mut self) {
+        const CLEARED: &str = "[This result was cleared to make room. Run the call again if you need it.]";
+        for part in &mut self.parts {
+            let Part::ToolResult(result) = part else { continue };
+            let size: usize = result
+                .content
+                .iter()
+                .map(|content| match content {
+                    ToolContent::Text { text } | ToolContent::Image { data: text, .. } => text.len(),
+                })
+                .sum();
+            if size > 4 * CLEARED.len() {
+                result.content = vec![ToolContent::Text { text: CLEARED.into() }];
+            }
+        }
+    }
+
     /// The visible text, without thinking, images or tool traffic.
     pub fn plain_text(&self) -> String {
         self.parts
@@ -108,5 +127,26 @@ impl ToolResult {
 
     pub fn error(call_id: impl Into<String>, text: impl Into<String>) -> Self {
         Self { is_error: true, ..Self::ok(call_id, text) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_results_are_cleared_and_short_ones_stay() {
+        let long = ToolResult::error("a", "x".repeat(5_000));
+        let short = ToolResult::ok("b", "done");
+        let text = Part::Text { text: "y".repeat(5_000) };
+        let parts = vec![Part::ToolResult(long), Part::ToolResult(short.clone()), text.clone()];
+        let mut message = Message { role: Role::Tool, parts };
+        message.clear_results();
+        let Part::ToolResult(cleared) = &message.parts[0] else { panic!() };
+        assert!(cleared.is_error && cleared.call_id == "a" && cleared.content.len() == 1);
+        assert_eq!(message.parts[1..], [Part::ToolResult(short), text]);
+        let once = message.clone();
+        message.clear_results();
+        assert_eq!(message, once);
     }
 }

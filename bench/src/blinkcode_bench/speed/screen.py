@@ -34,6 +34,15 @@ class Replay:
                 break
         return found
 
+    def first_seen(self, pattern: re.Pattern[str]) -> dict[str, int]:
+        """When each different match of the pattern's group was first on the screen."""
+        seen: dict[str, int] = {}
+        for at, screen in self._play():
+            for line in screen.display:
+                for match in pattern.finditer(line):
+                    seen.setdefault(match[1], at)
+        return seen
+
     def screen_at(self, moment: int | None = None) -> str:
         """The visible text at that moment, or at the end."""
         shown: list[str] = []

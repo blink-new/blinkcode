@@ -1,0 +1,28 @@
+{
+  "family": "qwen",
+  "match": ["qwen", "qwen2", "qwen3", "qwen4", "qwq"],
+  "sources": [
+    "https://huggingface.co/Qwen/Qwen4-35B-A3B (2026-12-30): thinking is kept between turns by default",
+    "https://core.blink.new/api/v1/ai/models (2026-12-30): effort words"
+  ],
+  "formats": ["chat", "messages", "responses"],
+  "effort": { "values": ["none", "low", "high", "xhigh"], "instead": { "medium": "high" } },
+  "thinking": "optional",
+  "temperature": "send",
+  "replay": "keep",
+  "parallel_tool_calls": true,
+  "edit": "replace",
+  "output_tokens": 65536,
+  "system_midway": false,
+  "review": true,
+  "tool_call_marks": ["<tool_call>", "<function="],
+  "think_tags": true,
+  "variants": [
+    {
+      "match": ["qwen2", "qwen3", "qwen-3", "qwq"],
+      "notes": "Many sizes on many servers, with limits from 8,192 up. The provider decides.",
+      "effort": { "values": [] },
+      "output_tokens": null
+    }
+  ]
+}
