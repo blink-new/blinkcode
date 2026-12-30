@@ -12,8 +12,9 @@ use std::{
 
 use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
-    Access, Decision, Effort, EventBody, Masker, Part, PermissionMode, PlanAnswer, Question, RuleScope, Todo,
-    ToolCall, ToolSpec,
+    Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
+    RuleScope, Todo, ToolCall, ToolSpec,
+    report::{ContextKind, UsageReport},
 };
 use serde_json::Value;
 use tokio::{
@@ -39,6 +40,8 @@ pub(crate) struct Shared {
     pub parts: Parts,
     pub outbox: Outbox,
     pub meter: Arc<Meter>,
+    /// Who used what, for the person who asks.
+    pub usage: Mutex<UsageReport>,
     pub masker: Masker,
     pub retry: RetryPolicy,
     pub hooks: Arc<HookSet>,
@@ -46,12 +49,16 @@ pub(crate) struct Shared {
     pub evidence: Evidence,
     /// How changes are reviewed. `None` when they are not.
     pub review: Option<ReviewOptions>,
+    /// The model that reviews. `None` is the one that does the work.
+    pub reviewer: Option<String>,
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
+    /// What we add to every beginning: kinds of agents, and tools that are only named.
+    pub lists: Vec<String>,
     /// The instruction files alone.
     #[expect(dead_code, reason = "the swarm is its first user")]
     pub instructions: Option<String>,
@@ -66,6 +73,8 @@ pub(crate) struct Shared {
     pub cwd: PathBuf,
     /// Whether a person is there to answer questions.
     pub attended: bool,
+    /// A prompt runs that came by itself, so nobody may be looking.
+    pub is_alone: AtomicBool,
     pub mode: Mutex<PermissionMode>,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
@@ -97,6 +106,11 @@ pub(crate) struct Answered {
 }
 
 impl Shared {
+    /// Whether a question would reach somebody now.
+    pub fn is_attended(&self) -> bool {
+        self.attended && !self.is_alone.load(Ordering::Relaxed)
+    }
+
     /// Ends every wait for a provider.
     pub fn try_now(&self) {
         *lock(&self.quiet_until) = None;
@@ -194,6 +208,20 @@ impl Shared {
         }
     }
 
+    /// What the person writes while a plan waits for an answer is what they think of the plan.
+    pub fn object_to_plan(&self, parts: &[Part]) -> bool {
+        let words: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| if let Part::Text { text } = part { Some(text.as_str()) } else { None })
+            .collect();
+        let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
+        let open = lock(&self.open).iter().find(|(_, open)| is_plan(open)).map(|(id, _)| id.to_string());
+        // A picture can't go along in an answer, so such a prompt waits for its turn.
+        let Some(id) = open.filter(|_| words.len() == parts.len()) else { return false };
+        self.answer_plan(&id, PlanAnswer::Revise { feedback: Some(words.join("\n")) });
+        true
+    }
+
     fn take_request(&self, request_id: &str, fits: impl Fn(&OpenRequest) -> bool) -> Option<OpenRequest> {
         let id: u64 = request_id.parse().ok()?;
         let mut open = lock(&self.open);
@@ -270,12 +298,14 @@ pub(crate) enum Input {
     Aside(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
+    /// The person wants to know what fills the context.
+    Look,
 }
 
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_))
+        !matches!(self, Self::Aside(_) | Self::Look)
     }
 }
 
@@ -306,6 +336,10 @@ pub(crate) struct AgentHost {
     pub always_background: bool,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
+    /// What the next request holds because of a skill or a server, in tokens.
+    pub extras: Mutex<BTreeMap<(ContextKind, String), u64>>,
+    /// What was sent last, to go on from in another place.
+    pub last_request: Mutex<Option<ModelRequest>>,
     /// The last answer is there, and only the end of the turn is left.
     pub is_ending: AtomicBool,
     /// Calls that really ran.
@@ -347,6 +381,8 @@ impl AgentHost {
                 own_mode: None,
                 always_background: false,
                 heard: Mutex::default(),
+                extras: Mutex::default(),
+                last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
                 me: me.clone(),
@@ -380,6 +416,7 @@ impl AgentHost {
 
     /// Like `emit`, and returns the number of the event.
     pub fn record(&self, body: EventBody) -> u64 {
+        lock(&self.shared.usage).take(self.id.as_deref(), &body);
         self.shared.outbox.emit(self.id.as_deref(), body)
     }
 
@@ -425,6 +462,14 @@ impl AgentHost {
         lock(&self.inbox).iter().any(Input::wakes)
     }
 
+    /// Takes out the wish to see what fills the context. True when there was one.
+    pub fn has_look(&self) -> bool {
+        let mut inbox = lock(&self.inbox);
+        let before = inbox.len();
+        inbox.retain(|input| *input != Input::Look);
+        inbox.len() < before
+    }
+
     pub fn has_prompt(&self) -> bool {
         lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
     }
@@ -448,7 +493,7 @@ impl SessionHost for AgentHost {
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
-        if !self.shared.attended {
+        if !self.shared.is_attended() {
             return Err(ToolError::Failed(
                 "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed."
                     .into(),
@@ -481,9 +526,11 @@ impl SessionHost for AgentHost {
             return failed("The plan is empty. Write it as Markdown.");
         }
         if self.mode() != PermissionMode::Plan {
-            return failed("Plan mode is off, so there is nothing to approve. Go on with the work.");
+            return failed(
+                "Plan mode is off, so no plan was shown and none was approved. You have the same rights as before.",
+            );
         }
-        if !self.shared.attended {
+        if !self.shared.is_attended() {
             return Ok(ToolOutput::text(
                 "Nobody is here to approve it. Don't change anything. End now, with the whole plan as your answer.",
             ));
