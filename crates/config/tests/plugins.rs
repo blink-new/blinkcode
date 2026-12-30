@@ -125,7 +125,7 @@ fn a_plugin_of_a_marketplace_brings_all_its_parts() {
     assert!(world.load().find_extensions(&[]).skill("tool:hello").is_some());
 }
 
-/// AGENT-393, CC-896: one switch takes away the skills, the hooks and the servers.
+/// AGENT-393, CC-396: one switch takes away the skills, the hooks and the servers.
 #[test]
 fn a_plugin_that_is_off_does_nothing() {
     let world = World::new();
