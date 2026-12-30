@@ -76,9 +76,17 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
          `sudo apt install bubblewrap`",
     )?;
     let locks = crate::folders::cache().join("locks");
-    // Which places are missing, and that they stay so, is settled in one go.
-    let turn = Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?;
-    turn.sweep();
+    // Which places are missing, and that they stay so, is settled in one go. A command that can
+    // write nowhere can make none of them. It still clears away what a killed run left, and where
+    // none has been it leaves no file of ours behind.
+    let turn = if confined.writable.is_empty() && !locks.join("made").is_dir() {
+        None
+    } else {
+        Some(Placeholders::turn(&locks).map_err(|error| format!("{}: {error}", locks.display()))?)
+    };
+    if let Some(turn) = &turn {
+        turn.sweep();
+    }
     let mut hidden = confined.hidden.to_vec();
     hidden.push(locks.clone());
     // Nothing can be laid over what isn't there, and most of the list isn't.
@@ -92,9 +100,13 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         ours: confined.ours,
         homes: confined.homes,
         kept: &[crate::folders::cache()],
-        is_placeholder: &|place| turn.is_placeholder(place),
+        is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
     })?;
-    let placeholders = turn.hold(&plan.missing)?;
+    let placeholders = match turn {
+        Some(turn) => turn.hold(&plan.missing)?,
+        None if plan.missing.is_empty() => Placeholders::default(),
+        None => return Err("a place has to be kept from being made, and nothing is writable".into()),
+    };
 
     let mut options = Options::default();
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-net"]);
@@ -213,7 +225,7 @@ pub fn explain(said: &str) -> String {
     let is_refused =
         ["uid map", "new namespace", "user namespace", "RTM_NEWADDR"].iter().any(|w| said.contains(w));
     if is_refused && on("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "1") {
-        return "AppArmor keeps bubblewrap from making a sandbox. Allow it with `sudo apt install \
+        return "AppArmor keeps bubblewrap from making a sandbox until you run `sudo apt install \
                 apparmor-profiles && sudo ln -s /usr/share/apparmor/extra-profiles/bwrap-userns-restrict \
                 /etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict`"
             .into();

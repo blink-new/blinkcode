@@ -11,7 +11,7 @@ use serde_json::json;
 use support::{person::*, *};
 
 fn ready(stage: &Stage, more: &[(&str, &str)]) -> Terminal {
-    let terminal = open(stage, &[], more);
+    let terminal = open(stage, person::ASKS, more);
     terminal.wait_for("Model    model").unwrap();
     terminal
 }

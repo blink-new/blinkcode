@@ -165,7 +165,7 @@ def read(job: Path) -> Finished | None:
         return Finished(
             reward=rewards.get("reward"),
             exception=trouble.get("exception_type"),
-            message=(trouble.get("exception_message") or "")[:500],
+            message=_shortened(trouble.get("exception_message") or ""),
             agent_ran=bool((result.get("agent_execution") or {}).get("started_at")),
             agent_ended=_moment((result.get("agent_execution") or {}).get("finished_at")),
             agent_seconds=_seconds(result.get("agent_execution")),
@@ -173,6 +173,11 @@ def read(job: Path) -> Finished | None:
             trajectory=trajectory if trajectory.exists() else None,
         )
     return None
+
+
+def _shortened(message: str) -> str:
+    """Its beginning and its end: Harbor begins with the whole command, and the reason comes last."""
+    return message if len(message) <= 1000 else f"{message[:200]} … {message[-800:]}"
 
 
 def _moment(text: str | None) -> float | None:
