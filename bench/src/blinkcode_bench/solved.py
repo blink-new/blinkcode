@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import analysis
+from . import analysis, answers
 from .analysis import Analysis, ArmResult, Design, Interval
 
 OURS = "blinkcode"
@@ -27,6 +27,8 @@ def add(run: Path, results: Path) -> Path:
         for private in (str(run.resolve()), str(Path.home())):
             text = text.replace(private, "~")
         (target / name).write_text(text, encoding="utf-8")
+    if verdicts := answers.reviewed(run):
+        (target / "reviewed.json").write_text(json.dumps(verdicts, indent=1) + "\n", encoding="utf-8")
     return target
 
 
@@ -61,7 +63,9 @@ def _table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
 
 
 def _arm_row(name: str, arm: ArmResult, benchmarks: Sequence[str]) -> list[str]:
-    counts = [arm.outcomes.get(kind, 0) for kind in ("solved", "failed", "harness_failed", "timed_out")]
+    counts = [
+        arm.outcomes.get(kind, 0) for kind in ("solved", "failed", "looked_up", "harness_failed", "timed_out")
+    ]
     return [
         name,
         f"**{arm.solve_rate:.1%}**",
@@ -102,13 +106,17 @@ def section(folder: Path) -> list[str]:
     title = [f"### {_SETS[described['set']]}", ""]
     if not rows:
         return [*title, "**Not measured yet.**", ""]
+    rows, unread = answers.apply(rows, answers.reviewed(folder))
+    if unread:
+        said = f"{len(unread)} solved trials show signs of a looked-up answer and nobody has read them"
+        return [*title, f"**No result yet:** {said}, such as `{unread[0]}`.", ""]
     date = datetime.fromtimestamp(rows[0]["at"], UTC).date().isoformat()
     try:
         found = analysis.analyse(design, rows, OURS)
     except analysis.Incomplete as reason:
         return [*title, f"**Not finished:** {reason}. A run with missing trials shows no result.", ""]
     benchmarks = sorted({benchmark for benchmark, _ in design.tasks})
-    head = ["", "Solved", *benchmarks, "solved", "failed", "harness failed", "out of time"]
+    head = ["", "Solved", *benchmarks, "solved", "failed", "looked up", "harness failed", "out of time"]
     head += ["provider failed", "machine failed", "no score", "Dollars a trial", "Minutes a trial"]
     lines = [
         *title,

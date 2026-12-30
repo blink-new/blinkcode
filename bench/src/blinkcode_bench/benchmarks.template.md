@@ -14,8 +14,9 @@ Made by `bench/` from its result files; don't edit it by hand. What isn't measur
 - **The solve rate** is the mean over the tries of a task, the tasks of a benchmark, and the two benchmarks. The comparisons with Claude Code and OpenCode were named before the run; the others are secondary.
 - **The test** pairs the harnesses by task and flips the sign of whole tasks, 10,000 times. The interval draws whole tasks, also 10,000 times. Holm's method corrects the two named comparisons.
 - **The words follow the numbers.** Within 5 points on both sides counts as about the same. A wider interval around 0 allows no ranking.
+- **A looked-up answer counts as failed.** Terminal-Bench tasks allow the internet, and their solutions are public. Every solved trial is searched for signs of that, a person reads those that show one, and until then the run has no result.
 
-**What isn't known:** whether a model has seen a public task before. Terminal-Bench tasks allow the internet, so a harness could look for answers there. Every trial keeps its trajectory, and nothing searches them for that yet.
+**What isn't known:** whether a model has seen a public task while it was trained.
 
 ### Repeat it
 
