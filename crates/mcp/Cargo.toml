@@ -12,16 +12,17 @@ publish.workspace = true
 async-trait.workspace = true
 base64 = "0.23"
 blinkcode-api.workspace = true
+blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 process-wrap = { version = "11", features = ["tokio1"] }
-rmcp = { version = "3.17.1", default-features = false, features = ["client", "elicitation"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "elicitation", "transport-streamable-http-client-reqwest"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
-url = "2"
+url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 which = "8"

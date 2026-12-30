@@ -14,6 +14,11 @@ pub fn note(text: &str) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
+/// Progress on one line, in place of what the last call wrote there. Only for a terminal.
+pub fn over(text: &str) {
+    let _ = write!(io::stderr(), "\r\x1b[K{text}").and_then(|()| io::stderr().flush());
+}
+
 /// A failure, in one or two sentences: what happened, and what to do.
 pub fn error(text: &str) {
     // Nobody reads it any more when this fails.

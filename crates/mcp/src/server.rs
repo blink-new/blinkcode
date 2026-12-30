@@ -2,6 +2,7 @@
 
 use std::{
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -24,6 +25,14 @@ use crate::{
 
 /// How long the lists a server offered count without asking it again.
 const LISTS_LAST: Duration = Duration::from_secs(24 * 60 * 60);
+/// When to try a server with an address again.
+const COMES_BACK: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+];
 /// Several changes in a row are read once.
 const SETTLE: Duration = Duration::from_millis(100);
 
@@ -69,6 +78,23 @@ struct Live {
     looked: bool,
     /// Stops a start that is under way.
     halt: CancellationToken,
+    /// What the server said about the sign-in it wants.
+    challenge: Option<String>,
+    /// Another try may help.
+    again: bool,
+}
+
+impl Live {
+    fn fail(&mut self, failure: &Failure) {
+        self.again = failure.again;
+        self.output.clone_from(&failure.output);
+        self.challenge.clone_from(&failure.challenge);
+        self.phase = if failure.challenge.is_some() {
+            Phase::NeedsSignIn
+        } else {
+            Phase::Failed(failure.reason.clone())
+        };
+    }
 }
 
 /// Counts as a server that is starting until it is dropped.
@@ -87,6 +113,7 @@ enum Phase {
     Connecting,
     Connected,
     Failed(String),
+    NeedsSignIn,
 }
 
 /// Why a server may not run.
@@ -179,6 +206,7 @@ impl Server {
             (Ok(()), Phase::Connecting) => ServerState::Connecting,
             (Ok(()), Phase::Connected) => ServerState::Connected,
             (Ok(()), Phase::Failed(reason)) => ServerState::Failed { reason: reason.clone() },
+            (Ok(()), Phase::NeedsSignIn) => ServerState::NeedsSignIn,
         };
         let off = choices.disabled_tools.get(&self.entry.name);
         let config = self.config.as_ref().ok();
@@ -256,9 +284,36 @@ impl Server {
         if let Some(connection) = self.live().connection.clone().filter(|connection| connection.is_alive()) {
             return Ok(connection);
         }
-        self.start_now()
-            .await
-            .map_err(|failure| Error::Unavailable { server: self.entry.name.clone(), reason: failure.reason })
+        let server = self.entry.name.clone();
+        self.start_now().await.map_err(|failure| match failure.challenge {
+            Some(_) => Error::NeedsSignIn { server },
+            None => Error::Unavailable { server, reason: failure.reason },
+        })
+    }
+
+    /// Start it, and try again by itself while that can help. For a server nobody waits for.
+    /// Boxed, because a connection that ends calls it again.
+    pub(crate) fn bring_up(
+        self: Arc<Self>,
+        starting: Option<Starting>,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let halt = self.live().halt.clone();
+            // A failure is in its status.
+            self.connected().await.ok();
+            drop(starting);
+            for wait in COMES_BACK {
+                if !std::mem::take(&mut self.live().again) {
+                    return;
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = halt.cancelled() => return,
+                    () = self.shared.closing.cancelled() => return,
+                }
+                self.connected().await.ok();
+            }
+        })
     }
 
     async fn start_now(self: &Arc<Self>) -> Result<Arc<Connection>, Failure> {
@@ -327,8 +382,7 @@ impl Server {
             }
             Err(failure) => {
                 let mut live = self.live();
-                live.phase = Phase::Failed(failure.reason.clone());
-                live.output = failure.output.clone();
+                live.fail(&failure);
                 live.connection = None;
                 Err(failure)
             }
@@ -371,20 +425,20 @@ impl Server {
             () = lists => {}
             () = self.shared.closing.cancelled() => connection.close().await,
         }
-        let mut live = self.live();
-        if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
-            live.connection = None;
-            live.phase = match connection.ending() {
-                Some(failure) => {
-                    live.output = failure.output;
-                    Phase::Failed(failure.reason)
-                }
+        let again = {
+            let mut live = self.live();
+            if live.connection.as_ref().is_some_and(|current| Arc::ptr_eq(current, &connection)) {
+                live.connection = None;
                 // It was stuck and we ended it. The next call starts it again.
-                None => Phase::Failed("it stopped answering and was ended".into()),
-            };
-        }
-        drop(live);
+                let stuck = || "it stopped answering and was ended".to_owned().into();
+                live.fail(&connection.ending().unwrap_or_else(stuck));
+            }
+            live.again
+        };
         self.shared.changed();
+        if again {
+            self.bring_up(None).await;
+        }
     }
 
     /// End its connection, if there is one, and wait until no process is left.
