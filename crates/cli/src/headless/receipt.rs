@@ -24,6 +24,7 @@ pub fn lines(receipt: &Receipt) -> Vec<String> {
         let word = if review.passed { "Review: passed" } else { "Review: problems" };
         lines.push(format!("{word}. {}", one_line(&review.summary)));
     }
+    lines.extend(receipt.not_reviewed.iter().map(|why| format!("Not reviewed: {}", one_line(why))));
     lines.push(total(receipt));
     lines
 }
@@ -73,6 +74,7 @@ mod tests {
             checks: vec![check("cargo test\n  --all", 0), check("cargo clippy\u{1b}[2J", 101)],
             unproved: vec!["The build is clean".into()],
             review: Some(Review { passed: false, summary: "A date in the past panics.".into() }),
+            not_reviewed: None,
             files: FileCount { changed: 2, created: 1, lines_added: 5, ..FileCount::default() },
             usage: Usage { input: 100, cache_read: 84, ..Usage::default() },
             cost: Some(Cost { usd: 0.1234, reported: true }),

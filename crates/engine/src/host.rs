@@ -56,7 +56,7 @@ pub(crate) struct Shared {
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
-    /// What every new conversation begins with, and the same without instruction files.
+    /// What the conversation of an agent begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
     /// What we add to every beginning: kinds of agents, and tools that are only named.
@@ -470,6 +470,17 @@ impl AgentHost {
         let before = inbox.len();
         inbox.retain(|input| *input != Input::Look);
         inbox.len() < before
+    }
+
+    /// Until the person has said something new.
+    pub async fn until_prompt(&self) {
+        loop {
+            let woken = self.woken.notified();
+            if self.has_prompt() {
+                return;
+            }
+            woken.await;
+        }
     }
 
     pub fn has_prompt(&self) -> bool {

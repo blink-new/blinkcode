@@ -16,6 +16,8 @@ use crate::{
 
 /// More of them than this is no summary.
 const MOST_CHECKS: usize = 8;
+/// What a judge reads of the output of a check, in bytes. The result stands at its end.
+const END_OF_OUTPUT: usize = 2_000;
 
 /// The commands and changes of a session, whichever agent made them.
 #[derive(Default)]
@@ -40,6 +42,8 @@ struct Checked {
     found: Vec<Found>,
     /// `Some(None)` when it ran no test at all.
     summary: Option<Option<String>>,
+    /// The end of what it printed.
+    said: String,
     began: u64,
 }
 
@@ -125,7 +129,33 @@ impl Evidence {
         }
         state.checks.retain(|check| check.command != command);
         let summary = found.iter().any(|found| found.kind == Kind::Tests).then(|| summary(output)).flatten();
-        state.checks.push(Checked { command: command.into(), exit_code, found, summary, began });
+        state.checks.push(Checked {
+            command: command.into(),
+            exit_code,
+            found,
+            summary,
+            said: end_of(output),
+            began,
+        });
+    }
+
+    /// What ran after the last change and what it said, for somebody who judges the work.
+    pub fn in_words(&self) -> String {
+        let state = lock(&self.0);
+        let checks = state.checks.iter().filter(|check| check.is_proof());
+        let words =
+            checks.map(|check| format!("$ {}\n{}\nexit code {}", check.command, check.said, check.exit_code));
+        words.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// Whether a test or a build passed after the last change, and none failed.
+    pub fn is_shown_good(&self) -> bool {
+        let state = lock(&self.0);
+        let shows = |check: &&Checked| {
+            check.is_proof() && check.found.iter().any(|found| found.shown && found.kind != Kind::Lint)
+        };
+        state.checks.iter().any(|check| shows(&check))
+            && state.checks.iter().filter(|check| check.is_proof()).all(|check| check.exit_code == 0)
     }
 
     pub fn checks_so_far(&self) -> u64 {
@@ -196,7 +226,7 @@ impl Evidence {
             .collect();
         checks.drain(..checks.len().saturating_sub(MOST_CHECKS));
         let (usage, cost) = reading.since(&from.reading);
-        Receipt { checks, unproved, review, files, usage, cost }
+        Receipt { checks, unproved, review, not_reviewed: None, files, usage, cost }
     }
 }
 
@@ -227,6 +257,13 @@ impl State {
             "no command in this session showed that.".into()
         })
     }
+}
+
+fn end_of(output: &str) -> String {
+    let output = output.trim();
+    let from = output.len().saturating_sub(END_OF_OUTPUT);
+    let from = (from..=output.len()).find(|at| output.is_char_boundary(*at)).unwrap_or(0);
+    output[from..].to_owned()
 }
 
 fn short(command: &str) -> String {

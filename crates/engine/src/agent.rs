@@ -22,6 +22,7 @@ use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
     asides::Told,
+    change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
     filling::estimate_spec,
@@ -34,7 +35,7 @@ use crate::{
     receipt::Mark,
     record::{server_of, words_in},
     retry::{Failures, Next, random, wait},
-    review::{self, REVIEW},
+    review::{self, Material, REVIEW, ReviewWhen},
     unseen,
 };
 
@@ -94,6 +95,8 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
+    /// Or why nobody was asked.
+    not_reviewed: Option<String>,
 }
 
 /// Why a turn ends before the model is done.
@@ -160,6 +163,7 @@ impl Agent {
             has_begun: false,
             began: None,
             review: None,
+            not_reviewed: None,
         }
     }
 
@@ -228,7 +232,7 @@ impl Agent {
         let event = self.host.record(EventBody::TurnStarted { turn: self.turn });
         let shared = Arc::clone(&self.host.shared);
         let mark = shared.evidence.mark(event, shared.meter.read());
-        (self.began, self.review) = (Some(mark), None);
+        (self.began, self.review, self.not_reviewed) = (Some(mark), None, None);
         let outcome = match self.work(&cancel).await {
             Ok(outcome) => outcome,
             Err(Stop::Hook(text)) => {
@@ -285,7 +289,8 @@ impl Agent {
             }
             review
         });
-        let receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
+        receipt.not_reviewed = self.not_reviewed.take();
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -467,8 +472,23 @@ impl Agent {
         if change.is_empty() {
             return Ok(false);
         }
+        if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
+            self.not_reviewed = Some("small, and its tests passed".into());
+            return Ok(false);
+        }
         let task = self.words.last().cloned().unwrap_or_default();
-        let reviewed = self.host.review(&task, &change, options).await;
+        let checks = shared.evidence.in_words();
+        let material = Material { task: &task, change: &change, checks: &checks };
+        let reviewed = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Stop::Interrupted),
+            reviewed = self.host.review(material, options) => reviewed,
+            // The answer is there already. Whoever goes on doesn't wait for a second opinion.
+            () = self.host.until_prompt() => {
+                self.not_reviewed = Some("you went on before it was done".into());
+                return Ok(false);
+            }
+        };
         if cancel.is_cancelled() {
             return Err(Stop::Interrupted);
         }

@@ -18,6 +18,7 @@ mod answer;
 mod arguments;
 mod asides;
 mod calls;
+mod change;
 mod checks;
 mod compaction;
 mod crew;
@@ -45,6 +46,7 @@ mod toolbox;
 mod unseen;
 
 pub use arguments::parse_arguments;
+pub use change::NOT_SHOWN;
 pub use compaction::Compaction;
 pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
@@ -56,7 +58,7 @@ pub use ports::{
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
-pub use review::ReviewOptions;
+pub use review::{ReviewOptions, ReviewWhen};
 pub use session::{Agents, Resume, Session, SessionOptions};
 
 /// Locks without caring whether another thread panicked: the data is still whole, because

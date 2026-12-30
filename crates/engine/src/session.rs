@@ -177,6 +177,7 @@ impl Session {
             .into_iter()
             .flatten()
             .collect();
+        let for_agents = options.opening.clone();
         let all: Vec<String> = options.opening.into_iter().chain(lists.iter().cloned()).collect();
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
@@ -195,7 +196,7 @@ impl Session {
             plan: Mutex::default(),
             review: options.review,
             crew,
-            opening: opening.clone(),
+            opening: for_agents,
             facts: options.agents.facts,
             lists,
             instructions: options.agents.instructions,

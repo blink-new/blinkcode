@@ -239,7 +239,7 @@ async fn the_reviewer_changes_nothing() {
         stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": "a.txt"}))]));
         stage.model.push(Reply::tool_calls(&[("w", "Write", write), ("b", own.0, own.1)]));
         stage.model.push(Reply::text("Written."));
-        let settings = r#"{"review": {"auto": true}}"#;
+        let settings = r#"{"review": {"when": "always"}}"#;
         let args = ["-p", "Write a file", "--permission-mode", mode, "--settings", settings];
         let ended = stage.run(&args).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);

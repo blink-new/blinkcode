@@ -244,7 +244,7 @@ async fn a_change_is_reviewed_once_and_repaired() {
     stage.model.answer_to("Check the change against the task.", Reply::text(found));
     stage.model.push(edit("c3", "return b - a", "return abs(b - a)"));
     stage.model.push(Reply::text("days() works in both directions."));
-    let settings = r#"{"review": {"auto": true}}"#;
+    let settings = r#"{"review": {"when": "always"}}"#;
     let args = ["-p", "Count the days between two dates", "--permission-mode", "bypass"];
     let more = ["--output-format", "json", "--settings", settings];
     let ended = stage.run(&[&args[..], &more[..]].concat()).await;

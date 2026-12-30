@@ -377,8 +377,8 @@ settings! {
 
     /// A look at finished changes by an agent that hasn't seen the work.
     pub struct ReviewSettings {
-        /// Do it after every turn that changed files. Empty leaves it to the profile of the model.
-        auto "auto": Option<bool> = Replace, Trusted;
+        /// After which turns that changed files. Empty leaves it to the profile of the model.
+        when "when": Option<ReviewWhen> = Replace, Trusted;
         /// The model that reviews. Empty is the one that did the work.
         model "model": Option<String> = Replace, Trusted;
     }
@@ -490,6 +490,15 @@ words! {
         PersonOnly = "person-only" | "user-only" | "user-invocable-only",
         /// Nobody can use it, and the model never hears of it.
         Off = "off",
+    }
+
+    /// Which changes a fresh agent looks at.
+    pub enum ReviewWhen {
+        Always = "always",
+        /// Not a small one whose tests or build passed after the last edit.
+        #[default]
+        Large = "large",
+        Never = "never",
     }
 
     /// The form of requests to a provider.
