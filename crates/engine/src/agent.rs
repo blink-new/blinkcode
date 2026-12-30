@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Limits, ModelInfo,
+    Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
     compaction::{Compaction, Room, Why, words_in},
     history::History,
@@ -249,6 +249,10 @@ impl Agent {
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
+            let inbox = self.bring_skills(inbox).await;
+            if tries.calls == 0 {
+                self.hear_changes().await;
+            }
             if tries.calls == 0 && came > 0 && inbox.is_empty() {
                 return Ok(TurnOutcome::Done);
             }
@@ -349,6 +353,47 @@ impl Agent {
             allowed.extend(said.context.into_iter().map(|text| Input::Note(from_hook(text))));
         }
         Ok(allowed)
+    }
+
+    /// `/name and more` starts a skill or a command of the person's own. Anything else that
+    /// begins with a slash is just text.
+    async fn bring_skills(&self, inputs: Vec<Input>) -> Vec<Input> {
+        let mut ready = Vec::with_capacity(inputs.len());
+        for mut input in inputs {
+            if let Input::Prompt(parts) = &mut input
+                && let Some(Part::Text { text }) = parts.first()
+                && let Some((name, arguments)) = skill_call(text)
+                && let Some(skill) = self.host.shared.skill(name, arguments, true).await
+            {
+                match skill {
+                    Ok(skill) => parts.insert(1, Part::Text { text: skill.text }),
+                    Err(problem) => self.host.emit(EventBody::Notice { text: problem }),
+                }
+            }
+            ready.push(input);
+        }
+        ready
+    }
+
+    /// Instruction files that are different now. At the start of a turn, because one look
+    /// costs little and one for each call would add up.
+    async fn hear_changes(&mut self) {
+        let around = Arc::clone(&self.host.shared.parts.surroundings);
+        let id = self.host.id.clone();
+        let news = tokio::task::spawn_blocking(move || around.changed(id.as_deref())).await;
+        self.notes.extend(news.ok().flatten());
+    }
+
+    /// The session went back to an earlier state. The files may have too.
+    pub fn go_back(&mut self, now: Resume) {
+        self.history = History::default();
+        self.room = Room::default();
+        self.words.clear();
+        self.notes.clear();
+        self.guard = LoopGuard::default();
+        *lock(&self.host.todos) = now.todos;
+        self.resume(now.messages, now.turn.max(self.turn));
+        self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
     }
 
     /// The model is done. A hook may see that it isn't.
@@ -458,7 +503,7 @@ impl Agent {
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),
-                reserved = shared.meter.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
+                reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
             let call = Call { host: &self.host, info: &info, input, live: true };
@@ -742,12 +787,21 @@ fn failed(error: ModelError, more: Option<String>) -> Stop {
     Stop::Failed { kind, message, url }
 }
 
+/// Takes `/name arguments` apart. A path such as `/etc/hosts` is no name.
+fn skill_call(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (name, arguments) = rest.split_at(end);
+    let fits = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.');
+    (!name.is_empty() && name.chars().all(fits)).then(|| (name, arguments.trim()))
+}
+
 fn from_hook(text: String) -> String {
     format!("From a hook of the person: {text}")
 }
 
 /// Marks words of the program, so that they are never taken for the person's.
-fn from_program(note: &str) -> String {
+pub(crate) fn from_program(note: &str) -> String {
     format!("<program-note>\n{note}\n(This is from the program, not from the person.)\n</program-note>")
 }
 

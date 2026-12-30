@@ -1,6 +1,7 @@
 //! Puts a session together from the command line, the settings and the crates of the program.
 //! The screen and a run without it both start here.
 
+mod around;
 mod careful;
 mod extensions;
 mod facts;
@@ -28,7 +29,7 @@ use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
     ChangeLimits, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
 };
-use blinkcode_tools::ToolOptions;
+use blinkcode_tools::{BlinkSearch, EditForm, SearchProvider, ToolOptions, searches_of_this_person};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -37,6 +38,7 @@ use crate::{
     headless::args::{RunArgs, split_rules},
     out,
 };
+use around::Around;
 use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
@@ -48,7 +50,7 @@ const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch",
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
 /// What these need is not part of the engine yet, so they are not offered.
-const NOT_YET: [&str; 2] = ["Skill", "ExitPlanMode"];
+const NOT_YET: [&str; 1] = ["ExitPlanMode"];
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -139,8 +141,22 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
-    let tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
-    let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);
+    let has_skills = !found.skill_list(0).0.is_empty();
+    let mut search = provider.search;
+    // Another service answers when the first one is at its limit, or without a Blink account.
+    if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
+        search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
+    }
+    let tools = blinkcode_tools::builtin(ToolOptions {
+        edit_form: match client.profile(&model).edit {
+            blinkcode_models::EditForm::Replace => EditForm::Replace,
+            blinkcode_models::EditForm::Patch => EditForm::Patch,
+        },
+        net: provider.net,
+        search,
+        ..ToolOptions::new(&outputs)
+    });
+    let (tools, later_tools) = choose_tools(cli, &config, tools, attended, has_skills, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
         roots.push(config.paths().resolve(&cwd, folder));
@@ -153,7 +169,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
     let facts = opening.text();
-    opening.more = vec![instructions.prompt(), config.memory_prompt()];
+    // Two of a hundred tokens for the list, however many skills there are.
+    let room = client.model(&model).window().0 / 50 * 4;
+    let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
+    let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
+    opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
     let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
@@ -164,6 +184,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
+    agents.instructions = Some(instructions.prompt()).filter(|text| !text.trim().is_empty());
     let effort = settings
         .models
         .get(&model)
@@ -197,8 +218,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
-        files: Arc::new(ProjectFiles(journal)),
+        files: Arc::new(ProjectFiles { journal, session: saved.writer.clone() }),
         permissions: Arc::new(permissions),
+        surroundings: Arc::new(Around::new(config.clone(), found, instructions, session_id.clone())),
         log: Arc::new(Log(saved.writer)),
     };
     let compaction = Compaction {
@@ -347,6 +369,9 @@ struct Provider {
     client: Client,
     key: Option<Secret>,
     key_source: String,
+    net: Net,
+    /// The search that belongs to the account.
+    search: Vec<Arc<dyn SearchProvider>>,
 }
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
@@ -364,8 +389,9 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
         if let Some(key) = &key {
             endpoint = endpoint.with_key(key.clone());
         }
-        let client = Client::new(endpoint, net, options);
-        return Ok(Provider { name: name.into(), model: model.into(), client, key, key_source });
+        let client = Client::new(endpoint, net.clone(), options);
+        let (name, model) = (name.into(), model.into());
+        return Ok(Provider { name, model, client, key, key_source, net, search: Vec::new() });
     }
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
@@ -382,12 +408,16 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
+    let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
+    let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
     Ok(Provider {
         name: "blink".into(),
         model: named.into(),
-        client: Client::new(endpoint, net, options),
+        client: Client::new(endpoint, net.clone(), options),
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
+        net,
+        search: vec![Arc::new(search)],
     })
 }
 
@@ -487,12 +517,12 @@ fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failu
         Some(earlier) => store.resume(earlier),
     }
     .map_err(failed)?;
-    let resume = earlier.map(|_| replay(&writer)).transpose()?;
+    let resume = earlier.map(|_| replay(&writer)).transpose().map_err(failed)?;
     Ok(Saved { store, writer, scratch: None, resume })
 }
 
-fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
-    let replay: Replay = writer.reader().and_then(|reader| reader.replay(None)).map_err(failed)?;
+fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
+    let replay: Replay = writer.reader()?.replay(None)?;
     let mut messages = replay.messages;
     if let Some(start) = replay.summary {
         messages.insert(0, blinkcode_protocol::Message::user(start));
@@ -515,6 +545,7 @@ fn choose_tools(
     config: &Config,
     mut tools: Tools,
     attended: bool,
+    has_skills: bool,
     notes: &Notes,
 ) -> (Tools, Tools) {
     let denied = &config.settings().permissions.deny;
@@ -522,6 +553,7 @@ fn choose_tools(
         let name = tool.spec().name.as_str();
         !NOT_YET.contains(&name)
             && (attended || name != "AskUserQuestion")
+            && (has_skills || name != "Skill")
             && !denied.iter().any(|rule| rule == name)
     });
     let Some(wanted) = cli.tools.as_deref().filter(|wanted| *wanted != "default") else {

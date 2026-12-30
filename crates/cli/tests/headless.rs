@@ -4,12 +4,14 @@ mod support;
 
 use std::{process::Stdio, time::Duration};
 
+use tokio::io::AsyncWriteExt;
+
 use blinkcode_models::estimate_tokens;
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
 
-/// CX-041, OC-021
+/// F-0033, CX-041, OC-021
 #[tokio::test]
 async fn the_answer_is_printed_and_nothing_else() {
     let stage = Stage::new([Reply::text("It is a shop.")]).await;
@@ -45,7 +47,7 @@ async fn it_reads_and_edits_real_files() {
     assert!(last_text(&stage.asked()[1]).contains("hello wrold"));
 }
 
-/// CC-100
+/// F-0037, CC-100
 #[tokio::test]
 async fn json_output_has_the_keys_scripts_look_for() {
     let stage = Stage::new([Reply::text("Hi.")]).await;
@@ -73,10 +75,12 @@ async fn json_output_has_the_keys_scripts_look_for() {
     assert_eq!(result["usage"]["input_tokens"], 100);
     assert_eq!(result["usage"]["output_tokens"], 10);
     assert_eq!(result["total_cost_usd"], 0.00015, "worked out from the price list");
-    assert_eq!(result["modelUsage"][MODEL]["costIsReported"], false);
+    let of_model = &result["modelUsage"][MODEL];
+    assert_eq!((&of_model["inputTokens"], &of_model["outputTokens"]), (&json!(100), &json!(10)));
+    assert_eq!((&of_model["costUSD"], &of_model["costIsReported"]), (&json!(0.00015), &json!(false)));
 }
 
-/// CC-104, MODEL-306, MODEL-308
+/// F-0036, CC-104, MODEL-306, MODEL-308
 #[tokio::test]
 async fn stream_json_is_one_event_a_line_with_the_result_last() {
     let stage = Stage::new([]).await;
@@ -100,7 +104,7 @@ async fn stream_json_is_one_event_a_line_with_the_result_last() {
     assert!(!ended.stdout.contains(KEY));
 }
 
-/// CC-044
+/// F-0042, CC-044
 #[tokio::test]
 async fn partial_messages_join_to_the_answer() {
     let stage = Stage::new([Reply::text("One two three 银行 four.")]).await;
@@ -114,7 +118,7 @@ async fn partial_messages_join_to_the_answer() {
     assert_eq!(joined, "One two three 银行 four.");
 }
 
-/// CX-042, MODEL-311
+/// F-0034, CX-042, MODEL-311
 #[tokio::test]
 async fn a_pipe_brings_the_task_or_adds_to_it() {
     let stage = Stage::new([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await;
@@ -125,6 +129,14 @@ async fn a_pipe_brings_the_task_or_adds_to_it() {
     assert!(last_text(&asked[0]).ends_with("from the pipe"));
     assert!(last_text(&asked[1]).ends_with("why?\n\n<stdin>\nERROR 42\n\n</stdin>"));
     assert!(last_text(&asked[2]).ends_with("with a dash"));
+    // The program stops reading at its limit, so the pipe may break under us.
+    let mut program = stage.command(&["-p", "why?"]).stdin(Stdio::piped()).spawn().unwrap();
+    let mut pipe = program.stdin.take().unwrap();
+    let flood = tokio::spawn(async move { pipe.write_all(&vec![b'x'; 11 << 20]).await.is_ok() });
+    let ended = ended(program).await;
+    flood.abort();
+    assert_eq!((ended.code, stage.asked().len()), (Some(2), 3), "{}", ended.stderr);
+    assert!(ended.stderr.contains("More than 10 MB"), "{}", ended.stderr);
 }
 
 /// MODEL-310: cron and parent programs often leave stdin open and never write to it.
@@ -140,7 +152,7 @@ async fn a_silent_pipe_does_not_hold_the_run() {
     assert!(ended.stderr.contains("Nothing came through stdin in 3 seconds"));
 }
 
-/// MODEL-307, CC-101, CC-102: every way to fail has its own code and says why.
+/// F-0035, F-0036, F-0038, MODEL-307, CC-101: every way to fail has its own code and says why.
 #[tokio::test]
 async fn each_failure_has_its_exit_code() {
     let error = |status, code: &str, message: &str| {
@@ -183,6 +195,9 @@ async fn each_failure_has_its_exit_code() {
         );
         assert!(!result["error"]["message"].as_str().unwrap().is_empty());
         assert!(!ended.stdout.contains(KEY) && !ended.stderr.contains(KEY));
+        if reason == "turn_limit" {
+            assert_eq!(stage.asked().len(), 2, "F-0055: exactly as many requests as were allowed");
+        }
     }
 }
 
@@ -231,7 +246,7 @@ async fn what_needs_a_person_is_refused_and_listed() {
     assert!(last_text(&stage.asked()[1]).contains("nobody is here to give it"));
 }
 
-/// CC-048, CC-124, CX-048, MODEL-315
+/// F-0053, CC-048, CC-124, CX-048, MODEL-315
 #[tokio::test]
 async fn an_answer_is_held_to_a_schema() {
     let schema = r#"{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}"#;
@@ -252,6 +267,7 @@ async fn an_answer_is_held_to_a_schema() {
     let stage = Stage::new((0..6).map(|_| Reply::text("no"))).await;
     let ended = stage.run(&["-p", "who?", "--json-schema", schema, "--output-format", "json"]).await;
     assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(9), Some("schema")));
+    assert_eq!(stage.asked().len(), 5);
 
     let stage = Stage::new([]).await;
     let ended = stage.run(&["-p", "who?", "--output-schema", r#"{"type":"nope"}"#]).await;
@@ -282,7 +298,7 @@ async fn a_program_can_drive_it_line_by_line() {
     assert_eq!((ended.code, ended.result()["reason"].as_str()), (Some(2), Some("usage")));
 }
 
-/// CC-049, CC-051, CC-052, CC-034, CC-039, CC-040
+/// F-0058, CC-051, CC-052, CC-034, CC-039, CC-040
 #[tokio::test]
 async fn options_reach_the_request() {
     let stage = Stage::new((0..3).map(|_| Reply::text("ok"))).await;
@@ -328,7 +344,7 @@ async fn instruction_files_come_first() {
     );
 }
 
-/// CC-057, CC-058, CX-050, CX-051, MODEL-213, MODEL-270
+/// F-0070, CC-057, CC-058, CX-051, MODEL-213, MODEL-270
 #[tokio::test]
 async fn a_session_goes_on_where_it_stopped() {
     let stage = Stage::new(["one", "two", "three", "four"].map(Reply::text)).await;
@@ -348,6 +364,9 @@ async fn a_session_goes_on_where_it_stopped() {
     assert_eq!(asked[2]["messages"].as_array().unwrap().len(), two.len() + 2);
     assert_eq!(asked[0]["session_id"], asked[1]["session_id"]);
 
+    let before = stage.asked().len();
+    assert_eq!(run(&["-p", "x", "--session-id", "../../etc"]).await.code, Some(2));
+    assert_eq!(stage.asked().len(), before, "refused before anything was sent");
     let ended = run(&["-p", "x", "--resume", "no-such-session"]).await;
     assert_eq!(ended.code, Some(2));
     run(&["-p", "fourth", "--no-session-persistence", "--session-id", "nothing-left"]).await;
@@ -368,7 +387,7 @@ async fn a_reader_that_leaves_ends_the_run() {
     assert!(!ended.stderr.contains("panicked"));
 }
 
-/// MODEL-036
+/// F-0035, MODEL-036
 #[tokio::test]
 async fn a_run_ends_when_its_time_is_up() {
     let slow = Reply::text(&"word ".repeat(400)).with_pause(Duration::from_millis(100));
@@ -379,7 +398,7 @@ async fn a_run_ends_when_its_time_is_up() {
     assert!(result["result"].as_str().unwrap().starts_with("word word"), "the words so far are kept");
 }
 
-/// CC-119, MODEL-308
+/// F-0035, CC-119, MODEL-308
 #[cfg(unix)]
 #[tokio::test]
 async fn signals_end_a_run_with_one_result() {
@@ -454,27 +473,128 @@ async fn the_result_has_a_receipt() {
     assert_eq!(result["result"], "Changed. I did not run the tests.");
 }
 
+/// F-0069
 #[tokio::test]
 async fn a_run_without_a_session_file_leaves_nothing_behind() {
     let stage = Stage::new([]).await;
     let new = stage.project.path().join("b.txt");
     let write = json!({"file_path": new, "content": "hello\n"});
+    stage.model.push(Reply::text("The list of models is kept from here on."));
+    stage.run(&["-p", "hi"]).await;
+    let data = stage.home.path().join("blinkcode");
+    let before = walk(&data);
     stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
     stage.model.push(Reply::text("Done."));
     let args =
         ["-p", "go", "--permission-mode", "bypass", "--output-format", "json", "--no-session-persistence"];
     let result = stage.run(&args).await.result();
     assert_eq!((&result["result"], &result["receipt"]["files"]["created"]), (&json!("Done."), &json!(1)));
-    let data = stage.home.path().join("blinkcode");
-    let left: Vec<_> =
-        walk(&data).into_iter().filter(|path| !path.to_string_lossy().contains("cache")).collect();
-    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(walk(&data), before);
+}
+
+/// F-0054
+#[tokio::test]
+async fn the_answer_goes_to_a_file_too() {
+    let stage = Stage::new([Reply::text("One line.\nAnd 银行.")]).await;
+    let file = stage.home.path().join("answer.txt");
+    let ended = stage.run(&["-p", "go", "-o", file.to_str().unwrap()]).await;
+    assert_eq!(ended.stdout, "One line.\nAnd 银行.\n");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), ended.stdout.trim_end());
+}
+
+/// F-0072: a key in a variable is all that a run in CI needs, and it is written nowhere.
+#[tokio::test]
+async fn a_key_in_a_variable_is_enough() {
+    let stage = Stage::new([Reply::text("ok")]).await;
+    assert_eq!(stage.run(&["-p", "go"]).await.code, Some(0));
+    for path in walk(stage.home.path()) {
+        let content = std::fs::read(&path).unwrap();
+        assert!(!String::from_utf8_lossy(&content).contains(KEY), "{}", path.display());
+    }
+}
+
+/// F-0073: what differs between two folders comes after the start they can share.
+#[tokio::test]
+async fn the_system_prompt_is_the_same_in_every_folder() {
+    let stage = Stage::new([Reply::text("a"), Reply::text("b")]).await;
+    stage.write("AGENTS.md", "Use tabs.");
+    let other = tempfile::tempdir().unwrap();
+    stage.run(&["-p", "go"]).await;
+    stage.run(&["-C", other.path().to_str().unwrap(), "-p", "go"]).await;
+    let asked = stage.asked();
+    assert_eq!(asked[0]["messages"][0], asked[1]["messages"][0]);
+    assert_eq!(asked[0]["tools"], asked[1]["tools"]);
+    assert_ne!(last_text(&asked[0]), last_text(&asked[1]));
+}
+
+/// F-0023, F-0024: a flag counts for one run and changes no file.
+#[tokio::test]
+async fn a_flag_beats_the_variable_and_the_settings() {
+    let stage = Stage::new((0..4).map(|_| Reply::text("ok"))).await;
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings = "{\n  // mine\n  \"model\": \"from/settings\",\n  \"effort\": \"high\",\n}\n";
+    std::fs::write(folder.join("settings.json"), settings).unwrap();
+    let run = async |args: &[&str], variable: Option<&str>| {
+        let mut program = stage.command(args);
+        program.env_remove("BLINKCODE_MODEL");
+        if let Some(model) = variable {
+            program.env("BLINKCODE_MODEL", model);
+        }
+        let ended = stage.end(program, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    };
+    run(&["-p", "go"], None).await;
+    run(&["-p", "go"], Some("from/variable")).await;
+    run(&["-p", "go", "--model", MODEL], Some("from/variable")).await;
+    run(&["-p", "go", "--model", MODEL, "--effort", "low"], None).await;
+    let asked = stage.asked();
+    let models: Vec<&str> = asked.iter().map(|request| request["model"].as_str().unwrap()).collect();
+    assert_eq!(models, ["from/settings", "from/variable", MODEL, MODEL]);
+    assert_eq!(
+        (&asked[2]["reasoning"]["effort"], &asked[3]["reasoning"]["effort"]),
+        (&json!("high"), &json!("low"))
+    );
+    assert_eq!(std::fs::read_to_string(folder.join("settings.json")).unwrap(), settings);
+}
+
+/// F-0067: a broken file could have held a refusal, so nothing runs without a question.
+#[tokio::test]
+async fn a_broken_settings_file_makes_every_call_a_question() {
+    let stage = Stage::new([]).await;
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("settings.json"), r#"{"permissions": {"deny": ["Read"],,}}"#).unwrap();
+    let path = stage.write("a.txt", "the content");
+    stage.model.push(Reply::tool_calls(&[("c1", "Read", json!({"file_path": path}))]));
+    stage.model.push(Reply::text("I may not."));
+    let ended = stage.run(&["-p", "read"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "I may not.\n"));
+    assert!(ended.stderr.contains("settings.json"), "{}", ended.stderr);
+    assert!(!last_text(&stage.asked()[1]).contains("the content"));
+}
+
+/// F-0020: these need nothing: no network, no sign-in, no file.
+#[tokio::test]
+async fn version_and_help_need_nothing() {
+    let stage = Stage::new([]).await;
+    for arg in ["--version", "--help"] {
+        let mut program = stage.command(&[arg]);
+        program.env_remove("BLINK_API_KEY").env("BLINK_APIS_URL", "http://127.0.0.1:9");
+        let ended = stage.end(program, None).await;
+        assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
+        assert!(!ended.stdout.is_empty());
+    }
+    assert!(walk(stage.home.path()).is_empty());
 }
 
 fn walk(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
-    paths.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
+    let mut all: Vec<_> =
+        paths.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect();
+    all.sort();
+    all
 }
 
 /// What is sent before the person's first word. The goal is 2,500; the shorter texts of the tools
@@ -496,5 +616,5 @@ async fn the_first_request_is_small() {
         .collect();
     let all = system + opening + tools.iter().map(|(_, tokens)| tokens).sum::<u64>();
     println!("instructions {system}, opening {opening}, tools {tools:?}: {all}");
-    assert!(all <= 3_400, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
+    assert!(all <= 2_500, "instructions {system}, opening {opening}, tools {tools:?}: {all}");
 }
