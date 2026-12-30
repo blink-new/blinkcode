@@ -619,9 +619,18 @@ async fn a_stop_ends_everything_a_command_started() {
         terminal.press(Key::Escape).unwrap();
         terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
         let beats = || names.map(|name| stage.read(name));
-        let last = beats();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(beats(), last, "something still runs: {args:?}");
+        // The hint on the screen can go before the last of them has ended.
+        let silent = async {
+            loop {
+                let last = beats();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if beats() == last {
+                    return;
+                }
+            }
+        };
+        let silent = tokio::time::timeout(Duration::from_secs(20), silent).await;
+        assert!(silent.is_ok(), "something still runs: {args:?}");
     }
 }
 
