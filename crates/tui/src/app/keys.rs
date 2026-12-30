@@ -722,8 +722,13 @@ impl App {
             Kind::File => {
                 // A folder goes on: its files come next.
                 let is_folder = item.label.ends_with('/');
-                self.draft
-                    .complete(menu.from, &format!("{}{}", item.label, if is_folder { "" } else { " " }));
+                let file = match (is_folder, item.label.contains(char::is_whitespace)) {
+                    (true, _) => item.label.clone(),
+                    // Without quotes nobody could tell where the name ends.
+                    (_, true) => format!("\"{}\" ", item.label),
+                    _ => format!("{} ", item.label),
+                };
+                self.draft.complete(menu.from, &file);
                 if is_folder {
                     self.menu = Some(Menu::new(Kind::File, menu.from));
                     self.search(item.label);

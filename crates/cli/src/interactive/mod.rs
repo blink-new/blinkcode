@@ -4,6 +4,7 @@
 //! before it is ready waits for it.
 
 mod earlier;
+mod first_start;
 mod folder;
 mod look;
 mod own_line;
@@ -16,7 +17,7 @@ use std::{future::Future, io::IsTerminal, path::PathBuf, sync::Arc, time::Durati
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
-use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
 use folder::Folder;
 use tokio::sync::{mpsc, watch};
@@ -51,11 +52,21 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         out::error("The screen needs a terminal. For a script, use `blinkcode -p \"your task\"`.");
         return Exit::Usage;
     }
+    // Read before the first frame, which needs the colors. A mistake in the settings is reported
+    // with the session.
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let config = look::load(&here).ok();
+    if let Some(config) = &config
+        && let Some(exit) = first_start::sign_in(&args, config)
+    {
+        return exit;
+    }
+    let look = config.as_ref().map(look::of).unwrap_or_default();
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
     let mut waits = piped.filter(|text| !text.trim().is_empty());
     loop {
-        match one_session(&args, screen, waits.take()) {
+        match one_session(&args, screen, &look, waits.take()) {
             Next::Leave(exit) => return exit,
             Next::Session(session) => {
                 args.resume = session;
@@ -73,11 +84,9 @@ enum Next {
     Session(Option<String>),
 }
 
-fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Next {
+fn one_session(args: &RunArgs, screen: &ScreenArgs, look: &Look, waits: Option<String>) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
-    let (first_look, here_too) = (inbox.clone(), here.clone());
-    std::thread::spawn(move || look::read(&here_too).into_iter().for_each(|look| first_look.look(look)));
     let waiting = Waiting::default();
     let folder = Folder::new(here, waiting.clone());
     let mut app = App::new(Options {
@@ -87,6 +96,7 @@ fn one_session(args: &RunArgs, screen: &ScreenArgs, waits: Option<String>) -> Ne
         still: screen.no_motion,
         ..Options::default()
     });
+    app.set_look(look.clone());
     if let Some(text) = waits {
         app.input(Input::Paste(text));
     }

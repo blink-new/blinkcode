@@ -63,13 +63,16 @@ async fn a_session_goes_on_after_a_restart() {
     assert_eq!(leave(second), 0);
 }
 
-/// Nobody is signed in: the screen says so in words, and the exit code says it to scripts.
+/// Nobody is signed in and nobody wants to be: the exit code says it to scripts.
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_sign_in_it_says_what_to_do() {
+async fn without_a_sign_in_nothing_opens() {
     let stage = Stage::new([]).await;
-    let terminal = open(&stage, &[], &[("BLINK_API_KEY", "")]);
-    terminal.wait_for("blinkcode login").unwrap();
-    assert_eq!(leave(terminal), 3);
+    let mut terminal = open(&stage, &[], &[("BLINK_API_KEY", ""), ("BROWSER", "none")]);
+    terminal.wait_for("Welcome to Blink Code. Sign in to begin.").unwrap();
+    terminal.wait_for("paste a key").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 3);
+    assert!(!terminal.screen().contains("Ask for anything"), "{}", terminal.screen());
 }
 
 /// The project's hook and the script behind it are shown and stay off; a yes lasts, until the
