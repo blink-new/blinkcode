@@ -42,6 +42,11 @@ impl Profiles {
         Self { path: path.into() }
     }
 
+    /// Whether a sign-in can have this name. Ask before the person goes to the browser.
+    pub fn check_name(name: &str) -> Result<(), AccountError> {
+        check_name(name)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -242,7 +247,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), AccountError> {
     if good { Ok(()) } else { Err(AccountError::ProfileName(name.into())) }
 }
 
-fn lock(folder: &Path) -> io::Result<File> {
+pub(crate) fn lock(folder: &Path) -> io::Result<File> {
     make_private_folder(folder)?;
     let file =
         OpenOptions::new().create(true).truncate(false).write(true).open(folder.join(".blinkcode.lock"))?;

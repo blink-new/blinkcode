@@ -9,7 +9,9 @@ use blinkcode_protocol::{ErrorKind, TurnOutcome};
 pub enum Exit {
     Done = 0,
     Failed = 1,
+    /// The command line was wrong.
     Usage = 2,
+    /// Nobody is signed in, or the key is not good.
     SignIn = 3,
     Payment = 4,
     TurnLimit = 5,

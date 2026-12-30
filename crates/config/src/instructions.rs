@@ -37,6 +37,7 @@ const TOTAL_BYTES: u64 = 160 * 1024;
 /// How many steps imports may lead away from the first file.
 const STEPS: usize = 5;
 const MOST_FILES: usize = 1000;
+const UNREAD: &str = "It can't be read";
 /// How deep rules folders are searched.
 const RULES_DEPTH: usize = 6;
 
@@ -188,6 +189,18 @@ impl Instructions {
         let mut new = Self::load(config, refuses);
         for path in &self.touched {
             new.touch(std::slice::from_ref(path), refuses);
+        }
+        // A file that is there and can't be read just now has not lost its rules.
+        for file in new.files.iter_mut() {
+            let unread = matches!(&file.state, InstructionState::LeftOut(why) if why.starts_with(UNREAD));
+            let old = self
+                .files
+                .iter()
+                .find(|old| old.origin.file == file.origin.file && old.state == InstructionState::Loaded);
+            if let Some(old) = old.filter(|_| unread) {
+                *file = old.clone();
+                file.notes.push("It can't be read now, so the text from before counts.".into());
+            }
         }
         let loaded = |all: &Self| -> Vec<InstructionFile> {
             all.files.iter().filter(|file| file.state == InstructionState::Loaded).cloned().collect()
@@ -369,6 +382,11 @@ pub(crate) fn holds_login(path: &Path) -> bool {
         .contains(&name.as_str())
             && (name != "config.toml" || folder(&["blink", ".cargo"]))
             && (name != "hosts.yml" || folder(&["gh"]))
+}
+
+/// Whether a folder by this name holds other people's code.
+pub(crate) fn is_dependency(name: &str) -> bool {
+    DEPENDENCIES.contains(&name)
 }
 
 struct Reader {
@@ -699,7 +717,7 @@ impl Reader {
             Ok(real) => real,
             Err(_) => {
                 let (why, told) = match files::read(path, 0) {
-                    Err(Unread::Unusable(why)) => (format!("It can't be read: {why}."), "it can't be read"),
+                    Err(Unread::Unusable(why)) => (format!("{UNREAD}: {why}."), "it can't be read"),
                     _ => ("There is no such file.".into(), "there is no such file"),
                 };
                 return self.leave_out(entry, &why, told);
@@ -748,7 +766,7 @@ impl Reader {
                 return self.leave_out(entry, "There is no such file.", "there is no such file");
             }
             Err(Unread::Unusable(why)) => {
-                return self.leave_out(entry, &format!("It can't be read: {why}."), "it can't be read");
+                return self.leave_out(entry, &format!("{UNREAD}: {why}."), "it can't be read");
             }
         };
         entry.bytes = content.length;
@@ -1042,6 +1060,15 @@ fn imports_in(text: &str) -> Vec<Import> {
         }
     }
     found
+}
+
+/// The files a text names with `@`, as written.
+pub(crate) fn names_in(text: &str) -> Vec<String> {
+    let bare = |name: &str| name.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']).to_owned();
+    let found = imports_in(text)
+        .into_iter()
+        .map(|import| if import.quoted { import.name } else { bare(&import.name) });
+    found.filter(|name| !name.contains("://") && (is_file_name(name) || name.contains('/'))).collect()
 }
 
 fn name_has_space(text: &str, at: usize, end: usize) -> bool {

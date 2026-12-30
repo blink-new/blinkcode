@@ -1,0 +1,221 @@
+//! Filling in `${NAME}` when a server starts, and what a server gets to see of the environment.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::Launch;
+
+/// The person's environment, and the folder of the project.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Variables {
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) project: Option<PathBuf>,
+}
+
+/// What every program needs to find its files, its language and the network. Anything else, a
+/// key above all, a server gets only when its entry names it.
+const PASSED_ON: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "NODE_EXTRA_CA_CERTS",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "USERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+];
+
+fn is_passed_on(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    PASSED_ON.contains(&upper.as_str()) || upper.starts_with("LC_") || upper.starts_with("XDG_")
+}
+
+/// A command with everything filled in. Not printable: it may hold keys.
+pub(crate) struct ReadyLaunch {
+    pub(crate) command: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) env: BTreeMap<String, String>,
+    pub(crate) cwd: Option<PathBuf>,
+}
+
+impl Variables {
+    pub(crate) fn launch(&self, launch: &Launch) -> Result<ReadyLaunch, String> {
+        let mut env: BTreeMap<String, String> = self
+            .environment
+            .iter()
+            .filter(|(name, _)| is_passed_on(name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        for name in ["BLINKCODE_PROJECT_DIR", "CLAUDE_PROJECT_DIR"] {
+            env.extend(self.get(name).map(|value| (name.to_owned(), value)));
+        }
+        for (name, value) in &launch.env {
+            env.insert(name.clone(), self.fill(value)?);
+        }
+        let cwd = match &launch.cwd {
+            Some(cwd) => {
+                let cwd = PathBuf::from(self.fill(&cwd.to_string_lossy())?);
+                Some(self.project.as_deref().unwrap_or(Path::new("")).join(cwd))
+            }
+            None => self.project.clone(),
+        };
+        Ok(ReadyLaunch {
+            command: self.fill(&launch.command)?,
+            args: launch.args.iter().map(|arg| self.fill(arg)).collect::<Result<_, _>>()?,
+            env,
+            cwd,
+        })
+    }
+
+    /// `${NAME}` and `${NAME:-default}`. Anything else with a `$` stays as it is.
+    pub(crate) fn fill(&self, text: &str) -> Result<String, String> {
+        let mut out = String::with_capacity(text.len());
+        for piece in pieces(text) {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Variable { name, default } => {
+                    match (self.get(name).filter(|v| !v.is_empty()), default) {
+                        (Some(value), _) => out.push_str(&value),
+                        (None, Some(default)) => out.push_str(default),
+                        (None, None) => return Err(format!("the environment variable {name} is not set")),
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn get(&self, name: &str) -> Option<String> {
+        match name {
+            "BLINKCODE_PROJECT_DIR" | "CLAUDE_PROJECT_DIR" => {
+                self.project.as_ref().map(|project| project.to_string_lossy().into_owned())
+            }
+            _ => self.environment.get(name).cloned(),
+        }
+    }
+}
+
+/// Every variable an entry reads, for the question whether it may run.
+pub(crate) fn names_in(definition: &Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut waiting = vec![definition];
+    while let Some(value) = waiting.pop() {
+        match value {
+            Value::String(text) => names.extend(pieces(text).into_iter().filter_map(|piece| match piece {
+                Piece::Variable { name, .. } if !name.ends_with("_PROJECT_DIR") => Some(name.to_owned()),
+                _ => None,
+            })),
+            Value::Array(items) => waiting.extend(items),
+            Value::Object(map) => waiting.extend(map.values()),
+            _ => {}
+        }
+    }
+    names
+}
+
+enum Piece<'a> {
+    Text(&'a str),
+    Variable { name: &'a str, default: Option<&'a str> },
+}
+
+fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let Some(length) = rest[start..].find('}') else { break };
+        let inside = &rest[start + 2..start + length];
+        let (name, default) =
+            inside.split_once(":-").map_or((inside, None), |(name, default)| (name, Some(default)));
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        pieces.push(Piece::Text(&rest[..start]));
+        pieces.push(if valid {
+            Piece::Variable { name, default }
+        } else {
+            Piece::Text(&rest[start..=start + length])
+        });
+        rest = &rest[start + length + 1..];
+    }
+    pieces.push(Piece::Text(rest));
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{ServerConfig, Transport};
+
+    fn variables() -> Variables {
+        let environment = [("PATH", "/bin"), ("KEY", "k"), ("EMPTY", ""), ("AWS_SECRET_ACCESS_KEY", "s")];
+        Variables {
+            environment: environment.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
+            project: Some("/work".into()),
+        }
+    }
+
+    /// CC-791
+    #[test]
+    fn variables_are_filled_in_and_a_missing_one_is_named() {
+        let variables = variables();
+        assert_eq!(
+            variables.fill("a ${KEY} ${NO:-d e} ${EMPTY:-x} $KEY ${a-b} ${").unwrap(),
+            "a k d e x $KEY ${a-b} ${"
+        );
+        assert_eq!(variables.fill("${CLAUDE_PROJECT_DIR}/x").unwrap(), "/work/x");
+        assert_eq!(variables.fill("${NO}").unwrap_err(), "the environment variable NO is not set");
+    }
+
+    /// CC-1198
+    #[test]
+    fn a_server_sees_a_key_only_when_its_entry_names_it() {
+        let config =
+            ServerConfig::parse("a", &json!({"command": "a", "env": {"TOKEN": "${KEY}"}, "cwd": "sub"}))
+                .unwrap();
+        let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
+        let ready = variables().launch(launch).unwrap();
+        assert_eq!(ready.env["TOKEN"], "k");
+        assert_eq!(ready.env["PATH"], "/bin");
+        assert_eq!(ready.env["CLAUDE_PROJECT_DIR"], "/work");
+        assert!(!ready.env.contains_key("AWS_SECRET_ACCESS_KEY") && !ready.env.contains_key("KEY"));
+        assert_eq!(ready.cwd, Some(Path::new("/work").join("sub")));
+    }
+
+    #[test]
+    fn a_review_names_every_variable_an_entry_reads() {
+        let entry =
+            json!({"url": "https://${HOST}/", "headers": {"a": ["${A:-b}"]}, "x": "${CLAUDE_PROJECT_DIR}"});
+        assert_eq!(names_in(&entry).into_iter().collect::<Vec<_>>(), ["A", "HOST"]);
+    }
+}
