@@ -23,6 +23,8 @@ The strongest of these names it:
   "models": {
     "zai/glm-5.4": {
       "effort": "high",
+      // Only where the provider calls it something else.
+      "nameAtProvider": "glm-5.4-fp8",
       "contextWindow": 200000,
       "compactAt": 150000,
       "maxOutputTokens": 32000,
@@ -41,6 +43,15 @@ They hold for this model and no other. An effort chosen with `--effort` or `/eff
 ## How hard a model thinks
 
 The levels are off, minimal, low, medium, high, xhigh and max, and no model knows all of them. A missing one becomes the next lower one, so nobody pays for more than they asked for. The exception is a level whose meaning the maker documents: for DeepSeek, medium and xhigh are high. The screen shows the level that is really used, and a line says when it isn't the one you chose.
+
+The first of these decides:
+
+1. what you choose in the session with `/effort`
+2. `--effort`, or the company's `effort` in its place
+3. the `effort` of the model
+4. `effort` for all models: `--settings`, `BLINKCODE_EFFORT`, then the settings files in the order above
+
+`maxEffort` is a limit for all of them: with `medium` there, `--effort high` sends medium.
 
 ## What each family gets
 

@@ -63,6 +63,8 @@ pub struct ClientOptions {
     pub variables: Variables,
     /// For requests that name no effort, when nothing is set for their model either.
     pub effort: Option<Effort>,
+    /// Nobody gets more than this, whatever they ask for.
+    pub max_effort: Option<Effort>,
     /// What the person set for single models, by the name this endpoint knows them by.
     pub own: Arc<BTreeMap<String, Own>>,
 }
@@ -74,6 +76,7 @@ impl Default for ClientOptions {
             cache_for_an_hour: false,
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
+            max_effort: None,
             own: Arc::default(),
         }
     }
@@ -194,7 +197,7 @@ impl Client {
 
     /// What is known about a model, with the person's own settings before all else.
     pub fn model(&self, id: &str) -> Arc<ModelInfo> {
-        let mut known = self.0.catalog.get(id);
+        let mut known = self.0.catalog.get(self.name_there(id));
         if let Some(own) = self.own(id).filter(|own| own.context_window.is_some() || own.prices.is_some()) {
             let model = Arc::make_mut(&mut known);
             model.context_window = own.context_window.or(model.context_window);
@@ -210,6 +213,11 @@ impl Client {
         self.0.options.own.get(model)
     }
 
+    /// What the provider calls this model.
+    fn name_there<'a>(&'a self, model: &'a str) -> &'a str {
+        self.own(model).and_then(|own| own.name.as_deref()).unwrap_or(model)
+    }
+
     /// A short name such as `kimi` in full. Only the Blink gateway has every maker.
     pub fn full_name(&self, named: &str) -> String {
         let full = full_name(named).filter(|_| self.0.endpoint.id == "blink");
@@ -218,7 +226,21 @@ impl Client {
 
     /// The effort somebody wants: what they chose, or their settings.
     fn wanted_effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
-        chosen.or_else(|| self.own(model)?.effort).or(self.0.options.effort)
+        let wanted = chosen.or_else(|| self.own(model)?.effort).or(self.0.options.effort);
+        let Some(most) = self.0.options.max_effort else { return wanted };
+        // Without a wish the maker's choice could be more than is allowed, and a level the model
+        // doesn't have can stand for a higher one.
+        let (profile, known) = (self.profile(model), self.model(model));
+        let holds = |level: &Effort| {
+            let real = profile.choose_effort(Some(*level), known.efforts.as_deref()).level();
+            real.is_none_or(|real| real <= most)
+        };
+        let wanted = wanted.map_or(most, |wanted| wanted.min(most));
+        let lower = [Effort::Xhigh, Effort::High, Effort::Medium, Effort::Low, Effort::Minimal];
+        std::iter::once(wanted)
+            .chain(lower.into_iter().filter(|level| *level < wanted))
+            .find(holds)
+            .or(Some(wanted))
     }
 
     /// The effort a model really works at when this one is chosen, or none.
@@ -236,7 +258,7 @@ impl Client {
 
     pub fn profile(&self, model: &str) -> Profile {
         let info = self.model(model);
-        Profile::of(info.alias_of.as_deref().unwrap_or(model))
+        Profile::of(info.alias_of.as_deref().unwrap_or(self.name_there(model)))
     }
 
     /// Fetches the model list and keeps it on disk. Returns how many models there are.
@@ -465,8 +487,12 @@ impl Client {
             reasoning_from,
             cache_for_an_hour: self.0.options.cache_for_an_hour,
         };
-        let body = call.body();
-        let url = self.resolve(&endpoint.url(format), &request.model)?;
+        let mut body = call.body();
+        let name = self.name_there(&request.model);
+        if let Some(sent) = body.get_mut("model") {
+            *sent = Value::from(name);
+        }
+        let url = self.resolve(&endpoint.url(format), name)?;
         let size = usize::try_from(rough_size(request)).unwrap_or(0);
         Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
     }
@@ -933,6 +959,12 @@ impl Live {
 
     fn look_at(&mut self, item: Result<ModelEvent, ModelError>) -> Result<ModelEvent, ModelError> {
         match &item {
+            // It is the one that was asked, under the name it has there.
+            Ok(ModelEvent::Start { model: Some(name), id })
+                if *name != self.model && name == self.client.name_there(&self.model) =>
+            {
+                return Ok(ModelEvent::Start { model: Some(self.model.clone()), id: id.clone() });
+            }
             Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
                 let text = format!(
                     "{} read only {} of about {} tokens. It cut off the rest, which can hold your \

@@ -23,6 +23,7 @@ pub struct Reply {
     pause: Duration,
     gate: Option<Arc<Barrier>>,
     cut_off: bool,
+    hangs: bool,
     content_type: &'static str,
 }
 
@@ -38,6 +39,7 @@ impl Reply {
             pause: Duration::ZERO,
             gate: None,
             cut_off: false,
+            hangs: false,
             content_type: "text/event-stream",
         }
     }
@@ -137,6 +139,14 @@ impl Reply {
     pub fn cut_after(mut self, pieces: usize) -> Self {
         self.pieces.truncate(pieces);
         self.cut_off = true;
+        self
+    }
+
+    /// Say nothing more after this many pieces, and keep the line open until the other side
+    /// hangs up.
+    pub fn hangs_after(mut self, pieces: usize) -> Self {
+        self.pieces.truncate(pieces);
+        self.hangs = true;
         self
     }
 }
@@ -283,6 +293,9 @@ async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
         stream.write_all(piece).await?;
         stream.write_all(b"\r\n").await?;
         stream.flush().await?;
+    }
+    if reply.hangs {
+        while stream.read(&mut [0; 1_024]).await? > 0 {}
     }
     if !reply.cut_off {
         stream.write_all(b"0\r\n\r\n").await?;

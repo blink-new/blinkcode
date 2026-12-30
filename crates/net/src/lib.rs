@@ -52,8 +52,16 @@ struct Inner {
     public: Held,
 }
 
-/// A client with its open connections, and when it was last asked for.
-type Held = Mutex<Option<(Client, Instant, SystemTime)>>;
+type Held = Mutex<Option<Ready>>;
+
+/// A client with its open connections.
+struct Ready {
+    client: Client,
+    /// When it was last asked for, by both clocks.
+    used: (Instant, SystemTime),
+    /// The files it was made from. A company renews its certificates every few weeks or hours.
+    files: Vec<Option<SystemTime>>,
+}
 
 #[derive(Clone, Copy)]
 enum Route {
@@ -120,11 +128,14 @@ impl Net {
         };
         let mut held = held.lock().await;
         let now = (Instant::now(), SystemTime::now());
-        let ready = held.take().filter(|(_, clock, wall)| {
-            !slept(now.0.duration_since(*clock), now.1.duration_since(*wall).unwrap_or_default())
+        let files = self.0.settings.dates();
+        let ready = held.take().filter(|ready| {
+            let (clock, wall) = ready.used;
+            let wall = now.1.duration_since(wall).unwrap_or_default();
+            !slept(now.0.duration_since(clock), wall) && ready.files == files
         });
         let client = match ready {
-            Some((client, ..)) => client,
+            Some(ready) => ready.client,
             None => {
                 let settings = self.0.settings.clone();
                 tokio::task::spawn_blocking(move || build(&settings, route))
@@ -132,7 +143,7 @@ impl Net {
                     .map_err(|_| NetError::settings("The network could not be set up."))??
             }
         };
-        *held = Some((client.clone(), now.0, now.1));
+        *held = Some(Ready { client: client.clone(), used: now, files });
         Ok(client)
     }
 

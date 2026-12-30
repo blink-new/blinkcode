@@ -85,7 +85,10 @@ async fn a_server_that_counts_nothing_does_not_hide_a_full_window() {
                 delta(json!({}), json!("tool_calls")),
             ]));
         }
-        stage.model.answer_to("summary", Reply::text("Eight files were read, one after the other."));
+        stage.model.answer_to(
+            "replaced by a summary that you write now",
+            Reply::text("Eight files were read, one after the other."),
+        );
         stage.model.push(Reply::text("Done."));
         let ended = stage.run(&[&["-p", "read all"], &STREAM[..]].concat()).await;
         assert_eq!(ended.code, Some(0), "{usage}: {}", ended.stderr);
@@ -151,6 +154,39 @@ async fn an_answer_that_died_while_the_program_slept_is_asked_for_again() {
     }
     assert!(rest.iter().any(|line| line["type"] == "retrying"), "{rest:?}");
     assert_eq!(rest.last().unwrap()["result"], "All of it.");
+}
+
+/// F-0387: the server hangs in the middle of its answer. After the limit it is asked again, and
+/// the words that came before are not there twice.
+#[tokio::test]
+async fn an_answer_that_hangs_is_asked_for_again_without_doubling_its_words() {
+    let hangs = Reply::text("The word is heron and nothing else").hangs_after(3);
+    let stage = Stage::new([]).await;
+    let server =
+        blinkcode_testkit::FakeModel::start([hangs, Reply::text("The word is heron.")]).await.unwrap();
+    server.route("/v1/models", Reply::json(json!({"data": []})));
+    let folder = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(&folder).unwrap();
+    let own = json!({"baseUrl": format!("{}/v1", server.url()), "idleSeconds": 1});
+    std::fs::write(folder.join("settings.json"), json!({"providers": {"mine": own}}).to_string()).unwrap();
+    let args = ["-p", "go", "--model", "mine:small", "--session-id", "hangs"];
+    let ended = stage.run(&[&args[..], &STREAM[..]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(ended.result()["result"], "The word is heron.");
+    let lines = ended.lines();
+    assert_eq!(lines.iter().filter(|line| line["type"] == "retrying").count(), 1);
+    let answers: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["type"] == "message_added" && line["message"]["role"] == "assistant")
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    // Nor does the model read them twice, now or later.
+    server.push(Reply::text("Yes."));
+    let again = stage.run(&["-p", "sure?", "--model", "mine:small", "--resume", "hangs"]).await;
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    let requests = server.requests();
+    let last = requests.last().unwrap().body.to_string();
+    assert_eq!(last.matches("The word is").count(), 1, "{last}");
 }
 
 /// MODEL-034: how long an answer may be silent is a setting of its provider.

@@ -30,6 +30,18 @@
       ],
       "description": "How hard the model thinks: off, minimal, low, medium, high, xhigh or max. In a project's file it counts once you trust it."
     },
+    "maxEffort": {
+      "enum": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "The most a model may think, whoever asks for more. Ignored in a project's file."
+    },
     "models": {
       "type": "object",
       "additionalProperties": {
@@ -93,6 +105,10 @@
             },
             "additionalProperties": false,
             "description": "What it costs you. It counts in place of every price we know. In a project's file it counts once you trust it."
+          },
+          "nameAtProvider": {
+            "type": "string",
+            "description": "What its provider calls it. Everywhere else it keeps the name it has here. In a project's file it counts once you trust it."
           },
           "extraFields": {
             "type": "object",

@@ -21,6 +21,8 @@ settings! {
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
+        /// The most a model may think, whoever asks for more.
+        max_effort "maxEffort": Option<Effort> = Replace, Person;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -113,6 +115,8 @@ settings! {
         temperature "temperature": Option<f64> = Replace, Trusted;
         /// What it costs you. It counts in place of every price we know.
         price "price": Price = Join, Trusted;
+        /// What its provider calls it. Everywhere else it keeps the name it has here.
+        name_at_provider "nameAtProvider": Option<String> = Replace, Trusted;
         /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
         extra_fields "extraFields": BTreeMap<String, Value> = Join, Trusted;
     }

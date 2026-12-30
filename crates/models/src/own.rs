@@ -8,6 +8,8 @@ use crate::Prices;
 /// Settings for one model. What is absent is up to the model's profile and its provider.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Own {
+    /// What the provider calls it, where that differs.
+    pub name: Option<String>,
     pub effort: Option<Effort>,
     pub context_window: Option<u64>,
     pub temperature: Option<f32>,

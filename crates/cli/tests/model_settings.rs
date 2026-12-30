@@ -210,6 +210,134 @@ async fn a_model_without_a_price_is_not_free() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// F-0363: of any two places the documented one decides, and nobody gets past the limit.
+#[tokio::test]
+async fn one_order_decides_the_effort_and_a_limit_holds() {
+    let kimi = "moonshotai/kimi-k3.2-flash";
+    // From the strongest on: an option, the model's own, a file given, a variable, the usual file.
+    let run = async |places: &[usize], limit: Option<&str>, model: &str| {
+        let stage = Stage::new([Reply::text("Hi.")]).await;
+        // The program knows these models by itself.
+        stage.model.route("/api/v1/ai/models", Reply::error(503, json!({})));
+        let has = |place: usize| places.contains(&place);
+        let mut own = json!({"maxEffort": limit});
+        if has(1) {
+            own["models"] = json!({model: {"effort": "xhigh"}});
+        }
+        if has(4) {
+            own["effort"] = json!("max");
+        }
+        if limit.is_none() {
+            own.as_object_mut().unwrap().remove("maxEffort");
+        }
+        settings(&stage, &own);
+        let mut args = vec!["-p", "go", "--model", model];
+        if has(0) {
+            args.extend(["--effort", "low"]);
+        }
+        if has(2) {
+            args.extend(["--settings", r#"{"effort": "high"}"#]);
+        }
+        let mut command = stage.command(&args);
+        if has(3) {
+            command.env("BLINKCODE_EFFORT", "medium");
+        }
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        asked(&stage)[0].body["reasoning"]["effort"].as_str().map(str::to_owned)
+    };
+    let words = ["low", "xhigh", "high", "medium", "max"];
+    for strong in 0..words.len() {
+        for weak in strong + 1..words.len() {
+            assert_eq!(run(&[weak, strong], None, kimi).await.as_deref(), Some(words[strong]), "over {weak}");
+        }
+    }
+    assert_eq!(run(&[], None, kimi).await, None, "nobody chose, so the provider does");
+    assert_eq!(run(&[4], Some("medium"), kimi).await.as_deref(), Some("medium"));
+    assert_eq!(run(&[0], Some("medium"), kimi).await.as_deref(), Some("low"), "less is always allowed");
+    assert_eq!(run(&[], Some("medium"), kimi).await.as_deref(), Some("medium"));
+    // There medium stands for high, which is more than the limit.
+    let deepseek = "deepseek/deepseek-v4.1-flash-1214";
+    assert_eq!(run(&[2], Some("medium"), deepseek).await.as_deref(), Some("low"));
+}
+
+/// F-0379: the request has the provider's name for it, and everything a person sees has ours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_keeps_our_name_where_its_provider_has_another() {
+    let answer = || {
+        Reply::chunks(vec![
+            json!({"model": "glm-5.4-fp8", "choices": [{"index": 0, "delta": {"content": "Hi there."}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([answer(), answer()]).await.unwrap();
+    server
+        .route("/v1/models", Reply::json(json!({"data": [{"id": "glm-5.4-fp8", "context_length": 64_000}]})));
+    settings(
+        &stage,
+        &json!({"providers": {"zai": {"baseUrl": format!("{}/v1", server.url())}},
+            "models": {"ours": {"nameAtProvider": "glm-5.4-fp8"}}}),
+    );
+    let run = async |args: &[&str]| {
+        let mut command = stage.command(args);
+        command.env("ZAI_API_KEY", "sk-of-my-own");
+        stage.end(command, None).await
+    };
+    let ended =
+        run(&[&["-p", "go", "--model", "zai:ours", "--effort", "medium"], &STREAM[..]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let body = server.requests().pop().unwrap().body;
+    // It is known for what it is: GLM has no medium.
+    assert_eq!((&body["model"], &body["reasoning_effort"]), (&json!("glm-5.4-fp8"), &json!("low")));
+    assert_eq!(ended.lines()[0]["model"], "ours");
+    assert!(!ended.stdout.contains("glm-5.4-fp8"), "{}", ended.stdout);
+
+    let terminal = open(&stage, &["--model", "zai:ours"], &[("ZAI_API_KEY", "sk-of-my-own")]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Hi there.").unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("ours") && !screen.contains("fp8"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0398: a model with a million tokens is kept at the size somebody chose, and the summary
+/// comes there.
+#[tokio::test]
+async fn a_large_window_is_used_only_as_far_as_somebody_wants() {
+    let run = async |limit: Option<u64>| {
+        let stage = Stage::new([]).await;
+        let row = json!({"id": MODEL, "context_window": 1_000_000, "max_tokens": 8_000, "supported_parameters": ["tools"]});
+        stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+        settings(&stage, &json!({"models": {MODEL: {"contextWindow": 1_000_000, "compactAt": limit}}}));
+        let path = stage.write("a.txt", "one line\n");
+        let arguments = json!({"file_path": path}).to_string();
+        let calls = |size: u64| {
+            let call = json!({"index": 0, "id": format!("c{size}"), "function": {"name": "Read", "arguments": arguments}});
+            Reply::chunks(vec![
+                json!({"choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}),
+                json!({"choices": [], "usage": {"prompt_tokens": size, "completion_tokens": 10}}),
+            ])
+        };
+        [60_000, 120_000, 190_000, 210_000].into_iter().for_each(|size| stage.model.push(calls(size)));
+        stage.model.push(Reply::text("Done."));
+        stage.model.answer_to(
+            "replaced by a summary that you write now",
+            Reply::text("One file was read four times."),
+        );
+        let ended = stage.run(&[&["-p", "go"], &STREAM[..]].concat()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        ended
+            .lines()
+            .iter()
+            .find(|line| line["type"] == "compacted")
+            .map(|line| line["before_tokens"].as_u64().unwrap())
+    };
+    assert_eq!(run(None).await, None, "210,000 of a million");
+    let at = run(Some(200_000)).await.unwrap();
+    assert!((180_000..=240_000).contains(&at), "{at}");
+}
+
 /// F-0381: one request to each family, against the table people read.
 #[tokio::test]
 async fn each_family_gets_what_the_table_says() {

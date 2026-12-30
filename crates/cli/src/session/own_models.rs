@@ -33,6 +33,7 @@ pub fn options(cli: &RunArgs, config: &Config) -> ClientOptions {
         // A session that leaves nothing behind keeps no list of models either.
         cache_folder: (!cli.no_session_persistence).then(|| config.paths().data.join("cache")),
         effort: settings.effort,
+        max_effort: settings.max_effort,
         own: Arc::new(own),
         ..ClientOptions::default()
     }
@@ -41,6 +42,7 @@ pub fn options(cli: &RunArgs, config: &Config) -> ClientOptions {
 fn own(model: &ModelSettings) -> Own {
     Own {
         effort: model.effort,
+        name: model.name_at_provider.clone(),
         context_window: model.context_window,
         temperature: model.temperature.map(|temperature| temperature as f32),
         prices: prices(&model.price),
