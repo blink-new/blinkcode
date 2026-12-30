@@ -214,8 +214,12 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         })),
     });
 
-    let permissions =
-        CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
+    let readable = config.readable_folders(&found);
+    let permissions = CarefulPermissions {
+        roots,
+        readable,
+        cautious: config.cautious() || rules_are_ignored(&config, &notes),
+    };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),

@@ -3,6 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand};
+use blinkcode_config::holds_login;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
@@ -25,6 +26,8 @@ impl CommandRunner for NoCommands {
 /// command runs, in no mode**: without the sandbox there would be nothing around it.
 pub struct CarefulPermissions {
     pub roots: Vec<PathBuf>,
+    /// Folders of skills and plugins that are on. Only to read, and no key or login in them.
+    pub readable: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
 }
@@ -54,6 +57,11 @@ impl Permissions for CarefulPermissions {
             Access::Read { paths } if paths.iter().all(|path| self.is_inside(path)) => {
                 allow("reads in the project")
             }
+            Access::Read { paths }
+                if paths.iter().all(|path| self.is_inside(path) || self.is_of_a_skill(path)) =>
+            {
+                allow("reads what a skill brings")
+            }
             Access::Write { paths }
                 if request.mode == PermissionMode::AcceptEdits
                     && paths.iter().all(|path| self.is_inside(path) && !is_protected(path)) =>
@@ -73,15 +81,27 @@ impl Permissions for CarefulPermissions {
 }
 
 impl CarefulPermissions {
-    /// Follows links in the part of the path that exists, so a link can't lead outside.
     fn is_inside(&self, path: &Path) -> bool {
-        if path.components().any(|part| part == Component::ParentDir) {
-            return false;
-        }
-        let existing = path.ancestors().find(|part| part.symlink_metadata().is_ok());
-        let Some(real) = existing.and_then(|part| part.canonicalize().ok()) else { return false };
-        self.roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(root))
+        real(path).is_some_and(|real| is_in(&self.roots, &real))
     }
+
+    fn is_of_a_skill(&self, path: &Path) -> bool {
+        // A search through a folder could show a file with keys in it, so only single files.
+        let is_plain = |real: &Path| !holds_login(real) && !real.is_dir();
+        real(path).is_some_and(|real| is_in(&self.readable, &real) && is_plain(&real))
+    }
+}
+
+fn is_in(folders: &[PathBuf], real: &Path) -> bool {
+    folders.iter().filter_map(|folder| folder.canonicalize().ok()).any(|folder| real.starts_with(folder))
+}
+
+/// Follows links in the part of the path that exists, so a link can't lead outside.
+fn real(path: &Path) -> Option<PathBuf> {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    path.ancestors().find(|part| part.symlink_metadata().is_ok())?.canonicalize().ok()
 }
 
 /// Files that run something or decide what may run.
@@ -103,7 +123,8 @@ mod tests {
     }
 
     fn decide(mode: PermissionMode, access: Access, root: &Path, cautious: bool) -> bool {
-        let permissions = CarefulPermissions { roots: vec![root.to_path_buf()], cautious };
+        let permissions =
+            CarefulPermissions { roots: vec![root.to_path_buf()], readable: Vec::new(), cautious };
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })
