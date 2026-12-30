@@ -133,7 +133,9 @@ fn opaque_analysis(source: &str) -> ShellAnalysis {
 
 fn collect_commands(node: Node<'_>, source: &[u8], commands: &mut Vec<CommandFacts>) {
     if node.kind() == "command" {
-        if let Ok(text) = node.utf8_text(source) {
+        let command_node =
+            node.parent().filter(|parent| parent.kind() == "redirected_statement").unwrap_or(node);
+        if let Ok(text) = command_node.utf8_text(source) {
             commands.push(facts_for_command(text));
         }
     }

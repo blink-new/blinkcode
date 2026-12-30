@@ -514,18 +514,20 @@ fn safe_display(text: &str) -> String {
 fn redact_env(text: &str) -> String {
     text.split_whitespace()
         .map(|part| {
-            let Some((key, _)) = part.split_once('=') else {
-                return part.to_owned();
-            };
-            if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "CREDENTIAL"]
-                    .iter()
-                    .any(|needle| key.to_ascii_uppercase().contains(needle))
-            {
-                format!("{key}=<redacted>")
-            } else {
-                part.to_owned()
+            let upper = part.to_ascii_uppercase();
+            for marker in ["KEY=", "TOKEN=", "SECRET=", "PASSWORD=", "PASS=", "CREDENTIAL="] {
+                if let Some(start) = upper.find(marker) {
+                    let value_start = start + marker.len();
+                    let value_end = part[value_start..]
+                        .char_indices()
+                        .find_map(|(offset, ch)| {
+                            matches!(ch, ')' | ']' | '}' | ',').then_some(value_start + offset)
+                        })
+                        .unwrap_or(part.len());
+                    return format!("{}<redacted>{}", &part[..value_start], &part[value_end..]);
+                }
             }
+            part.to_owned()
         })
         .collect::<Vec<_>>()
         .join(" ")

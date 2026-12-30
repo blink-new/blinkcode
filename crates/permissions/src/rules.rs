@@ -227,14 +227,16 @@ impl RuleSet {
         if line.is_empty() || line.starts_with('#') {
             return;
         }
-        let mut fields = line.splitn(3, char::is_whitespace).filter(|x| !x.is_empty());
+        let mut fields = line.splitn(2, char::is_whitespace);
         let Some(first) = fields.next() else {
             return;
         };
+        let rest = fields.next().unwrap_or_default().trim();
         let (scope, effect_word, rule_text) = match first {
-            "allow" | "ask" | "deny" => (RuleScope::User, first, fields.next().unwrap_or_default()),
+            "allow" | "ask" | "deny" => (RuleScope::User, first, rest),
             "company" => {
-                let Some(effect) = fields.next() else {
+                let mut company_fields = rest.splitn(2, char::is_whitespace);
+                let Some(effect) = company_fields.next() else {
                     self.invalid.push(InvalidRule {
                         text: line.into(),
                         reason: "company needs allow, ask or deny".into(),
@@ -242,7 +244,7 @@ impl RuleSet {
                     });
                     return;
                 };
-                (RuleScope::Company, effect, fields.next().unwrap_or_default())
+                (RuleScope::Company, effect, company_fields.next().unwrap_or_default().trim())
             }
             _ => {
                 self.invalid.push(InvalidRule {
