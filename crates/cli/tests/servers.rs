@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_testkit::Reply;
 use office::{Manners, Office};
 use serde_json::{Value, json};
 use support::*;
@@ -124,7 +125,7 @@ async fn a_server_of_the_project_waits() {
     let entry = json!({"command": test_server(), "args": ["good"], "env": {"LOG": log}});
     stage.write(".mcp.json", &json!({"mcpServers": {"team": entry}}).to_string());
     let all = servers(&stage).await;
-    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("needs_approval")), "{all:?}");
+    assert_eq!((all.len(), all[0]["state"].as_str()), (1, Some("held_back")), "{all:?}");
     assert!(all[0]["target"].as_str().unwrap().contains("mcp_test_server"), "what it would run is shown");
     assert!(done(&stage, &["mcp", "get", "team"]).await.stdout.contains("waits for your yes"));
     assert!(!log.exists(), "it never started");
@@ -327,6 +328,21 @@ async fn a_key_for_the_project_is_refused_with_a_line_that_works() {
         let written = stage.read(".blinkcode/settings.json");
         assert!(written.contains("Bearer ${DOCS_KEY}"), "{written}");
     }
+}
+
+/// A file of the person's own making is left alone, and `doctor` names it.
+#[tokio::test]
+async fn a_key_in_a_file_that_is_not_ours_is_only_named() {
+    let stage = Stage::new([Reply::text("Hello.")]).await;
+    let entry =
+        json!({"type": "http", "url": "http://127.0.0.1:9/mcp", "headers": {"X-Api-Key": "hunter2header"}});
+    let text = json!({"mcpServers": {"docs": entry}}).to_string();
+    let file = stage.write(".mcp.json", &text);
+    done(&stage, &["-p", "hi", "--trust"]).await;
+    let said = stage.run(&["doctor"]).await.stdout;
+    assert!(said.contains("A key of the MCP server docs is written out in"), "{said}");
+    assert!(said.contains(".mcp.json") && !said.contains("hunter2"), "{said}");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), text);
 }
 
 /// F-0334: a key in the settings of another tool isn't copied into ours.

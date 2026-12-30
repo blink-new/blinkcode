@@ -50,7 +50,20 @@ pub fn open(config: &Config) -> Vec<Open> {
             level: origin.level,
         })
     });
-    servers.filter(|open| has_keys(&open.definition)).collect()
+    // One that waits for a yes lies as open as the others, but `config` gives only the question.
+    let waiting = config.held_back().iter().filter(|held| held.kind == "mcpServers").filter_map(|held| {
+        let text = std::fs::read_to_string(&held.origin.file).ok()?;
+        let mut all: Value = serde_json::from_str(&text).ok()?;
+        Some(Open {
+            server: held.name.clone(),
+            definition: all["mcpServers"][&held.name].take(),
+            file: held.origin.file.clone(),
+            level: held.origin.level,
+        })
+    });
+    let mut found: Vec<Open> = servers.chain(waiting).filter(|open| has_keys(&open.definition)).collect();
+    found.dedup_by(|one, other| (&one.server, &one.file) == (&other.server, &other.file));
+    found
 }
 
 /// Earlier versions wrote keys into the settings. This moves them out of the two files that are

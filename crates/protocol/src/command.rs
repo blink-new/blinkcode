@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Decision, Part, PermissionMode, SwarmOrder, model::Effort};
+use crate::{Decision, Part, PermissionMode, PlanAnswer, SwarmOrder, model::Effort};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -22,6 +22,11 @@ pub enum Command {
     Answer {
         request_id: String,
         answers: Vec<String>,
+    },
+    /// The answer to `PlanProposed`.
+    AnswerPlan {
+        request_id: String,
+        answer: PlanAnswer,
     },
     SetModel {
         model: String,

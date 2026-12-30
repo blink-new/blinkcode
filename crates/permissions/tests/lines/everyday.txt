@@ -1,0 +1,461 @@
+# What developers and their agents type all day, and what must not ask.
+#
+#   class | command
+#
+#   fine    runs without a question in every mode, without any rule, with and without a sandbox
+#   outside the same, but it can't work in the sandbox: with one, it needs a yes to leave it
+#   rule    runs without a question with one of the rules `Bash(git:*)`, `Bash(npm run:*)`,
+#           `Bash(cargo:*)`, `Read(**)`; and in the sandbox without any rule
+#   online  the same, but it needs the network, which the sandbox can't open
+#   edits   runs without a question in `accept-edits` and in `auto`
+#   auto    runs without a question in the sandbox, in every mode
+#   temp    writes a temporary file: no question in the sandbox and in the modes for edits,
+#           and refused while a plan is made
+#
+# `⏎` is a new line. ROOT is the full path of the project.
+
+# ---- Looking around
+fine | ls
+fine | ls -la
+fine | ls -la src
+fine | ls -lah src/ docs/
+fine | ls -R src
+fine | ls -1 src | wc -l
+fine | ls src/*.rs
+fine | ls -d */
+fine | ls -lt | head -20
+fine | ls node_modules 2>/dev/null | head
+fine | ls -la .github/workflows
+fine | pwd
+fine | cd src && ls
+fine | cd ROOT && ls -la
+fine | cd ROOT && git status
+fine | cat README.md
+fine | cat package.json
+fine | cat -n src/main.rs
+fine | cat src/main.rs src/lib.rs
+fine | cat ROOT/README.md
+fine | cat ./src/../README.md
+fine | cat .gitignore
+fine | cat .env.example
+fine | cat .github/workflows/ci.yml
+fine | cat .vscode/settings.json
+fine | cat docs/*.md
+fine | cat "src/main.rs"
+fine | cat $PWD/README.md
+fine | cat README.md | head -50
+fine | head -50 README.md
+fine | head -n 20 src/main.rs
+fine | head -c 200 README.md
+fine | tail -20 README.md
+fine | tail -n +10 README.md
+fine | tail -f /tmp/build.log
+fine | cat /tmp/build.log | tail -50
+fine | wc -l src/main.rs
+fine | wc -l src/*.rs
+fine | wc -l src/**/*.rs
+fine | cat /etc/hosts
+fine | cat /etc/os-release
+fine | head -40 /usr/include/stdio.h
+fine | grep -rn foo ~/.cargo/registry/src
+fine | ls /usr/local/bin
+fine | cd ~/.cargo/registry && ls
+fine | nl -ba src/main.rs | sed -n '10,20p'
+fine | file src/main.rs
+fine | stat README.md
+fine | du -sh .
+fine | du -sh node_modules
+fine | du -h --max-depth=1 . | sort -h
+fine | du -sh * | sort -hr | head -10
+fine | df -h
+fine | tree -L 2
+fine | tree -L 3 -I node_modules
+fine | tree -a -L 2 src
+fine | realpath src
+fine | readlink -f src/main.rs
+fine | basename src/main.rs .rs
+fine | dirname src/main.rs
+fine | diff README.md package.json
+fine | diff -u README.md package.json
+fine | diff -r src docs
+fine | cmp README.md package.json
+fine | sha256sum README.md
+fine | shasum -a 256 README.md
+fine | md5sum README.md
+fine | strings README.md | head
+fine | xxd README.md | head
+fine | hexdump -C README.md | head -5
+fine | less README.md
+fine | bat README.md
+
+# ---- Searching
+fine | grep -rn "TODO" src
+fine | grep -rn "TODO" src --include="*.rs"
+fine | grep -rn "TODO" .
+fine | grep -r "fn main" src | head
+fine | grep -n "name" package.json
+fine | grep -i error README.md
+fine | grep -E "a|b" README.md
+fine | grep -v '^#' README.md
+fine | grep -c TODO src/main.rs
+fine | grep -A 3 -B 3 name package.json
+fine | grep -rl "main" src
+fine | grep -rnw src -e 'main'
+fine | grep -rn "TODO\|FIXME" src docs
+fine | grep -rn --exclude-dir=node_modules --exclude-dir=target "TODO" .
+fine | grep -oP '"version": "\K[^"]+' package.json
+fine | rg TODO
+fine | rg -n "fn main" src
+fine | rg -l TODO
+fine | rg -i "error|warn" -g '*.rs'
+fine | rg --files | head -100
+fine | rg --files -g '*.ts' src
+fine | rg -t rust "impl .* for" src -A 3
+fine | rg -uu --hidden foo src
+fine | rg --hidden needle
+fine | grep -rn "token" src
+fine | grep -rn "token" . --include='*.rs'
+fine | ls src | xargs -I{} head -3 src/{}
+fine | fd main
+fine | fd -e rs
+fine | fd -e ts -E node_modules
+fine | find . -name "*.rs"
+fine | find . -name '*.rs' -not -path './target/*'
+fine | find . -type f -name '*.ts' | head -20
+fine | find src -type f | wc -l
+fine | find . -maxdepth 2 -type d
+fine | find . \( -name '*.ts' -o -name '*.tsx' \) -not -path '*/node_modules/*'
+fine | find . -path ./node_modules -prune -o -name '*.js' -print
+fine | find . -name '*.md' -mtime -7
+fine | find src -name '*.rs' -exec grep -l main {} +
+fine | find src -name '*.rs' -exec wc -l {} \;
+fine | find src -name '*.rs' | xargs grep -n main
+fine | find src -name '*.rs' -print0 | xargs -0 wc -l
+fine | find src -name '*.rs' | xargs wc -l | sort -n | tail -10
+fine | git ls-files | grep '\.rs$' | xargs wc -l
+fine | rg -l main | xargs head -5
+fine | wc -l $(git ls-files '*.rs')
+fine | which node
+fine | which cargo rustc
+fine | type git
+fine | command -v rg
+fine | command -v node && node --version
+
+# ---- Text
+fine | sed -n '1,50p' src/main.rs
+fine | sed -n '/fn main/,/^}/p' src/main.rs
+fine | sed 's/a/b/g' README.md
+fine | sed -e 's/a/b/' -e 's/c/d/' README.md
+fine | sed -E 's/(a|b)+/x/' README.md
+fine | awk '{print $1}' README.md
+fine | awk -F: '{print $2}' README.md
+fine | awk 'NR>=10 && NR<=20' README.md
+fine | awk '{sum += $1} END {print sum}' README.md
+fine | awk '$3 > 100 {print $1, $3}' README.md
+fine | cut -d: -f1 README.md
+fine | sort README.md | uniq -c | sort -rn | head
+fine | sort -u README.md
+fine | sort -k2,2n -t, README.md
+fine | tr -d '\n' < README.md
+fine | echo hello | tr a-z A-Z
+fine | jq . package.json
+fine | jq -r '.scripts' package.json
+fine | jq -r '.scripts | keys[]' package.json
+fine | jq '.dependencies | length' package.json
+fine | cat package.json | jq '.version'
+fine | jq -r --arg k build '.scripts[$k]' package.json
+fine | yq '.jobs' .github/workflows/ci.yml
+fine | column -t README.md
+fine | paste -sd, README.md
+fine | base64 README.md
+fine | echo aGk= | base64 -d
+fine | comm -12 README.md package.json
+fine | seq 1 10
+fine | expr 1 + 2
+fine | echo "scale=2; 10/3" | bc
+
+# ---- The shell
+fine | echo hello
+fine | echo "terraform destroy"
+fine | echo "rm -rf /"
+fine | echo 'git push --force' | cat
+fine | echo "$PATH"
+fine | echo $HOME
+fine | echo $?
+fine | echo "a; b && c | d > e"
+fine | echo "exit code: $?"
+fine | echo "Today: $(date)"
+fine | echo "$(git rev-parse --short HEAD)"
+fine | echo $((1 + 2))
+fine | echo {a,b,c}
+fine | printf '%s\n' hello
+fine | printf "%-20s %s\n" a b
+fine | true
+fine | cat README.md 2>/dev/null
+fine | cat missing.txt 2>&1 | head
+fine | cat missing.txt 2>/dev/null || echo "not found"
+fine | ls src >/dev/null && echo yes
+fine | ls missing &>/dev/null; echo $?
+fine | [ -f package.json ] && echo yes
+fine | test -d src && echo yes || echo no
+fine | [[ -f package.json ]] && echo yes
+fine | [[ "$OSTYPE" == darwin* ]] && echo mac
+fine | if [ -d src ]; then ls src; else echo none; fi
+fine | for f in src/*.rs; do echo "== $f"; head -5 "$f"; done
+fine | for f in README.md package.json; do wc -l $f; done
+fine | for i in 1 2 3; do echo $i; done
+fine | for i in {1..3}; do echo "$i"; done
+fine | for f in $(git ls-files '*.rs'); do wc -l "$f"; done
+fine | git ls-files '*.rs' | while read -r f; do head -3 "$f"; done
+fine | F=src/main.rs; wc -l $F; head -5 "$F"
+fine | COUNT=$(ls src | wc -l); echo "$COUNT"
+fine | i=0; while [ $i -lt 3 ]; do echo $i; i=$((i+1)); done
+fine | case x in x) echo a;; *) echo b;; esac
+fine | (cd src && ls)
+fine | { echo a; echo b; } | sort
+fine | show() { head -5 "$1"; }; show README.md
+fine | cat <<'EOF'⏎hello $(world)⏎EOF
+fine | cat <<EOF⏎hello $USER⏎EOF
+fine | grep foo <<< "foo bar"
+fine | diff <(sort README.md) <(sort package.json)
+fine | ls src \⏎  docs
+fine | ls src # what is there
+fine | # look at the sources⏎ls src
+fine | set -e; ls src
+fine | set -euo pipefail⏎ls src | head
+fine | sleep 1
+fine | sleep 2 && cat /tmp/build.log
+fine | time ls
+fine | timeout 10 ls
+fine | bash -c 'ls src'
+fine | sh -c "ls src | wc -l"
+fine | bash -n scripts/x.sh
+fine | bash -lc 'git status'
+fine | export FOO=bar; echo $FOO
+fine | cd src; pwd; cd ..; ls
+fine | cd src && cd .. && cat README.md
+fine | cd "$(git rev-parse --show-toplevel)" && ls
+fine | xargs --version
+fine | env | sort
+fine | env | grep NODE
+fine | printenv PATH
+
+# ---- This computer
+fine | date
+fine | date +%Y-%m-%d
+fine | date -u +"%Y-%m-%dT%H:%M:%SZ"
+fine | whoami
+fine | uname -a
+fine | uname -m
+fine | uptime
+fine | hostname
+fine | nproc
+fine | id
+outside | ps aux
+outside | ps aux | grep node
+outside | ps aux | grep -v grep | grep node | awk '{print $2}'
+outside | lsof -i :3000
+outside | lsof -ti:3000
+fine | free -h
+fine | sw_vers
+
+# ---- Git
+fine | git status
+fine | git status --short
+fine | git status -sb
+fine | git status --porcelain
+fine | git log
+fine | git log --oneline -10
+fine | git log --oneline --graph --all -20
+fine | git log -5 --stat
+fine | git log -p -1
+fine | git log --since="2 weeks ago" --author=me --pretty=format:"%h %s"
+fine | git log main..HEAD --oneline
+fine | git log -S "foo" --oneline
+fine | git log --follow -- src/main.rs
+fine | git log -1 --format=%H
+fine | git diff
+fine | git diff --stat
+fine | git diff --cached
+fine | git diff --staged --name-only
+fine | git diff HEAD~1
+fine | git diff main...HEAD
+fine | git diff main -- src/
+fine | git diff --name-status origin/main
+fine | git diff | head -100
+fine | git show
+fine | git show HEAD
+fine | git show HEAD --stat
+fine | git show HEAD:README.md
+fine | git show abc123:src/main.rs
+fine | git blame src/main.rs
+fine | git blame -L 10,20 src/main.rs
+fine | git branch
+fine | git branch -a
+fine | git branch -vv
+fine | git branch --show-current
+fine | git branch --list 'feat/*'
+fine | git branch --contains abc123
+fine | git branch -r --sort=-committerdate | head
+fine | git remote -v
+fine | git remote get-url origin
+fine | git stash list
+fine | git stash show -p
+fine | git tag
+fine | git tag -l 'v1.*'
+fine | git tag --sort=-creatordate | head -5
+fine | git rev-parse HEAD
+fine | git rev-parse --abbrev-ref HEAD
+fine | git rev-parse --show-toplevel
+fine | git rev-list --count HEAD
+fine | git ls-files
+fine | git ls-files --others --exclude-standard
+fine | git ls-tree -r HEAD --name-only
+fine | git cat-file -p HEAD
+fine | git describe --tags --always
+fine | git shortlog -sn
+fine | git reflog -10
+fine | git config --get user.name
+fine | git config --list
+fine | git config user.email
+fine | git merge-base main HEAD
+fine | git grep -n TODO
+fine | git grep -n "fn main" -- '*.rs'
+fine | git worktree list
+fine | git submodule status
+fine | git check-ignore -v node_modules
+fine | git --version
+fine | git --no-pager log -3
+fine | git --no-pager diff
+fine | git -C src status
+fine | git -C ROOT log -1
+fine | GIT_PAGER=cat git log -3
+fine | git symbolic-ref --short HEAD
+fine | git for-each-ref --sort=-committerdate --format='%(refname:short)' refs/heads
+fine | git log --oneline | wc -l
+fine | git status && git diff
+
+# ---- Tools and their versions
+fine | node --version
+fine | node -v && npm -v
+fine | npm --version
+fine | npm ls
+fine | npm ls --depth=0
+fine | npm list react
+fine | npm run
+fine | npm config get registry
+auto | pnpm ls
+auto | pnpm why react
+auto | yarn --version
+fine | bun --version
+fine | python3 --version
+fine | pip list
+fine | pip show requests
+fine | pip3 freeze
+fine | ruby --version
+fine | go version
+fine | go env GOPATH
+fine | go list ./...
+fine | go list -m all
+fine | cargo --version
+fine | rustc --version
+fine | cargo metadata --format-version 1 --no-deps
+fine | cargo tree
+fine | cargo tree -i serde
+fine | cargo fmt --check
+fine | cargo fmt --all -- --check
+fine | rustup show
+fine | java -version
+fine | gcc --version
+fine | make --version
+outside | docker ps
+outside | docker ps -a
+outside | docker images
+outside | docker logs web --tail 50
+outside | docker compose ps
+outside | docker compose logs --tail=100 web
+outside | docker version
+fine | brew list
+fine | terraform version
+fine | tsc --version
+fine | tar -tzf a.tgz
+fine | unzip -l a.zip
+fine | shellcheck scripts/x.sh
+
+# ---- Work, with the rules people have
+rule | cargo build
+rule | cargo build --release
+rule | cargo test
+rule | cargo test --workspace -- --nocapture
+rule | cargo test foo::bar 2>&1 | tail -40
+rule | cargo clippy --all-targets -- -D warnings
+rule | cargo check 2>&1 | grep -E '^error' | head
+rule | cargo run -- --help
+rule | cargo nextest run -p x
+rule | RUST_BACKTRACE=1 cargo test
+rule | RUST_LOG=debug cargo run
+rule | cd ROOT && cargo test
+rule | timeout 300 cargo test
+rule | time cargo build
+rule | cargo fmt && cargo clippy
+rule | npm run build
+rule | npm run lint
+rule | npm run test -- --watch=false
+rule | npm run build 2>&1 | tail -20
+rule | npm run lint && npm run build
+rule | CI=1 npm run test
+rule | NODE_ENV=production npm run build
+rule | npm run build > /dev/null 2>&1; echo $?
+rule | git add src/main.rs
+rule | git add -A && git status
+rule | git commit -m "fix: a thing"
+rule | git commit -m "$(cat <<'EOF'⏎fix: it's a thing (really)⏎⏎- one⏎EOF⏎)"
+rule | git add . && git commit -m "wip"
+rule | git checkout -b feature
+rule | git switch main
+rule | git stash
+rule | git stash pop
+rule | git merge main
+rule | git rebase main
+rule | git restore --staged src/main.rs
+rule | GIT_EDITOR=true git rebase --continue
+online | git fetch
+online | git fetch origin main
+online | git pull --rebase
+online | git push
+online | git push -u origin feature
+online | cargo update
+online | cargo add serde
+
+# ---- Work in the modes for it
+edits | mkdir -p src/new
+edits | touch src/new.rs
+edits | cp README.md docs/README.md
+edits | mv README.md docs/README.md
+edits | sed -i 's/a/b/' src/main.rs
+edits | echo "x" > notes.txt
+edits | echo "x" >> notes.txt
+edits | cat > src/new.rs <<'EOF'⏎fn main() {}⏎EOF
+edits | mkdir -p a/b && touch a/b/c
+edits | git diff > changes.patch
+edits | sort -o README.md README.md
+temp | echo hi > /tmp/x.txt
+temp | git diff > /tmp/x.patch
+temp | mkdir -p /tmp/build && ls /tmp/build
+temp | git log 2>&1 | tee /tmp/log.txt
+auto | npm test
+temp | cat README.md > /tmp/a.txt; tail -20 /tmp/a.txt
+fine | gh --version
+fine | docker --version
+auto | npm start
+auto | make
+auto | make test
+auto | python3 script.py
+auto | node script.js
+auto | ./scripts/x.sh
+auto | bash scripts/x.sh
+auto | go test ./...
+auto | go build ./...
+auto | pytest -q
+auto | bun test
+auto | python3 - <<'EOF'⏎print("hi")⏎EOF
