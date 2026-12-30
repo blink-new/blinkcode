@@ -419,8 +419,8 @@ impl Agent {
     async fn digest(&mut self, answer: Answer, tries: &mut Tries, cancel: &CancellationToken) -> Step {
         if let Some(call) = answer.cut_calls.first() {
             self.notes.push(format!(
-                "Your answer reached the output limit in the middle of a call to {}, so that call was not run. \
-                 Do it in smaller parts.",
+                "Your answer was cut in the middle of a call to {}, so that call was not run. Do it in smaller \
+                 parts.",
                 call.name
             ));
         }
@@ -437,9 +437,8 @@ impl Agent {
                         .into(),
                 url: None,
             }),
-            FinishReason::Length if answer.has_text() || !answer.cut_calls.is_empty() => {
-                self.go_on_after_limit(&answer, tries)
-            }
+            FinishReason::Length if answer.has_text() => self.go_on_after_limit(&answer, tries),
+            _ if !answer.cut_calls.is_empty() => self.go_on_after_limit(&answer, tries),
             _ if !answer.has_text() => self.ask_again_after_nothing(&answer, tries),
             _ => self.check_last_words(&answer.message.plain_text(), tries),
         }
@@ -483,7 +482,7 @@ impl Agent {
         if tries.continued > CONTINUE_AGAIN {
             return Step::Stop(Stop::Failed {
                 kind: ErrorKind::BadRequest,
-                message: "The answer reached the output limit again and again and is not complete.".into(),
+                message: "The answer was cut off again and again and is not complete.".into(),
                 url: None,
             });
         }

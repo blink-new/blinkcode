@@ -36,7 +36,7 @@ enum Kind {
 #[derive(Debug)]
 pub(crate) struct Answer {
     pub message: Message,
-    /// Calls the output limit cut in the middle. They are not in the message and never run.
+    /// Calls that were cut in the middle. They are not in the message and never run.
     pub cut_calls: Vec<ToolCall>,
     pub finish: FinishReason,
 }
@@ -139,7 +139,6 @@ impl Draft {
     /// `used` holds every call id of the conversation. An id that is missing or was used
     /// before gets a new one, so that each result finds its own call.
     pub fn finish(self, finish: FinishReason, used: &mut HashSet<String>) -> Answer {
-        let cut = finish == FinishReason::Length;
         let mut parts = Vec::with_capacity(self.parts.len());
         let mut cut_calls = Vec::new();
         for part in self.parts {
@@ -148,7 +147,7 @@ impl Draft {
                     parts.push(Part::Text { text: self.masker.mask(&text).into_owned() });
                 }
                 DraftPart::Reasoning { text, opaque } => parts.push(Part::Reasoning { text, opaque }),
-                DraftPart::Call { call, closed: false, .. } if cut => cut_calls.push(call),
+                DraftPart::Call { call, closed: false, .. } => cut_calls.push(call),
                 DraftPart::Call { mut call, .. } => {
                     call.id = unique_id(call.id, used);
                     parts.push(Part::ToolCall(call));
@@ -290,6 +289,7 @@ mod tests {
             text("and"),
             start(0, "c"),
             arguments(0, "{}"),
+            end(0),
         ]);
         let answer = draft.finish(FinishReason::Stop, &mut HashSet::new());
         assert_eq!(calls(&answer), [("a", "{}"), ("b", "{\"p\":1}"), ("c", "{}")]);

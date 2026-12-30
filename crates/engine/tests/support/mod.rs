@@ -15,8 +15,8 @@ use std::{
 };
 
 use blinkcode_api::{
-    CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal, ModelClient, ModelError,
-    ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
+    CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal, ModelClient,
+    ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
     Limits, ModelCatalog, ModelInfo, Parts, PermissionCheck, Permissions, Price, RetryPolicy, Session,
@@ -82,6 +82,12 @@ impl Script {
     /// Exactly these events, without a finish reason or a price.
     pub fn raw(events: impl IntoIterator<Item = ModelEvent>) -> Self {
         Self { events: events.into_iter().collect(), then: Then::End }
+    }
+
+    pub fn followed_by(mut self, next: Script) -> Self {
+        self.events.extend(next.events);
+        self.then = next.then;
+        self
     }
 
     pub fn costs(mut self, usd: f64) -> Self {
@@ -179,7 +185,10 @@ pub struct FakeTool {
 }
 
 impl FakeTool {
-    pub fn new(name: &str, run: impl Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync + 'static) -> Self {
+    pub fn new(
+        name: &str,
+        run: impl Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             spec: ToolSpec {
                 name: name.into(),
@@ -463,7 +472,9 @@ pub async fn wait_for(session: &Session, what: &str, fits: impl Fn(&EventBody) -
         }
         panic!("the session ended before {what}");
     };
-    tokio::time::timeout(Duration::from_secs(10), search).await.unwrap_or_else(|_| panic!("waited 10 s for {what}"))
+    tokio::time::timeout(Duration::from_secs(10), search)
+        .await
+        .unwrap_or_else(|_| panic!("waited 10 s for {what}"))
 }
 
 pub async fn until_turn_ends(session: &Session) -> Vec<Event> {
