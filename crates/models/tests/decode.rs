@@ -188,7 +188,29 @@ fn an_answer_without_an_end_is_never_a_finished_one() {
         assert_eq!(answer(&items).into_message().tool_calls().count(), 0);
     }
     let last = format!("data: {}", finish("stop"));
-    assert_eq!(text(&body(&[start], &last)), "Let me");
+    assert!(error(&body(&[start], &last)).to_string().contains("end marker"));
+}
+
+/// MODEL-021, MODEL-025: Chat requires its explicit [DONE] marker after finish_reason.
+#[test]
+fn a_chat_finish_reason_without_done_is_interrupted() {
+    let body = format!("data: {}\n\n", finish("stop"));
+    let items = decode(Format::Chat, "m", None, body.as_bytes());
+    assert!(matches!(items.last(), Some(Err(ModelError::Unavailable { .. }))), "{items:?}");
+    assert!(!items.iter().flatten().any(|event| matches!(event, ModelEvent::Finish { .. })), "{items:?}");
+}
+
+/// MODEL-021, MODEL-025: usage cannot make a cut Chat stream complete.
+#[test]
+fn a_chat_finish_and_usage_without_done_is_interrupted() {
+    let body = format!(
+        "data: {}\n\ndata: {}\n\n",
+        finish("stop"),
+        json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    );
+    let items = decode(Format::Chat, "m", None, body.as_bytes());
+    assert!(matches!(items.last(), Some(Err(ModelError::Unavailable { .. }))), "{items:?}");
+    assert!(!items.iter().flatten().any(|event| matches!(event, ModelEvent::Finish { .. })), "{items:?}");
 }
 
 /// MODEL-025, MODEL-026, MODEL-027, MODEL-185, MODEL-268
@@ -393,6 +415,17 @@ fn arguments_arrive_exactly() {
     assert_eq!(one(&[json!("{\"t\":\"送金\\n🧑‍💻"), json!("\"}")]), "{\"t\":\"送金\\n🧑‍💻\"}");
     let halves = one(&[json!("{\"t\":\"\\ud83d"), json!("\\ude00\"}")]);
     assert_eq!(serde_json::from_str::<Value>(&halves).unwrap(), json!({"t": "😀"}));
+}
+
+/// MODEL-095: a provider may repeat a complete argument after sending only its prefix.
+#[test]
+fn a_repeated_complete_argument_replaces_its_prefix() {
+    let items = chat(&[
+        piece(json!(0), json!("a"), json!("Read"), json!("{\"path\":")),
+        piece(json!(0), Value::Null, Value::Null, json!("{\"path\":\"README.md\"}")),
+        finish("tool_calls"),
+    ]);
+    assert_eq!(calls(&items), [("a".into(), "Read".into(), "{\"path\":\"README.md\"}".into())]);
 }
 
 /// MODEL-102, MODEL-103, MODEL-153
