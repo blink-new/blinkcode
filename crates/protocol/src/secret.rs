@@ -100,7 +100,8 @@ impl Masker {
     }
 }
 
-/// Masks a stream. It holds back the last unfinished word, because that may be half a key.
+/// Masks a stream. It holds back only the end of the text that may be the beginning of a key,
+/// so that other text is shown at once, also in languages that write no spaces.
 #[derive(Debug, Clone)]
 pub struct MaskStream {
     masker: Masker,
@@ -111,27 +112,50 @@ impl MaskStream {
     /// Takes the next piece and gives the text that is safe to show.
     pub fn push(&mut self, piece: &str) -> String {
         self.held.push_str(piece);
-        let word_start = self
-            .held
-            .rfind(char::is_whitespace)
-            .map_or(0, |at| at + self.held[at..].chars().next().map_or(0, char::len_utf8));
-        let mut cut = word_start;
-        if self.held.len() - cut > 2 * LONGEST_IN_STREAM {
-            cut = floor_char_boundary(&self.held, self.held.len() - LONGEST_IN_STREAM);
-            if let Some(span) =
-                self.masker.spans(&self.held).into_iter().find(|s| s.start < cut && cut < s.end)
-            {
-                cut = if span.start > word_start { span.start } else { span.end };
-            }
-        }
+        let cut = self.unfinished();
         let rest = self.held.split_off(cut);
         let ready = std::mem::replace(&mut self.held, rest);
+        // However long a key gets, it is hidden as one, so its beginning is enough to keep.
+        if self.held.len() > LONGEST_IN_STREAM && blink_prefix(&self.held).is_some() {
+            self.held.truncate(BLINK_PREFIX + 1);
+        }
         self.masker.mask(&ready).into_owned()
     }
 
     /// The text still held back, once the stream has ended.
     pub fn finish(self) -> String {
         self.masker.mask(&self.held).into_owned()
+    }
+
+    /// Where the end of the text begins that could still become a secret.
+    fn unfinished(&self) -> usize {
+        let text = &self.held;
+        let growing_key = text
+            .match_indices("blnk_")
+            .filter_map(|(at, _)| blink_key(text, at))
+            .find(|key| key.end == text.len())
+            .map(|key| key.start);
+        let mut from = growing_key.unwrap_or(text.len());
+        let longest = self.masker.known.first().map_or(0, |secret| secret.expose().len());
+        let reach = longest.clamp(BLINK_PREFIX + 1, LONGEST_IN_STREAM);
+        let start = floor_char_boundary(text, text.len().saturating_sub(reach));
+        for (at, _) in text[start..].char_indices().map(|(at, c)| (start + at, c)) {
+            if at >= from {
+                break;
+            }
+            let end = &text[at..];
+            let begins =
+                |secret: &Secret| secret.expose().len() > end.len() && secret.expose().starts_with(end);
+            if begins_blink_key(end) || self.masker.known.iter().any(begins) {
+                from = at;
+                break;
+            }
+        }
+        // A known secret that is whole but overlaps the cut stays with it.
+        match self.masker.spans(text).into_iter().find(|span| span.start < from && from < span.end) {
+            Some(span) => span.start,
+            None => from,
+        }
     }
 }
 
@@ -140,6 +164,18 @@ fn floor_char_boundary(text: &str, mut at: usize) -> usize {
         at -= 1;
     }
     at
+}
+
+const BLINK_PREFIX: usize = "blnk_xx_".len();
+
+/// Whether the whole text could be the first letters of a Blink key.
+fn begins_blink_key(text: &str) -> bool {
+    text.len() <= BLINK_PREFIX
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            0..5 => byte == b"blnk_"[at],
+            5 | 6 => byte.is_ascii_lowercase(),
+            _ => byte == b'_',
+        })
 }
 
 /// The length of `blnk_xx_` at the start of the text.
@@ -217,6 +253,32 @@ mod tests {
             out.push_str(&stream.finish());
             assert_eq!(out, "one blnk_ak_[hidden]\nпривет [hidden], end", "in pieces of {size}");
         }
+    }
+
+    /// An answer in Chinese or Japanese has no spaces to wait for.
+    #[test]
+    fn text_is_shown_at_once_unless_it_may_begin_a_key() {
+        let mut stream = Masker::new([Secret::new("sk-other-provider")]).stream();
+        for piece in ["银行今天", "早上把钱送到了。", "Let", " me look", "x", "a_c"] {
+            assert_eq!(stream.push(piece), piece);
+        }
+        assert_eq!(stream.push("the b"), "the ");
+        assert_eq!(stream.push("lnk"), "");
+        assert_eq!(stream.push(" is a sound, sk"), "blnk is a sound, ");
+        assert_eq!(stream.push("-ot"), "");
+        assert_eq!(stream.push("to"), "sk-otto");
+        assert_eq!(stream.finish(), "");
+    }
+
+    #[test]
+    fn an_endless_key_is_hidden_as_one_and_does_not_fill_the_memory() {
+        let mut stream = Masker::default().stream();
+        assert_eq!(stream.push("a blnk_ak_"), "a ");
+        for _ in 0..1_000 {
+            assert_eq!(stream.push(&"x".repeat(1_000)), "");
+        }
+        assert!(stream.held.len() <= LONGEST_IN_STREAM);
+        assert_eq!(stream.push(" end"), "blnk_ak_[hidden] end");
     }
 
     #[test]
