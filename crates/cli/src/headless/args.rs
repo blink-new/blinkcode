@@ -132,6 +132,15 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub settings: Vec<String>,
 
+    /// Agents the model may start: a file, or JSON such as
+    /// {"tester": {"description": "Runs the tests", "prompt": "You run tests."}}
+    #[arg(long, value_name = "FILE|JSON")]
+    pub agents: Option<String>,
+
+    /// Let what this folder brings count for this run: its hooks, servers, rules and settings
+    #[arg(long)]
+    pub trust: bool,
+
     /// The saved sign-in to use
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,

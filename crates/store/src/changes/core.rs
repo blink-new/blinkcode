@@ -1,0 +1,1775 @@
+//! Knowing the project before a command runs, and taking back what was done to it.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsStr,
+    fs,
+    io::{self, ErrorKind},
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
+};
+
+use blinkcode_api::{FileChange, ToolError};
+use blinkcode_protocol::EventBody;
+use rusqlite::params;
+
+use super::{
+    BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
+    OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
+    db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
+    place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
+    text::keep_format,
+    walk::{self, Found, threads},
+};
+use crate::{Result, SessionWriter, StoreError, fsio, project, session::Lock};
+
+/// A larger file is cloned where the disk can do that. A smaller one is read faster.
+const WORTH_A_CLONE: u64 = 64 * 1024;
+/// A model that needs more of one file than this reads it in parts.
+const MOST_READ: u64 = 256 << 20;
+/// Contents written to the undo history in one go.
+const BATCH: usize = 2000;
+/// Paths named in a `Rewound` event.
+const MOST_NAMES: usize = 1000;
+
+pub(crate) struct Core {
+    dir: PathBuf,
+    pub session: SessionWriter,
+    pub limits: ChangeLimits,
+    /// Real paths. The first is the project.
+    roots: RwLock<Vec<PathBuf>>,
+    project: PathBuf,
+    allowed: Mutex<HashMap<String, Vec<PathBuf>>>,
+    db: Mutex<Db>,
+    /// The project as it was when we last looked. Locked for as long as a look takes.
+    catalog: Mutex<Option<Catalog>>,
+    ready: AtomicBool,
+    looked_at: AtomicUsize,
+    /// One change of files at a time in this program. Between programs, a file lock.
+    changing: Mutex<()>,
+    no_clones: AtomicBool,
+    /// Forces the files of the last undo to the disk.
+    syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        // The program may end now, and with it the thread.
+        if let Some(thread) = locked(&self.syncing).take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Catalog {
+    files: HashMap<String, KnownFile>,
+    left_out: HashMap<String, (UncoveredReason, i64)>,
+    /// Goes up each time a program writes the catalog.
+    generation: i64,
+    /// Every recorded change up to this one is in it.
+    absorbed: i64,
+}
+
+/// One file as it was found, and what couldn't be done about it.
+struct Looked {
+    name: String,
+    path: PathBuf,
+    file: Option<KnownFile>,
+    problem: Option<UncoveredReason>,
+}
+
+type Difference = (String, Kept, Kept);
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Core {
+    pub fn open(
+        dir: PathBuf,
+        session: SessionWriter,
+        roots: Vec<PathBuf>,
+        limits: ChangeLimits,
+    ) -> Result<Arc<Self>> {
+        let roots = real_roots(roots)?;
+        let project =
+            roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
+        let db = Db::open(&dir)?;
+        let core = Self {
+            ready: AtomicBool::new(db.fact("ready")? == 1),
+            dir,
+            session,
+            limits,
+            roots: RwLock::new(roots),
+            project,
+            allowed: Mutex::default(),
+            db: Mutex::new(db),
+            catalog: Mutex::new(None),
+            looked_at: AtomicUsize::new(0),
+            changing: Mutex::new(()),
+            no_clones: AtomicBool::new(false),
+            syncing: Mutex::new(None),
+        };
+        core.recover()?;
+        Ok(Arc::new(core))
+    }
+
+    pub fn set_roots(&self, roots: Vec<PathBuf>) -> Result<()> {
+        *self.roots.write().unwrap_or_else(PoisonError::into_inner) = real_roots(roots)?;
+        Ok(())
+    }
+
+    fn roots(&self) -> Vec<PathBuf> {
+        self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn allow(&self, call: &str, paths: Vec<PathBuf>) {
+        locked(&self.allowed).insert(call.to_owned(), paths);
+    }
+
+    pub fn contents(&self) -> Result<Contents> {
+        Contents::open(&self.dir)
+    }
+
+    pub fn state(&self) -> BaselineState {
+        if self.ready.load(Relaxed) {
+            BaselineState::Ready
+        } else {
+            match self.looked_at.load(Relaxed) {
+                0 => BaselineState::NotStarted,
+                files => BaselineState::Building { files },
+            }
+        }
+    }
+
+    pub fn origin(&self, call: &str, agent: Option<&str>) -> Origin {
+        Origin {
+            session: self.session.id().to_string(),
+            // It happened after this event, so going back to before this event takes it back.
+            event: self.session.last_seq(),
+            call: call.to_owned(),
+            agent: agent.map(str::to_owned),
+        }
+    }
+
+    /// The name of a path in the history: relative inside the project, so that it survives a
+    /// move of the project.
+    pub fn name(&self, path: &Path) -> String {
+        let path = path.strip_prefix(&self.project).unwrap_or(path);
+        super::path_text::to_text(path)
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        // Joining nothing would add a slash.
+        if name.is_empty() {
+            self.project.clone()
+        } else {
+            self.project.join(super::path_text::from_text(name))
+        }
+    }
+
+    // ---- Looking at the project ----
+
+    /// Bring the catalog up to date and save what is new. What changed belongs to `origin`,
+    /// or else to a command that is still running, or else to nobody here.
+    pub fn look(&self, origin: Option<&Origin>, watch: Option<i64>) -> Result<CommandChanges> {
+        let mut catalog = locked(&self.catalog);
+        self.look_with(&mut catalog, origin, watch)
+    }
+
+    /// The same, but give up when the first look of somebody else takes longer than this.
+    pub fn look_within(&self, wait: std::time::Duration) -> Result<Option<CommandChanges>> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.catalog.try_lock() {
+                Ok(mut catalog) => return self.look_with(&mut catalog, None, None).map(Some),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return self.look_with(&mut e.into_inner(), None, None).map(Some);
+                }
+                Err(_) if start.elapsed() >= wait => return Ok(None),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+    }
+
+    fn look_with(
+        &self,
+        catalog: &mut Option<Catalog>,
+        origin: Option<&Origin>,
+        watch: Option<i64>,
+    ) -> Result<CommandChanges> {
+        let _alone = Lock::wait(&self.dir.join("look.lock"))?;
+        let first = {
+            let mut db = locked(&self.db);
+            if db.stored()? > self.limits.disk / 10 * 9 {
+                db.clean(self.limits.disk / 10 * 7, 0, &|_| true)?;
+            }
+            let generation = db.fact("generation")?;
+            if catalog.as_ref().is_none_or(|c| c.generation != generation) {
+                *catalog = Some(Catalog {
+                    files: db.known()?,
+                    left_out: db.left_out()?,
+                    generation,
+                    absorbed: db.fact("absorbed")?,
+                });
+            }
+            db.fact("ready")? == 0
+        };
+        let Some(catalog) = catalog.as_mut() else { return Ok(CommandChanges::default()) };
+        // An edit in the middle of a comparison would be found twice. The first look takes
+        // long and compares nothing, so edits go on beside it.
+        let _no_edits = if first { None } else { Some(self.alone()?) };
+
+        let known_large =
+            catalog.left_out.iter().filter(|(_, (reason, _))| *reason == UncoveredReason::Ignored);
+        let known_large: HashSet<PathBuf> = known_large.map(|(name, _)| self.path(name)).collect();
+        let mut opened = Opened::default();
+        let walked = self.walk_all(&known_large, &mut opened);
+
+        // What the journal itself recorded since the last look is no news.
+        let mut recorded: HashMap<String, Kept> = HashMap::new();
+        let newest = {
+            let db = locked(&self.db);
+            for row in db.rows_after(catalog.absorbed)? {
+                recorded.insert(row.path, row.after);
+            }
+            db.db.query_row("SELECT COALESCE(MAX(id), 0) FROM changes", [], |row| row.get::<_, i64>(0))?
+        };
+
+        let mut left_out: HashMap<String, (UncoveredReason, i64)> = walked
+            .left_out
+            .iter()
+            .map(|(path, reason)| (self.name(path), (*reason, modified(path))))
+            .collect();
+        let mut seen: HashSet<String> = HashSet::with_capacity(walked.found.len());
+        let mut to_look: Vec<(String, Found)> = Vec::new();
+        for found in walked.found {
+            let name = self.name(&found.path);
+            let same = catalog.files.get(&name).is_some_and(|known| known.stat.same(&found.stat));
+            // Reading again what had no room before would make every command slow.
+            let hopeless = catalog.left_out.get(&name).filter(|(reason, at)| {
+                matches!(reason, UncoveredReason::NoSpace | UncoveredReason::TooLarge)
+                    && *at != 0
+                    && *at == modified(&found.path)
+            });
+            if let Some(known) = hopeless {
+                left_out.insert(name.clone(), *known);
+            } else if !same || recorded.contains_key(&name) {
+                to_look.push((name.clone(), found));
+            }
+            seen.insert(name);
+        }
+        // Known before and not met now: gone, or in a folder that is left out from now on.
+        let mut gone = Vec::new();
+        let mut dropped = Vec::new();
+        for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
+            let path = self.path(name);
+            // On a disk that ignores case, `README` is found under the name `Readme`. The list
+            // of its folder is what counts.
+            let folder = path.parent().map(|parent| self.name(parent)).unwrap_or_default();
+            if seen.contains(&folder) && !left_out.contains_key(&folder) && !left_out.contains_key(name) {
+                gone.push(name.clone());
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
+                    if !catalog.files[name].stat.same(&stat) {
+                        to_look.push((name.clone(), Found { path, kind, stat }));
+                    }
+                    dropped.push(name.clone());
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    gone.push(name.clone())
+                }
+                Err(_) => {}
+            }
+        }
+
+        let contents = self.contents()?;
+        let mut looked = self.save_all(to_look, catalog, &recorded, first)?;
+        drop(opened);
+        // A folder comes before what is in it.
+        looked.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let mut differences: Vec<Difference> = Vec::new();
+        let mut uncovered: Vec<Uncovered> = Vec::new();
+        let mut known: Vec<(String, KnownFile)> = Vec::new();
+        // Clones of files that turned out to be the same as before.
+        let mut spare: Vec<String> = Vec::new();
+        let mut now_left_out = left_out;
+        let mut made: HashSet<String> = HashSet::new();
+        for one in looked {
+            let before = recorded.get(&one.name).or(catalog.files.get(&one.name).map(|k| &k.kept)).cloned();
+            if let Some(reason) = one.problem {
+                let was_left_out = catalog.left_out.get(&one.name);
+                let changed = !first && was_left_out.is_none_or(|(_, at)| *at != modified(&one.path));
+                now_left_out.insert(one.name.clone(), (reason, modified(&one.path)));
+                uncovered.push(Uncovered { path: one.path, reason, changed });
+                if let (Some(before), Some(file)) = (before, one.file) {
+                    differences.push((one.name.clone(), before, file.kept));
+                }
+                dropped.push(one.name);
+                continue;
+            }
+            let Some(mut file) = one.file else { continue };
+            // Large before and small enough now: what it was is not known.
+            if let Some((reason, _)) = catalog.left_out.get(&one.name) {
+                uncovered.push(Uncovered { path: one.path, reason: *reason, changed: true });
+            } else if let (false, Some(before)) = (first, &before) {
+                if same_state(before, &file.kept, &contents)? {
+                    let ids = (db::content_of(&before.state), db::content_of(&file.kept.state));
+                    if let (Some(old), Some(new)) = ids
+                        && old != new
+                        && new.starts_with("clone-")
+                    {
+                        spare.push(new.to_owned());
+                    }
+                    file.kept = before.clone();
+                } else {
+                    differences.push((one.name.clone(), before.clone(), file.kept.clone()));
+                }
+            } else if !first {
+                // New to us is only new when we knew all that was in its folder. Otherwise it
+                // may have been there all along, and an undo would delete it.
+                let folder = one.path.parent().map(|parent| self.name(parent)).unwrap_or_default();
+                let all_known =
+                    catalog.files.contains_key(&folder) && !catalog.left_out.contains_key(&folder);
+                if all_known || made.contains(&folder) {
+                    made.insert(one.name.clone());
+                    differences.push((one.name.clone(), Kept::ABSENT, file.kept.clone()));
+                }
+            }
+            known.push((one.name, file));
+        }
+        for name in gone {
+            let before = recorded.get(&name).unwrap_or(&catalog.files[&name].kept);
+            if before.state != FileState::Absent {
+                differences.push((name.clone(), before.clone(), Kept::ABSENT));
+            }
+            dropped.push(name);
+        }
+        let told: HashSet<PathBuf> = uncovered.iter().map(|u| u.path.clone()).collect();
+        for (name, (reason, at)) in &now_left_out {
+            if told.contains(&self.path(name)) {
+                continue;
+            }
+            // Git changes its own folder all the time. Only losing it matters here.
+            let changed = !first
+                && *reason != UncoveredReason::VersionControl
+                && catalog.left_out.get(name).is_none_or(|(_, before)| before != at);
+            uncovered.push(Uncovered { path: self.path(name), reason: *reason, changed });
+        }
+        for (name, (reason, _)) in
+            catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
+        {
+            let path = self.path(name);
+            if fs::symlink_metadata(&path).is_err() {
+                uncovered.push(Uncovered { path, reason: *reason, changed: true });
+            }
+        }
+        uncovered.sort_by(|a, b| a.path.cmp(&b.path));
+        differences.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let generation = catalog.generation + 1;
+        let absorbed = locked(&self.db).transaction(|db| {
+            let mut absorbed = newest;
+            let running = match origin {
+                Some(origin) => Some(origin.clone()),
+                None => self.running_command(db)?,
+            };
+            if let Some(origin) = &running
+                && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
+            {
+                absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
+                db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
+            }
+            for name in &dropped {
+                db::drop_known(db, name)?;
+            }
+            for (name, file) in &known {
+                db::put_known(db, name, file)?;
+            }
+            for id in &spare {
+                db.execute("DELETE FROM contents WHERE id = ?1", [id])?;
+            }
+            if now_left_out != catalog.left_out {
+                db.execute("DELETE FROM left_out", [])?;
+                let mut insert = db.prepare_cached("INSERT INTO left_out VALUES (?1, ?2, ?3)")?;
+                for (name, (reason, at)) in &now_left_out {
+                    insert.execute(params![name, db::reason_name(*reason), at])?;
+                }
+            }
+            if let Some(watch) = watch {
+                db.execute("DELETE FROM watches WHERE id = ?1", [watch])?;
+            }
+            db::set_fact(db, "generation", generation)?;
+            db::set_fact(db, "absorbed", absorbed)?;
+            db::set_fact(db, "ready", 1)?;
+            Ok(absorbed)
+        })?;
+        let clones = locked(&self.db).clones();
+        for id in spare {
+            // One that stays is found when the history is cleaned.
+            let _ = fs::remove_file(clones.join(id));
+        }
+        for name in dropped {
+            catalog.files.remove(&name);
+        }
+        catalog.files.extend(known);
+        catalog.left_out = now_left_out;
+        (catalog.generation, catalog.absorbed) = (generation, absorbed);
+        self.ready.store(true, Relaxed);
+
+        let files = differences
+            .into_iter()
+            .map(|(name, before, after)| ChangedFile {
+                path: self.path(&name),
+                before: before.state,
+                after: after.state,
+                source: ChangeSource::Command,
+            })
+            .collect();
+        Ok(CommandChanges { files, uncovered })
+    }
+
+    /// Walk the project. A command may have closed folders of ours even to us; they are
+    /// opened for the look and closed again.
+    fn walk_all(&self, known_large: &HashSet<PathBuf>, opened: &mut Opened) -> walk::Walked {
+        let mut walked = walk::walk(&self.roots(), &self.limits, known_large);
+        loop {
+            let closed: Vec<PathBuf> = walked
+                .left_out
+                .extract_if(.., |(path, reason)| *reason == UncoveredReason::Unreadable && opened.open(path))
+                .map(|(path, _)| path)
+                .collect();
+            if closed.is_empty() {
+                return walked;
+            }
+            let inside = walk::walk(&closed, &self.limits, known_large);
+            // The folders themselves were found before, with the mode they have when closed.
+            walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
+            walked.left_out.extend(inside.left_out);
+        }
+    }
+
+    /// The command that runs now, for changes that show up while it does.
+    fn running_command(&self, db: &rusqlite::Connection) -> Result<Option<Origin>> {
+        use rusqlite::OptionalExtension;
+        let last = "SELECT session, event, call, agent FROM watches ORDER BY id DESC LIMIT 1";
+        let found = db
+            .query_row(last, [], |row| {
+                Ok(Origin {
+                    session: row.get(0)?,
+                    event: row.get::<_, i64>(1)? as u64,
+                    call: row.get(2)?,
+                    agent: row.get(3)?,
+                })
+            })
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Read, compress and save many files with all processors.
+    fn save_all(
+        &self,
+        files: Vec<(String, Found)>,
+        catalog: &Catalog,
+        recorded: &HashMap<String, Kept>,
+        first: bool,
+    ) -> Result<Vec<Looked>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stored = locked(&self.db).stored()?;
+        let room = AtomicI64::new(self.limits.disk.saturating_sub(stored) as i64);
+        let clones = locked(&self.db).clones();
+        let next = AtomicUsize::new(0);
+        let (send, receive) = mpsc::sync_channel::<Result<(Looked, Option<Saved>)>>(64);
+        let mut out = Vec::with_capacity(files.len());
+        std::thread::scope(|scope| {
+            for _ in 0..threads().min(files.len()) {
+                let send = send.clone();
+                scope.spawn(|| {
+                    let send = send;
+                    while let Some((name, found)) = files.get(next.fetch_add(1, Relaxed)) {
+                        let before = recorded.get(name).or(catalog.files.get(name).map(|k| &k.kept));
+                        let looked = self.save_one(name, found, before, &room, &clones);
+                        self.looked_at.fetch_add(1, Relaxed);
+                        if send.send(looked).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(send);
+            let mut batch = Vec::new();
+            let mut write = |batch: &mut Vec<(Looked, Option<Saved>)>| -> Result<()> {
+                locked(&self.db).transaction(|db| {
+                    for (looked, saved) in batch.iter() {
+                        if let Some(saved) = saved {
+                            saved.put(db)?;
+                        }
+                        // The first look is long. What it has done survives a crash.
+                        if let (true, Some(file), None) = (first, &looked.file, looked.problem) {
+                            db::put_known(db, &looked.name, file)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                out.extend(batch.drain(..).map(|(looked, _)| looked));
+                Ok(())
+            };
+            for looked in receive {
+                batch.push(looked?);
+                if batch.len() >= BATCH {
+                    write(&mut batch)?;
+                }
+            }
+            write(&mut batch)
+        })?;
+        Ok(out)
+    }
+
+    fn save_one(
+        &self,
+        name: &str,
+        found: &Found,
+        before: Option<&Kept>,
+        room: &AtomicI64,
+        clones: &Path,
+    ) -> Result<(Looked, Option<Saved>)> {
+        let looked =
+            |file, problem| Looked { name: name.to_owned(), path: found.path.clone(), file, problem };
+        let refused = |e: &io::Error| match e.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory => (looked(None, None), None),
+            _ => (looked(None, Some(UncoveredReason::Unreadable)), None),
+        };
+        if found.kind != Kind::File {
+            return Ok(match place::state_without_content(&found.path, found.kind, &found.stat) {
+                Ok(kept) => (looked(kept.map(|kept| KnownFile { stat: found.stat, kept }), None), None),
+                Err(e) => refused(&e),
+            });
+        }
+        let file_of = |content: ContentId, stat: Stat, extra: Extra| {
+            let state = FileState::File { content, bytes: stat.size, mode: stat.mode & 0o777 };
+            let stat = stat.unless_fresh(std::time::SystemTime::now());
+            Some(KnownFile { stat, kept: Kept { state, extra } })
+        };
+        let mut opened = Opened::default();
+        if found.stat.size >= WORTH_A_CLONE && !self.no_clones.load(Relaxed) {
+            match self.clone_steady(&found.path, clones, &mut opened) {
+                Ok(Some((saved, stat, extra))) => {
+                    return Ok((looked(file_of(saved.id.clone(), stat, extra), None), Some(saved)));
+                }
+                Ok(None) => return Ok((looked(None, Some(UncoveredReason::Busy)), None)),
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
+                    return Ok(refused(&e));
+                }
+                // Not on this disk. The rest of the files needn't try.
+                Err(_) => self.no_clones.store(true, Relaxed),
+            }
+        }
+        if found.stat.size > self.limits.command_file {
+            // It is recognised later, but only when there is something to compare it with.
+            let file = before.and_then(|_| {
+                let (file, meta) = place::open_file(&found.path).ok()?;
+                let hash = db::hash_file(&file).ok()?;
+                file_of(Saved::only_hash(&hash), place::stat_of(&meta), place::extra_of(&file, &meta))
+            });
+            return Ok((looked(file, Some(UncoveredReason::TooLarge)), None));
+        }
+        let read = match place::read_steady(&found.path, self.limits.command_file) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(&found.path) => {
+                place::read_steady(&found.path, self.limits.command_file)
+            }
+            other => other,
+        };
+        let (bytes, mut stat, extra) = match read {
+            Ok(Some(read)) => read,
+            Ok(None) => return Ok((looked(None, Some(UncoveredReason::Busy)), None)),
+            Err(e) => return Ok(refused(&e)),
+        };
+        if opened.any() {
+            (stat.mode, stat.modified) = (found.stat.mode, 0);
+        }
+        let known = before.and_then(|kept| db::content_of(&kept.state));
+        if known.is_some_and(|id| id == db::hash(&bytes)) {
+            return Ok((looked(file_of(ContentId(db::hash(&bytes)), stat, extra), None), None));
+        }
+        let saved = Saved::of(&bytes)?;
+        let size = saved.data.as_ref().map_or(0, Vec::len) as i64;
+        if room.fetch_sub(size, Relaxed) < size {
+            let file = before.and_then(|_| file_of(Saved::only_hash(&saved.id.0), stat, extra));
+            return Ok((looked(file, Some(UncoveredReason::NoSpace)), None));
+        }
+        Ok((looked(file_of(saved.id.clone(), stat, extra), None), Some(saved)))
+    }
+
+    fn clone_steady(
+        &self,
+        path: &Path,
+        clones: &Path,
+        opened: &mut Opened,
+    ) -> io::Result<Option<(Saved, Stat, Extra)>> {
+        let mode = fs::symlink_metadata(path).map(|meta| place::stat_of(&meta).mode)?;
+        for _ in 0..3 {
+            let (file, meta) = match place::open_file(path) {
+                Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => {
+                    place::open_file(path)?
+                }
+                other => other?,
+            };
+            let mut stat = place::stat_of(&meta);
+            let saved = Saved::new_clone(stat.size).map_err(io::Error::other)?;
+            let to = clones.join(&saved.id.0);
+            place::clone_file(&file, &to)?;
+            let now = place::stat_of(&file.metadata()?);
+            // Taking a clone may count as a change of the original's record, not of its content.
+            if (now.size, now.modified) == (stat.size, stat.modified) {
+                let extra = place::extra_of(&file, &meta);
+                if opened.any() {
+                    (stat.mode, stat.modified) = (mode, 0);
+                } else {
+                    stat = now;
+                }
+                return Ok(Some((saved, stat, extra)));
+            }
+            let _ = fs::remove_file(to);
+        }
+        Ok(None)
+    }
+
+    // ---- Changing files ----
+
+    /// The real path behind what a tool names, if it may be changed.
+    fn target(&self, path: &Path, call: &str) -> Result<PathBuf, ToolError> {
+        let shown = path.display();
+        let failed = |why: String| ToolError::Failed(format!("{shown}: {why}"));
+        if path.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(failed("a path can't contain a zero byte".into()));
+        }
+        let full = self.project.join(path);
+        let real = match fs::symlink_metadata(&full) {
+            // Also gives the name its true upper and lower case.
+            Ok(_) => project::real(&full).map_err(|e| match e.kind() {
+                ErrorKind::NotFound => failed("it is a link to something that does not exist".into()),
+                _ => failed(format!("it can't be resolved: {e}")),
+            })?,
+            Err(_) => {
+                let there = full
+                    .ancestors()
+                    .skip(1)
+                    .find(|p| p.exists())
+                    .ok_or_else(|| failed("no such folder".into()))?;
+                let rest = full.strip_prefix(there).unwrap_or(&full);
+                if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
+                    return Err(failed("write the path without `..`".into()));
+                }
+                let there = project::real(there).map_err(|e| failed(e.to_string()))?;
+                if !there.is_dir() {
+                    return Err(failed(format!("{} is not a folder", there.display())));
+                }
+                // Part by part, so that `new/file` has one name on Windows, whoever wrote it.
+                rest.components().fold(there, |path, part| path.join(part))
+            }
+        };
+        let inside = self.roots().iter().any(|root| real.starts_with(root) && real != *root);
+        let allowed = locked(&self.allowed).get(call).is_some_and(|paths| paths.contains(&real));
+        if inside || allowed {
+            return Ok(real);
+        }
+        let leads = if real == full { String::new() } else { format!(" It leads to {}.", real.display()) };
+        Err(ToolError::Failed(format!("{shown} is outside the folders this session may change.{leads}")))
+    }
+
+    pub fn read(&self, seen: &Mutex<HashMap<PathBuf, String>>, path: &Path) -> Result<Vec<u8>, ToolError> {
+        let failed = |why: String| ToolError::Failed(format!("{}: {why}", path.display()));
+        if path.as_os_str().as_encoded_bytes().contains(&0) {
+            return Err(failed("a path can't contain a zero byte".into()));
+        }
+        let real = project::real(&self.project.join(path)).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => failed("no such file".into()),
+            _ => failed(e.to_string()),
+        })?;
+        let read = place::read_steady(&real, MOST_READ).map_err(|e| match e.kind() {
+            ErrorKind::FileTooLarge => {
+                failed("it is too large to read as a whole; read or search a part of it".into())
+            }
+            ErrorKind::PermissionDenied => failed("it may not be read".into()),
+            _ => failed(e.to_string()),
+        })?;
+        let (bytes, ..) =
+            read.ok_or_else(|| failed("it keeps changing while it is read; try again later".into()))?;
+        locked(seen).insert(real, db::hash(&bytes));
+        Ok(bytes)
+    }
+
+    pub fn apply(
+        &self,
+        seen: &Mutex<HashMap<PathBuf, String>>,
+        agent: Option<&str>,
+        call: &str,
+        changes: Vec<FileChange>,
+    ) -> Result<(), ToolError> {
+        let fail = |e: StoreError| ToolError::Failed(format!("{e}. Nothing was changed."));
+        let _alone = self.alone().map_err(fail)?;
+        let steps = self.prepare(seen, call, changes)?;
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<Difference> =
+            steps.iter().map(|s| (self.name(&s.path), s.before.clone(), s.after.clone())).collect();
+        let change = {
+            let mut db = locked(&self.db);
+            let room = self.limits.disk;
+            let needed: u64 =
+                steps.iter().flat_map(|s| &s.saved).map(|s| s.data.as_ref().map_or(0, Vec::len) as u64).sum();
+            if needed > room {
+                return Err(ToolError::Failed(
+                    "This change is too large to be kept for undo, so nothing was changed. The person can raise `undo.disk` in the settings.".into(),
+                ));
+            }
+            let change = db.transaction(|db| {
+                steps.iter().flat_map(|s| &s.saved).try_for_each(|saved| saved.put(db))?;
+                db::put_change(db, &self.origin(call, agent), ChangeSource::Edit, &rows, false)
+            });
+            change.map_err(fail)?
+        };
+        if let Err((failed, why)) = self.run_steps(change, &steps) {
+            let back =
+                steps[..failed].iter().rev().try_for_each(|step| self.put_state(&step.path, &step.before));
+            return Err(match back.and_then(|()| self.forget(change)) {
+                Ok(()) => ToolError::Failed(format!("{why} Nothing was changed.")),
+                // The next start tries again; until then the person has to know.
+                Err(e) => ToolError::Failed(format!("{why} Taking the first part back failed too: {e}")),
+            });
+        }
+        let done = locked(&self.db).db.execute("UPDATE changes SET done = 1 WHERE id = ?1", [change]);
+        done.map_err(|e| ToolError::Failed(format!("The files were changed, but {}", StoreError::from(e))))?;
+        let mut seen = locked(seen);
+        for step in steps {
+            match db::content_of(&step.after.state) {
+                Some(hash) => seen.insert(step.path, hash.to_owned()),
+                None => seen.remove(&step.path),
+            };
+        }
+        Ok(())
+    }
+
+    /// Check every file before the first one is touched.
+    fn prepare(
+        &self,
+        seen: &Mutex<HashMap<PathBuf, String>>,
+        call: &str,
+        changes: Vec<FileChange>,
+    ) -> Result<Vec<Step>, ToolError> {
+        let mut steps: Vec<Step> = Vec::new();
+        let mut folders: Vec<Step> = Vec::new();
+        for change in changes {
+            let shown = change.path.display().to_string();
+            let failed = |why: &str| ToolError::Failed(format!("{shown}: {why}. Nothing was changed."));
+            let path = self.target(&change.path, call)?;
+            if steps.iter().any(|step| step.path == path) {
+                return Err(failed("it is named twice in one change; put its changes together"));
+            }
+            let now = match fs::symlink_metadata(&path) {
+                Ok(meta) if !meta.is_file() => return Err(failed(place::not_a_file(&meta))),
+                Ok(_) => Some(
+                    place::read_steady(&path, u64::MAX)
+                        .map_err(|e| failed(&e.to_string()))?
+                        .ok_or_else(|| failed("it keeps changing"))?,
+                ),
+                Err(_) => None,
+            };
+            let known = locked(seen).get(&path).cloned();
+            let Some((old, stat, extra)) = now else {
+                if known.is_some() {
+                    locked(seen).remove(&path);
+                    return Err(failed(
+                        "it was deleted after you read it; look at what happened before you write it again",
+                    ));
+                }
+                let Some(content) = change.content else {
+                    return Err(failed("there is no such file to delete"));
+                };
+                let mode = self.new_folders(&path, &mut folders).map_err(|e| failed(&e.to_string()))?;
+                let saved = Saved::of(&content).map_err(|e| failed(&e.to_string()))?;
+                let state = FileState::File {
+                    content: saved.id.clone(),
+                    bytes: saved.bytes,
+                    mode: mode & 0o666 | 0o600,
+                };
+                let after = Kept { state, extra: Extra::default() };
+                steps.push(Step {
+                    path,
+                    before: Kept::ABSENT,
+                    after,
+                    bytes: Some(content),
+                    stat: None,
+                    saved: vec![saved],
+                });
+                continue;
+            };
+            match known {
+                None => return Err(failed("it exists and you have not read it; read it first")),
+                Some(known) if known != db::hash(&old) => {
+                    return Err(failed(
+                        "it was changed after you read it; read it again and redo your change",
+                    ));
+                }
+                Some(_) => {}
+            }
+            let parent = path.parent().and_then(|p| Folder::open(p).ok());
+            if !parent.is_some_and(|p| p.may_write(path.file_name().unwrap_or_default())) {
+                return Err(failed("it is read-only"));
+            }
+            let was = Saved::of(&old).map_err(|e| failed(&e.to_string()))?;
+            let mode = stat.mode & 0o777;
+            let before = Kept {
+                state: FileState::File { content: was.id.clone(), bytes: was.bytes, mode },
+                extra: extra.clone(),
+            };
+            let step = match change.content {
+                None => Step {
+                    path,
+                    before,
+                    after: Kept::ABSENT,
+                    bytes: None,
+                    stat: Some(stat),
+                    saved: vec![was],
+                },
+                Some(content) => {
+                    let content = keep_format(&old, content);
+                    if content == old {
+                        continue;
+                    }
+                    let is = Saved::of(&content).map_err(|e| failed(&e.to_string()))?;
+                    let state = FileState::File { content: is.id.clone(), bytes: is.bytes, mode };
+                    let after = Kept { state, extra };
+                    Step { path, before, after, bytes: Some(content), stat: Some(stat), saved: vec![was, is] }
+                }
+            };
+            steps.push(step);
+        }
+        // Deleting comes last, so that a failure before it has touched least.
+        steps.sort_by_key(|step| step.after.state == FileState::Absent);
+        folders.extend(steps);
+        Ok(folders)
+    }
+
+    /// The folders that have to be made for a new file, and the mode it takes after.
+    fn new_folders(&self, path: &Path, folders: &mut Vec<Step>) -> io::Result<u32> {
+        let missing: Vec<&Path> = path.ancestors().skip(1).take_while(|p| !p.exists()).collect();
+        let there = missing.last().map_or(path, |p| p).parent().unwrap_or(path);
+        let mode = place::stat_of(&fs::metadata(there)?).mode & 0o777;
+        for folder in missing.into_iter().rev() {
+            if !folders.iter().any(|step| step.path == folder) {
+                folders.push(Step {
+                    path: folder.into(),
+                    before: Kept::ABSENT,
+                    after: Kept { state: FileState::Folder { mode }, extra: Extra::default() },
+                    bytes: None,
+                    stat: None,
+                    saved: Vec::new(),
+                });
+            }
+        }
+        Ok(mode)
+    }
+
+    /// Do the steps. On failure, says how many may have been done.
+    fn run_steps(&self, change: i64, steps: &[Step]) -> Result<(), (usize, String)> {
+        for (i, step) in steps.iter().enumerate() {
+            let shown = step.path.display();
+            let failed = |e: io::Error| {
+                let why = match e.kind() {
+                    ErrorKind::PermissionDenied => "it may not be written".to_owned(),
+                    ErrorKind::StorageFull | ErrorKind::QuotaExceeded => fsio::disk_problem(&e),
+                    _ => e.to_string(),
+                };
+                // This step too: a file that is written over may be half done.
+                (i + 1, format!("{shown}: {why}."))
+            };
+            let (folder, name) = open_parent(&step.path).map_err(failed)?;
+            // Somebody may have been faster than us since we looked.
+            let now = folder.stat(&name).map_err(failed)?.map(|(_, stat)| stat);
+            if now != step.stat {
+                return Err((i, format!("{shown}: it was changed at this very moment; read it again.")));
+            }
+            let note = || self.note_written_over(change, &step.path);
+            match (&step.after.state, &step.bytes) {
+                (FileState::File { mode, .. }, Some(bytes)) => folder
+                    .put(&name, &Source::Bytes(bytes), *mode, &step.after.extra, true, &note)
+                    .map(|_: Way| ()),
+                (FileState::Folder { mode }, _) => folder.make_folder(&name, *mode),
+                _ => folder.remove(&name),
+            }
+            .map_err(failed)?;
+            folder.sync();
+        }
+        Ok(())
+    }
+
+    fn note_written_over(&self, change: i64, path: &Path) -> io::Result<()> {
+        locked(&self.db)
+            .db
+            .execute(
+                "UPDATE files SET written_over = 1 WHERE change = ?1 AND path = ?2",
+                params![change, self.name(path)],
+            )
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+
+    fn forget(&self, change: i64) -> Result<()> {
+        locked(&self.db).transaction(|db| {
+            db.execute("DELETE FROM files WHERE change = ?1", [change])?;
+            db.execute("DELETE FROM changes WHERE id = ?1", [change])?;
+            Ok(())
+        })
+    }
+
+    /// Nobody else changes files through a journal while this is held.
+    fn alone(&self) -> Result<(MutexGuard<'_, ()>, Lock)> {
+        let here = locked(&self.changing);
+        Ok((here, Lock::wait(&self.dir.join("change.lock"))?))
+    }
+
+    /// Make one path what it was. Does nothing when it is that already.
+    fn put_state(&self, path: &Path, to: &Kept) -> Result<()> {
+        let contents = self.contents()?;
+        let (folder, name) = match open_parent(path) {
+            // Its folder is gone, and so is it.
+            Err(e) if e.kind() == ErrorKind::NotFound && to.state == FileState::Absent => return Ok(()),
+            other => other.map_err(StoreError::io(path))?,
+        };
+        put_in(&folder, &name, to, &contents, true)
+    }
+
+    // ---- Going back ----
+
+    pub fn plan(&self, to_event: u64, scope: RewindScope) -> Result<RewindPlan> {
+        if to_event == 0 || to_event > self.session.last_seq() {
+            return Err(StoreError::NoSuchEvent { event: to_event, last: self.session.last_seq() });
+        }
+        if scope == RewindScope::Conversation {
+            return Ok(RewindPlan { to_event, scope, files: vec![], conflicts: vec![], uncovered: vec![] });
+        }
+        if self.ready.load(Relaxed) {
+            // A command that still runs has changed more by now.
+            self.look(None, None)?;
+        }
+        Ok(self.plan_files(to_event, scope)?.0)
+    }
+
+    fn plan_files(&self, to_event: u64, scope: RewindScope) -> Result<(RewindPlan, Vec<Restore>)> {
+        let session = self.session.id().to_string();
+        let (rows, uncovered, forgotten) = {
+            let db = locked(&self.db);
+            (
+                db.rows_since(&session, to_event)?,
+                db.uncovered_since(&session, to_event)?,
+                db.forgotten(&session)?,
+            )
+        };
+        let contents = self.contents()?;
+        let mut by_path: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
+        for row in rows.iter().filter(|row| row.ours) {
+            by_path.entry(&row.path).or_default().push(row);
+        }
+        let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
+        // One by one this would take seconds for a folder of 50,000 files.
+        let plans = in_parallel(&paths, |chunk| {
+            let contents = self.contents()?;
+            chunk.iter().map(|(name, rows)| self.plan_one(name, rows, &contents)).collect::<Result<Vec<_>>>()
+        })?;
+        let mut plan =
+            RewindPlan { to_event, scope, files: Vec::new(), conflicts: Vec::new(), uncovered: Vec::new() };
+        let mut restores = Vec::new();
+        for (restore, conflict) in plans.into_iter().flatten() {
+            plan.files.push(ChangedFile {
+                path: restore.path.clone(),
+                before: restore.now.state.clone(),
+                after: restore.to.state.clone(),
+                source: ChangeSource::Rewind,
+            });
+            plan.conflicts.extend(conflict);
+            restores.push(restore);
+        }
+        for restore in &restores {
+            // Better to know now than in the middle of it.
+            if let FileState::File { content, .. } = &restore.to.state
+                && content.0.starts_with("unsaved-")
+            {
+                plan.uncovered.push(Uncovered {
+                    path: restore.path.clone(),
+                    reason: UncoveredReason::TooLarge,
+                    changed: true,
+                });
+            }
+        }
+        restores.retain(|r| !plan.uncovered.iter().any(|u| u.path == r.path));
+        plan.files.retain(|f| !plan.uncovered.iter().any(|u| u.path == f.path));
+        plan.uncovered.extend(uncovered.into_iter().map(|(name, reason)| Uncovered {
+            path: self.path(&name),
+            reason,
+            changed: true,
+        }));
+        if forgotten >= to_event {
+            let path = self.project.clone();
+            plan.uncovered.push(Uncovered { path, reason: UncoveredReason::Forgotten, changed: true });
+        }
+        drop(contents);
+        Ok((plan, restores))
+    }
+
+    fn plan_one(
+        &self,
+        name: &str,
+        rows: &[&Row],
+        contents: &Contents,
+    ) -> Result<Option<(Restore, Option<Conflict>)>> {
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Ok(None) };
+        let path = self.path(name);
+        let to = first.before.clone();
+        let now = self.now(&path, &last.after, contents)?;
+        if same_state(&now, &to, contents)? {
+            return Ok(None);
+        }
+        let mut conflict = None;
+        // Somebody else's work between two of our changes would be lost just the same.
+        for pair in rows.windows(2) {
+            if !same_state(&pair[0].after, &pair[1].before, contents)? {
+                conflict = Some((pair[0].after.state.clone(), pair[1].before.state.clone()));
+            }
+        }
+        if now.state != last.after.state {
+            conflict = Some((last.after.state.clone(), now.state.clone()));
+        }
+        let conflict = conflict.map(|(expected, found)| Conflict { path: path.clone(), expected, found });
+        Ok(Some((Restore { path, now, to }, conflict)))
+    }
+
+    /// What is at a path. It is `expected` itself when it is the same.
+    fn now(&self, path: &Path, expected: &Kept, contents: &Contents) -> Result<Kept> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(Kept::ABSENT);
+            }
+            Err(e) => return Err(StoreError::io(path)(e)),
+        };
+        // Nothing should be here, and something is. Unless it only differs in upper and lower
+        // case, on a disk that takes both for the same name.
+        if expected.state == FileState::Absent && !is_listed(path) {
+            return Ok(Kept::ABSENT);
+        }
+        let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
+        if let Some(kept) = place::state_without_content(path, kind, &stat).map_err(StoreError::io(path))? {
+            return Ok(if kept.state == expected.state { expected.clone() } else { kept });
+        }
+        if kind == Kind::Other {
+            return Err(StoreError::io(path)(io::Error::other(place::not_a_file(&meta))));
+        }
+        let mut opened = Opened::default();
+        let (file, meta) = match place::open_file(path) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && opened.open(path) => place::open_file(path),
+            other => other,
+        }
+        .map_err(StoreError::io(path))?;
+        let hash = db::hash_file(&file).map_err(StoreError::io(path))?;
+        let mode = stat.mode & 0o777;
+        if let FileState::File { content, bytes, mode: expected_mode } = &expected.state
+            && (*bytes, *expected_mode) == (stat.size, mode)
+            && contents.hash(content)? == hash
+        {
+            return Ok(expected.clone());
+        }
+        let state = FileState::File { content: ContentId(hash), bytes: stat.size, mode };
+        Ok(Kept { state, extra: place::extra_of(&file, &meta) })
+    }
+
+    pub fn rewind(&self, plan: &RewindPlan, on_conflict: OnConflict) -> Result<RewindReport> {
+        let conversation = plan.scope != RewindScope::Files;
+        let last = self.session.last_seq();
+        if plan.to_event == 0 || plan.to_event > last {
+            return Err(StoreError::NoSuchEvent { event: plan.to_event, last });
+        }
+        if plan.scope == RewindScope::Conversation {
+            let body = EventBody::Rewound { to_event: plan.to_event, files: Vec::new(), conversation };
+            let event = Some(self.session.append(None, body)?.event.seq);
+            return Ok(RewindReport { event, ..RewindReport::default() });
+        }
+
+        let alone = self.alone()?;
+        // The world may have moved since the plan was shown.
+        let (now, restores) = self.plan_files(plan.to_event, plan.scope)?;
+        let conflicts: HashSet<&PathBuf> = now.conflicts.iter().map(|c| &c.path).collect();
+        let keep = |path: &PathBuf| match &on_conflict {
+            OnConflict::Overwrite(paths) => conflicts.contains(path) && !paths.contains(path),
+            _ => conflicts.contains(path),
+        };
+        if on_conflict == OnConflict::Stop && !conflicts.is_empty() {
+            let count = conflicts.len();
+            let files = if count == 1 { "1 file was".into() } else { format!("{count} files were") };
+            return Err(StoreError::Changes(format!(
+                "{files} changed by somebody else since. Choose whether to keep or overwrite them. Nothing was changed"
+            )));
+        }
+        let (kept, restores): (Vec<_>, Vec<_>) = restores.into_iter().partition(|r| keep(&r.path));
+        // A folder that holds something we keep has to stay as well.
+        let kept: Vec<PathBuf> = kept.into_iter().map(|r| r.path).collect();
+        let restores: Vec<Restore> = restores
+            .into_iter()
+            .filter(|r| r.to.state != FileState::Absent || !kept.iter().any(|k| k.starts_with(&r.path)))
+            .collect();
+
+        self.save_present(&restores)?;
+        let mut names: Vec<String> = restores.iter().take(MOST_NAMES).map(|r| self.name(&r.path)).collect();
+        if restores.len() > MOST_NAMES {
+            names.push(format!("and {} more", restores.len() - MOST_NAMES));
+        }
+        let body = EventBody::Rewound { to_event: plan.to_event, files: names, conversation };
+        let change = {
+            let rows: Vec<Difference> =
+                restores.iter().map(|r| (self.name(&r.path), r.now.clone(), r.to.clone())).collect();
+            let text = serde_json::to_string(&body).map_err(|e| StoreError::Changes(e.to_string()))?;
+            locked(&self.db).transaction(|db| {
+                let change = db::put_change(db, &self.origin("", None), ChangeSource::Rewind, &rows, false)?;
+                db.execute("UPDATE changes SET rewound = ?1 WHERE id = ?2", params![text, change])?;
+                Ok(change)
+            })?
+        };
+        let targets: Vec<(PathBuf, Kept)> = restores.iter().map(|r| (r.path.clone(), r.to.clone())).collect();
+        if let Err(e) = self.restore(&targets) {
+            let back: Vec<(PathBuf, Kept)> = restores.into_iter().map(|r| (r.path, r.now)).collect();
+            self.restore(&back)?;
+            self.forget(change)?;
+            return Err(StoreError::Changes(format!("{e}. Everything is as it was before")));
+        }
+        let run = fsio::this_run().unwrap_or_default();
+        let done = "UPDATE changes SET done = 1, owed = ?1 WHERE id = ?2";
+        locked(&self.db).db.execute(done, params![run, change])?;
+        let event = self.append_rewound(change, body)?;
+        drop(alone);
+        // Forcing 50,000 files to the disk takes longer than writing them. The person needn't
+        // wait: should the power go before it is done, the next start makes it good.
+        let (dir, project) = (self.dir.clone(), self.project.clone());
+        let sync = move || {
+            place::sync_all(&project);
+            if let Ok(db) = Db::open(&dir) {
+                let _ = db.db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change]);
+            }
+        };
+        let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
+        *locked(&self.syncing) = thread.ok();
+        Ok(RewindReport { restored: targets.into_iter().map(|t| t.0).collect(), kept, event: Some(event) })
+    }
+
+    fn append_rewound(&self, change: i64, body: EventBody) -> Result<u64> {
+        let seq = self.session.append(None, body)?.event.seq;
+        // Going back to just before this event, which is redo, takes this change back.
+        locked(&self.db).db.execute(
+            "UPDATE changes SET rewound = NULL, event = ?1 WHERE id = ?2",
+            params![seq as i64, change],
+        )?;
+        Ok(seq)
+    }
+
+    /// Save what is about to be replaced, unless it is saved already.
+    fn save_present(&self, restores: &[Restore]) -> Result<()> {
+        let contents = self.contents()?;
+        for restore in restores {
+            let FileState::File { content, .. } = &restore.now.state else { continue };
+            if content.0.starts_with("unsaved-") || contents.get(content).is_ok() {
+                continue;
+            }
+            let read = place::read_steady(&restore.path, u64::MAX).map_err(StoreError::io(&restore.path))?;
+            let (bytes, ..) = read.ok_or_else(|| {
+                StoreError::Changes(format!("{} keeps changing. Nothing was changed", restore.path.display()))
+            })?;
+            let saved = Saved::of(&bytes)?;
+            if saved.id != *content {
+                let shown = restore.path.display();
+                return Err(StoreError::Changes(format!(
+                    "{shown} was changed at this very moment. Nothing was changed"
+                )));
+            }
+            locked(&self.db).transaction(|db| saved.put(db))?;
+        }
+        Ok(())
+    }
+
+    /// Make many paths what they were, in an order that always works.
+    fn restore(&self, targets: &[(PathBuf, Kept)]) -> Result<()> {
+        let failed = |path: &Path, e: io::Error| StoreError::io(path)(e);
+        let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
+        let mut folders: Vec<&(PathBuf, Kept)> = targets.iter().filter(|(_, to)| is_folder(to)).collect();
+        folders.sort_by_key(|(path, _)| path.components().count());
+        // A folder that is closed to us is opened first, and gets its own mode at the end.
+        for (path, to) in &folders {
+            if let (FileState::Folder { mode }, true) =
+                (&to.state, path.symlink_metadata().is_ok_and(|m| m.is_dir()))
+            {
+                let (parent, name) = open_parent(path).map_err(|e| failed(path, e))?;
+                parent.set_mode(&name, mode | 0o700).map_err(|e| failed(path, e))?;
+            }
+        }
+        // What has to go, from the inside out.
+        let mut going: Vec<&(PathBuf, Kept)> = targets
+            .iter()
+            .filter(|(path, to)| match (&to.state, fs::symlink_metadata(path)) {
+                (_, Err(_)) => false,
+                (FileState::Absent, Ok(_)) => true,
+                (FileState::Folder { .. }, Ok(meta)) => !meta.is_dir(),
+                (_, Ok(meta)) => meta.is_dir(),
+            })
+            .collect();
+        going.sort_by_key(|(path, _)| std::cmp::Reverse(path.components().count()));
+        for (path, _) in going {
+            let (parent, name) = match open_parent(path) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                other => other.map_err(|e| failed(path, e))?,
+            };
+            let gone = match parent.stat(&name).map_err(|e| failed(path, e))? {
+                Some((Kind::Folder, _)) => match parent.remove_folder(&name) {
+                    // Something of somebody else is in it. It stays, and so does that.
+                    Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
+                    other => other,
+                },
+                Some(_) => parent.remove(&name),
+                None => Ok(()),
+            };
+            gone.map_err(|e| failed(path, e))?;
+        }
+        for (path, to) in &folders {
+            let FileState::Folder { mode } = &to.state else { continue };
+            let make = || {
+                let (parent, name) = open_parent(path)?;
+                match parent.make_folder(&name, *mode) {
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+                    other => other,
+                }
+            };
+            place::patiently(make).map_err(|e| failed(path, e))?;
+        }
+        let mut files: Vec<&(PathBuf, Kept)> =
+            targets.iter().filter(|(_, to)| !is_folder(to) && to.state != FileState::Absent).collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        in_parallel(&files, |chunk| {
+            let contents = self.contents()?;
+            let mut open: Option<(&Path, Folder)> = None;
+            for (path, to) in chunk {
+                let parent = path.parent().unwrap_or(path);
+                if open.as_ref().is_none_or(|(at, _)| *at != parent) {
+                    open = Some((parent, Folder::open(parent).map_err(StoreError::io(parent))?));
+                }
+                if let Some((_, folder)) = &open {
+                    put_in(folder, path.file_name().unwrap_or_default(), to, &contents, false)?;
+                }
+            }
+            Ok(Vec::<()>::new())
+        })?;
+        for (path, to) in folders.iter().rev() {
+            if let FileState::Folder { mode } = &to.state {
+                let (parent, name) = open_parent(path).map_err(|e| failed(path, e))?;
+                parent.set_mode(&name, *mode).map_err(|e| failed(path, e))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finish or take back what a crash interrupted.
+    fn recover(&self) -> Result<()> {
+        let _alone = self.alone()?;
+        let unfinished = locked(&self.db).unfinished()?;
+        for (change, source) in unfinished {
+            let rows = locked(&self.db).rows_of(change)?;
+            let contents = self.contents()?;
+            let mut targets = Vec::new();
+            for row in &rows {
+                let path = self.path(&row.path);
+                remove_temporaries(&path);
+                let (from, to) = match source {
+                    ChangeSource::Rewind => (&row.before, &row.after),
+                    _ => (&row.after, &row.before),
+                };
+                let now = self.now(&path, from, &contents)?;
+                // Anything else there was made by somebody else since, or is a file we were
+                // writing over when it happened.
+                if row.written_over
+                    || same_state(&now, from, &contents)?
+                    || is_beginning(&path, row, &contents)
+                {
+                    targets.push((path, to.clone()));
+                }
+            }
+            self.restore(&targets)?;
+            place::sync_all(&self.project);
+            match source {
+                ChangeSource::Rewind => {
+                    locked(&self.db).db.execute("UPDATE changes SET done = 1 WHERE id = ?1", [change])?;
+                }
+                _ => self.forget(change)?,
+            }
+        }
+        let owed = locked(&self.db).owed()?;
+        for (change, run) in owed {
+            let contents = self.contents()?;
+            let mut lost = Vec::new();
+            // As long as the machine runs, what was written is there, on the disk or not. A
+            // file that is missing then was deleted by somebody.
+            let power_cut = fsio::this_run().is_some_and(|now| now != run);
+            let rows = if power_cut { locked(&self.db).rows_of(change)? } else { Vec::new() };
+            for row in rows {
+                if !locked(&self.db).is_last(change, &row.path)? {
+                    continue;
+                }
+                let path = self.path(&row.path);
+                // What a power cut leaves of a file that was not on the disk yet. Anything
+                // else was done by somebody since.
+                let nothing = match fs::symlink_metadata(&path) {
+                    Ok(meta) => meta.is_file() && meta.len() == 0,
+                    Err(_) => true,
+                };
+                if nothing && !same_state(&self.now(&path, &row.after, &contents)?, &row.after, &contents)? {
+                    lost.push((path, row.after));
+                }
+            }
+            self.restore(&lost)?;
+            place::sync_all(&self.project);
+            locked(&self.db).db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change])?;
+        }
+        // A rewind of files whose event did not make it into the session.
+        let session = self.session.id().to_string();
+        let missing: Vec<(i64, String)> = {
+            let db = locked(&self.db);
+            let mut query = db
+                .db
+                .prepare("SELECT id, rewound FROM changes WHERE session = ?1 AND rewound IS NOT NULL")?;
+            let rows = query.query_map([&session], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (change, body) in missing {
+            if let Ok(body) = serde_json::from_str(&body) {
+                self.append_rewound(change, body)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Answers ----
+
+    pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
+        let rows = locked(&self.db).rows_since(self.session.id().as_str(), event)?;
+        let contents = self.contents()?;
+        let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
+        for row in rows.into_iter().filter(|row| row.ours) {
+            let after = row.after.clone();
+            let entry = all.entry(row.path).or_insert((row.before, row.after, row.source));
+            (entry.1, entry.2) = (after, row.source);
+        }
+        let mut out = Vec::new();
+        for (name, (before, after, source)) in all {
+            if !same_state(&before, &after, &contents)? {
+                out.push(ChangedFile {
+                    path: self.path(&name),
+                    before: before.state,
+                    after: after.state,
+                    source,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn start_watch(&self, origin: &Origin) -> Result<i64> {
+        let db = locked(&self.db);
+        db.db.execute(
+            "INSERT INTO watches(session, event, call, agent) VALUES (?1, ?2, ?3, ?4)",
+            params![origin.session, origin.event as i64, origin.call, origin.agent],
+        )?;
+        Ok(db.db.last_insert_rowid())
+    }
+
+    /// The commands of a program that is gone. Its session is ours now, so none can run.
+    pub fn end_old_watches(&self) -> Result<()> {
+        let session = self.session.id().to_string();
+        let left: i64 = locked(&self.db).db.query_row(
+            "SELECT COUNT(*) FROM watches WHERE session = ?1",
+            [&session],
+            |row| row.get(0),
+        )?;
+        if left > 0 {
+            self.look(None, None)?;
+            locked(&self.db).db.execute("DELETE FROM watches WHERE session = ?1", [&session])?;
+        }
+        Ok(())
+    }
+
+    pub fn disk_used(&self) -> Result<u64> {
+        locked(&self.db).stored()
+    }
+
+    pub fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
+        let _alone = Lock::wait(&self.dir.join("look.lock"))?;
+        let mut db = locked(&self.db);
+        db.drop_stray_clones()?;
+        let before = fsio::now_ms().saturating_sub(self.limits.age.as_millis() as u64);
+        db.clean(self.limits.disk, before, session_exists)
+    }
+}
+
+/// One path of a rewind.
+struct Restore {
+    path: PathBuf,
+    now: Kept,
+    to: Kept,
+}
+
+/// One path of an edit.
+struct Step {
+    path: PathBuf,
+    before: Kept,
+    after: Kept,
+    bytes: Option<Vec<u8>>,
+    /// The file as it was checked.
+    stat: Option<Stat>,
+    saved: Vec<Saved>,
+}
+
+fn real_roots(roots: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    roots.into_iter().map(|root| project::real(&root).map_err(StoreError::io(root))).collect()
+}
+
+fn open_parent(path: &Path) -> io::Result<(Folder, std::ffi::OsString)> {
+    let parent = path.parent().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+    let name = path.file_name().ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
+    Ok((Folder::open(parent)?, name.to_owned()))
+}
+
+fn put_in(folder: &Folder, name: &OsStr, to: &Kept, contents: &Contents, sync: bool) -> Result<()> {
+    let failed = |e: io::Error| StoreError::io(name)(e);
+    let now = folder.stat(name).map_err(failed)?.map(|(kind, _)| kind);
+    if now == Some(Kind::Folder) && !matches!(to.state, FileState::Folder { .. }) {
+        folder.remove_folder(name).map_err(failed)?;
+    }
+    match &to.state {
+        FileState::Absent if matches!(now, None | Some(Kind::Folder)) => Ok(()),
+        FileState::Absent => folder.remove(name).map_err(failed),
+        FileState::File { content, mode, .. } => {
+            let held = contents.get(content)?;
+            let source = match &held {
+                Held::Bytes(bytes) => Source::Bytes(bytes),
+                Held::Clone(path) => Source::Clone(path),
+            };
+            #[cfg(unix)]
+            if now.is_none() && !sync && name.to_str().is_some() {
+                return folder.put_new(name, &source, *mode, &to.extra).map_err(failed);
+            }
+            folder.put(name, &source, *mode, &to.extra, sync, &|| Ok(())).map(|_| ()).map_err(failed)
+        }
+        FileState::Link { target } => folder.link(name, target).map_err(failed),
+        FileState::Folder { mode } if now == Some(Kind::Folder) => {
+            folder.set_mode(name, *mode).map_err(failed)
+        }
+        FileState::Folder { mode } => folder.make_folder(name, *mode).map_err(failed),
+    }
+}
+
+/// Whether two states are the same to the person. A clone is only read when all else agrees.
+fn same_state(a: &Kept, b: &Kept, contents: &Contents) -> Result<bool> {
+    let (
+        FileState::File { content: x, bytes: n, mode: p },
+        FileState::File { content: y, bytes: m, mode: q },
+    ) = (&a.state, &b.state)
+    else {
+        return Ok(a.state == b.state);
+    };
+    if (n, p) != (m, q) {
+        return Ok(false);
+    }
+    Ok(x == y || contents.hash(x)? == contents.hash(y)?)
+}
+
+/// Whether the folder of a path has exactly this name in it.
+fn is_listed(path: &Path) -> bool {
+    let entries = path.parent().and_then(|parent| fs::read_dir(parent).ok());
+    entries
+        .is_some_and(|entries| entries.flatten().any(|e| Some(e.file_name().as_os_str()) == path.file_name()))
+}
+
+/// Whether a file that wasn't there before is the first part of what an undo was writing.
+fn is_beginning(path: &Path, row: &Row, contents: &Contents) -> bool {
+    let (FileState::Absent, FileState::File { content, bytes, .. }) = (&row.before.state, &row.after.state)
+    else {
+        return false;
+    };
+    let small = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= *bytes);
+    small && fs::read(path).is_ok_and(|now| contents.bytes(content).is_ok_and(|all| all.starts_with(&now)))
+}
+
+fn modified(path: &Path) -> i64 {
+    fs::symlink_metadata(path).map_or(0, |meta| place::stat_of(&meta).modified)
+}
+
+fn remove_temporaries(path: &Path) {
+    for entry in path.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+        if place::is_temporary(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Split work over the processors, in stretches that keep neighbours together.
+fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&[T]) -> Result<Vec<R>> + Sync) -> Result<Vec<R>> {
+    if items.len() < 64 {
+        return run(items);
+    }
+    let size = items.len().div_ceil(threads() * 4).max(32);
+    let chunks: Vec<&[T]> = items.chunks(size).collect();
+    let next = AtomicUsize::new(0);
+    let results: Vec<Mutex<Option<Result<Vec<R>>>>> = chunks.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads().min(chunks.len()) {
+            scope.spawn(|| {
+                while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|&i| i < chunks.len()) {
+                    *locked(&results[i]) = Some(run(chunks[i]));
+                }
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(items.len());
+    for result in results {
+        out.extend(
+            result.into_inner().unwrap_or_else(PoisonError::into_inner).unwrap_or_else(|| Ok(Vec::new()))?,
+        );
+    }
+    Ok(out)
+}
+
+/// Files and folders that were closed even to their owner, opened for a moment.
+#[derive(Default)]
+struct Opened {
+    #[cfg(unix)]
+    paths: Vec<(PathBuf, fs::Permissions)>,
+}
+
+impl Opened {
+    fn any(&self) -> bool {
+        #[cfg(unix)]
+        return !self.paths.is_empty();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Whether it could be opened. Only our own can.
+    fn open(&mut self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let Ok(meta) = fs::symlink_metadata(path) else { return false };
+            let closed = meta.permissions();
+            let need = if meta.is_dir() { 0o700 } else { 0o400 };
+            if meta.is_symlink() || closed.mode() & need == need {
+                return false;
+            }
+            let open = fs::Permissions::from_mode(closed.mode() | need);
+            let done = fs::set_permissions(path, open).is_ok();
+            if done {
+                self.paths.push((path.into(), closed));
+            }
+            done
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // From the inside out, or the outer one closes the way.
+        for (path, closed) in self.paths.drain(..).rev() {
+            let _ = fs::set_permissions(path, closed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blinkcode_protocol::EventBody;
+
+    use super::*;
+    use crate::{NewSession, Store};
+
+    fn journal(store: &Store, session: &SessionWriter, root: &Path) -> Arc<Core> {
+        let dir = store.data().join("changes/p");
+        Core::open(dir, session.clone(), vec![root.into()], ChangeLimits::default()).unwrap()
+    }
+
+    fn start(dir: &Path) -> (Store, SessionWriter, PathBuf) {
+        let root = dir.join("app");
+        fs::create_dir(&root).unwrap();
+        let store = Store::open(dir.join("data")).unwrap();
+        let session = store.create(NewSession { cwd: root.clone(), ..NewSession::default() }).unwrap();
+        let _ = session.append(None, EventBody::Notice { text: "x".into() }).unwrap();
+        (store, session, project::real(&root).unwrap())
+    }
+
+    fn file(core: &Core, text: &str) -> Kept {
+        let saved = Saved::of(text.as_bytes()).unwrap();
+        locked(&core.db).transaction(|db| saved.put(db)).unwrap();
+        let state = FileState::File { content: saved.id, bytes: text.len() as u64, mode: 0o644 };
+        Kept { state, extra: Extra::default() }
+    }
+
+    /// STATE-011, STATE-059, STATE-113: stopped at any point, a change is whole or not there.
+    #[test]
+    fn a_change_that_a_crash_cut_off_is_taken_back_or_finished() {
+        for source in [ChangeSource::Edit, ChangeSource::Rewind] {
+            for done in 0..=3 {
+                let dir = tempfile::tempdir().unwrap();
+                let (store, session, root) = start(dir.path());
+                let core = journal(&store, &session, &root);
+                for name in ["a", "b", "other"] {
+                    fs::write(root.join(name), "old").unwrap();
+                }
+                let (old, new) = (file(&core, "old"), file(&core, "new"));
+                let rows = [
+                    ("a".to_owned(), old.clone(), new.clone()),
+                    ("b".to_owned(), old.clone(), Kept::ABSENT),
+                    ("c".to_owned(), Kept::ABSENT, new.clone()),
+                ];
+                let change = locked(&core.db)
+                    .transaction(|db| db::put_change(db, &core.origin("c", None), source, &rows, false))
+                    .unwrap();
+                if source == ChangeSource::Rewind {
+                    let body = EventBody::Rewound { to_event: 1, files: vec![], conversation: true };
+                    let text = serde_json::to_string(&body).unwrap();
+                    locked(&core.db)
+                        .db
+                        .execute("UPDATE changes SET rewound = ?1 WHERE id = ?2", params![text, change])
+                        .unwrap();
+                }
+                for (name, _, after) in &rows[..done] {
+                    core.put_state(&root.join(name), after).unwrap();
+                }
+                if source == ChangeSource::Rewind && done == 2 {
+                    // An undo writes a file that is missing under its own name.
+                    fs::write(root.join("c"), "ne").unwrap();
+                }
+                // Half of the next file, under the name it had while it was written.
+                fs::write(root.join(format!(".x.123{}", ".blinkcode-tmp")), "ne").unwrap();
+                drop(core);
+
+                let core = journal(&store, &session, &root);
+                let read = |name: &str| fs::read_to_string(root.join(name)).ok();
+                let now = [read("a"), read("b"), read("c"), read("other")];
+                let want = match source {
+                    ChangeSource::Rewind => [Some("new"), None, Some("new"), Some("old")],
+                    _ => [Some("old"), Some("old"), None, Some("old")],
+                };
+                assert_eq!(now, want.map(|w| w.map(str::to_owned)), "{source:?} after {done}");
+                assert_eq!(fs::read_dir(&root).unwrap().flatten().count(), want.iter().flatten().count());
+                assert!(locked(&core.db).unfinished().unwrap().is_empty());
+                // The event a rewind owes the session is there, once.
+                drop(journal(&store, &session, &root));
+                assert_eq!(session.last_seq(), if source == ChangeSource::Rewind { 2 } else { 1 });
+            }
+        }
+    }
+
+    /// STATE-010: files that were restored and had not reached the disk when the power went.
+    #[test]
+    fn a_power_cut_after_an_undo_is_made_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        let core = journal(&store, &session, &root);
+        fs::write(root.join("empty"), "").unwrap();
+        fs::write(root.join("changed since"), "by the person").unwrap();
+        let after = file(&core, "content");
+        let rows = ["empty", "gone/file", "changed since"]
+            .map(|name| (name.to_owned(), Kept::ABSENT, after.clone()));
+        let folder = Kept { state: FileState::Folder { mode: 0o755 }, extra: Extra::default() };
+        let rows = [&rows[..], &[("gone".to_owned(), Kept::ABSENT, folder)]].concat();
+        let change = locked(&core.db)
+            .transaction(|db| db::put_change(db, &core.origin("", None), ChangeSource::Rewind, &rows, true))
+            .unwrap();
+        let owe = |core: &Core, run: &str| {
+            locked(&core.db)
+                .db
+                .execute("UPDATE changes SET owed = ?1 WHERE id = ?2", params![run, change])
+                .unwrap();
+        };
+        let Some(now) = fsio::this_run() else { return };
+        // The program ended early, but the machine went on: a missing file was deleted.
+        owe(&core, &now);
+        drop(core);
+        let core = journal(&store, &session, &root);
+        assert!(!root.join("gone").exists());
+        owe(&core, "an earlier run");
+        drop(core);
+        let core = journal(&store, &session, &root);
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!([read("empty"), read("gone/file")], ["content", "content"]);
+        assert_eq!(read("changed since"), "by the person");
+        assert!(locked(&core.db).owed().unwrap().is_empty());
+    }
+
+    /// A file that could only be written over, and was half done.
+    #[test]
+    fn a_half_overwritten_file_is_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        let core = journal(&store, &session, &root);
+        fs::write(root.join("a"), "ne").unwrap();
+        let rows = [("a".to_owned(), file(&core, "old"), file(&core, "new"))];
+        let change = locked(&core.db)
+            .transaction(|db| db::put_change(db, &core.origin("c", None), ChangeSource::Edit, &rows, false))
+            .unwrap();
+        core.note_written_over(change, &root.join("a")).unwrap();
+        drop(core);
+        journal(&store, &session, &root);
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
+    }
+
+    /// STATE-139: no room for the old content means no change.
+    #[test]
+    fn an_edit_that_cannot_be_undone_is_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        fs::write(root.join("a"), "old").unwrap();
+        let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
+        let core = Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
+        let seen = Mutex::default();
+        core.read(&seen, &root.join("a")).unwrap();
+        let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
+        let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
+        assert!(error.contains("too large to be kept for undo"), "{error}");
+        assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
+    }
+
+    /// While the first look runs, a command that doesn't wait is told that it isn't covered.
+    #[test]
+    fn a_command_during_the_first_look_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        let core = journal(&store, &session, &root);
+        let busy = locked(&core.catalog);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| core.look_within(std::time::Duration::from_millis(20)).unwrap());
+            assert!(other.join().unwrap().is_none());
+        });
+        drop(busy);
+        assert!(core.look_within(std::time::Duration::ZERO).unwrap().is_some());
+    }
+}

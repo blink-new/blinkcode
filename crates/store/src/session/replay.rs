@@ -13,14 +13,15 @@ use crate::Result;
 /// The state of a session, worked out from its events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Replay {
-    /// What the next request to the model holds: the conversation since the last
-    /// compaction, with every rewound part left out. Every tool call has a result; one that
+    /// What the next request to the model holds after `summary`: what the last compaction
+    /// kept and what came since, with every rewound part left out. Every tool call has a result; one that
     /// was cut off says so.
     pub messages: Vec<Message>,
     /// Messages of which only the beginning is left, because the file with their long texts is
     /// gone or damaged.
     pub shortened: usize,
-    /// The summary `messages` starts after, when there was a compaction.
+    /// The text that stands in place of everything before `messages`, as one message of the
+    /// person, when there was a compaction.
     pub summary: Option<String>,
     /// Calls that had started when the program stopped, and may have partly run.
     pub interrupted: Vec<ToolCall>,
@@ -34,6 +35,9 @@ pub struct Replay {
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
+    /// How many agents were started, also in turns that were rewound, so that new ones get
+    /// names of their own.
+    pub agents: u64,
     /// Everything that was spent, rewound turns and subagents included, by model. A budget
     /// goes on counting from here.
     pub spent: BTreeMap<String, Spent>,
@@ -99,19 +103,37 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
 
     let ranges = visible(reader, upto)?;
     let positions: Vec<usize> = ranges.into_iter().flatten().collect();
-    // Only what follows the last compaction goes to the model.
+    // Only what the last compaction kept, and what follows it, goes to the model.
     let mut start = 0;
+    let mut cleared_before = 0;
+    let mut begun = false;
     for (i, &at) in positions.iter().enumerate().rev() {
         if reader.kind(at) != Some(EventKind::Compacted) {
             continue;
         }
         let record = reader.records(at..at + 1)?.pop();
         let Some(record) = record.filter(|r| r.agent_id.as_deref() == agent_id) else { continue };
-        if let Some(EventBody::Compacted { summary, .. }) = reader.whole(&record)?.known() {
-            state.summary = Some(summary.clone());
-            start = i + 1;
-            break;
+        let record = reader.whole(&record)?;
+        let Some(EventBody::Compacted { summary, start: text, kept_from, cleared_before: cleared, .. }) =
+            record.known()
+        else {
+            continue;
+        };
+        // Once cleared, a result stays cleared, whatever was compacted since.
+        cleared_before = cleared_before.max(cleared.unwrap_or(0));
+        // Clearing alone is no new beginning.
+        if begun || (text.is_none() && cleared.is_some()) {
+            continue;
         }
+        begun = true;
+        // An old file has only the summary.
+        state.summary = Some(text.as_ref().unwrap_or(summary).clone());
+        start = match kept_from {
+            Some(event) => {
+                positions[..i].iter().position(|&p| reader.seq(p) >= Some(*event)).unwrap_or(i + 1)
+            }
+            None => i + 1,
+        };
     }
 
     let mut started = Vec::new();
@@ -144,7 +166,11 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
                     record
                 });
                 if let Some(EventBody::MessageAdded { message }) = record.known() {
-                    messages.push(message.clone());
+                    let mut message = message.clone();
+                    if record.seq < cleared_before {
+                        message.clear_results();
+                    }
+                    messages.push(message);
                 }
             }
             Some(EventBody::ToolStarted { call, .. }) => started.push(call.id.clone()),
@@ -239,6 +265,7 @@ impl Replay {
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
+            Some(EventBody::AgentStarted { .. }) => self.agents += 1,
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),
