@@ -23,7 +23,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::{
     args::{parse, refusal},
-    tool::{Shared, from_spec, shown, spec},
+    tool::{Form, Shared, from_spec, quiet, shown, spec},
 };
 
 const LONGEST_WAIT: Duration = Duration::from_secs(3600);
@@ -47,7 +47,7 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 ];
 
 pub struct Bash {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -70,22 +70,21 @@ impl Bash {
         Self {
             spec: spec(
                 "Bash",
-                "Run a shell command. The folder is kept for the next call, variables are not. Of a long \
-                 output you get the start and the end, and a file with all of it. What still runs after \
-                 `timeout` goes on in the background. Start servers, watchers and long builds with \
-                 run_in_background: you are woken when they end, so never sleep or poll. To read, search \
-                 or edit files use the other tools.",
+                &format!(
+                    "Run a shell command. `cd` lasts, variables don't. Long output is cut in the middle and \
+                     saved whole to a file. After `timeout` (ms, default {seconds}000) it goes on in the \
+                     background. Use run_in_background for servers and long builds: you are woken when they \
+                     end or print a line matching wake_on, so never sleep or poll."
+                ),
                 json!({
                     "command": {"type": "string"},
-                    "timeout": {"type": "number", "minimum": 0,
-                        "description": format!("Milliseconds, {seconds}000 if absent, up to an hour")},
-                    "description": {"type": "string", "description": "What it does, in five words"},
+                    "description": {"type": "string"},
+                    "timeout": {"type": "number", "minimum": 0},
                     "run_in_background": {"type": "boolean"},
-                    "wake_on": {"type": "string", "description": "Background: also wake me on a line that matches this regex"},
-                    "wake_after": {"type": "number", "minimum": 0, "description": "Background: also wake me after these milliseconds"},
-                    "tty": {"type": "boolean", "description": "Run in a terminal, to answer it with BashOutput"},
-                    "unconfined_reason": {"type": "string",
-                        "description": "Only after the sandbox stopped it: why it must run outside"},
+                    "wake_on": {"type": "string"},
+                    "tty": {"type": "boolean"},
+                    "unconfined_reason": {"type": "string"},
+                    "wake_after": quiet(json!({"type": "number", "minimum": 0})),
                 }),
                 &["command"],
             ),
@@ -119,7 +118,7 @@ fn time(given: f64) -> Duration {
 #[async_trait::async_trait]
 impl Tool for Bash {
     fn spec(&self) -> &ToolSpec {
-        &self.spec
+        self.spec.sent()
     }
 
     fn prepare(&self, input: Value) -> Result<Value, ToolError> {
@@ -165,15 +164,15 @@ impl Tool for Bash {
         let until = Instant::now() + limit;
         loop {
             tokio::select! {
-                code = running.shell_ended() => return self.ended(&running, code, &folder, &context),
+                code = running.shell_ended() => return Ok(self.ended(&running, code, &folder, &context)),
                 () = context.cancel.cancelled() => return Err(interrupted(&running).await),
                 () = sleep_until(until) => {
                     let why = format!("It still runs after {} s, so it goes on in the background", limit.as_secs());
-                    return self.goes_on(&running, wake, &context, &folder, &why);
+                    return Ok(self.goes_on(&running, wake, &context, &folder, &why));
                 }
                 () = sleep(Duration::from_millis(500)) => {
                     if let Some(why) = waits_for_input(&running) {
-                        return self.goes_on(&running, wake, &context, &folder, &why);
+                        return Ok(self.goes_on(&running, wake, &context, &folder, &why));
                     }
                 }
             }
@@ -228,7 +227,12 @@ impl Bash {
         let request = CommandRequest {
             command: wrapped(&args.command, &mark, args.tty, writes_to.as_deref()),
             cwd: folder.to_owned(),
-            env: ENVIRONMENT.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect(),
+            // In a terminal somebody answers, so programs may ask.
+            env: ENVIRONMENT
+                .iter()
+                .filter(|_| !args.tty)
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
             confinement: context.confinement.clone(),
             terminal: args.tty.then_some((40, 120)),
         };
@@ -275,7 +279,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
-            return finished(running, code, "", &context.confinement);
+            return Ok(finished(running, code, "", &context.confinement));
         }
         running.take_fresh();
         let said = running.text();
@@ -286,13 +290,7 @@ impl Bash {
         Ok(output(join(&said, &note), None, running))
     }
 
-    fn ended(
-        &self,
-        running: &Arc<Running>,
-        code: i32,
-        folder: &Path,
-        context: &ToolContext,
-    ) -> Result<ToolOutput, ToolError> {
+    fn ended(&self, running: &Arc<Running>, code: i32, folder: &Path, context: &ToolContext) -> ToolOutput {
         let mut notes = self.moved(running, folder, context);
         if matches!(running.phase(), Phase::LeftRunning(_))
             && running.to_background(Arc::clone(&context.session), Wake::default()).is_none()
@@ -313,7 +311,7 @@ impl Bash {
         context: &ToolContext,
         folder: &Path,
         why: &str,
-    ) -> Result<ToolOutput, ToolError> {
+    ) -> ToolOutput {
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake) {
             return self.ended(running, code, folder, context);
         }
@@ -322,7 +320,7 @@ impl Bash {
             "[{why} as {id}. You are told when it ends. BashOutput shows more, KillShell stops it.]",
             id = running.id
         );
-        Ok(output(join(&running.text(), &note), None, running))
+        output(join(&running.text(), &note), None, running)
     }
 
     /// Follow the shell to where it ended, and say so.
@@ -369,16 +367,11 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
 }
 
-fn finished(
-    running: &Running,
-    code: i32,
-    notes: &str,
-    confinement: &Confinement,
-) -> Result<ToolOutput, ToolError> {
+fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
     let said = running.text();
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return Ok(output(join(said, notes), Some(code), running));
+        return output(join(said, notes), Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
     if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
@@ -387,13 +380,11 @@ fn finished(
              command needs more, run it again with unconfined_reason.]",
         );
     }
-    let text = join(&said, &notes);
-    if code == 1 && says_no_with_one(&running.command) {
-        return Ok(output(text, Some(code), running));
-    }
-    Err(ToolError::Failed(text))
+    let is_no = code == 1 && says_no_with_one(&running.command);
+    ToolOutput { is_error: !is_no, ..output(join(&said, &notes), Some(code), running) }
 }
 
+/// `code` is how the command ended by itself, and absent while it runs or when it was stopped.
 fn output(text: String, code: Option<i32>, running: &Running) -> ToolOutput {
     let display = json!({
         "kind": "command",
@@ -401,7 +392,7 @@ fn output(text: String, code: Option<i32>, running: &Running) -> ToolOutput {
         "exit_code": code,
         "file": running.file(),
     });
-    ToolOutput { display: Some(display), ..ToolOutput::text(text) }
+    ToolOutput { display: Some(display), exit_code: code, ..ToolOutput::text(text) }
 }
 
 fn join(said: &str, notes: &str) -> String {
@@ -498,7 +489,7 @@ fn find(shared: &Shared, id: &str) -> Result<Arc<Running>, ToolError> {
 }
 
 pub struct BashOutput {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
@@ -605,7 +596,12 @@ impl Tool for BashOutput {
             }
             Phase::LeftRunning(_) | Phase::Running => format!("[it runs since {seconds} s]"),
         };
-        Ok(output(join(&text, &state), phase.code(), &running))
+        // A shell that has left a server behind has ended, and was reported when it did.
+        let code = match phase {
+            Phase::Ended(code) if !running.was_stopped() => Some(code),
+            _ => None,
+        };
+        Ok(output(join(&text, &state), code, &running))
     }
 }
 
@@ -657,7 +653,7 @@ async fn answer(running: &Running, wait: Duration, context: &ToolContext) {
 }
 
 pub struct KillShell {
-    spec: ToolSpec,
+    spec: Form,
     shared: Arc<Shared>,
 }
 
