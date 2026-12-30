@@ -157,6 +157,17 @@ fn u_after_a_turn_undoes_and_words_stay_whole() {
     }
 }
 
+/// Half an amount is a wrong amount, so the model's name gives way to it.
+#[test]
+fn the_money_is_whole_in_every_window() {
+    for cols in 24..=120 {
+        let shown = screen("receipt", cols, 34);
+        let last = shown.lines().rev().find(|row| row.contains('$')).unwrap_or_default().trim_end();
+        let is_whole = ["$0.006", "$0.006 of $2.00"].iter().any(|amount| last.ends_with(amount));
+        assert!(is_whole, "{cols} columns: {last}");
+    }
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

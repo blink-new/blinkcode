@@ -100,16 +100,19 @@ impl App {
     fn draw_meter(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
         let Some(row) = bottom.checked_sub(if bottom > 16 { 2 } else { 1 }) else { return 0 };
         let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
-        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        // An amount that is cut off is a wrong amount, so all others make room for it.
+        let most = place.width.saturating_sub(self.meter.line(0).width() + 3);
+        let model = text::exact(self.model.rsplit('/').next().unwrap_or(&self.model));
         left.push("   ", TEXT);
-        left.push(&text::exact(model), TEXT);
-        if let Some(effort) = self.effort {
-            left.push(&format!(" {}", effort_name(effort)), SOFT);
-        }
+        left.push(&text::shorten(&model, most.saturating_sub(left.width())), TEXT);
         let agents = self.agents.running();
-        if agents > 0 {
-            left.push("   ", TEXT);
-            left.push(&format::plural(agents, "agent", "agents"), TEXT);
+        let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
+        let effort = self.effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
+        for (gap, words, style) in [("", effort, SOFT), ("   ", agents, TEXT)] {
+            if !words.is_empty() && left.width() + gap.len() + words.len() <= most {
+                left.push(gap, TEXT);
+                left.push(&words, style);
+            }
         }
         let room = place.width.saturating_sub(left.width() + 3);
         let right = self.meter.line(room);

@@ -16,7 +16,7 @@ use crate::{
 #[serde(default)]
 pub struct Server {
     pub name: String,
-    /// Whose it is: `user`, `project`.
+    /// Whose it is, in words: `yours`, `of the project`.
     pub scope: String,
     /// The command line or the address.
     pub target: String,

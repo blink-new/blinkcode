@@ -1,13 +1,13 @@
 [
   {
     "name": "github",
-    "scope": "user",
+    "scope": "yours",
     "target": "https://api.githubcopilot.com/mcp",
     "state": "needs_sign_in"
   },
   {
     "name": "linear",
-    "scope": "user",
+    "scope": "yours",
     "target": "https://mcp.linear.app/mcp",
     "state": {
       "works": {
@@ -31,7 +31,7 @@
   },
   {
     "name": "orders-db",
-    "scope": "project",
+    "scope": "of the project",
     "target": "npx -y @orders/mcp-server",
     "state": {
       "failed": "It ended with code 1 right after its start"
