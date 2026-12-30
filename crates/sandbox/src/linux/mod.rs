@@ -25,7 +25,7 @@ use space::Space;
 use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
-    plan::{Plan, Wanted},
+    plan::{Filler, Plan, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -92,11 +92,13 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         hidden: &hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|place| turn.is_placeholder(place),
     })?;
-    let placeholders = turn.hold(&plan.missing)?;
+    let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
+    let make: Vec<_> = plan.missing.iter().cloned().chain(around).chain(plan.opened.clone()).collect();
+    let placeholders = turn.hold(&make)?;
 
     let mut options = Options::default();
     options.add(["--unshare-user", "--unshare-ipc", "--unshare-pid", "--unshare-uts"]);
