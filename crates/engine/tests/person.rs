@@ -277,12 +277,27 @@ async fn an_interrupt_gives_unread_words_back() {
     session.send(prompt_of("two")).await;
     session.send(prompt_of("three")).await;
     session.send(Command::Interrupt).await;
-    until_turn_ends(&session).await;
     let returned =
         wait_for(&session, "the words", |body| matches!(body, EventBody::PromptsReturned { .. })).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
     let EventBody::PromptsReturned { prompts } = returned.body else { panic!() };
     assert_eq!(prompts.len(), 2);
     assert_eq!(stage.requests().len(), 1, "nothing new is sent");
+}
+
+#[tokio::test]
+async fn words_right_after_an_interrupt_start_the_next_turn() {
+    let stage = Stage::new([Script::raw([words("hm")]).then_hang(), say("Something else, then.")]);
+    let session = stage.start();
+    session.send(prompt_of("one")).await;
+    wait_for(&session, "the message", |body| matches!(body, EventBody::MessageAdded { .. })).await;
+    session.send(Command::Interrupt).await;
+    session.send(prompt_of("do something else")).await;
+    let first = until_turn_ends(&session).await;
+    assert_eq!(outcome(&first), TurnOutcome::Interrupted);
+    assert_eq!(count(&first, |body| matches!(body, EventBody::PromptsReturned { .. })), 0);
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert!(stage.requests()[1].messages.last().unwrap().plain_text().ends_with("do something else"));
 }
 
 /// MODEL-021, MODEL-044, MODEL-048, MODEL-056
@@ -371,6 +386,21 @@ async fn a_long_wait_ends_with_escape_or_with_try_now() {
     wait_for(&session, "the wait", waiting).await;
     session.send(Command::Interrupt).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
+}
+
+#[tokio::test]
+async fn a_new_model_takes_over_a_call_that_waits() {
+    let retry_after = Some(Duration::from_secs(300));
+    let down = refuse(ModelError::Unavailable { message: "down".into(), retry_after });
+    let stage = Stage::new([down, say("ok")]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    wait_for(&session, "the wait", |body| matches!(body, EventBody::Retrying { .. })).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    session.send(Command::SetModel { model: "second".into() }).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    assert_eq!(stage.requests()[1].model, "second");
+    assert_eq!(session.spent().calls, 1, "MODEL-044: an error instead of an answer costs nothing");
 }
 
 /// MODEL-024, MODEL-025: the price may come after the end, or the end may never come.

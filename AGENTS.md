@@ -22,6 +22,7 @@ cargo insta review                        # accept changed screen snapshots, aft
 | `crates/api` | The traits the engine is assembled from: `ModelClient`, `Tool`, `CommandRunner`, `FileJournal` |
 | `crates/mcp` | `Mcp`: other people's MCP servers as tools, resources and commands, their sign-in, and our own tools as a server |
 | `crates/store` | Session files and their index, the change journal and undo, sessions of other agents |
+| `crates/engine` | The loop: turns, tool calls, permission questions, retries, budgets. Knows the rest of the program only through `Parts` |
 | `crates/testkit` | `FakeModel` (a scripted model server) and `Terminal` (the real program in a real pseudo-terminal) |
 
 Add a row when you add a crate. Dependencies point one way: front ends → engine → `api` → `protocol`; models, tools and sandboxes implement `api` and never see the engine. A front end sends a `Command` and reads `Event`s; it never reaches into the engine.

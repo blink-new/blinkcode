@@ -1,6 +1,7 @@
 //! Fakes for everything around the engine, so its loop is tested alone.
 
 #![allow(dead_code, reason = "each test file uses its own part of the fakes")]
+#![allow(clippy::unwrap_used, reason = "only tests use this")]
 
 use std::{
     collections::VecDeque,
@@ -11,7 +12,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::{
@@ -116,6 +117,7 @@ pub fn busy(message: &str) -> ModelError {
 pub struct FakeModel {
     scripts: Mutex<VecDeque<Script>>,
     pub requests: Mutex<Vec<ModelRequest>>,
+    pub asked_at: Mutex<Vec<Instant>>,
     /// Streams that were opened and not dropped yet.
     pub open_streams: Arc<AtomicUsize>,
 }
@@ -123,6 +125,7 @@ pub struct FakeModel {
 #[async_trait::async_trait]
 impl ModelClient for FakeModel {
     async fn stream(&self, request: ModelRequest) -> Result<ModelStream, ModelError> {
+        self.asked_at.lock().unwrap().push(Instant::now());
         self.requests.lock().unwrap().push(request);
         let script = self.scripts.lock().unwrap().pop_front();
         let script = script.ok_or_else(|| ModelError::BadRequest { message: "no answer left".into() })?;

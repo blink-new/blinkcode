@@ -125,8 +125,12 @@ impl Draft {
     }
 
     /// The text so far, for an answer that never came to its end. Thinking without its end
-    /// can't be sent back, and half a call means nothing.
+    /// can't be sent back, half a call means nothing, and endless repeats would only start the
+    /// next answer on the same path.
     pub fn into_partial_text(self) -> Option<String> {
+        if self.runaway {
+            return None;
+        }
         let mut text = String::new();
         for part in self.parts {
             if let DraftPart::Text(piece) = part {

@@ -211,24 +211,39 @@ impl AgentHost {
         self.woken.notify_one();
     }
 
-    pub fn take_inbox(&self) -> Vec<Input> {
-        lock(&self.inbox).drain(..).collect()
+    /// Everything that waits, or `None` when the turn was interrupted: words that came after
+    /// an interrupt belong to the next turn.
+    pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
+        let mut inbox = lock(&self.inbox);
+        (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
     }
 
-    /// The prompts nobody read. Notices stay for the next turn.
-    pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
+    /// Stops the turn and gives back the prompts it had not read. Both happen in one step, so
+    /// no prompt is read and given back. Notices stay for the next turn.
+    pub fn interrupt(&self) -> Vec<Vec<Part>> {
         let mut inbox = lock(&self.inbox);
-        let (prompts, notes): (Vec<Input>, Vec<Input>) =
-            inbox.drain(..).partition(|input| matches!(input, Input::Prompt(_)));
-        inbox.extend(notes);
-        prompts
-            .into_iter()
-            .filter_map(|input| match input {
-                Input::Prompt(parts) => Some(parts),
-                Input::Note(_) => None,
-            })
-            .collect()
+        lock(&self.turn).cancel();
+        take_prompts(&mut inbox)
     }
+
+    pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
+        take_prompts(&mut lock(&self.inbox))
+    }
+
+    pub fn has_prompt(&self) -> bool {
+        lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_)))
+    }
+}
+
+fn take_prompts(inbox: &mut VecDeque<Input>) -> Vec<Vec<Part>> {
+    let mut prompts = Vec::new();
+    for input in std::mem::take(inbox) {
+        match input {
+            Input::Prompt(parts) => prompts.push(parts),
+            note @ Input::Note(_) => inbox.push_back(note),
+        }
+    }
+    prompts
 }
 
 const NOT_YET: &str = "This is not part of this version yet. Go on without it.";

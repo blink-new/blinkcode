@@ -149,9 +149,8 @@ impl Agent {
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         loop {
-            let inbox = self.host.take_inbox();
+            let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             self.add_inputs(inbox);
-            self.take_over_settings();
             if self.limits.turns.is_some_and(|most| tries.calls >= most) {
                 return Ok(TurnOutcome::TurnLimit);
             }
@@ -209,9 +208,12 @@ impl Agent {
     /// Gets one whole answer, sending the call again when that can help.
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
         let shared = Arc::clone(&self.host.shared);
-        let info = shared.parts.catalog.info(&self.using.model);
         let mut failures = Failures::default();
         loop {
+            // Also between two tries, because changing the model is what a person does when a
+            // provider is down.
+            self.take_over_settings();
+            let info = shared.parts.catalog.info(&self.using.model);
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
@@ -303,7 +305,10 @@ impl Agent {
         }
         let counted = bill.usage;
         let bill_model = bill.model.take();
-        let usd = self.pay(bill, info, input, draft.written_tokens(), reservation);
+        let written = draft.written_tokens();
+        // An error instead of an answer costs nothing.
+        let nothing_came = matches!(end, End::Failed(_)) && written == 0 && counted.is_none();
+        let usd = if nothing_came { 0.0 } else { self.pay(bill, info, input, written, reservation) };
         match end {
             End::Interrupted => Heard::Interrupted(draft),
             End::Failed(error) => {
@@ -346,7 +351,7 @@ impl Agent {
                         bill.cost = cost.or(bill.cost);
                     }
                     ModelEvent::Notice { text } => self.host.emit(EventBody::Notice { text }),
-                    ModelEvent::Finish { reason: FinishReason::Unknown } => {
+                    ModelEvent::Finish { reason: FinishReason::Unknown } if finish.is_none() => {
                         return End::Failed(cut("The answer ended without a reason."));
                     }
                     ModelEvent::Finish { reason } => {

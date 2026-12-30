@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Command, Effort, Event, EventBody, Masker, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{Command, Effort, Event, EventBody, Masker, Part, PermissionMode, TurnOutcome};
 use tokio::{
     sync::{Notify, mpsc},
     task::JoinHandle,
@@ -140,7 +140,6 @@ struct Desk {
 
 struct Running {
     task: JoinHandle<(Agent, TurnOutcome)>,
-    cancel: CancellationToken,
 }
 
 impl Drop for Running {
@@ -172,11 +171,11 @@ impl Desk {
                 self.host.deliver(Input::Prompt(parts));
                 self.start_if_needed();
             }
-            Command::Interrupt => {
-                if let Some(running) = &self.running {
-                    running.cancel.cancel();
-                }
+            Command::Interrupt if self.running.is_some() => {
+                let prompts = self.host.interrupt();
+                self.give_back(prompts);
             }
+            Command::Interrupt => {}
             Command::RetryNow => shared.retry_now.notify_waiters(),
             Command::Permission { request_id, decision } => shared.answer_permission(&request_id, decision),
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
@@ -184,6 +183,8 @@ impl Desk {
             Command::SetModel { model } => {
                 lock(&self.host.wanted).model = model;
                 self.take_over_settings();
+                // A call that waits to be sent again goes to the new model now.
+                self.host.shared.retry_now.notify_waiters();
             }
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
@@ -217,25 +218,32 @@ impl Desk {
         let Some(mut agent) = self.resting.take() else { return };
         let cancel = CancellationToken::new();
         *lock(&self.host.turn) = cancel.clone();
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
-            async move {
-                let outcome = agent.turn(cancel).await;
-                (agent, outcome)
-            }
+        let task = tokio::spawn(async move {
+            let outcome = agent.turn(cancel).await;
+            (agent, outcome)
         });
-        self.running = Some(Running { task, cancel });
+        self.running = Some(Running { task });
     }
 
     fn rest(&mut self, (agent, outcome): (Agent, TurnOutcome)) {
         self.running = None;
         self.resting = Some(agent);
-        if outcome == TurnOutcome::Done {
-            self.start_if_needed();
-            return;
+        match outcome {
+            TurnOutcome::Done => self.start_if_needed(),
+            // What was unread at the interrupt went back then. Words since are a new start;
+            // a notice alone is not.
+            TurnOutcome::Interrupted if self.host.has_prompt() => self.start(),
+            TurnOutcome::Interrupted => {}
+            // Sending more into a limit or an error would only repeat it.
+            TurnOutcome::Failed | TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
+                let prompts = self.host.take_back_prompts();
+                self.give_back(prompts);
+            }
         }
-        // Nothing starts by itself after a stop. Unread words go back to the person.
-        let prompts = self.host.take_back_prompts();
+    }
+
+    /// Unread words belong to the person again.
+    fn give_back(&self, prompts: Vec<Vec<Part>>) {
         if !prompts.is_empty() {
             self.host.emit(EventBody::PromptsReturned { prompts });
         }
@@ -243,7 +251,7 @@ impl Desk {
 
     async fn end(mut self) {
         if let Some(running) = &mut self.running {
-            running.cancel.cancel();
+            lock(&self.host.turn).cancel();
             tokio::time::timeout(SHUTDOWN, &mut running.task).await.ok();
         }
         self.host.shared.outbox.finish();
