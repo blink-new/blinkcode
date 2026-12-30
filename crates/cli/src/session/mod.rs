@@ -6,6 +6,7 @@ mod extensions;
 mod facts;
 mod files;
 mod live;
+mod notes;
 mod parts;
 
 use std::{
@@ -42,6 +43,7 @@ use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 pub use live::Live;
 use live::LivePermissions;
+use notes::Notes as NotesTool;
 use parts::{Log, Models};
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -144,7 +146,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let saved = open_session(cli, &config.paths().data, cwd.clone())?;
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
-    let tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
+    let live = Live::new(config.clone());
+    let mut tools = blinkcode_tools::builtin(ToolOptions::new(&outputs));
+    if settings.memory.enabled != Some(false) {
+        tools.push(Arc::new(NotesTool::new(Arc::clone(&live))));
+    }
     let (tools, later_tools) = choose_tools(cli, &config, tools, attended, &notes);
     let mut roots = vec![config.project().root.clone(), cwd.clone()];
     for folder in &settings.permissions.additional_directories {
@@ -204,7 +210,6 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             ignored.join(", ")
         ));
     }
-    let live = Live::new(config.clone());
     let permissions = LivePermissions {
         live: Arc::clone(&live),
         usual: Arc::new(CarefulPermissions { roots: roots.clone(), cautious: false }),
