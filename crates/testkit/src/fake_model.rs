@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::Barrier,
     task::JoinHandle,
 };
 
@@ -20,6 +21,7 @@ pub struct Reply {
     /// Pieces are written, and flushed, one at a time.
     pieces: Vec<Vec<u8>>,
     pause: Duration,
+    gate: Option<Arc<Barrier>>,
     cut_off: bool,
     content_type: &'static str,
 }
@@ -34,6 +36,7 @@ impl Reply {
             headers: Vec::new(),
             pieces,
             pause: Duration::ZERO,
+            gate: None,
             cut_off: false,
             content_type: "text/event-stream",
         }
@@ -107,6 +110,14 @@ impl Reply {
     /// Wait this long before each piece.
     pub fn with_pause(mut self, pause: Duration) -> Self {
         self.pause = pause;
+        self
+    }
+
+    /// Say nothing until as many wait at this gate as it was made for: other replies, or the test
+    /// itself with `gate.wait()`. Proves an order, or that things run side by side, on a machine
+    /// of any speed.
+    pub fn waits_at(mut self, gate: &Arc<Barrier>) -> Self {
+        self.gate = Some(Arc::clone(gate));
         self
     }
 
@@ -246,6 +257,9 @@ async fn serve(mut stream: TcpStream, state: &Mutex<State>) -> Result<()> {
             Reply::error(500, json!({"error": {"message": "the fake model has no reply left"}}))
         })
     };
+    if let Some(gate) = &reply.gate {
+        gate.wait().await;
+    }
     let mut head = format!(
         "HTTP/1.1 {} X\r\ncontent-type: {}\r\nconnection: close\r\n",
         reply.status, reply.content_type
