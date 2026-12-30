@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{
     Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
-    PermissionRule, Settings, Switch,
+    PermissionRule, ProjectFiles, PullRequest, Settings, Switch,
     check::{Check, clean, fields_of, nearest},
     files::{self, Stamp, Unread},
     jsonc::{self, Edit, Kind, Member, Node},
@@ -21,6 +21,7 @@ use crate::{
     origin::{Level, Origin, Problem, Severity},
     policy::{Policies, PolicyError, PolicySource, Refused},
     project::Project,
+    pull_request::View,
     secrets::has_secret,
     shape::{Field, Shape, Shaped, Who},
     start::{Checker, Item, approve_files, keep_contents},
@@ -46,6 +47,9 @@ pub struct Options {
     pub company: Vec<ExtraPolicy>,
     /// Folders to use as plugins for this session.
     pub plugin_folders: Vec<PathBuf>,
+    /// Set in CI with [`PullRequest::detect`]. The project's settings, instructions and skills are
+    /// then read from the base branch, and [`Config::project_files`] says what was used.
+    pub pull_request: Option<PullRequest>,
     pub(crate) session: Folder,
     pub(crate) session_edits: Vec<Edit>,
 }
@@ -65,6 +69,7 @@ impl Options {
                 .collect(),
             company: Vec::new(),
             plugin_folders: Vec::new(),
+            pull_request: None,
             session: Folder::default(),
             session_edits: Vec::new(),
         }
@@ -108,6 +113,8 @@ pub struct Config {
     stamps: Vec<(PathBuf, Option<Stamp>)>,
     /// What device management had, to notice a change.
     managed: Vec<Option<String>>,
+    /// What is read in place of the checkout, in the build of a pull request.
+    view: Option<Arc<View>>,
 }
 
 /// Settings can hold keys, for example in `env`, so a printed `Config` shows none of them.
@@ -188,6 +195,21 @@ impl Config {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Where the project's settings, instructions and skills were read from. Show it at the start
+    /// of a build when it isn't [`ProjectFiles::Folder`].
+    pub fn project_files(&self) -> ProjectFiles {
+        self.view.as_ref().map(|view| view.origin.clone()).unwrap_or_default()
+    }
+
+    /// The project as its settings, instructions and skills are read.
+    pub(crate) fn read_project(&self) -> Project {
+        self.view.as_ref().map_or_else(|| self.project.clone(), |view| view.project(&self.project))
+    }
+
+    pub(crate) fn view(&self) -> Option<&Arc<View>> {
+        self.view.as_ref()
     }
 
     pub fn policy(&self) -> &Policies {
@@ -577,6 +599,7 @@ struct Loader<'a> {
     held: Vec<HeldBack>,
     stamps: Vec<(PathBuf, Option<Stamp>)>,
     managed: Vec<Option<String>>,
+    view: Option<Arc<View>>,
 }
 
 impl<'a> Loader<'a> {
@@ -603,12 +626,14 @@ impl<'a> Loader<'a> {
             policies: Policies::default(),
             held: Vec::new(),
             managed: Vec::new(),
+            view: None,
         }
     }
 
     fn load(mut self) -> Result<Config, PolicyError> {
         // The company comes first: nothing else is read before its rules are known.
         self.company()?;
+        self.view = self.base_branch();
         let user = self.options.paths.user_settings();
         let claude = self.person(&user);
         self.project(claude);
@@ -616,6 +641,18 @@ impl<'a> Loader<'a> {
         self.command_line();
         self.sources.sort_by_key(|source| source.level);
         Ok(self.finish())
+    }
+
+    /// In the build of a pull request, the files of its base branch. It stays the same as long as
+    /// the session lives.
+    fn base_branch(&self) -> Option<Arc<View>> {
+        let request = self.options.pull_request.as_ref()?;
+        let before = self.previous.and_then(|config| config.view.clone());
+        Some(before.unwrap_or_else(|| View::open(request, &self.project, &self.options.paths.data)))
+    }
+
+    fn seen(&self, file: &Path) -> PathBuf {
+        self.view.as_ref().map_or_else(|| file.to_owned(), |view| view.seen(file))
     }
 
     fn company(&mut self) -> Result<(), PolicyError> {
@@ -720,7 +757,8 @@ impl<'a> Loader<'a> {
             }
             self.file(Level::Project, &folder.join(".blinkcode/settings.json"), false);
         }
-        if self.project.main != self.project.root {
+        // A pull request doesn't bring anybody's own settings.
+        if self.project.main != self.project.root && self.view.is_none() {
             folders.insert(0, self.project.main.clone());
         }
         for folder in &folders {
@@ -755,8 +793,14 @@ impl<'a> Loader<'a> {
     }
 
     fn text(&self, level: Level, file: &Path) -> Result<String, Unread> {
-        let text = read_text(file)?;
-        if level.is_project() && !self.project.holds(file) {
+        if !level.is_project() {
+            return read_text(file);
+        }
+        let file = self.seen(file);
+        let text = read_text(&file)?;
+        let project =
+            self.view.as_ref().map_or_else(|| self.project.clone(), |view| view.project(&self.project));
+        if !project.holds(&file) {
             return Err(Unread::Unusable("it is a link that leads out of the project".into()));
         }
         Ok(text)
@@ -892,7 +936,12 @@ impl<'a> Loader<'a> {
     /// Takes out every command whose files are not the approved ones, and says which files those
     /// are. True when something was taken out.
     fn hold_changed(&mut self, merged: &mut Node, settings: &Settings) -> bool {
-        let checker = Checker { project: &self.project, trust: &self.trust, data: &self.options.paths.data };
+        let checker = Checker {
+            project: &self.project,
+            trust: &self.trust,
+            data: &self.options.paths.data,
+            view: self.view.as_deref(),
+        };
         let folders = [self.project.cwd.clone(), self.project.root.clone()];
         for held in self.held.iter_mut().filter(|held| !held.lines.is_empty()) {
             for file in checker.complete(held, &folders) {
@@ -1007,6 +1056,7 @@ impl<'a> Loader<'a> {
             cautious,
             stamps: self.stamps,
             managed: self.managed,
+            view: self.view,
         }
     }
 }

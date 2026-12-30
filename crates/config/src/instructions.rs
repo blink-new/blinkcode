@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -25,6 +26,7 @@ use crate::{
     front,
     jsonc::{Kind, Node},
     project::folders_between,
+    pull_request::View,
     shape::{Shaped, settings},
     text,
     trust::fingerprint,
@@ -92,6 +94,8 @@ pub struct InstructionFile {
     pub notes: Vec<String>,
     /// What the model gets. Hidden characters are written out, so this is all there is.
     pub text: String,
+    /// The name to show, when the text comes from a copy of the base branch.
+    pub(crate) place: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,7 +259,8 @@ pub fn render(files: &[InstructionFile]) -> String {
     let mut out = String::new();
     let mut left_out = Vec::new();
     for file in files {
-        let name = clean(&file.origin.file.display().to_string()).replace('"', "'");
+        let name =
+            clean(&file.place.as_ref().unwrap_or(&file.origin.file).display().to_string()).replace('"', "'");
         match &file.state {
             InstructionState::Loaded => {
                 // A file can't end its own part and go on as somebody else.
@@ -390,6 +395,8 @@ pub(crate) fn is_dependency(name: &str) -> bool {
 }
 
 struct Reader {
+    /// The base branch, when that is read in place of the checkout.
+    view: Option<Arc<View>>,
     cwd: PathBuf,
     root: PathBuf,
     main: PathBuf,
@@ -443,7 +450,7 @@ enum Read {
 impl Reader {
     fn new(config: &Config) -> Self {
         let settings = config.settings();
-        let project = config.project();
+        let project = config.read_project();
         let limits = &settings.instructions;
         let exclude = limits.exclude.iter().enumerate().filter_map(|(index, pattern)| {
             let level = config
@@ -457,6 +464,7 @@ impl Reader {
             Some((glob(&pattern).ok()?, level))
         });
         Self {
+            view: config.view().cloned(),
             cwd: project.cwd.clone(),
             root: project.root.clone(),
             main: project.main.clone(),
@@ -504,14 +512,14 @@ impl Reader {
                 self.file(&file, Step { importer: Some(importer), ..Step::first(origin.level) }, refuses);
             }
         }
-        for folder in config.project().folders() {
+        for folder in config.read_project().folders() {
             self.folder(&folder, refuses);
         }
     }
 
     /// Files of one entry of `instructions.extra`. A `*` stands for names in one folder.
     fn extra(&self, config: &Config, origin: &Origin, pattern: &str) -> Vec<PathBuf> {
-        let path = config.paths().resolve(origin.base(), pattern);
+        let path = self.seen(&config.paths().resolve(origin.base(), pattern));
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (Some(folder), true) = (path.parent(), name.contains('*')) else { return vec![path] };
         let Ok(matcher) = glob(&name) else { return Vec::new() };
@@ -539,6 +547,19 @@ impl Reader {
             self.rules_in(&folder.join(".claude/rules"), folder, Level::Project, refuses);
         }
         self.names(folder, LOCAL_NAMES, Level::ProjectLocal, refuses);
+        // Git ignores the person's own files, so a new worktree lacks them. The main folder's count
+        // there, one by one, as long as the worktree has none.
+        if self.main != self.root
+            && let Ok(inside) = folder.strip_prefix(&self.root)
+        {
+            let main = self.main.join(inside);
+            let missing: Vec<&str> = LOCAL_NAMES
+                .iter()
+                .copied()
+                .filter(|name| std::fs::symlink_metadata(folder.join(name)).is_err())
+                .collect();
+            self.names(&main, &missing, Level::ProjectLocal, refuses);
+        }
     }
 
     fn names(&mut self, folder: &Path, names: &[&str], level: Level, refuses: &Refuses) {
@@ -638,7 +659,7 @@ impl Reader {
         files: &mut [InstructionFile],
         refuses: &Refuses,
     ) -> Vec<InstructionFile> {
-        let path = normal(&self.cwd.join(path));
+        let path = normal(&self.cwd.join(self.seen(path)));
         let mut ways = vec![path.clone()];
         // A new file isn't there yet, but its folder is.
         let real = files::canonical(&path)
@@ -697,6 +718,7 @@ impl Reader {
             state: InstructionState::Loaded,
             notes: Vec::new(),
             text: String::new(),
+            place: self.view.as_ref().map(|view| view.real(path)),
         };
         if self.out.len() >= MOST_FILES {
             return Read::Not("too many files");
@@ -908,6 +930,10 @@ impl Reader {
         is_file_name(bare).then(|| (path_of(bare), end_of(bare)))
     }
 
+    fn seen(&self, path: &Path) -> PathBuf {
+        self.view.as_ref().map_or_else(|| path.to_owned(), |view| view.seen(path))
+    }
+
     fn is_inside(&self, path: &Path) -> bool {
         path.starts_with(&self.root) || path.starts_with(&self.main)
     }
@@ -968,6 +994,7 @@ impl Reader {
                 state: InstructionState::Loaded,
                 notes,
                 text,
+                place: None,
             });
         }
     }
@@ -996,7 +1023,7 @@ fn owners(config: &Config) -> Vec<u32> {
     if us == 0 {
         return Vec::new();
     }
-    let root = &config.project().root;
+    let root = &config.read_project().root;
     // A folder everybody may write to, such as `/tmp`, vouches for nobody.
     let shared = std::fs::metadata(root).is_ok_and(|meta| meta.mode() & 0o002 != 0);
     [Some(us), Some(0), owner(root).filter(|_| !shared)].into_iter().flatten().collect()

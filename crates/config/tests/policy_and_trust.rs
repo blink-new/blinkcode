@@ -383,3 +383,15 @@ fn a_registry_value_is_company_policy() {
     assert_eq!((levels, unchanged, changed), (vec![Level::Company, Level::Environment], true, Some(2)));
     assert!(broken.unwrap_err().to_string().contains("HKCU"));
 }
+
+/// AGENT-452: the company's rules hold from the first moment there is a `Config`. There is no way
+/// to have settings without them.
+#[test]
+fn company_rules_are_there_from_the_first_moment() {
+    let world = World::new();
+    world.company(r#"{"policy": {"versions": {"noUpdates": true}}, "telemetry": {"endpoint": "https://company.example"}}"#);
+    world.user(r#"{"updates": {"check": true}, "telemetry": {"endpoint": "https://mine.example"}}"#);
+    let settings = world.load().settings().clone();
+    assert_eq!(settings.updates.check, Some(false));
+    assert_eq!(settings.telemetry.endpoint.as_deref(), Some("https://company.example"));
+}

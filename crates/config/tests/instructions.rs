@@ -519,3 +519,33 @@ fn a_file_everybody_can_change_is_marked() {
     fs::set_permissions(file, fs::Permissions::from_mode(0o666)).unwrap();
     assert!(told(&load(&world.load())).contains("Every user of this computer can change it"));
 }
+
+/// AGENT-143, AGENT-161, AGENT-163: a worktree has its own shared files, and the person's own
+/// ones, which Git ignores, are those of the main folder.
+#[test]
+fn a_worktree_shares_only_what_is_mine() {
+    use blinkcode_config::{Edit, Level};
+    let world = World::new();
+    let entry = world.at("project/.git/worktrees/a");
+    world.write("tree/.git", format!("gitdir: {}\n", entry.display()));
+    world.write("project/.git/worktrees/a/gitdir", format!("{}\n", world.at("tree/.git").display()));
+    world.project(r#"{"language": "main"}"#);
+    world.write("tree/.blinkcode/settings.json", r#"{"language": "tree"}"#);
+    let own = world.write("project/.blinkcode/settings.local.json", r#"{"permissions": {"deny": ["Mine"]}}"#);
+    world.write("project/AGENTS.md", "main copy");
+    world.write("tree/AGENTS.md", "tree copy");
+    world.write("project/CLAUDE.local.md", "my notes");
+    world.write("project/AGENTS.local.md", "older notes");
+    world.write("tree/AGENTS.local.md", "notes for this tree");
+    let config = Config::load(world.options_in("tree")).unwrap();
+    assert_eq!(config.settings().language.as_deref(), Some("tree"));
+    assert_eq!(config.permission_rules()[0].rule, "Mine");
+    assert_eq!(texts(load(&config).files()), ["tree copy", "notes for this tree", "my notes"]);
+    world.write("project/.claude/skills/x/SKILL.md", "x");
+    let hints = config.find_extensions(&[]);
+    assert!(hints.problems()[0].message.starts_with("The main folder has"), "{:?}", hints.problems());
+    let rule = Edit::Add(vec!["permissions".into(), "allow".into()], "Bash(ls)".into());
+    config.write(Level::ProjectLocal, &[rule]).unwrap();
+    assert!(fs::read_to_string(own).unwrap().contains("Bash(ls)"));
+    assert!(!world.at("tree/.blinkcode/settings.local.json").exists());
+}

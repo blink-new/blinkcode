@@ -25,6 +25,7 @@ mod extension;
 mod files;
 mod fill;
 mod front;
+mod git;
 mod instructions;
 mod jsonc;
 mod load_extensions;
@@ -36,6 +37,7 @@ mod paths;
 mod plugins;
 mod policy;
 mod project;
+mod pull_request;
 mod runs;
 mod secrets;
 mod settings;
@@ -62,6 +64,7 @@ pub use policy::{
     Customization, ExtraPolicy, McpMatch, Policies, Policy, PolicyError, PolicySource, Refused, Versions,
 };
 pub use project::Project;
+pub use pull_request::{ProjectFiles, PullRequest};
 pub use secrets::{has_secret, hide_secrets};
 pub use settings::*;
 pub use shape::settings_schema;
