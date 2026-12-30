@@ -478,3 +478,24 @@ async fn a_missing_model_is_replaced_at_once() {
     assert!(ended.stderr.contains("openai:gpt-6.2-sol can't stand in"), "{}", ended.stderr);
     assert!(ended.stderr.contains("No such model"), "{}", ended.stderr);
 }
+
+/// F-0390, MODEL-192: the length is refused, the conversation gets shorter, and the task goes on.
+#[tokio::test]
+async fn a_request_that_is_too_long_is_made_shorter() {
+    let stage = Stage::new([]).await;
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        let path = stage.write(name, &format!("{name} has a long line of words\n").repeat(600));
+        stage.model.push(Reply::tool_calls(&[(name, "Read", json!({"file_path": path}))]));
+    }
+    let message = "This model's maximum context length is 16384 tokens. However, you requested 30000 tokens";
+    stage.model.push(Reply::error(400, json!({"error": {"message": message}})));
+    // One may go to the summary, and one is the answer.
+    stage.model.push(Reply::text("All three were read."));
+    stage.model.push(Reply::text("All three were read."));
+    let ended = stage.run(&["-p", "Read all three files"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "All three were read.\n"), "{}", ended.stderr);
+    let bodies: Vec<String> = asked(&stage.model).iter().map(|request| request.body.to_string()).collect();
+    let (refused, last) = (&bodies[3], bodies.last().unwrap());
+    assert!(bodies.len() > 4 && last.len() * 2 < refused.len(), "{} after {}", last.len(), refused.len());
+    assert!(last.contains("Read all three files"), "the person's words stay");
+}
