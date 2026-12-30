@@ -21,17 +21,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from . import estimate, harbor_job, prices, sets, trials
+from . import estimate, harbor_job, prices, sets, source, trials
 from .harbor_job import Arm
 from .prices import Model
 from .proxy import Proxy, read_log
 
 
-def describe(options: argparse.Namespace, arms: Sequence[Arm], tasks: Sequence[sets.Task]) -> dict[str, Any]:
+def describe(
+    options: argparse.Namespace, model: Model, arms: Sequence[Arm], tasks: Sequence[sets.Task]
+) -> dict[str, Any]:
     """Everything that makes two runs the same run."""
     return {
         "set": options.set,
         "model": options.model,
+        "prices": {name: getattr(model, name) for name in ("input", "cached_input", "output")},
         "effort": options.effort,
         "repeats": options.repeats,
         "environment": options.environment,
@@ -43,11 +46,15 @@ def describe(options: argparse.Namespace, arms: Sequence[Arm], tasks: Sequence[s
 
 
 def settle(folder: Path, described: dict[str, Any]) -> None:
-    """The design is written down before the first trial, and a folder never holds two designs."""
+    """The design is written down before the first trial, and a folder never holds two designs.
+
+    The commit is the one the run began with. Going on after a later commit is the same run: what counts,
+    the hash of each program among it, is compared.
+    """
     file = folder / "run.json"
     if not file.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        file.write_text(json.dumps(described, indent=1) + "\n")
+        file.write_text(json.dumps({"commit": sets.commit(), **described}, indent=1) + "\n")
         return
     written = json.loads(file.read_text())
     if changed := sorted(key for key in described if described[key] != written.get(key)):
@@ -105,6 +112,9 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="a name in prices.toml")
     parser.add_argument("--effort", required=True)
     parser.add_argument("--arms", nargs="+", choices=sorted(known), default=sorted(known))
+    parser.add_argument(
+        "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
+    )
     parser.add_argument("--repeats", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder of this run")
     parser.add_argument(
@@ -153,7 +163,9 @@ def main(arguments: Sequence[str] | None = None) -> None:
         print("Nothing was run. Add --spend with --limit and --hours to run it.")
         return
     harbor_job.harbor()
-    settle(options.out, describe(options, arms, tasks))
+    ready = {arm.key: arm for arm in source.with_program(arms, options.blinkcode)}
+    settle(options.out, describe(options, model, list(ready.values()), tasks))
+    waiting = [dataclasses.replace(trial, arm=ready[trial.arm.key]) for trial in waiting]
     halted = asyncio.run(run(options, model, waiting))
     ledger = trials.Ledger(options.out / "trials.jsonl")
     outcomes = Counter(

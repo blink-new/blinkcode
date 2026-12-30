@@ -264,6 +264,7 @@ pub fn agents(config: &Config, extensions: &Extensions, given: Option<&str>) -> 
         },
         model: wanted.model.clone(),
         facts: None,
+        instructions: None,
     })
 }
 

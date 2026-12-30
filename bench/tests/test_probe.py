@@ -84,7 +84,7 @@ def test_the_probe_refuses_to_run_outside_a_container(tmp_path):
 
 
 def test_a_question_cut_in_two_is_answered_once():
-    """TUI-279 seen from the terminal's side: one answer for each question, however the bytes arrive."""
+    """One answer for each question of a program to its terminal, however the bytes arrive."""
     answers = []
     terminal = object.__new__(probe.Terminal)
     terminal.send = answers.append
