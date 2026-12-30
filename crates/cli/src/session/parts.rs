@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::Client;
-use blinkcode_protocol::{Event, EventBody};
+use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
 /// What the provider, the model's profile and the person say about each model.
@@ -15,6 +15,14 @@ pub struct Models {
 }
 
 impl ModelCatalog for Models {
+    fn find(&self, name: &str) -> Result<String, String> {
+        Ok(self.client.full_name(name))
+    }
+
+    fn effort(&self, model: &str, chosen: Option<Effort>) -> Option<Effort> {
+        self.client.effort(model, chosen).level()
+    }
+
     fn info(&self, model: &str) -> ModelInfo {
         let known = self.client.model(model);
         let own = self.settings.get(model);

@@ -29,8 +29,9 @@ impl StandIns {
                 named.split_once(':').is_some_and(|(name, _)| other_provider(config, name).is_some());
             if main == "blink" && !elsewhere {
                 // The same account, so the same connections, and nothing is said twice.
-                match config.policy().model(main, named) {
-                    Ok(()) => found.clients.push((client.clone(), named.clone())),
+                let named = client.full_name(named);
+                match config.policy().model(main, &named) {
+                    Ok(()) => found.clients.push((client.clone(), named)),
                     Err(refusal) => notes.add(format!("{named} can't stand in: {refusal}")),
                 }
                 continue;

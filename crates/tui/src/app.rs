@@ -466,7 +466,8 @@ impl App {
                 let why = format!("The conversation could not be made smaller: {reason}");
                 self.transcript_of(None).note(&why, WARN);
             }
-            EventBody::ModelChanged { model } => self.model = model,
+            // The effort of the new one is told right after it, if it has such a setting.
+            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => self.mode = mode,
             EventBody::Notice { text } => self.transcript_of(None).note(&text, SOFT),

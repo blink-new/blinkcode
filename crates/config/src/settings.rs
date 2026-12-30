@@ -109,6 +109,22 @@ settings! {
         max_output_tokens "maxOutputTokens": Option<u64> = Replace, Trusted;
         /// How much answers vary. Zero is the least.
         temperature "temperature": Option<f64> = Replace, Trusted;
+        /// What it costs you. It counts in place of every price we know.
+        price "price": Price = Join, Trusted;
+        /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
+        extra_fields "extraFields": BTreeMap<String, Value> = Join, Trusted;
+    }
+
+    /// Dollars for a million tokens.
+    pub struct Price {
+        /// Tokens sent.
+        input "input": Option<f64> = Replace, Trusted;
+        /// Tokens written by the model.
+        output "output": Option<f64> = Replace, Trusted;
+        /// Tokens read from the provider's cache. Absent, they cost what others do.
+        cached_input "cachedInput": Option<f64> = Replace, Trusted;
+        /// Tokens written to the provider's cache. Absent, they cost what others do.
+        cache_write "cacheWrite": Option<f64> = Replace, Trusted;
     }
 
     /// A place to get models from.

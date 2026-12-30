@@ -4,6 +4,7 @@
 //! before it is ready waits for it.
 
 mod earlier;
+mod effort;
 mod folder;
 mod look;
 mod trust;
@@ -15,6 +16,7 @@ use blinkcode_engine::Session;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part};
 use blinkcode_tui::{App, Ended, HeldBack, Inbox, Input, Options, Setup, end_by, run_plain};
 use clap::Args;
+use effort::RealEffort;
 use folder::Folder;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -112,18 +114,20 @@ struct Started {
     before: Vec<Event>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    effort: RealEffort,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held } =
+    let Assembled { session, session_id, start, notes, scratch, client, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
+    let effort = RealEffort::new(client, start["model"].as_str().unwrap_or_default(), args.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -135,7 +139,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     }
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
-    Ok(Started { session, id, before, held: waiting.hold(config, held), _scratch: scratch })
+    Ok(Started { session, id, before, held: waiting.hold(config, held), effort, _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -207,7 +211,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, _scratch } = match start.await {
+    let Started { session, id, before, held, mut effort, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -224,7 +228,7 @@ async fn relay(
     loop {
         tokio::select! {
             event = session.next_event() => match event {
-                Some(event) => inbox.send(event),
+                Some(event) => effort.of(event).into_iter().flatten().for_each(|event| inbox.send(event)),
                 None => break,
             },
             command = commands.recv(), if !is_leaving => {

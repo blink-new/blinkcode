@@ -6,6 +6,7 @@ mod careful;
 mod extensions;
 mod facts;
 mod files;
+mod own_models;
 mod parts;
 mod stand_ins;
 
@@ -24,7 +25,7 @@ use blinkcode_config::{Behavior, Config, Extensions, HeldBack, Instructions, Opt
 use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionOptions, Spent, SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
+use blinkcode_models::{Client, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -110,6 +111,8 @@ pub struct Assembled {
     pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
+    /// For what depends on the model of the moment, such as the effort it really works at.
+    pub client: Client,
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
@@ -127,7 +130,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let settings = config.settings();
     let mode = permission_mode(cli, &config)?;
 
-    let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
+    let named = settings.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
     let provider = connect(cli, &config, &named, &notes).await?;
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
@@ -188,13 +191,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
     agents.instructions = Some(instructions.prompt()).filter(|text| !text.trim().is_empty());
-    let effort = settings
-        .models
-        .get(&model)
-        .and_then(|own| own.effort)
-        .filter(|_| cli.effort.is_none())
-        .or(settings.effort)
-        .or(client.profile(&model).effort.default);
+    // Only what somebody chose for this session. The rest depends on the model, which can change.
+    let effort = cli.effort.and(settings.effort);
     let prompt = system_prompt(cli, client.profile(&model).prompt)?;
     let start = json!({
         "type": "init",
@@ -203,7 +201,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         "model": model,
         "provider": provider.name,
         "key_source": provider.key_source,
-        "effort": effort,
+        "effort": client.effort(&model, effort).level(),
         "permission_mode": mode,
         "tools": tools.iter().chain(&later_tools).map(|tool| tool.spec().name.clone()).collect::<Vec<_>>(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -217,7 +215,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
-        catalog: Arc::new(Models { client, settings: settings.models.clone() }),
+        catalog: Arc::new(Models { client: client.clone(), settings: settings.models.clone() }),
         tools,
         later_tools,
         commands: Arc::new(NoCommands),
@@ -270,6 +268,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         start,
         notes: notes.into_kept(),
         scratch: saved.scratch,
+        client,
         config,
         held,
     })
@@ -307,6 +306,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     }});
     if !cli.fallback_model.is_empty() {
         own["fallbackModels"] = json!(cli.fallback_model);
+    }
+    if let Some(model) = &cli.model {
+        own["model"] = json!(model);
     }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
@@ -385,8 +387,7 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
+    let options = own_models::options(config, notes);
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
@@ -416,10 +417,11 @@ async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> 
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
+    let client = Client::new(endpoint, net.clone(), options);
     Ok(Provider {
         name: "blink".into(),
-        model: named.into(),
-        client: Client::new(endpoint, net.clone(), options),
+        model: client.full_name(named),
+        client,
         key: Some(chosen.key),
         key_source: chosen.source.to_string(),
         net,

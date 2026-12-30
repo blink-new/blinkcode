@@ -21,6 +21,8 @@ pub(crate) struct Emitter {
     pub origin: Origin,
     names: Names,
     prices: Option<Prices>,
+    /// The prices are the person's own, so they count before what the provider says.
+    pub own_prices: bool,
     /// The provider's id of this call, from the header.
     id: Option<String>,
     events: Vec<ModelEvent>,
@@ -53,6 +55,7 @@ impl Emitter {
             origin,
             names,
             prices,
+            own_prices: false,
             id,
             events: Vec::new(),
             started: false,
@@ -271,7 +274,7 @@ impl Emitter {
             self.events.push(ModelEvent::TextDelta { text: rest.to_owned() });
         }
         if let Some(usage) = self.usage.take() {
-            let cost = match self.reported.take() {
+            let cost = match self.reported.take().filter(|_| !self.own_prices) {
                 Some(usd) => Some(Cost { usd, reported: true }),
                 None => self.prices.as_ref().map(|prices| prices.cost(&usage)),
             };

@@ -68,7 +68,7 @@
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort" }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
   },
   {
     "id": "zai",
