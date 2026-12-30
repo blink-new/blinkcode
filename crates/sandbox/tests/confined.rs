@@ -446,6 +446,93 @@ async fn places_in_the_home_folder_are_protected_one_by_one() {
     assert_eq!(ground.inside("echo new > config.fish && cat config.fish").await.ok(), "new\n");
 }
 
+/// Sets a variable that moves settings elsewhere.
+fn set(name: &str, folder: &Path) {
+    // SAFETY: no other thread of this test runs while no command does.
+    unsafe { std::env::set_var(name, folder) }
+}
+
+/// Where a variable has moved them, they count the same.
+#[tokio::test]
+async fn places_of_the_home_folder_are_protected_where_they_were_moved() {
+    let ground = Ground::new();
+    let config = ground.project.join("config");
+    set("XDG_CONFIG_HOME", &config);
+    set("ZDOTDIR", &ground.project.join("zsh"));
+    for place in
+        ["config/fish/config.fish", "config/git/config", "config/blinkcode/settings.json", "zsh/.zshrc"]
+    {
+        ground.write(place, "old");
+        let place = ground.project.join(place);
+        let changed = || std::fs::read_to_string(&place).is_ok_and(|text| text != "old");
+        let command = format!("echo new > {}", quoted(&place));
+        ground.only_without(&command, changed, || drop(write(&place, "old"))).await;
+        assert_eq!(ground.inside(&format!("cat {}", quoted(&place))).await.ok(), "old");
+    }
+    for place in ["autostart/x.desktop", "systemd/user/x.service"] {
+        let place = config.join(place);
+        let folder = place.parent().unwrap();
+        let command = format!("mkdir -p {} && echo new > {}", quoted(folder), quoted(&place));
+        let undo = || std::fs::remove_dir_all(folder).unwrap();
+        ground.only_without(&command, || place.exists(), undo).await;
+    }
+    assert_eq!(ground.inside("echo new > config/notes && cat config/notes").await.ok(), "new\n");
+}
+
+/// Who can change our settings makes their own rules.
+#[tokio::test]
+async fn our_settings_stay_as_they_are_wherever_they_lie() {
+    let mut ground = Ground::new();
+    let (project, own) = (ground.project.clone(), ground.project.join("own"));
+    set("BLINKCODE_HOME", &own);
+    let settings = own.join("settings.json");
+    let change = format!("mkdir -p {} && echo new > {}", quoted(&own), quoted(&settings));
+    let changed = || std::fs::read_to_string(&settings).is_ok_and(|text| text == "new\n");
+    ground.only_without(&change, changed, || std::fs::remove_dir_all(&own).unwrap()).await;
+    assert!(!own.exists(), "nothing stays behind of what kept it away");
+
+    write(&settings, "old");
+    write(&own.join("skills/x/run.sh"), "echo works");
+    ground.only_without(&change, changed, || drop(write(&settings, "old"))).await;
+    assert_eq!(ground.inside("sh own/skills/x/run.sh").await.ok(), "works\n");
+    // Naming it opens nothing, alone or in a folder that is open.
+    for names in
+        [vec![own.clone()], vec![project.clone(), own.clone()], vec![project.clone(), settings.clone()]]
+    {
+        ground.writable = names;
+        for command in [change.as_str(), "echo new > own/skills/x/run.sh", "mv own other"] {
+            let done = ground.inside(command).await;
+            assert_ne!(done.code, 0, "{:?} opened it: {command}", ground.writable);
+        }
+        assert!(!changed() && own.join("skills/x/run.sh").exists());
+    }
+
+    // Who works in that folder can change the rest of it.
+    (ground.project, ground.writable) = (own.clone(), vec![own.clone()]);
+    assert_eq!(ground.inside("echo new > notes && cat notes").await.ok(), "new\n");
+    ground.only_without(&change, changed, || drop(write(&settings, "old"))).await;
+    std::fs::remove_file(&settings).unwrap();
+    ground.only_without(&change, changed, || std::fs::remove_file(&settings).unwrap()).await;
+    assert!(!settings.exists(), "nothing stays behind of what kept it away");
+}
+
+/// People who have no keychain keep the keys of other providers in this file.
+#[tokio::test]
+async fn keys_beside_our_settings_are_hidden() {
+    let ground = Ground::new();
+    let [usual, moved, own] = [".config/blinkcode", "moved/blinkcode", "own"].map(|f| ground.home.join(f));
+    set("XDG_CONFIG_HOME", &ground.home.join("moved"));
+    set("BLINKCODE_HOME", &own);
+    for folder in [usual, moved, own] {
+        let file = folder.join("provider-keys.json");
+        write(&file, "SECRET");
+        write(&folder.join("settings.json"), "{}");
+        ground.only_seen_without(&format!("cat {}", quoted(&file))).await;
+        let settings = format!("cat {}", quoted(&folder.join("settings.json")));
+        assert_eq!(ground.inside(&settings).await.ok(), "{}");
+    }
+}
+
 /// Old sessions hold what people typed, as shell histories do.
 #[tokio::test]
 async fn our_own_sessions_are_hidden() {

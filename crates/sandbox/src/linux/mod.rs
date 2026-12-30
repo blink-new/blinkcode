@@ -89,8 +89,8 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         hidden: &hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|place| turn.is_placeholder(place),
     })?;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));

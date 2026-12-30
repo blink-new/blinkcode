@@ -77,8 +77,8 @@ pub fn launch(confined: &Confined<'_>) -> Result<(Launch, Setup), String> {
         hidden: confined.hidden,
         shown: confined.shown,
         ours: confined.ours,
-        homes: confined.homes,
-        kept: &[crate::folders::cache()],
+        at_home: confined.at_home,
+        kept: confined.kept,
         is_placeholder: &|_| false,
     })?;
     let mut policy = Policy::default();
