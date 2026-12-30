@@ -1,0 +1,153 @@
+"""What the scripted model answers.
+
+A script is a list of scenes. The scene whose `when` appears in the person's words plays its turns
+in order: one shell command each, then a last text. Which turn comes next follows from the
+conversation alone (how many tool results it already holds), so a retried request gets the same answer.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .wire import Answer, Request, ToolCall, ToolSpec
+
+#: Names under which coding agents offer their shell, most specific first.
+SHELL_TOOLS = (
+    "exec_command",
+    "shell_command",
+    "local_shell",
+    "container.exec",
+    "bash",
+    "shell",
+    "execute",
+    "exec",
+)
+
+
+class ScriptError(RuntimeError):
+    """The script can't go on with this request. The client gets a 500 that says why."""
+
+
+@dataclass(frozen=True)
+class Scene:
+    when: str
+    commands: tuple[str, ...] = ()
+    say: str = "Done."
+    #: Streams this many short words in place of `say`, at `words_per_second`.
+    stream_words: int = 0
+    words_per_second: int = 1000
+
+
+@dataclass(frozen=True)
+class Turn:
+    answer: Answer
+    scene: Scene | None
+    #: 0 streams as fast as the client reads.
+    pieces_per_second: int = 0
+
+
+def load(path: Path) -> tuple[Scene, ...]:
+    return tuple(
+        Scene(**{**scene, "commands": tuple(scene.get("commands", ()))})
+        for scene in json.loads(path.read_text())
+    )
+
+
+def _shell(tools: Sequence[ToolSpec]) -> ToolSpec:
+    by_name = {tool.name.lower(): tool for tool in tools}
+    for name in SHELL_TOOLS:
+        if name in by_name:
+            return by_name[name]
+    raise ScriptError(f"no shell among the tools of this request: {sorted(by_name)}")
+
+
+def _filler(schema: dict[str, Any]) -> Any:
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema.get("type")
+    return {"string": "scripted", "number": 1, "integer": 1, "boolean": False, "array": [], "object": {}}.get(
+        kind if isinstance(kind, str) else "string", "scripted"
+    )
+
+
+def shell_call(tools: Sequence[ToolSpec], command: str) -> ToolCall:
+    """A call of the agent's own shell tool, with every argument its schema requires."""
+    tool = _shell(tools)
+    if tool.takes_text:
+        return ToolCall(tool.name, command)
+    properties = tool.schema.get("properties") or {}
+    key = next((name for name in ("command", "cmd", "script") if name in properties), None)
+    if key is None:
+        raise ScriptError(f"the shell tool {tool.name!r} has no argument for a command: {sorted(properties)}")
+    arguments = {name: _filler(properties.get(name, {})) for name in tool.schema.get("required", [])}
+    arguments[key] = ["bash", "-lc", command] if properties[key].get("type") == "array" else command
+    return ToolCall(tool.name, arguments)
+
+
+_WORDS = (
+    "the test now reads each line of the file and keeps only what it needs so the next step can run on "
+    "its own with no extra work and the result is the same as before but it takes less time to finish"
+).split()
+
+
+def streamed_words(count: int) -> tuple[str, ...]:
+    """Markdown as models write it: paragraphs, lists and code. Every piece is one short word."""
+    pieces: list[str] = []
+    block = 0
+    while len(pieces) < count:
+        block += 1
+        kind = block % 4
+        if kind == 1:
+            pieces += ["##", " Step", f" {block}", "\n\n"]
+        elif kind == 2:
+            pieces += [f" {word}" for word in _WORDS] + [".", "\n\n"]
+        elif kind == 3:
+            for start in range(0, 24, 6):
+                pieces += ["-", *(f" {word}" for word in _WORDS[start : start + 6]), "\n"]
+            pieces.append("\n")
+        else:
+            pieces += ["```", "python", "\n"]
+            for line in range(6):
+                pieces += ["value", f"_{line}", " =", " load", "(", f"{line}", ")", "\n"]
+            pieces += ["```", "\n\n"]
+    return tuple(pieces[:count])
+
+
+def _size(request: Request) -> int:
+    """About as many tokens as a real provider would report; only the agent's own display uses it."""
+    return sum(len(item.text) for item in request.items) // 4 + len(json.dumps(request.raw_tools)) // 4
+
+
+def play(scenes: Sequence[Scene], request: Request) -> Turn:
+    """The answer to this request."""
+    size = _size(request)
+
+    def say(text: str) -> Turn:
+        return Turn(Answer(text=text, input_tokens=size, output_tokens=max(1, len(text) // 4)), None)
+
+    # Titles, summaries and other side calls come without tools.
+    if not request.tools:
+        return say("Scripted work")
+
+    last = scene = None
+    for index, item in enumerate(request.items):
+        if item.kind == "user":
+            found = next((scene for scene in scenes if scene.when in item.text), None)
+            if found:
+                last, scene = index, found
+    if scene is None or last is None:
+        return say("Ready.")
+
+    done = sum(item.kind == "tool_result" for item in request.items[last:])
+    if done < len(scene.commands):
+        call = shell_call(request.tools, scene.commands[done])
+        return Turn(Answer(call=call, input_tokens=size, output_tokens=30), scene)
+    if scene.stream_words:
+        pieces = (*streamed_words(scene.stream_words), f"\n\n{scene.say}")
+        answer = Answer(pieces=pieces, input_tokens=size, output_tokens=len(pieces))
+        return Turn(answer, scene, scene.words_per_second)
+    return Turn(Answer(text=scene.say, input_tokens=size, output_tokens=max(1, len(scene.say) // 4)), scene)

@@ -16,10 +16,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Choices, Error, Scope, ServerConfig, ServerEntry, ServerReview, ServerState, ServerStatus, Settings,
-    ToolStatus, Transport,
+    SignIn, ToolStatus, Transport,
+    config::OAuthConfig,
     connection::{CallError, Clues, Connection, Context, Failure, Limits},
     memory::Memory,
     offer::{Held, Offer, ToolDef},
+    sign_in,
+    tokens::Tokens,
     variables::{Variables, names_in},
 };
 
@@ -465,6 +468,53 @@ impl Server {
     pub(crate) async fn restart(self: &Arc<Self>) -> Result<(), Error> {
         self.end().await;
         self.connected().await.map(drop)
+    }
+
+    /// The address, its settings for a sign-in, and where its tokens are.
+    fn sign_in_parts(&self) -> Result<(url::Url, &OAuthConfig, Option<String>, Tokens), Error> {
+        let failed = |reason: String| Error::SignIn { server: self.entry.name.clone(), reason };
+        let config = self.config.as_ref().map_err(|reason| failed(reason.clone()))?;
+        let (Transport::Http(remote) | Transport::Sse(remote)) = &config.transport else {
+            return Err(failed("it is a program on this machine, which has no sign-in".into()));
+        };
+        let context = &self.shared.context;
+        let url = context.variables.fill(&remote.url).map_err(failed)?;
+        let url = url::Url::parse(&url).map_err(|_| failed("its address is not a web address".into()))?;
+        let secret = remote.oauth.client_secret.as_deref();
+        let secret = secret.map(|secret| context.variables.fill(secret)).transpose().map_err(failed)?;
+        let tokens = context.tokens.tokens(&self.entry.name, &url);
+        Ok((url, &remote.oauth, secret, tokens))
+    }
+
+    pub(crate) async fn sign_in(self: &Arc<Self>, client_document: &Option<String>) -> Result<SignIn, Error> {
+        if let Err(state) = self.gate() {
+            return Err(Error::NotAllowed { server: self.entry.name.clone(), reason: said(&state) });
+        }
+        let (url, config, client_secret, tokens) = self.sign_in_parts()?;
+        let challenge = self.live().challenge.clone();
+        SignIn::begin(sign_in::Start {
+            server: Arc::clone(self),
+            url,
+            config,
+            client_secret,
+            client_name: &self.shared.context.client.0,
+            client_document: client_document.as_deref(),
+            challenge,
+            tokens,
+            net: &self.shared.context.net,
+        })
+        .await
+    }
+
+    pub(crate) async fn sign_out(&self) -> Result<(), Error> {
+        let (url, config, _, tokens) = self.sign_in_parts()?;
+        self.end().await;
+        sign_in::revoke(&url, config, &tokens, &self.shared.context.net).await;
+        self.live().looked = true;
+        tokens
+            .forget()
+            .await
+            .map_err(|error| Error::Settings(format!("the saved tokens are still there: {error}")))
     }
 
     /// Let in the descriptions that are held back.
