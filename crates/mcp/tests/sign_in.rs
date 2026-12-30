@@ -334,7 +334,9 @@ async fn a_keychain_that_refuses_is_not_passed_by() {
         assert_eq!(bench.ok("mcp__web__echo", json!({"text": "hi"})).await, "hi");
     }
     assert!(bench.person.log.lock().unwrap().iter().any(|(_, text)| text.contains("could not be kept")));
-    assert!(!bench.path("data/mcp/tokens").exists());
+    // Only the lock that lets one window at a time renew.
+    let files = std::fs::read_dir(bench.path("data/mcp/tokens")).unwrap();
+    assert!(files.map(|file| file.unwrap().path()).all(|file| file.extension().unwrap() == "lock"));
 }
 
 /// A keychain that fails or hangs is no reason to lose servers that need no sign-in.

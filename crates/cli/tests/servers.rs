@@ -232,34 +232,80 @@ async fn a_sign_in_over_ssh_ends_with_a_pasted_address() {
     assert!(rest.contains("not the page the sign-in ends on"), "a wrong paste is no end: {rest}");
 }
 
-/// The program on a computer with the keychain of its system, or on a Linux server without one.
-/// A keychain belongs to the real home. Everything else stays in the stage.
-fn with_keychain(stage: &Stage, args: &[&str]) -> Command {
-    let mut command = stage.command(args);
-    if cfg!(target_os = "linux") {
-        command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
-    } else {
-        for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-    }
-    command
+/// The keychain a sign-in finds on this computer.
+enum Keychain {
+    /// As on most servers.
+    None,
+    /// A keychain belongs to the real home. Everything else stays in the stage.
+    System,
+    /// One of GNOME with a bus of its own at this address, until its input ends.
+    Gnome { bus: String, _session: Box<Child> },
 }
 
-/// F-0335: on macOS and Windows with the keychain, on Linux with the file.
+impl Keychain {
+    /// `None` where GNOME's isn't installed.
+    async fn gnome(stage: &Stage) -> Option<Self> {
+        let home = stage.home.path();
+        let script = "printf pw | gnome-keyring-daemon --unlock --components=secrets >/dev/null \
+                      && echo \"$DBUS_SESSION_BUS_ADDRESS\" && cat";
+        let mut session = Command::new("dbus-run-session")
+            .args(["--", "sh", "-c", script])
+            .envs([("HOME", home), ("XDG_DATA_HOME", home), ("XDG_RUNTIME_DIR", home)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
+        let bus = said.next_line().await.unwrap()?;
+        Some(Self::Gnome { bus, _session: Box::new(session) })
+    }
+
+    fn command(&self, stage: &Stage, args: &[&str]) -> Command {
+        let mut command = stage.command(args);
+        match self {
+            Self::None => drop(command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")),
+            Self::Gnome { bus, .. } => drop(command.env("DBUS_SESSION_BUS_ADDRESS", bus)),
+            Self::System => {
+                for name in ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
+                }
+            }
+        }
+        command
+    }
+}
+
+/// F-0335
 #[tokio::test]
 async fn a_sign_in_lasts_and_renews_itself() {
     let stage = Stage::new([]).await;
+    let keychain = if cfg!(target_os = "linux") { Keychain::None } else { Keychain::System };
+    lasts(&stage, &keychain).await;
+}
+
+/// F-0335: the keychain of a Linux desktop. CI has it installed.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sign_in_is_kept_in_the_keychain_of_gnome() {
+    let stage = Stage::new([]).await;
+    match Keychain::gnome(&stage).await {
+        Some(keychain) => lasts(&stage, &keychain).await,
+        None => assert!(std::env::var_os("CI").is_none(), "gnome-keyring is not installed"),
+    }
+}
+
+async fn lasts(stage: &Stage, keychain: &Keychain) {
     let office = Office::new(Manners { lasts: 1, ..Manners::default() }).await;
     let run = async |args: &[&str]| {
-        let ended = stage.end(with_keychain(&stage, args), None).await;
+        let ended = stage.end(keychain.command(stage, args), None).await;
         assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
         ended
     };
     run(&["mcp", "add", "web", &office.web.url("/mcp")]).await;
-    let (child, said, page) = login(with_keychain(&stage, &["mcp", "login", "web", "--no-browser"])).await;
+    let (child, said, page) = login(keychain.command(stage, &["mcp", "login", "web", "--no-browser"])).await;
     // The browser comes back by itself.
     let back = office.visit(&page);
     let port = back.port().unwrap();
@@ -269,17 +315,19 @@ async fn a_sign_in_lasts_and_renews_itself() {
     let (_, said) = finished(child, said).await;
 
     let folder = stage.home.path().join("blinkcode/data/mcp/tokens");
-    if cfg!(target_os = "linux") {
-        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
-        let sentence = format!("This computer has no keychain, so the sign-in is kept in {}", file.display());
-        assert!(said.contains(&sentence), "{said}");
+    let files = std::fs::read_dir(&folder).into_iter().flatten().map(|file| file.unwrap().path());
+    let files: Vec<PathBuf> = files.filter(|file| file.extension().unwrap() != "lock").collect();
+    if let Keychain::None = keychain {
+        let place =
+            format!("This computer has no keychain, so the sign-in is kept in {}", files[0].display());
+        assert!(said.contains(&place), "{said}");
         #[cfg(unix)]
-        assert_eq!(
-            std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions()) & 0o777,
-            0o600
-        );
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(files[0].metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
     } else {
-        assert!(!folder.exists() && !said.contains("keychain"), "{said}");
+        assert!(files.is_empty() && !said.contains("keychain"), "{said}");
     }
     let renewals =
         || office.tokens().iter().filter(|request| request.form()["grant_type"] == "refresh_token").count();
