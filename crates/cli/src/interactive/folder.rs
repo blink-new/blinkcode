@@ -1,6 +1,9 @@
 //! The folder the person works in, as the screen shows it and finds files in it.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
@@ -9,6 +12,7 @@ use blinkcode_tui::{Choice, Host, Trusted};
 use ignore::WalkBuilder;
 
 use super::{look, trust::Waiting};
+use crate::models;
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
@@ -33,21 +37,22 @@ impl Folder {
         }
     }
 
-    /// The Git branch, read from its file: no program is started before the first frame.
     pub fn branch(&self) -> Option<String> {
-        let git = self.path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
-        // In a worktree `.git` is a file that names the real folder.
-        let git = match fs::read_to_string(&git) {
-            Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
-            Err(_) => git,
-        };
-        let head = fs::read_to_string(git.join("HEAD")).ok()?;
-        let head = head.trim();
-        Some(
-            head.strip_prefix("ref: refs/heads/")
-                .map_or_else(|| head.chars().take(8).collect(), str::to_owned),
-        )
+        branch(&self.path)
     }
+}
+
+/// The Git branch, read from its file: no program is started before the first frame.
+pub fn branch(path: &Path) -> Option<String> {
+    let git = path.ancestors().map(|folder| folder.join(".git")).find(|git| git.exists())?;
+    // In a worktree `.git` is a file that names the real folder.
+    let git = match fs::read_to_string(&git) {
+        Ok(text) => git.parent()?.join(text.strip_prefix("gitdir:")?.trim()),
+        Err(_) => git,
+    };
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    Some(head.strip_prefix("ref: refs/heads/").map_or_else(|| head.chars().take(8).collect(), str::to_owned))
 }
 
 impl Host for Folder {
@@ -97,6 +102,10 @@ impl Host for Folder {
         find().unwrap_or_default()
     }
 
+    fn status(&self) -> Vec<(String, String)> {
+        self.waiting.status()
+    }
+
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
     }
@@ -141,17 +150,8 @@ fn ago(ms: u64) -> String {
 /// `1M context   $0.25 in, $1.00 out`
 fn choice(model: &ModelInfo) -> Choice {
     let mut detail = Vec::new();
-    if let Some(window) = model.context_window {
-        let window = if window >= 1_000_000 {
-            format!("{}M", window / 1_000_000)
-        } else {
-            format!("{}k", window / 1_000)
-        };
-        detail.push(format!("{window} context"));
-    }
-    if let Some(prices) = &model.prices {
-        detail.push(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output));
-    }
+    detail.extend(models::window(model).map(|window| format!("{window} context")));
+    detail.extend(models::price(model));
     if let Some(why) = &model.unavailable {
         detail.push(why.clone());
     }

@@ -7,27 +7,12 @@ mod support;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use blinkcode_api::ToolOutput;
-use blinkcode_engine::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
+use blinkcode_engine::{Hook, HookAction, Hooks};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::{Command, Event, EventBody, HookOutcome, PermissionMode, TurnOutcome};
 use blinkcode_testkit::{FakeModel as FakeServer, Reply};
 use serde_json::{Value, json};
 use support::*;
-
-/// A command that may always start.
-struct Line(String);
-
-#[async_trait::async_trait]
-impl HookCommand for Line {
-    fn shown(&self) -> String {
-        self.0.clone()
-    }
-
-    async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
-        start(CommandLine { command: self.0.clone(), ..CommandLine::default() })
-            .map_err(|error| error.to_string())
-    }
-}
 
 fn line(command: &str) -> HookAction {
     HookAction::Command(Arc::new(Line(command.into())))
@@ -513,4 +498,19 @@ async fn a_key_in_the_words_of_a_hook_goes_nowhere() {
     assert!(format!("{:?}", scene.stage.requests()[1]).contains("found "));
     let everything = format!("{events:?}{:?}", scene.stage.requests());
     assert!(!everything.contains("SECRETSECRET"));
+}
+
+/// A hook that runs once waits for a call it is made for.
+#[tokio::test]
+async fn a_hook_that_runs_once_is_not_used_up_by_another_call() {
+    let edits =
+        call(&[("a", "Read", r#"{"n":1}"#), ("b", "Edit", r#"{"n":2}"#), ("c", "Edit", r#"{"n":3}"#)]);
+    let scene = Scene::new([edits, say("done")], |folder| {
+        let once = saving("PreToolUse", "Edit", &folder.join("seen"), &json!({}));
+        vec![Hook { once: true, ..once }]
+    });
+    let scene = scene.with(FakeTool::echo("Read").reads()).with(FakeTool::echo("Edit").writes());
+    scene.stage.play("go").await;
+    let told = scene.told("seen");
+    assert_eq!((told.len(), &told[0]["tool_name"]), (1, &json!("Edit")));
 }

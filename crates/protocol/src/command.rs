@@ -13,6 +13,29 @@ pub enum Command {
     },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
+    /// What stands behind `/loop`: a prompt that comes again and again, with how often in front
+    /// (`5m check the build`) or without, or `stop`. `for 2h` and `max $3` before the prompt
+    /// change when it ends.
+    Loop {
+        words: String,
+    },
+    /// What stands behind `/goal`: the goal, with `for 2h` and `max $3` before it when the usual
+    /// limits don't fit, or `stop`, `go on`, or nothing to hear how far it is.
+    Goal {
+        words: String,
+    },
+    /// What stands behind `/schedule`: when and what (`17:30 write the summary`, `in 2h …`,
+    /// `daily 9:00 …`), `stop s1`, or nothing for the list.
+    Schedule {
+        words: String,
+    },
+    /// A question beside the work. It is answered from what the conversation holds, with
+    /// `EventBody::Beside`, and is not part of it afterwards.
+    Beside {
+        question: String,
+    },
+    /// Say what the session cost so far, and for what, with `EventBody::Usage`.
+    Usage,
     /// Say what fills the context window, with `EventBody::Context`. Asks no model.
     Context,
     /// Don't wait any longer to send a failed call again.

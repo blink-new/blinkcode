@@ -7,10 +7,19 @@ use std::{
 };
 
 use blinkcode_api::{ModelError, ModelStream};
-use blinkcode_protocol::{Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Usage};
+use blinkcode_protocol::{
+    Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Usage,
+    report::{CarriedPart, ContextKind},
+};
 use tokio_util::sync::CancellationToken;
 
-use crate::{ModelInfo, answer::Draft, host::AgentHost, meter::SetAside};
+use crate::{
+    ModelInfo,
+    answer::Draft,
+    host::AgentHost,
+    lock,
+    meter::{SetAside, share_of_reading},
+};
 
 /// How long to wait for the price once an answer has ended.
 const AFTER_FINISH: Duration = Duration::from_secs(5);
@@ -174,7 +183,24 @@ impl Call<'_> {
             cost,
             context_window: self.info.context_window,
         });
-        cost.map_or(0.0, |cost| cost.usd)
+        let usd = cost.map_or(0.0, |cost| cost.usd);
+        self.tell_carried(&usage, usd * share_of_reading(self.info.price, &usage));
+        usd
+    }
+
+    /// Says what skills and servers added to what was read.
+    fn tell_carried(&self, usage: &Usage, usd: f64) {
+        let all = usage.input.max(1) as f64;
+        // Our count of the parts, made to fit the provider's count of the whole.
+        let scale = all / self.input.max(1) as f64;
+        let part = |((kind, name), tokens): (&(ContextKind, String), &u64)| {
+            let tokens = (*tokens as f64 * scale).min(all);
+            CarriedPart { kind: *kind, name: name.clone(), tokens: tokens as u64, usd: usd * tokens / all }
+        };
+        let parts: Vec<CarriedPart> = lock(&self.host.extras).iter().map(part).collect();
+        if !parts.is_empty() {
+            self.host.emit(EventBody::Carried { parts });
+        }
     }
 }
 

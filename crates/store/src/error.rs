@@ -39,6 +39,8 @@ pub enum StoreError {
     NoSuchEvent { event: u64, last: u64 },
     #[error("the index: {0}")]
     Index(String),
+    #[error("the export: {0}")]
+    Export(String),
     #[error("{0}")]
     Changes(String),
     #[error("{}: {reason}", path.display())]

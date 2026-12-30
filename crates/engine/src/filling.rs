@@ -4,24 +4,39 @@ use std::collections::{BTreeMap, HashMap};
 
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
-    EventBody, Part, Role, ToolCall, ToolContent,
+    EventBody, Part, Role, ToolCall, ToolContent, ToolSpec,
     message::PROGRAM_MARKS,
     report::{ContextKind, ContextPart, ContextReport},
 };
 
-use crate::agent::Agent;
+use crate::{agent::Agent, record::server_of};
 
 /// Our own marks around texts of a kind, and where the name of the text stands.
-const MARKS: [(&str, &str, ContextKind); 4] = [
+const MARKS: [(&str, &str, ContextKind); 6] = [
     ("<instructions file=\"", "</instructions>", ContextKind::Instructions),
     ("<skill name=\"", "</skill>", ContextKind::Skill),
+    ("<skills>", "</skills>", ContextKind::Skills),
+    ("<notes>", "</notes>", ContextKind::Notes),
     ("<attached ", "</attached>", ContextKind::Attachment),
     ("<earlier-work>", "</earlier-work>", ContextKind::Summary),
 ];
 /// A picture costs about this much with most models.
 const PICTURE: u64 = 1_500;
+/// What comes from the person's own files and servers.
+const OWN: [ContextKind; 4] =
+    [ContextKind::Instructions, ContextKind::Server, ContextKind::Skills, ContextKind::Notes];
+/// How many of its parts the line names.
+const NAMED: usize = 4;
+/// A set-up that adds less than this to a request is not worth a word.
+const WORTH_A_LINE: u64 = 1_000;
 /// A part below this share of the window is not worth advice.
 const LARGE_PERCENT: u64 = 3;
+
+pub(crate) fn estimate_spec(spec: &ToolSpec) -> u64 {
+    estimate_tokens(&spec.name)
+        + estimate_tokens(&spec.description)
+        + estimate_tokens(&spec.input_schema.to_string())
+}
 
 #[derive(Default)]
 struct Filling(BTreeMap<(ContextKind, String), u64>);
@@ -43,7 +58,7 @@ impl Filling {
             let head = inside[open.len()..].lines().next().unwrap_or_default();
             let name = match kind {
                 ContextKind::Attachment => head.split('"').nth(1).unwrap_or_default(),
-                ContextKind::Summary => "",
+                ContextKind::Summary | ContextKind::Skills | ContextKind::Notes => "",
                 _ => head.split('"').next().unwrap_or_default(),
             };
             self.add(*kind, name, estimate_tokens(&inside[..end]));
@@ -101,15 +116,37 @@ impl Agent {
         self.host.emit(EventBody::Context { report });
     }
 
+    /// Tells what the person's own set-up adds to every request, when it is worth a line.
+    pub async fn tell_setup(&self) {
+        let mut filling = self.filling();
+        // Tools that have no room come as a list of names.
+        let names = self.notes.iter().flat_map(|note| note.split([',', ' ', '\n']));
+        for name in names {
+            if let Some(server) = server_of(name) {
+                filling.add(ContextKind::Server, server, estimate_tokens(name));
+            }
+        }
+        let mut parts: Vec<(ContextKind, String, u64)> =
+            filling.0.into_iter().map(|((kind, name), tokens)| (kind, name, tokens)).collect();
+        parts.retain(|(kind, ..)| OWN.contains(kind));
+        parts.sort_by_key(|part| std::cmp::Reverse(part.2));
+        let tokens = parts.iter().map(|part| part.2).sum();
+        if tokens < WORTH_A_LINE {
+            return;
+        }
+        let around = std::sync::Arc::clone(&self.host.shared.parts.surroundings);
+        if tokio::task::spawn_blocking(move || around.tells_setup(tokens)).await.unwrap_or_default() {
+            self.host.emit(EventBody::Notice { text: setup_line(tokens, &parts) });
+        }
+    }
+
     fn filling(&self) -> Filling {
         let mut filling = Filling::default();
         filling.add(ContextKind::Program, "", estimate_tokens(&self.system));
         for spec in self.host.tools.specs() {
-            let tokens = estimate_tokens(&spec.name)
-                + estimate_tokens(&spec.description)
-                + estimate_tokens(&spec.input_schema.to_string());
-            match spec.name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
-                Some((server, _)) => filling.add(ContextKind::Server, server, tokens),
+            let tokens = estimate_spec(&spec);
+            match server_of(&spec.name) {
+                Some(server) => filling.add(ContextKind::Server, server, tokens),
                 None => filling.add(ContextKind::Tool, spec.name, tokens),
             }
         }
@@ -157,6 +194,20 @@ impl Agent {
     }
 }
 
+fn setup_line(tokens: u64, parts: &[(ContextKind, String, u64)]) -> String {
+    let shown = parts.iter().take(NAMED).map(|(kind, name, tokens)| match kind {
+        ContextKind::Server => format!("the MCP server {name} {tokens}"),
+        ContextKind::Skills => format!("the list of skills {tokens}"),
+        ContextKind::Notes => format!("notes {tokens}"),
+        _ => format!("{name} {tokens}"),
+    });
+    let mut shown = shown.collect::<Vec<_>>().join(", ");
+    if parts.len() > NAMED {
+        shown.push_str(&format!(", and {} smaller parts", parts.len() - NAMED));
+    }
+    format!("Your own set-up adds about {tokens} tokens to every request: {shown}. /context shows all of it.")
+}
+
 /// What the person can do about the largest parts.
 fn advice(parts: &[ContextPart], window: u64) -> Vec<String> {
     let large = window * LARGE_PERCENT / 100;
@@ -201,7 +252,7 @@ mod tests {
     #[test]
     fn a_text_of_ours_is_taken_apart_by_its_marks() {
         let mut filling = Filling::default();
-        let text = "<environment>\nDate: today\n</environment>\n\n<instructions file=\"/p/AGENTS.md\" from=\"project\">\nAlways test what you change.\n</instructions>\n\nSkills, loaded with Skill:\n- release\n<attached file=\"a.rs\" lines=\"1-2\">\nfn a() {}\n</attached>";
+        let text = "<environment>\nDate: today\n</environment>\n\n<instructions file=\"/p/AGENTS.md\" from=\"project\">\nAlways test what you change.\n</instructions>\n\n<skills>\nLoad one with Skill:\n- release\n</skills>\n<attached file=\"a.rs\" lines=\"1-2\">\nfn a() {}\n</attached>";
         filling.take_apart(text, ContextKind::Facts);
         let names: Vec<(ContextKind, &str)> =
             filling.0.keys().map(|(kind, name)| (*kind, name.as_str())).collect();
@@ -209,6 +260,7 @@ mod tests {
             names,
             [
                 (ContextKind::Instructions, "/p/AGENTS.md"),
+                (ContextKind::Skills, ""),
                 (ContextKind::Facts, ""),
                 (ContextKind::Attachment, "a.rs"),
             ]

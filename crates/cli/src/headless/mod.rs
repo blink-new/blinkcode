@@ -2,7 +2,7 @@
 //! ended.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
     path::{Path, PathBuf},
     thread,
@@ -11,7 +11,8 @@ use std::{
 
 use blinkcode_engine::Session;
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, Event, EventBody, Message, Part, Receipt, Role, ToolCall, TurnOutcome, Usage,
+    Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
+    TurnOutcome, Usage, When,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -33,6 +34,8 @@ use args::{InputFormat, OutputFormat, RunArgs};
 use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
+/// A prompt that came once, as planned, is no news.
+const ON_TIME: &str = "its time has come";
 /// How long a run waits for background commands that say nothing.
 const BACKGROUND: Duration = Duration::from_secs(10 * 60);
 
@@ -223,7 +226,8 @@ async fn drive(
             forced = Some(Exit::Failed);
             session.send(Command::Interrupt).await;
         }
-        let waits_for_background = report.agents > 0 || report.background > 0 && !run.keep_running;
+        let waits_for_background =
+            report.agents > 0 || !report.schedules.is_empty() || report.background > 0 && !run.keep_running;
         let event = tokio::select! {
             biased;
             exit = signals.after(0), if forced.is_none() => {
@@ -341,8 +345,26 @@ fn check(file: &Path, as_picture: bool) -> Result<(), String> {
     }
 }
 
-/// `/compact` makes room, and what stands behind it says what matters. `/context` says what
-/// fills the window.
+/// A time by the clock of this computer.
+fn clock(millis: u64) -> String {
+    let stamp = i64::try_from(millis).ok().and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok());
+    let time = stamp.unwrap_or_default().to_zoned_datetime(jiff::tz::TimeZone::system());
+    time.strftime("%Y-%m-%d %H:%M").to_string()
+}
+
+/// What the person has to know before the first round: how often, until when, and for how much.
+fn planned(schedule: &Schedule) -> String {
+    let when = match &schedule.when {
+        When::Every { seconds } => format!("comes every {seconds} s"),
+        When::OwnPace => "comes when the agent says".into(),
+        When::Once => format!("comes at {}", schedule.next.map(clock).unwrap_or_default()),
+        When::Daily { hour, minute, zone } => format!("comes every day at {hour}:{minute:02} ({zone})"),
+    };
+    let until = schedule.until.map(|until| format!(", until {} at most", clock(until))).unwrap_or_default();
+    format!("{} {when}{until}, for ${:.2} at most.", schedule.id, schedule.budget_usd)
+}
+
+/// Commands that are no prompt.
 fn own_command(task: &str) -> Option<Command> {
     let task = task.trim();
     let (name, rest) = task.split_once(char::is_whitespace).unwrap_or((task, ""));
@@ -350,6 +372,11 @@ fn own_command(task: &str) -> Option<Command> {
         ("/compact", "") => Some(Command::Compact { instructions: None }),
         ("/compact", wishes) => Some(Command::Compact { instructions: Some(wishes.to_owned()) }),
         ("/context", "") => Some(Command::Context),
+        ("/usage" | "/cost", "") => Some(Command::Usage),
+        ("/btw", question) if !question.is_empty() => Some(Command::Beside { question: question.to_owned() }),
+        ("/goal", words) => Some(Command::Goal { words: words.to_owned() }),
+        ("/loop", words) => Some(Command::Loop { words: words.to_owned() }),
+        ("/schedule", words) => Some(Command::Schedule { words: words.to_owned() }),
         _ => None,
     }
 }
@@ -376,6 +403,8 @@ struct Report {
     /// Agents at work.
     agents: usize,
     in_turn: bool,
+    /// Prompts that will come by themselves.
+    schedules: BTreeSet<String>,
     /// Questions that wait for an answer.
     questions: usize,
     /// The result of the last turn was printed already.
@@ -445,6 +474,24 @@ impl Report {
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
             EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Usage { report } => self.answer = context::costs(report),
+            EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
+            EventBody::Beside { answer, .. } => {
+                self.error = Some((ErrorKind::Unavailable, answer.clone(), None));
+                self.outcome = Some(TurnOutcome::Failed);
+            }
+            EventBody::GoalEnded { end, reason, .. } if *end != GoalEnd::Reached => {
+                let is_limit = *end == GoalEnd::Limit;
+                self.outcome = Some(if is_limit { TurnOutcome::BudgetLimit } else { TurnOutcome::Failed });
+                let words = format!("The goal is not reached: {reason}");
+                self.error = Some((ErrorKind::BadRequest, words, None));
+            }
+            EventBody::Scheduled { schedule } => {
+                self.schedules.insert(schedule.id.clone());
+            }
+            EventBody::Unscheduled { id, .. } => {
+                self.schedules.remove(id);
+            }
             EventBody::TurnFinished { outcome, .. } => {
                 (self.in_turn, self.outcome) = (false, Some(*outcome));
             }
@@ -501,6 +548,16 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
     }
     match &event.body {
         EventBody::Notice { text } => note(text),
+        EventBody::Goal { goal } if goal.rounds == 0 => {
+            note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
+        }
+        EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {
+            note(&format!("The goal is reached: {reason}."))
+        }
+        EventBody::Scheduled { schedule } if schedule.rounds == 0 => note(&planned(schedule)),
+        EventBody::Unscheduled { id, reason, .. } if reason != ON_TIME => {
+            note(&format!("{id} comes no more: {reason}."))
+        }
         EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
             let seconds = (*delay_ms as f64 / 1e3).ceil();
             note(&format!("{reason} Trying again in {seconds} s ({attempt} of {max_attempts})."));
@@ -547,7 +604,7 @@ async fn finish(
 fn reason(report: &Report, exit: Exit) -> String {
     match (exit, &report.error) {
         (Exit::TurnLimit, _) => "Stopped at the limit of --max-turns.".into(),
-        (Exit::BudgetLimit, _) => "Stopped at the spending limit.".into(),
+        (Exit::BudgetLimit, None) => "Stopped at the spending limit.".into(),
         (Exit::OutOfTime, _) => "Stopped at the limit of --max-time.".into(),
         (Exit::Interrupted | Exit::Terminated, _) => "Interrupted.".into(),
         (_, Some((_, message, _))) => message.clone(),

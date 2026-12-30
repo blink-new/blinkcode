@@ -3,6 +3,7 @@
 
 mod support;
 
+use blinkcode_models::estimate_tokens;
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 use support::*;
@@ -92,6 +93,33 @@ async fn many_tools_are_named_and_loaded_when_they_are_needed() {
     assert!(names(&asked[3]).contains(&"mcp__big__tool_9"), "a call is enough to load one");
 }
 
+/// F-0208: a large set-up is named with its size at the first start, and then only when it grows.
+/// Ours stays small.
+#[tokio::test]
+async fn the_first_start_says_what_your_own_set_up_costs() {
+    // Without a count of tokens, which would have to fit each request.
+    let hello = || {
+        Reply::chunks(vec![json!({"choices": [{"delta": {"content": "Hello."}, "finish_reason": "stop"}]})])
+    };
+    let stage = Stage::new((0..5).map(|_| hello())).await;
+    let ours = stage.run(&["-p", "hi"]).await;
+    assert_eq!(ours.stderr, "", "nothing to say about an empty project");
+    let first = stage.asked()[0].clone();
+    let tokens =
+        estimate_tokens(&first["messages"].to_string()) + estimate_tokens(&first["tools"].to_string());
+    assert!(tokens < 4_000, "{tokens} tokens");
+
+    let config = servers(&[("big", "many")]);
+    let args = ["-p", "hi", "--mcp-config", &config];
+    let told = stage.run(&args).await.stderr;
+    assert!(told.contains("Your own set-up adds about") && told.contains("the MCP server big 2"), "{told}");
+    assert_eq!(stage.run(&args).await.stderr, "", "once is enough");
+    stage.write("AGENTS.md", &"Always say hello. ".repeat(900));
+    let told = stage.run(&args).await.stderr;
+    assert!(told.contains("AGENTS.md") && told.contains("the MCP server big 2"), "{told}");
+    assert_eq!(stage.run(&args).await.stderr, "");
+}
+
 /// F-0348: a server that never answers doesn't hold up the first request and is named, and one
 /// that can't start is too.
 #[tokio::test]
@@ -160,4 +188,52 @@ async fn a_resource_of_a_server_is_attached() {
     assert_eq!((ended.code, ended.stderr.as_str()), (Some(0), ""));
     let text = last_text(&stage.asked()[0]);
     assert!(text.contains("<attached from=\"office:docs://intro\">"), "{text}");
+}
+
+/// F-0217: `/usage` says which agent and model spent what, and what of it a skill and a server
+/// added. The parts are the whole, also in a session that goes on.
+#[tokio::test]
+async fn usage_says_who_spent_what() {
+    let stage = Stage::new([]).await;
+    let skill = stage.home.path().join(".claude/skills/tidy/SKILL.md");
+    std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    std::fs::write(skill, "---\nname: tidy\ndescription: Tidies up.\n---\nPut things away.\n").unwrap();
+    let work = |prompt: &str| json!({"description": prompt, "prompt": prompt});
+    stage.model.answer_to("Count the cats.", Reply::text("Seven."));
+    stage.model.push(Reply::tool_calls(&[
+        ("c1", "Skill", json!({"skill": "tidy"})),
+        ("c2", "mcp__notes__echo", json!({"text": "buy bread"})),
+        ("c3", "Task", work("Count the cats.")),
+    ]));
+    stage.model.push(Reply::text("Done."));
+    let config = servers(&[("notes", "good")]);
+    let more = ["--permission-mode", "bypass", "--mcp-config", &config];
+    let ended = stage.run(&[&["-p", "go", "--output-format", "json"], &more[..]].concat()).await;
+    let id = ended.result()["session_id"].as_str().unwrap().to_owned();
+    stage.model.push(Reply::tool_calls(&[("c4", "Task", work("Count the cats."))]));
+    stage.model.push(Reply::text("Done again."));
+    stage.run(&[&["-p", "again", "--resume", &id], &more[..]].concat()).await;
+
+    let args = ["-p", "/usage", "--resume", &id, "--output-format", "stream-json"];
+    let lines = stage.run(&args).await.lines();
+    let report = lines.iter().find(|line| line["type"] == "usage").unwrap()["report"].clone();
+    let parts = report["parts"].as_array().unwrap();
+    let who: Vec<_> = parts.iter().map(|part| (part["agent"].as_str(), part["calls"].as_u64())).collect();
+    assert_eq!(who, [(None, Some(4)), (Some("a1"), Some(1)), (Some("a2"), Some(1))], "{report}");
+    let sum: f64 = parts.iter().map(|part| part["usd"].as_f64().unwrap()).sum();
+    assert!(sum > 0.0 && (sum - report["usd"].as_f64().unwrap()).abs() < 1e-9, "{report}");
+    let read: u64 = parts.iter().map(|part| part["usage"]["input"].as_u64().unwrap()).sum();
+    assert_eq!(Some(read), report["usage"]["input"].as_u64());
+    let names: Vec<_> =
+        report["carried"].as_array().unwrap().iter().map(|part| part["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"tidy") && names.contains(&"notes"), "{report}");
+    let shown = stage.run(&["-p", "/usage", "--resume", &id]).await.stdout;
+    for words in [
+        "agent a2, Count the cats.: test/model, 1 call",
+        "main agent: test/model, 4 calls",
+        "because of the skill tidy",
+        "because of the MCP server notes",
+    ] {
+        assert!(shown.contains(words), "{words} is missing in {shown}");
+    }
 }

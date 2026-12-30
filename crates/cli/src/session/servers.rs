@@ -4,19 +4,21 @@ use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::Tool;
 use blinkcode_config::Config;
-use blinkcode_engine::{Servers, ToolSource};
-use blinkcode_mcp::{Mcp, NoHost, ServerState, Settings, Toolset};
+use blinkcode_engine::ToolSource;
+use blinkcode_mcp::{ServerState, Toolset};
 use blinkcode_protocol::{ToolContent, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::servers::{ServerFiles, options};
+use crate::servers::{self, ServerFiles, Servers};
 
 /// How long the first request waits for them. One that is slower comes in at a later prompt.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Ending them takes two seconds at most. This is for when even that hangs.
 const GOODBYE: Duration = Duration::from_secs(3);
 
-pub struct SessionServers(Mcp);
+/// The same servers a person sees and changes in a view, so what they do there counts at the
+/// next step of the model.
+pub struct SessionServers(pub Servers);
 
 impl SessionServers {
     /// Their names, and how far each is. They only begin when a session starts.
@@ -31,26 +33,22 @@ impl SessionServers {
             ServerState::Connecting => "connecting",
             _ => "connected",
         };
-        self.0.servers().into_iter().map(|server| (server.name, state(server.state))).collect()
+        self.0.list().into_iter().map(|server| (server.name, state(server.state))).collect()
     }
 
-    /// Begins to start them and waits for none. `None` when there are none.
+    /// Begins to start them and waits for none. `None` when there are none, not even one that
+    /// waits for a yes.
     pub fn start(config: &Config) -> Option<Arc<Self>> {
-        let files = ServerFiles::new(config.clone());
-        if files.servers().is_empty() {
-            return None;
-        }
-        let mcp = Mcp::new(files, Arc::new(NoHost), options(config));
-        mcp.start();
-        Some(Arc::new(Self(mcp)))
+        let servers = servers::start(&ServerFiles::new(config.clone()));
+        (!servers.list().is_empty()).then(|| Arc::new(Self(servers)))
     }
 }
 
 #[async_trait::async_trait]
-impl Servers for SessionServers {
+impl blinkcode_engine::Servers for SessionServers {
     async fn ready(&self) -> Vec<String> {
-        self.0.settled(PATIENCE).await;
-        let told = self.0.servers().into_iter().filter_map(|server| {
+        self.0.mcp.settled(PATIENCE).await;
+        let told = self.0.mcp.servers().into_iter().filter_map(|server| {
             let why = match server.state {
                 ServerState::Connecting => "still starts. Its tools come in when it is there".to_owned(),
                 ServerState::Failed { reason } => format!("could not be started: {reason}"),
@@ -66,16 +64,16 @@ impl Servers for SessionServers {
     }
 
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource> {
-        Arc::new(OfAgent(self.0.toolset(context_window)))
+        Arc::new(OfAgent(self.0.mcp.toolset(context_window)))
     }
 
     async fn read(&self, mention: &str) -> Option<Result<Vec<ToolContent>, String>> {
-        let read = self.0.read_mention(mention).await?;
+        let read = self.0.mcp.read_mention(mention).await?;
         Some(read.map_err(|error| error.to_string()))
     }
 
     async fn end(&self) {
-        tokio::time::timeout(GOODBYE, self.0.shutdown()).await.ok();
+        tokio::time::timeout(GOODBYE, self.0.mcp.shutdown()).await.ok();
     }
 }
 

@@ -1,6 +1,8 @@
-//! `/context` without a screen: a table of what fills the window.
+//! `/context` and `/usage` without a screen: what fills the window, and what the session cost.
 
-use blinkcode_protocol::report::{ContextKind, ContextReport};
+use std::cmp::Reverse;
+
+use blinkcode_protocol::report::{ContextKind, ContextReport, UsageReport};
 
 /// More lines than this say nothing more.
 const SHOWN: usize = 40;
@@ -33,6 +35,46 @@ pub fn table(report: &ContextReport) -> String {
     text.trim_end().to_owned()
 }
 
+/// Who used what. The first table adds up to the total, and the second says what of it was
+/// there because of a skill or a server.
+pub fn costs(report: &UsageReport) -> String {
+    let least = if report.incomplete { "at least " } else { "" };
+    let mut text = format!(
+        "{least}${:.4} for {} tokens read ({} from the cache) and {} written.\n\n",
+        report.usd,
+        grouped(report.usage.input),
+        grouped(report.usage.cache_read),
+        grouped(report.usage.output)
+    );
+    let mut line = |usd: f64, tokens: u64, words: String| {
+        text.push_str(&format!(
+            "{:>10}  {:>11}  {}\n",
+            format!("${usd:.4}"),
+            grouped(tokens),
+            words.trim_end()
+        ));
+    };
+    let mut parts: Vec<_> = report.parts.iter().collect();
+    parts.sort_by(|a, b| b.usd.total_cmp(&a.usd));
+    for part in parts {
+        let who = match &part.agent {
+            Some(id) => format!("agent {id}, {}", part.task.lines().next().unwrap_or_default()),
+            None => "main agent".into(),
+        };
+        let calls = if part.calls == 1 { "1 call".into() } else { format!("{} calls", part.calls) };
+        line(part.usd, part.usage.input + part.usage.output, format!("{who}: {}, {calls}", part.model));
+    }
+    if !report.carried.is_empty() {
+        let mut carried: Vec<_> = report.carried.iter().collect();
+        carried.sort_by_key(|part| Reverse(part.tokens));
+        for part in carried {
+            let what = if part.kind == ContextKind::Server { "MCP server" } else { "skill" };
+            line(part.usd, part.tokens, format!("of that, because of the {what} {}", part.name));
+        }
+    }
+    text.trim_end().to_owned()
+}
+
 fn kind(kind: ContextKind) -> &'static str {
     match kind {
         ContextKind::Program => "our instructions",
@@ -40,6 +82,8 @@ fn kind(kind: ContextKind) -> &'static str {
         ContextKind::Server => "tools of the MCP server",
         ContextKind::Instructions => "instructions",
         ContextKind::Skill => "skill",
+        ContextKind::Skills => "names of your skills",
+        ContextKind::Notes => "notes from earlier sessions",
         ContextKind::Facts => "facts, lists and notices",
         ContextKind::Attachment => "attached",
         ContextKind::Prompts => "your words",

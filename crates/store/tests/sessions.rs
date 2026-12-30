@@ -9,7 +9,7 @@ use std::{
     io::{Read, Write},
 };
 
-use blinkcode_protocol::{EventBody, Message, Part, Role, ToolResult};
+use blinkcode_protocol::{EventBody, Message, Part, Role, Todo, TodoStatus, ToolResult};
 use blinkcode_store::{EventKind, ForkPoint, NewSession, RecordBody, SessionId, StoreError};
 use common::*;
 
@@ -61,14 +61,21 @@ fn resuming_goes_on_where_it_stopped() {
     add(&session, assistant("hi"));
     add(&session, spent("model-a", 5, Some(0.25)));
     add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let helper = |name: &str| EventBody::AgentStarted {
+        id: name.into(),
+        name: name.into(),
+        model: "model-c".into(),
+        task: "help".into(),
+    };
+    add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
     assert_eq!(agent.unsaved, None);
     let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
     drop(session);
 
     let session = place.store.resume(&id).unwrap();
-    assert_eq!(session.last_seq(), 8);
-    assert_eq!(add(&session, user("again")), 9);
+    assert_eq!(session.last_seq(), 9);
+    assert_eq!(add(&session, user("again")), 10);
     let reader = session.reader().unwrap();
     assert_eq!(reader.recovery(), &Default::default());
     let state = reader.replay(None).unwrap();
@@ -79,7 +86,8 @@ fn resuming_goes_on_where_it_stopped() {
     assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
     assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
     let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
-    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+    assert_eq!(prompts, [(3, "hello".into()), (10, "again".into())]);
+    assert_eq!(state.agents, 1, "STATE-190: the next agent gets a name of its own");
 }
 
 /// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
@@ -133,6 +141,44 @@ fn an_open_permission_question_survives() {
     );
     let state = session.reader().unwrap().replay(None).unwrap();
     assert_eq!(state.open_permissions, [ask("p2")]);
+}
+
+/// The list and the plan hold on after a summary, and go back with the conversation.
+#[test]
+fn the_list_and_the_plan_outlive_a_summary() {
+    let place = Place::new();
+    let session = place.start();
+    let list = |text: &str| vec![Todo { text: text.into(), status: TodoStatus::Pending }];
+    let propose = |id: &str, plan: &str, approved| {
+        add(&session, EventBody::PlanProposed { request_id: id.into(), plan: plan.into() });
+        add(&session, EventBody::PlanAnswered { request_id: id.into(), approved });
+    };
+    add(&session, user("first"));
+    add(&session, EventBody::TodosChanged { todos: list("one") });
+    propose("1", "1. Test.", true);
+    propose("2", "1. Delete all.", false);
+    let second = add(&session, user("second"));
+    add(&session, EventBody::TodosChanged { todos: list("two") });
+    propose("3", "1. Test more.", true);
+    let (summary, start) = ("Done.".to_owned(), None);
+    add(
+        &session,
+        EventBody::Compacted {
+            before_tokens: 9,
+            after_tokens: 1,
+            summary,
+            start,
+            kept_from: None,
+            cleared_before: None,
+        },
+    );
+    let now = || {
+        let state = session.reader().unwrap().replay(None).unwrap();
+        (state.todos[0].text.clone(), state.plan.unwrap())
+    };
+    assert_eq!(now(), ("two".into(), "1. Test more.".into()));
+    add(&session, EventBody::Rewound { to_event: second, files: vec![], conversation: true });
+    assert_eq!(now(), ("one".into(), "1. Test.".into()));
 }
 
 /// STATE-175, CC-738: only what follows the summary goes to the model; the file keeps all.
@@ -312,6 +358,14 @@ fn a_fork_has_the_history_and_leaves_the_original_alone() {
     assert_eq!(messages[0].plain_text(), big, "STATE-176: long texts are the fork's own");
     assert_eq!(messages[1].plain_text(), "another way");
     assert_eq!(all.reader().unwrap().replay(None).unwrap().messages.len(), 3);
+    // MODEL-270: what the parent spent is counted there, and only there.
+    let _ = child.append(None, spent("m", 1, Some(0.5))).unwrap();
+    let grandchild = place.store.fork(child.id(), ForkPoint::End, new_in(&place.project)).unwrap();
+    let _ = grandchild.append(None, spent("m", 1, Some(0.25))).unwrap();
+    let usd = |session: &blinkcode_store::SessionWriter| {
+        session.reader().unwrap().replay(None).unwrap().spent["m"].usd
+    };
+    assert_eq!((usd(&child), usd(&grandchild)), (0.5, 0.25));
     let missing = place.store.fork(child.id(), ForkPoint::Before(99), new_in(&place.project));
     assert!(matches!(missing, Err(StoreError::NoSuchEvent { event: 99, .. })));
 }
@@ -517,6 +571,22 @@ fn values_json_cannot_hold_do_not_break_the_line() {
     assert!(reader.records(0..9).unwrap().iter().all(|r| r.known().is_some()));
     let state = reader.replay(None).unwrap();
     assert_eq!((state.spent["m"].usd, state.spent["m"].usage.output), (0.0, 3));
+}
+
+/// STATE-081, STATE-090, AGENT-103: the folder of the project goes away while it is open.
+#[test]
+fn a_session_outlives_its_project_folder() {
+    let place = Place::new();
+    let session = place.start();
+    let project = place.store.project(&place.project).unwrap();
+    fs::remove_dir(&place.project).unwrap();
+    add(&session, user("still saved"));
+    let id = session.id().clone();
+    drop(session);
+    let session = place.store.resume(&id).unwrap();
+    assert_eq!(session.reader().unwrap().len(), 2);
+    assert_eq!(place.store.project_path(&project.id), Some(project.path), "to say where it was");
+    assert!(place.store.create(new_in(&place.project)).is_err());
 }
 
 /// CC-058, CC-749, STATE-046.

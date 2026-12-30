@@ -18,6 +18,11 @@ impl ProjectId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// From the name of a folder in `sessions/`, such as a setting or a script may hold it.
+    pub fn from_folder_name(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,7 +254,7 @@ mod tests {
         path
     }
 
-    /// STATE-041, STATE-042: known again after a move, never confused by a name.
+    /// STATE-005, STATE-041, STATE-042: known again after a move, never confused by a name.
     #[test]
     fn a_moved_project_is_found_again() {
         let dir = tempfile::tempdir().unwrap();

@@ -33,6 +33,34 @@ async fn the_model_sees_names_first_and_reads_a_skill_when_it_needs_it() {
     assert!(result.replace('\\', "/").contains(".claude/skills/release/steps.md"), "{result}");
 }
 
+/// F-0559: a skill by its name, and one that isn't there.
+#[tokio::test]
+async fn a_wrong_name_gives_the_names_there_are() {
+    let stage = Stage::new([]).await;
+    home_file(&stage, ".claude/skills/release/SKILL.md", SKILL);
+    home_file(
+        &stage,
+        ".claude/skills/review/SKILL.md",
+        "---\ndescription: How we review.\n---\nRead it twice.\n",
+    );
+    home_file(
+        &stage,
+        ".claude/skills/secret/SKILL.md",
+        "---\ndescription: Only for me.\ndisable-model-invocation: true\n---\nHands off.\n",
+    );
+    for (id, name) in [("c1", "relase"), ("c2", "review")] {
+        stage.model.push(Reply::tool_calls(&[(id, "Skill", json!({"skill": name}))]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "Publish it"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked();
+    let (wrong, right) = (last_text(&asked[1]), last_text(&asked[2]));
+    assert!(wrong.contains("There is no skill named relase. There are: "), "{wrong}");
+    assert!(wrong.contains("release") && wrong.contains("review") && !wrong.contains("secret"), "{wrong}");
+    assert!(right.contains("Read it twice."), "{right}");
+}
+
 /// F-0125, F-0129: `/name` is a skill, or a file in `commands`.
 #[tokio::test]
 async fn a_slash_and_a_name_start_a_skill_or_a_command() {
@@ -54,7 +82,7 @@ async fn no_skills_cost_nothing() {
     let stage = Stage::new([Reply::text("a")]).await;
     stage.run(&["-p", "hi"]).await;
     let first = stage.asked()[0].to_string();
-    assert!(!first.contains("\"Skill\"") && !first.contains("Skills, loaded"), "{first}");
+    assert!(!first.contains("\"Skill\"") && !first.contains("<skills>"), "{first}");
 }
 
 /// F-0112
@@ -111,6 +139,43 @@ async fn compact_makes_room_and_keeps_what_the_person_wants() {
     stage.run(&["-p", "Go on", "--resume", &id]).await;
     let sent = stage.asked()[2].to_string();
     assert!(sent.contains("What is this?") && sent.contains("They asked what it is"), "{sent}");
+}
+
+/// A summary keeps the skill, the to-do list and the changed files, and gives the instructions as
+/// they are on the disk now.
+#[tokio::test]
+async fn what_the_work_goes_by_outlives_a_summary() {
+    let stage = Stage::new([]).await;
+    home_file(&stage, ".claude/skills/release/SKILL.md", SKILL);
+    stage.write("AGENTS.md", "Use tabs.");
+    let made = stage.project.path().canonicalize().unwrap().join("made.txt");
+    let todos = json!({"todos": [{"text": "Write the notes", "status": "in_progress"}]});
+    stage.model.push(Reply::tool_calls(&[
+        ("c1", "Write", json!({"file_path": made, "content": "x"})),
+        ("c2", "TodoWrite", todos),
+        ("c3", "Skill", json!({"skill": "release", "args": "minor"})),
+    ]));
+    stage.model.push(Reply::text("Begun."));
+    stage.model.push(Reply::text("The notes stay open until you say more."));
+    let args = ["-p", "Publish it", "--permission-mode", "acceptEdits", "--output-format", "json"];
+    let ended = stage.run(&args).await;
+    let id = ended.result()["session_id"].as_str().unwrap().to_owned();
+    stage.write("AGENTS.md", "Use spaces.");
+    for summary in ["Half of it is done.", "Most of it is done."] {
+        stage.model.push(Reply::text(summary));
+        let ended = stage.run(&["-p", "/compact", "--resume", &id]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        stage.model.push(Reply::text("Yes."));
+        // The list still has an open item, and the model hears of it once.
+        stage.model.push(Reply::text("The notes wait for you."));
+        stage.run(&["-p", "Go on", "--resume", &id]).await;
+        let sent = stage.asked().last().unwrap()["messages"].to_string();
+        for kept in [summary, "Bump minor first, then tag.", "Write the notes", "made.txt", "Use spaces."] {
+            assert!(sent.contains(kept), "{kept} is missing in {sent}");
+        }
+        assert!(!sent.contains("Use tabs."), "{sent}");
+        assert_eq!(sent.matches("then tag").count(), 1, "{sent}");
+    }
 }
 
 /// F-0513: `u` and `/redo` of the screen send these commands.

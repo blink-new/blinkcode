@@ -2,8 +2,8 @@
 //! stops calling.
 
 use std::{
-    collections::VecDeque,
-    sync::Arc,
+    collections::{BTreeMap, VecDeque},
+    sync::{Arc, atomic::Ordering},
     time::{Instant, SystemTime},
 };
 
@@ -11,7 +11,8 @@ use blinkcode_api::ModelError;
 use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, PermissionMode, Role, Todo, TodoStatus,
-    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage, report::Review,
+    ToolContent, ToolResult, ToolSpec, TurnOutcome, Usage,
+    report::{ContextKind, Review},
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
@@ -20,8 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
-    compaction::{Compaction, Room, Why, words_in},
+    compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
+    filling::estimate_spec,
     history::History,
     hooks::{Moment, Said},
     host::{AgentHost, Input, Wanted},
@@ -29,6 +31,7 @@ use crate::{
     lock,
     loop_guard::LoopGuard,
     receipt::Mark,
+    record::{server_of, words_in},
     retry::{Failures, Next, random, wait},
     review::{self, REVIEW},
     unseen,
@@ -64,6 +67,8 @@ pub(crate) struct Agent {
     pub using: Wanted,
     pub turn: u64,
     specs: Vec<ToolSpec>,
+    /// Tokens of the tools of each server.
+    of_servers: BTreeMap<(ContextKind, String), u64>,
     /// Tokens of the prompt and the tools.
     pub fixed_tokens: u64,
     pub compaction: Compaction,
@@ -77,9 +82,9 @@ pub(crate) struct Agent {
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
     /// Told to the model with the next message.
-    notes: Vec<String>,
+    pub notes: Vec<String>,
     /// Whether the model was told that plan mode is on.
-    is_planning: bool,
+    pub is_planning: bool,
     /// Whether a turn has run since the program started.
     has_begun: bool,
     /// Where this turn began, and what a reviewer said about it at which moment.
@@ -140,6 +145,7 @@ impl Agent {
             using,
             turn: 0,
             specs: Vec::new(),
+            of_servers: BTreeMap::new(),
             fixed_tokens: 0,
             guard: LoopGuard::default(),
             answered_by: None,
@@ -152,6 +158,15 @@ impl Agent {
         }
     }
 
+    /// Takes a conversation over as it was sent, so that the next request begins with the same
+    /// bytes.
+    pub fn go_on_from(&mut self, request: ModelRequest) {
+        self.conversation = request.conversation;
+        for message in request.messages {
+            self.history.push(Message::clone(&message), None);
+        }
+    }
+
     /// Tools that came in are sent from the next call on.
     fn take_over_tools(&mut self) {
         let specs = self.host.tools.specs();
@@ -159,12 +174,13 @@ impl Agent {
             return;
         }
         self.specs = specs;
-        let tools = self.specs.iter().map(|spec| {
-            estimate_tokens(&spec.name)
-                + estimate_tokens(&spec.description)
-                + estimate_tokens(&spec.input_schema.to_string())
-        });
+        let tools = self.specs.iter().map(estimate_spec);
         self.fixed_tokens = estimate_tokens(&self.system) + tools.sum::<u64>();
+        self.of_servers.clear();
+        for (spec, server) in self.specs.iter().filter_map(|spec| Some((spec, server_of(&spec.name)?))) {
+            let key = (ContextKind::Server, server.to_owned());
+            *self.of_servers.entry(key).or_default() += estimate_spec(spec);
+        }
     }
 
     /// Takes over an earlier conversation.
@@ -238,6 +254,7 @@ impl Agent {
         if self.host.id.is_none() && outcome != TurnOutcome::Interrupted {
             self.give_receipt(mark).await;
         }
+        self.host.is_ending.store(true, Ordering::Relaxed);
         self.host.emit(EventBody::TurnFinished {
             turn: self.turn,
             outcome,
@@ -270,7 +287,11 @@ impl Agent {
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
         self.get_ready(cancel).await?;
+        self.host.hear_of_hooks().await;
         self.notes.extend(self.host.tools.update());
+        if self.host.id.is_none() && self.history.is_empty() {
+            self.tell_setup().await;
+        }
         loop {
             if self.host.has_look() {
                 self.show_filling();
@@ -568,6 +589,7 @@ impl Agent {
         self.notes.clear();
         self.guard = LoopGuard::default();
         *lock(&self.host.todos) = now.todos;
+        *lock(&self.host.shared.plan) = now.plan;
         self.resume(now.messages, now.turn.max(self.turn));
         self.host.shared.parts.surroundings.forgotten(self.host.id.as_deref());
     }
@@ -661,6 +683,7 @@ impl Agent {
 
     /// Gets one whole answer, sending the call again when that can help.
     async fn ask(&mut self, cancel: &CancellationToken) -> Result<Answer, Stop> {
+        self.host.is_ending.store(false, Ordering::Relaxed);
         let shared = Arc::clone(&self.host.shared);
         let mut failures = Failures::default();
         let mut overflows = 0;
@@ -683,6 +706,7 @@ impl Agent {
                 reserved = self.host.purses.reserve(&info, input, cached) => reserved.map_err(Stop::Budget)?,
             };
             let request = self.request(&info, input);
+            *lock(&self.host.last_request) = Some(request.clone());
             let call = Call { host: &self.host, info: &info, input, live: true };
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
@@ -702,6 +726,13 @@ impl Agent {
                 {
                     overflows += 1;
                     self.shrink(Why::Refused, cancel).await?;
+                }
+                Heard::Failed { error: ModelError::BadRequest { message }, .. }
+                    if speaks_of_pictures(&message) && self.history.drop_new_pictures() =>
+                {
+                    let message = shared.masker.mask(&message);
+                    let text = format!("The provider refused a picture, so it was left out: {message}");
+                    self.host.emit(EventBody::Notice { text });
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
@@ -764,6 +795,11 @@ impl Agent {
     }
 
     pub fn request(&self, info: &ModelInfo, input: u64) -> ModelRequest {
+        let mut extras = self.of_servers.clone();
+        for (part, tokens) in self.history.extras() {
+            *extras.entry(part.clone()).or_default() += tokens;
+        }
+        *lock(&self.host.extras) = extras;
         let left = info.context_window.saturating_sub(input + MARGIN).clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {
             model: self.using.model.clone(),
@@ -790,6 +826,8 @@ impl Agent {
 
     fn add_answer(&mut self, answer: &Answer, counted: Option<Usage>) {
         if answer.has_text() || answer.has_calls() {
+            // Before anybody sees it: they may want to go back at once.
+            self.host.is_ending.store(!answer.has_calls(), Ordering::Relaxed);
             self.add(answer.message.clone());
             if let Some(usage) = counted {
                 self.history.counted(&usage, self.fixed_tokens);
@@ -1013,6 +1051,11 @@ fn writes_a_call(text: &str) -> bool {
 
 /// What to say when the last words announce work that was not done. A question always waits
 /// for the person.
+fn speaks_of_pictures(refusal: &str) -> bool {
+    let refusal = refusal.to_lowercase();
+    ["image", "picture", "media_type", "media type"].iter().any(|word| refusal.contains(word))
+}
+
 fn unfinished(text: &str, todos: &[Todo]) -> Option<String> {
     let last = text.trim_end().lines().last().unwrap_or_default().trim();
     if last.contains('?') {

@@ -16,13 +16,13 @@ use std::{
 };
 
 use blinkcode_api::{
-    CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal, ModelClient,
-    ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
+    AgentRequest, CommandError, CommandRequest, CommandRunner, Confinement, FileChange, FileJournal,
+    ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, Compaction, Files, Hooks, Limits, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck,
-    Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions,
-    Surroundings, ToolSource, Unrecorded, Verdict, Watch,
+    Agents, CommandLine, Compaction, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo, Nothing,
+    Parts, PermissionCheck, Permissions, Price, Resume, RetryPolicy, ReviewOptions, Servers, Session,
+    SessionLog, SessionOptions, StartHook, Started, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent, ModelRequest, Part,
@@ -85,6 +85,12 @@ impl Script {
     /// Exactly these events, without a finish reason or a price.
     pub fn raw(events: impl IntoIterator<Item = ModelEvent>) -> Self {
         Self { events: events.into_iter().collect(), then: Then::End }
+    }
+
+    /// The reason to end never came.
+    pub fn without_end(mut self) -> Self {
+        self.events.retain(|event| !matches!(event, ModelEvent::Finish { .. }));
+        self
     }
 
     pub fn followed_by(mut self, next: Script) -> Self {
@@ -443,6 +449,21 @@ impl SessionLog for Disk {
     }
 }
 
+/// A command that may always start.
+pub struct Line(pub String);
+
+#[async_trait::async_trait]
+impl HookCommand for Line {
+    fn shown(&self) -> String {
+        self.0.clone()
+    }
+
+    async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
+        start(CommandLine { command: self.0.clone(), ..CommandLine::default() })
+            .map_err(|error| error.to_string())
+    }
+}
+
 struct NoCommands;
 
 #[async_trait::async_trait]
@@ -465,6 +486,8 @@ pub struct FakeFiles {
     pub agents: Mutex<Vec<Option<String>>>,
     /// The events from which changes were counted.
     pub counted_from: Mutex<Vec<u64>>,
+    /// Counting them ends only when somebody says so.
+    pub slow_count: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 struct FakeWatch {
@@ -496,6 +519,9 @@ impl Files for FakeFiles {
 
     fn changed_since(&self, event: u64) -> FileCount {
         self.counted_from.lock().unwrap().push(event);
+        if let Some(gate) = self.slow_count.lock().unwrap().take() {
+            gate.recv_timeout(HANGS).unwrap();
+        }
         FileCount { changed: self.changed.load(Ordering::SeqCst) as u64, ..FileCount::default() }
     }
 }
@@ -814,4 +840,74 @@ impl ToolSource for FakeSource {
     fn find(&self, _: &str) -> Vec<ToolSpec> {
         Vec::new()
     }
+}
+
+/// The real `Task` tool lives in another crate. This one does the same with it.
+pub struct Task(ToolSpec);
+
+impl Task {
+    pub fn new() -> Self {
+        let input_schema = json!({"type": "object"});
+        Self(ToolSpec { name: "Task".into(), description: "Starts an agent.".into(), input_schema })
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for Task {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    fn access(&self, _: &Value, _: &ToolContext) -> Result<Access, ToolError> {
+        Ok(Access::None)
+    }
+    fn title(&self, input: &Value) -> String {
+        input["description"].as_str().unwrap_or_default().into()
+    }
+    fn runs_in_parallel(&self, _: &Value) -> bool {
+        true
+    }
+    async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        let text = |name: &str| input[name].as_str().map(str::to_owned);
+        let request = AgentRequest {
+            description: text("description").unwrap_or_default(),
+            prompt: text("prompt").unwrap_or_default(),
+            agent: text("subagent_type"),
+            model: text("model"),
+            background: input["run_in_background"] == true,
+            resume: text("resume"),
+            ..AgentRequest::default()
+        };
+        context.session.run_agent(request).await
+    }
+}
+
+pub fn with_agents(scripts: impl IntoIterator<Item = Script>) -> Stage {
+    let mut stage = Stage::new(scripts);
+    stage.more_tools.push(Arc::new(Task::new()));
+    stage
+}
+
+pub fn task(input: Value) -> Script {
+    call(&[("t1", "Task", &input.to_string())])
+}
+
+/// Scripts for requests whose conversation holds these words.
+pub fn when(stage: &Stage, words: &str, scripts: impl IntoIterator<Item = Script>) {
+    stage.model.answer_for(words, scripts);
+}
+
+pub fn requests_with(stage: &Stage, words: &str) -> Vec<ModelRequest> {
+    stage.requests().into_iter().filter(|request| request.messages[0].plain_text().contains(words)).collect()
+}
+
+pub fn started(events: &[Event]) -> Vec<(Option<String>, String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::AgentStarted { id, model, .. } => {
+                Some((event.agent_id.clone(), id.clone(), model.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }

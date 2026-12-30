@@ -21,6 +21,7 @@ mod checks;
 mod compaction;
 mod crew;
 mod filling;
+mod goal;
 mod history;
 mod hooks;
 mod host;
@@ -33,9 +34,11 @@ mod place;
 mod ports;
 mod prompt;
 mod receipt;
+mod record;
 mod repeat;
 mod retry;
 mod review;
+mod schedule;
 mod session;
 mod toolbox;
 mod unseen;
@@ -46,8 +49,9 @@ pub use crew::{AgentDefinition, CrewLimits};
 pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, Started};
 pub use meter::{Limits, Spent};
 pub use ports::{
-    Files, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price, RewindWish, Servers,
-    SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch, WentBack,
+    Files, HooksNow, ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, Price,
+    RewindWish, Servers, SessionLog, SkillText, Surroundings, ToolSource, Unrecorded, Verdict, Watch,
+    WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;

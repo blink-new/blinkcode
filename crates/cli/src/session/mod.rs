@@ -7,8 +7,11 @@ mod changes;
 mod extensions;
 mod facts;
 mod files;
+pub mod offered;
 mod parts;
 mod servers;
+mod setup;
+mod stand_ins;
 mod start;
 
 use std::{
@@ -27,7 +30,7 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, Resume, RetryPolicy, ReviewOptions, Session, SessionOptions, Spent,
     SystemPrompt,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Fallback, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_store::{
@@ -47,6 +50,7 @@ use careful::{CarefulPermissions, NoCommands};
 use files::ProjectFiles;
 use parts::{Log, Models};
 use servers::SessionServers;
+use stand_ins::StandIns;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
 const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -54,6 +58,8 @@ const DEFAULT_MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
 const LATER: [&str; 6] = ["NotebookEdit", "BashOutput", "KillShell", "WebFetch", "WebSearch", "ExitPlanMode"];
 /// Finds the tools that are only named.
 const SEARCH: &str = "ToolSearch";
+/// More agents at once than this need a yes, when the settings say nothing.
+const MANY_AGENTS: usize = 8;
 /// The model list is asked for again when it is older than this.
 const MODELS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -116,6 +122,9 @@ pub struct Assembled {
     pub config: Config,
     /// What the project brings and the person has not said yes to. It is off.
     pub held: Vec<HeldBack>,
+    /// The MCP servers of this session, to look at and to change. `None` when there are none.
+    #[allow(dead_code, reason = "the view of the screen is its first user")]
+    pub servers: Option<crate::servers::Servers>,
 }
 
 /// Reads the settings, signs in, opens the session file and starts the session. Nothing is
@@ -137,6 +146,7 @@ pub async fn assemble(
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
+    let stand_ins = StandIns::find(cli, &config, &notes, (&provider.name, &client)).await;
     let budget = settings.budget.session_usd;
     if budget.is_some() && client.model(&model).prices.is_none() {
         // A limit in dollars needs the price. Without it the engine says so and stops.
@@ -149,6 +159,7 @@ pub async fn assemble(
     let session_id = saved.writer.id().to_string();
     let outputs = saved.writer.output_folder();
     let servers = if cli.bare { None } else { SessionServers::start(&config) };
+    let live = servers.as_ref().map(|servers| servers.0.clone());
     let has_skills = !found.skill_list(0).0.is_empty();
     let mut search = provider.search;
     // Another service answers when the first one is at its limit, or without a Blink account.
@@ -182,8 +193,8 @@ pub async fn assemble(
     // Two of a hundred tokens for the list, however many skills there are.
     let room = client.model(&model).window().0 / 50 * 4;
     let (skills, _) = found.skill_list(usize::try_from(room).unwrap_or(usize::MAX));
-    let skills = if skills.is_empty() { skills } else { format!("Skills, loaded with Skill:\n{skills}") };
-    opening.more = vec![instructions.prompt(), config.memory_prompt(), skills];
+    let beginning = facts::Beginning { opening, skills };
+    let opening = beginning.text(&instructions, &config);
     let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
     for problem in found.problems().iter().filter(|problem| problem.severity != Severity::Hint) {
         notes.add(format!("{}: {}", problem.origin, problem.message));
@@ -194,6 +205,10 @@ pub async fn assemble(
     hooks.scratch = outputs;
     let mut agents = extensions::agents(&config, &found, cli.agents.as_deref()).map_err(usage)?;
     agents.facts = Some(facts);
+    if attended {
+        // A run without a person would lose its agents to a question nobody answers.
+        agents.limits.ask_above.get_or_insert(MANY_AGENTS);
+    }
     agents.instructions = Some(instructions.prompt()).filter(|text| !text.trim().is_empty());
     let effort = settings
         .models
@@ -227,7 +242,7 @@ pub async fn assemble(
     let permissions =
         CarefulPermissions { roots, cautious: config.cautious() || rules_are_ignored(&config, &notes) };
     let parts = Parts {
-        model: Arc::new(client.clone()),
+        model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
         catalog: Arc::new(Models { client, settings: settings.models.clone() }),
         tools,
         later_tools,
@@ -238,7 +253,14 @@ pub async fn assemble(
         surroundings: if cli.bare {
             Arc::new(blinkcode_engine::Nothing)
         } else {
-            Arc::new(Around::new(config.clone(), found, instructions, session_id.clone(), cwd.clone()))
+            Arc::new(Around::new(
+                config.clone(),
+                found,
+                instructions,
+                session_id.clone(),
+                cwd.clone(),
+                beginning,
+            ))
         },
         log: Arc::new(Log(saved.writer)),
     };
@@ -254,7 +276,7 @@ pub async fn assemble(
         usd: budget,
         tokens: cli.max_tokens,
     };
-    let folder = cwd.clone();
+    let (folder, attribution) = (cwd.clone(), settings.attribution.clone());
     let mut held = config.held_back().to_vec();
     held.extend([held_by_files, held_by_words].concat());
     let session = Session::start(
@@ -267,15 +289,13 @@ pub async fn assemble(
             effort,
             permission_mode: mode,
             system_prompt: prompt.text(),
-            opening: Some(opening.text()),
-            opening_rest: Some(Box::pin(async move {
-                facts::git(&folder).await.map(|state| format!("Git: {state}"))
-            })),
+            opening: Some(opening),
+            opening_rest: Some(Box::pin(async move { facts::repository(&folder, &attribution).await })),
             limits,
             compaction,
             attended,
             retry: RetryPolicy::default(),
-            masker: Masker::new(provider.key),
+            masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks,
@@ -292,6 +312,7 @@ pub async fn assemble(
         scratch: saved.scratch,
         config,
         held,
+        servers: live,
     })
 }
 
@@ -344,6 +365,9 @@ fn load_config(cli: &RunArgs, paths: Paths, cwd: PathBuf, notes: &Notes) -> Resu
     }});
     if cli.bare || cli.without.contains(&Extra::Notes) {
         own["memory"] = json!({"enabled": false});
+    }
+    if !cli.fallback_model.is_empty() {
+        own["fallbackModels"] = json!(cli.fallback_model);
     }
     if let Some(effort) = cli.effort {
         own["effort"] = json!(effort);
@@ -427,8 +451,9 @@ struct Provider {
 async fn connect(cli: &RunArgs, config: &Config, named: &str, notes: &Notes) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
-    let options =
-        ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
+    // A session that leaves nothing behind keeps no list of models either.
+    let cache_folder = (!cli.no_session_persistence).then(|| config.paths().data.join("cache"));
+    let options = ClientOptions { cache_folder, ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
         && let Some(mut endpoint) = other_provider(config, name)
     {
@@ -503,10 +528,7 @@ fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     let own = config.settings().providers.get(name);
     let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
         (Some(preset), None) => preset,
-        (Some(mut preset), Some(url)) => {
-            preset.base_url.clone_from(url);
-            preset
-        }
+        (Some(preset), Some(url)) => preset.moved_to(url),
         (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
             Endpoint::anthropic_compatible(name, url)
         }
@@ -580,7 +602,17 @@ fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent, agents: replay.agents })
+    Ok(Resume {
+        messages,
+        todos: replay.todos,
+        plan: replay.plan,
+        usage: replay.usage,
+        turn: replay.turn,
+        spent,
+        agents: replay.agents,
+        schedules: replay.schedules,
+        goal: replay.goal,
+    })
 }
 
 type Tools = Vec<Arc<dyn Tool>>;

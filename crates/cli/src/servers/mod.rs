@@ -2,6 +2,7 @@
 
 pub mod command;
 mod import;
+mod live;
 mod show;
 mod sign_in;
 
@@ -18,6 +19,7 @@ use blinkcode_mcp::{
     Choices, Error, Mcp, NoHost, Options, Refusal, Scope, ServerEntry, Settings, Vault, VaultError,
 };
 use blinkcode_protocol::Secret;
+pub use live::Servers;
 use serde_json::Value;
 
 /// The servers of the settings files. `config` reads and writes them, holds back what the person
@@ -244,9 +246,9 @@ pub fn options(config: &Config) -> Options {
 }
 
 /// Starts the servers, with nobody there to answer their questions.
-fn start(files: &Arc<ServerFiles>) -> Mcp {
+pub fn start(files: &Arc<ServerFiles>) -> Servers {
     let options = options(&files.read().config);
     let mcp = Mcp::new(files.clone(), Arc::new(NoHost), options);
     mcp.start();
-    mcp
+    Servers { files: Arc::clone(files), mcp }
 }
