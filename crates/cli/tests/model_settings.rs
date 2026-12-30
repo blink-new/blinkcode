@@ -89,11 +89,19 @@ async fn short_names_reach_the_newest_tested_model() {
     }
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for("Ask for anything").unwrap();
-    say(&terminal, "/model kimi");
-    terminal.wait_for("kimi-k3.2-flash").unwrap();
+    for (short, full) in full {
+        say(&terminal, &format!("/model {short}"));
+        let shown = full.split('/').next_back().unwrap();
+        // In the line at the bottom it has the mode before it and its effort or price behind.
+        terminal
+            .wait_until("the new model", |screen| {
+                screen.lines().any(|line| line.contains(&format!("Asks first   {shown}")))
+            })
+            .unwrap();
+    }
     say(&terminal, "go");
     terminal.wait_for("Hi.").unwrap();
-    assert_eq!(asked(&stage).last().unwrap().body["model"], "moonshotai/kimi-k3.2-flash");
+    assert_eq!(asked(&stage).last().unwrap().body["model"], "zai/glm-5.4");
     assert_eq!(leave(terminal), 0);
 }
 

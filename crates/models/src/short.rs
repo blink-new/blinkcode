@@ -12,6 +12,11 @@ pub fn full_name(short: &str) -> Option<&'static str> {
     NAMES.iter().find(|(name, _)| name.eq_ignore_ascii_case(short.trim())).map(|(_, full)| *full)
 }
 
+/// Every short name with its full one, for a list to choose from.
+pub fn short_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    NAMES.into_iter()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -61,14 +61,13 @@ async fn company_server() -> (String, String) {
 async fn an_authority_of_the_system_or_of_a_named_file_is_trusted() {
     let (server, pem) = company_server().await;
     let home = tempfile::tempdir().unwrap();
-    let (store, empty) = (home.path().join("store"), home.path().join("other"));
-    for folder in [&store, &empty] {
+    let (store, other) = (home.path().join("store"), home.path().join("other"));
+    for folder in [&store, &other] {
         std::fs::create_dir(folder).unwrap();
-        // Not empty, or Mozilla's list would take its place.
-        std::fs::write(folder.join("README"), "Certificates").unwrap();
     }
     // Files in there are named by a hash of the authority.
     std::fs::write(store.join("5ad8a5d6.0"), &pem).unwrap();
+    std::fs::write(other.join("5ad8a5d6.0"), company_server().await.1).unwrap();
     let file = home.path().join("company.pem");
     std::fs::write(&file, &pem).unwrap();
     let run = |folder: &std::path::Path, named: Option<&str>| {
@@ -86,10 +85,13 @@ async fn an_authority_of_the_system_or_of_a_named_file_is_trusted() {
     };
     let (code, text) = run(&store, None);
     assert!(code == Some(0) && text.contains("Plan: pro"), "in the system's store: {text}");
-    let (code, text) = run(&empty, None);
-    assert!(code == Some(1) && text.contains("The certificate of localhost"), "nowhere: {text}");
+    let (code, text) = run(&other, None);
+    assert!(
+        code == Some(1) && text.contains("The certificate of localhost"),
+        "an authority nobody knows: {text}"
+    );
     for name in ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "BLINKCODE_CA_CERTS"] {
-        let (code, text) = run(&empty, Some(name));
+        let (code, text) = run(&other, Some(name));
         assert!(code == Some(0) && text.contains("Plan: pro"), "{name}: {text}");
     }
 }

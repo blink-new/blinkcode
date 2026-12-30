@@ -2,15 +2,33 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use blinkcode_config::{Config, ModelSettings};
+use blinkcode_config::{Config, ModelSettings, Price};
 use blinkcode_models::{ClientOptions, Own, Prices, Rates};
 
 use super::Notes;
+use crate::headless::args::RunArgs;
 
-pub fn options(config: &Config, notes: &Notes) -> ClientOptions {
+/// What of it can't be used, and why.
+pub fn check(cli: &RunArgs, config: &Config, notes: &Notes) {
+    let settings = config.settings();
+    if let (Some(asked), Some(used)) = (&cli.model, &settings.model)
+        && asked != used
+    {
+        notes.add(format!("--model {asked} is not used, because your company set {used}."));
+    }
+    for (name, model) in &settings.models {
+        if model.price != Price::default() && prices(&model.price).is_none() {
+            notes.add(format!(
+                "The price of {name} in the settings needs both `input` and `output`, so it is not used."
+            ));
+        }
+    }
+}
+
+pub fn options(config: &Config) -> ClientOptions {
     let settings = config.settings();
     let own: BTreeMap<String, Own> =
-        settings.models.iter().map(|(name, model)| (name.clone(), own(name, model, notes))).collect();
+        settings.models.iter().map(|(name, model)| (name.clone(), own(model))).collect();
     ClientOptions {
         cache_folder: Some(config.paths().data.join("cache")),
         effort: settings.effort,
@@ -19,26 +37,22 @@ pub fn options(config: &Config, notes: &Notes) -> ClientOptions {
     }
 }
 
-fn own(name: &str, model: &ModelSettings, notes: &Notes) -> Own {
-    let price = &model.price;
-    let prices = match (price.input, price.output) {
-        (Some(input), Some(output)) => Some(Prices {
-            base: Rates { input, output, cache_read: price.cached_input, cache_write: price.cache_write },
-            tiers: Vec::new(),
-        }),
-        (None, None) if price.cached_input.is_none() && price.cache_write.is_none() => None,
-        _ => {
-            notes.add(format!(
-                "The price of {name} in the settings needs both `input` and `output`, so it is not used."
-            ));
-            None
-        }
-    };
+fn own(model: &ModelSettings) -> Own {
     Own {
         effort: model.effort,
         context_window: model.context_window,
         temperature: model.temperature.map(|temperature| temperature as f32),
-        prices,
+        prices: prices(&model.price),
         fields: model.extra_fields.clone().into_iter().collect(),
     }
+}
+
+fn prices(price: &Price) -> Option<Prices> {
+    let base = Rates {
+        input: price.input?,
+        output: price.output?,
+        cache_read: price.cached_input,
+        cache_write: price.cache_write,
+    };
+    Some(Prices { base, tiers: Vec::new() })
 }

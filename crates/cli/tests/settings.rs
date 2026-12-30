@@ -117,6 +117,9 @@ async fn one_order_decides_which_model_is_used() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let ended = office.run_with(&args, &env).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        // Whoever names a model and gets another one is told.
+        let is_overruled = matches!(used, [(_, Place::Option("--model")), _]);
+        assert_eq!(ended.stderr.contains("your company set a/company"), is_overruled, "{}", ended.stderr);
         for (_, place) in used {
             if let Place::File(file) = place {
                 std::fs::remove_file(file).unwrap();
