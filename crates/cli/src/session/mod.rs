@@ -8,14 +8,17 @@ mod rules;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_account::{Environment, Hosts, KeyRequest, NoKey, Profiles, choose_key};
+use blinkcode_account::{
+    ActiveProfile, Environment, Hosts, KeyRequest, NoKey, Profiles, ProviderKeySource, ProviderKeys,
+    choose_key,
+};
 use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::{Config, Instructions, Options, Paths, Settings, Severity};
 use blinkcode_engine::{
-    Compaction, Hooks, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent,
-    SystemPrompt, Unrecorded,
+    Agents, Compaction, Hooks, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions,
+    Spent, SystemPrompt, Unrecorded,
 };
-use blinkcode_models::{Client, ClientOptions, Endpoint};
+use blinkcode_models::{Client, ClientOptions, Endpoint, Key};
 use blinkcode_net::Net;
 use blinkcode_protocol::{Masker, PermissionMode, Secret};
 use blinkcode_sandbox::{NetworkPolicy, SandboxOptions, SandboxRunner};
@@ -78,7 +81,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     let mode = permission_mode(cli, &config)?;
 
     let named = cli.model.clone().or_else(|| settings.model.clone()).unwrap_or_else(|| DEFAULT_MODEL.into());
-    let provider = connect(cli, &config, &named)?;
+    let provider = connect(cli, &config, &named).await?;
     let model = provider.model.clone();
     config.policy().model(&provider.name, &model).map_err(usage)?;
     let client = provider.client;
@@ -179,6 +182,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,
             hooks: Hooks::default(),
+            agents: Agents::default(),
         },
     );
     Ok(Assembled { session, session_id, start })
@@ -250,22 +254,26 @@ struct Provider {
 
 /// `provider:model` names a provider of the settings or a built-in one. Everything else is a
 /// model of the Blink gateway, whose names have a slash before any colon.
-fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Failure> {
+async fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
+    let environment = Environment::of_this_process();
     let options =
         ClientOptions { cache_folder: Some(config.paths().data.join("cache")), ..ClientOptions::default() };
     if let Some((name, model)) = named.split_once(':')
-        && let Some(endpoint) = other_provider(config, name)
+        && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
+        let (key, key_source) = provider_key(config, &environment, &endpoint).await?;
+        if let Some(key) = &key {
+            endpoint = endpoint.with_key(key.clone());
+        }
         let client = Client::new(endpoint, net, options);
-        let key_source = "provider settings".into();
-        return Ok(Provider { name: name.into(), model: model.into(), client, key: None, key_source });
+        return Ok(Provider { name: name.into(), model: model.into(), client, key, key_source });
     }
-    let environment = Environment::of_this_process();
     let hosts = Hosts::from_environment(&environment).map_err(usage)?;
     let profiles = Profiles::of_this_person().map_err(usage)?;
-    let request = KeyRequest { profile: cli.profile.clone(), ..KeyRequest::default() };
+    let active = ActiveProfile::at(config.paths().data.join("profile")).get().map_err(usage)?;
+    let request = KeyRequest { key: None, profile: cli.profile.clone(), active };
     let chosen = choose_key(&request, &environment, &profiles).map_err(|error| {
         let exit = if matches!(error, NoKey::File(_)) { Exit::Usage } else { Exit::SignIn };
         Failure { exit, message: error.to_string() }
@@ -273,6 +281,7 @@ fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Fail
     if !chosen.passed_over.is_empty() {
         note(&chosen.explain());
     }
+    config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
     endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
@@ -285,9 +294,36 @@ fn connect(cli: &RunArgs, config: &Config, named: &str) -> Result<Provider, Fail
     })
 }
 
+/// The key of another provider and where it came from: a variable, else what was saved.
+async fn provider_key(
+    config: &Config,
+    environment: &Environment,
+    endpoint: &Endpoint,
+) -> Result<(Option<Secret>, String), Failure> {
+    let Key::Env(variables) = &endpoint.key else { return Ok((None, "none needed".into())) };
+    for name in variables {
+        if let Some(key) = environment.get(name) {
+            return Ok((Some(Secret::new(key)), name.clone()));
+        }
+    }
+    let home = endpoint
+        .base_url
+        .parse()
+        .map_err(|error| usage(format!("The address of {} can't be used: {error}", endpoint.title())))?;
+    let saved = ProviderKeys::new(environment.clone(), config.paths().config.join("provider-keys.json"));
+    let key = saved
+        .get(&endpoint.id, &ProviderKeySource::Auto, &home)
+        .await
+        .map_err(|error| Failure { exit: Exit::SignIn, message: error.to_string() })?;
+    if let Some(text) = &key.note {
+        note(text);
+    }
+    Ok((Some(key.secret().clone()), key.source))
+}
+
 fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     use blinkcode_config::Protocol;
-    use blinkcode_models::{Format, Key};
+    use blinkcode_models::Format;
     let own = config.settings().providers.get(name);
     let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
         (Some(preset), None) => preset,
