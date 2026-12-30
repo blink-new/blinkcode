@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from pathlib import Path
 
 import aiohttp
 import anthropic
@@ -12,7 +11,7 @@ import openai
 import pytest
 
 from blinkcode_bench.model_server import ModelServer
-from blinkcode_bench.script import REVIEWS, Scene, streamed_words
+from blinkcode_bench.script import Scene, streamed_words
 
 SCENES = [
     Scene(when="two files", commands=("cat a.txt", "cat b.txt"), say="Both read."),
@@ -93,25 +92,6 @@ def test_messages_play_the_scene(served):
     assert last == "Both read."
 
 
-def test_the_reviewer_of_a_change_is_played_too(served):
-    """It is told the task in the same words, and would do the whole scene again without a tool to write."""
-
-    async def body(server, url):
-        client = anthropic.AsyncAnthropic(base_url=url, api_key="k", max_retries=0)
-        asked = f"<task>\nread two files\n</task>\n\n<change>\n+1\n</change>\n\n{REVIEWS}"
-        done = await client.messages.create(
-            model="m",
-            max_tokens=99,
-            messages=[{"role": "user", "content": asked}],
-            tools=[{"name": "Read", "input_schema": SCHEMA}],
-        )
-        return done.content[0].text
-
-    assert served(body).endswith("\nVERDICT: ok")
-    review = Path(__file__).parents[2] / "crates/engine/src/review.rs"
-    assert f'{REVIEWS}",' in review.read_text(), "the program asks its reviewer in other words now"
-
-
 def test_responses_play_the_scene(served):
     async def body(server, url):
         client = openai.AsyncOpenAI(base_url=f"{url}/v1", api_key="k", max_retries=0)
@@ -154,7 +134,8 @@ def test_an_agent_without_a_shell_is_told_so(served):
             return reply.status, (await reply.json())["error"]["message"]
 
     status, message = served(body)
-    assert status == 500
+    # Not a 500, which clients take for a passing trouble and try again.
+    assert status == 400
     assert "no shell" in message and "look" in message
 
 

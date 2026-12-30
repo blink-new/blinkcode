@@ -243,7 +243,7 @@ fn apply(
                 }
                 changes.push(FileChange { path: path.clone(), content: Some(text.clone().into_bytes()) });
                 diffs.push(("Added", Diff::of(&name, "", text), name));
-                changed.push(Changed { path, before: None, after: text.clone() });
+                changed.push(Changed { path, before: None, after: text.clone(), is_moved: false });
             }
             Action::Delete => {
                 let opened =
@@ -274,7 +274,7 @@ fn apply(
                     .push(FileChange { path: target.clone(), content: Some(open::encode(&after, encoding)) });
                 diffs.push((verb, Diff::of(&shown, &before, &after), shown));
                 let before = to.is_none().then_some(before);
-                changed.push(Changed { path: target, before, after });
+                changed.push(Changed { path: target, before, after, is_moved: to.is_some() });
             }
         }
     }
