@@ -3,6 +3,8 @@
 #![allow(dead_code, reason = "each test file uses its own part")]
 #![allow(clippy::unwrap_used, reason = "only tests use this")]
 
+pub mod calls;
+
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use blinkcode_testkit::{FakeModel, Reply};

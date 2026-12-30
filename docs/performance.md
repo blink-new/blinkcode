@@ -6,6 +6,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 |---|---|
 | Start to first frame | 50 ms |
 | `--version` | 10 ms |
+| Start to first request | 30 ms ([load.rs](../crates/cli/tests/load.rs)) |
 | Key press to screen | 16 ms, also while an answer streams and in a session of 10,000 messages |
 | Memory, idle in a new session | 40 MB |
 | Memory, session of 10,000 messages | 150 MB |
@@ -32,6 +33,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
 | Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands ([load.rs](../crates/permissions/tests/load.rs)) |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
+| What the sandbox adds to a command | 20 ms on Linux, where GitHub's machines take 8 ms with an Intel processor and 12 to 16 ms with one of AMD; on macOS 50 ms on GitHub's virtual machine, where a real Mac takes about 12 ms ([load.rs](../crates/sandbox/tests/load.rs)) |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
 

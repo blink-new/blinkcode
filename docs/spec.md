@@ -166,7 +166,8 @@ Names and arguments follow what models were trained on, so rules, hooks and agen
 - **No command is lost to a time limit.** One that takes longer goes on in the background. The model is woken when it ends, on a line it asked for, or after a time, so it never has to ask again and again. `cd` holds for the next call and for relative paths in every tool.
 - **Nothing waits for a person who can't answer.** Commands have no input. A program that needs an answer runs with `tty`, and `BashOutput` types into it.
 - **Web search** goes through the Blink account. With a key in `TAVILY_API_KEY` or `BRAVE_API_KEY` that service answers when Blink's is at its limit, or when no Blink account is used. A Blink key is never sent to another service.
-- After an edit the model gets a short diff and, when `ToolOptions::language_servers` is set, the errors that are new. Only servers the person has installed are used.
+- After an edit the model gets a short diff and, in a folder where nothing waits for a yes, the new errors a language server finds. Only servers the person has installed are used, and they are confined like commands.
+- **An edit is laid out before the model reads it again**, in a folder where nothing waits for a yes: with `gofmt`, `rustfmt` in a Cargo project, and `ruff`, `black`, `prettier` or `biome` where the project has settings for them. `formatters` in the person's settings names another by the ending of the file, or switches one off. A file that wasn't laid out before stays as it is, because a change of one line should not touch all others. Nothing is ever downloaded. One that takes more than 5 seconds is off for the rest of the session, and the result says so once.
 
 ## Permissions
 
@@ -199,7 +200,16 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
 
-**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project and the temporary folder, no network, and keys and logins can't be read. Where it can't be enforced the program says so and asks for each command that isn't known to only read. A command that fails because of the sandbox can ask to run outside it, with a reason.
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command that isn't known to only read, where nothing can be confined or the person has switched the sandbox off.
+
+- **Every mode keeps the walls.** `bypass` takes the questions away: a command that gives a reason to leave the sandbox runs outside without one, and any other slip, such as `rm -rf ~`, still does no harm. In `plan` a command writes only to its temporary folder.
+- **`sandbox.allowUnconfined: false` holds in every mode.** Then nothing runs outside, whatever the reason. A company can force it.
+- **One function decides it:** `Walls::confinement` in `crates/cli/src/session/walls.rs` makes every `Confinement` from the mode, the folders and the settings. Nothing else does. A sandbox that can't be built ends the call, and nothing is tried without it.
+- **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link.
+
+**The mode a session starts in** is `acceptEdits` when three things are true: nothing in the folder waits for a yes, commands are confined here, and undo is on. Then an edit can't run anything outside the sandbox and can be taken back, and a question at each one would only teach people to say yes. Otherwise it is `default`, and always in the home folder, in one above it and at the root of the disk. The command line, the settings and the company's limits come first. Whether commands can be confined is tried out at every start. When it worked the last time, with the same version, kernel and `bwrap`, the session doesn't wait: if the trial then fails, it goes back to `default` and says so. A failure is never remembered. The screen shows no mode until it is known.
+
+**Programs that run by themselves after an edit,** language servers and formatters, run where nothing waits for a yes, and in the sandbox. Where there is none, only those run that the person named in their settings; in `bypass` all of them do.
 
 **Trust.** Before a new folder is trusted, nothing from it runs: no hooks, MCP servers, plugins, status line or environment settings. Its allow rules and everything else that opens something up wait too, while its refusals count at once. The person sees each thing and what it would do. Trust is for one repository, not for others inside or around it, and for what was there: a hook that arrives with the next pull asks again. The home folder is trusted for one session at most.
 

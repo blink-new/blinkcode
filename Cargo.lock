@@ -286,6 +286,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-store",
  "blinkcode-testkit",
  "blinkcode-tools",
@@ -486,6 +487,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "blinkcode-sandbox"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "blinkcode-api",
+ "blinkcode-protocol",
+ "libc",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "blinkcode-store"
 version = "0.1.0"
 dependencies = [
@@ -544,6 +557,7 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "encoding_rs",
  "globset",
  "grep-matcher",
@@ -553,7 +567,6 @@ dependencies = [
  "htmd",
  "ignore",
  "image",
- "libc",
  "memchr",
  "regex",
  "serde",
