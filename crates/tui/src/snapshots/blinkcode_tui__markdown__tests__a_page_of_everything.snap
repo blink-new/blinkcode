@@ -1,0 +1,23 @@
+---
+source: crates/tui/src/markdown.rs
+expression: "draw(source, 40)"
+---
+Plan
+
+First bold, italic, code and a link.
+
+1. one
+     fn main() {}
+2. two
+   • deep
+
+▎ quoted text
+
+File      Lines
+───────────────
+a.rs         12
+long.rs       4
+
+────────────────────────────────────────
+
+End.
