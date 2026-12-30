@@ -99,6 +99,8 @@ pub struct Dialect {
     pub refuses: Vec<String>,
     /// Whether long tool arguments can be asked for as they are written, instead of whole.
     pub eager_tools: bool,
+    /// Takes tools in the middle of a conversation the way the maker of the model wants them.
+    pub late_tools: bool,
     /// Google and Amazon want the version of the Messages form in the body.
     pub version_in_body: Option<String>,
     /// Added to every request as it is.
@@ -123,6 +125,7 @@ impl fmt::Debug for Dialect {
             .field("ends_without_reason", &self.ends_without_reason)
             .field("refuses", &self.refuses)
             .field("eager_tools", &self.eager_tools)
+            .field("late_tools", &self.late_tools)
             .field("version_in_body", &self.version_in_body)
             .field("body_keys", &self.body.keys().collect::<Vec<_>>())
             .finish()
@@ -147,6 +150,7 @@ impl Default for Dialect {
             ends_without_reason: false,
             refuses: Vec::new(),
             eager_tools: false,
+            late_tools: false,
             version_in_body: None,
             body: Map::new(),
         }

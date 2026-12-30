@@ -23,7 +23,7 @@
     "models_url": "https://api.anthropic.com/v1/models?limit=1000",
     "key": { "env": ["ANTHROPIC_API_KEY"] },
     "key_header": "x-api-key",
-    "dialect": { "eager_tools": true }
+    "dialect": { "eager_tools": true, "late_tools": true }
   },
   {
     "id": "openai",
@@ -32,6 +32,7 @@
     "formats": ["responses", "chat"],
     "key": { "env": ["OPENAI_API_KEY"] },
     "dialect": {
+      "late_tools": true,
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
       "max_tokens_field": "max_completion_tokens",
@@ -70,7 +71,7 @@
     "base_url": "https://api.moonshot.ai/v1",
     "formats": ["chat"],
     "key": { "env": ["MOONSHOT_API_KEY", "KIMI_API_KEY"] },
-    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key" }
+    "dialect": { "reasoning": "effort", "conversation_field": "prompt_cache_key", "late_tools": true }
   },
   {
     "id": "zai",
@@ -136,7 +137,8 @@
     "formats": ["messages"],
     "models_url": "",
     "key": { "env": ["ANTHROPIC_FOUNDRY_API_KEY"] },
-    "key_header": "x-api-key"
+    "key_header": "x-api-key",
+    "dialect": { "late_tools": true }
   },
   {
     "id": "ollama",

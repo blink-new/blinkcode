@@ -13,7 +13,7 @@ use blinkcode_net::{
         header::{HeaderName, HeaderValue},
     },
 };
-use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Secret, model::Effort};
+use blinkcode_protocol::{Cost, FinishReason, Masker, ModelEvent, ModelRequest, Part, Secret, model::Effort};
 use serde_json::{Map, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -572,7 +572,12 @@ impl Client {
             model: request.model.clone(),
             format,
         };
-        let names = Names::new(request.tools.iter().map(|tool| tool.name.as_str()));
+        let late = request.messages.iter().flat_map(|message| &message.parts).filter_map(|part| match part {
+            Part::LateTools { tools, .. } => Some(tools),
+            _ => None,
+        });
+        let tools = request.tools.iter().chain(late.flatten());
+        let names = Names::new(tools.map(|tool| tool.name.as_str()));
         let model = self.model(&request.model);
         let (refused, reasoning_from) = {
             let learned = self.learned();
@@ -891,6 +896,9 @@ fn refused_field(said: &str, body: &Map<String, Value>) -> Option<String> {
         "reasoning_effort",
         "eager_input_streaming",
         "cache_control",
+        "defer_loading",
+        "tool_reference",
+        "additional_tools",
         "output_config",
         "thinking",
         "display",

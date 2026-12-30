@@ -75,6 +75,7 @@ Servers that speak the same protocol differ in small things. The built-in provid
 | `chatCacheMarks` | marks for the cache in Chat Completions: `none`, `everywhere` or `messages` | `none` | `cacheFormat` |
 | `cacheMarks` | the same in Messages | `true` | |
 | `parallelToolCalls` | several calls at once have to be asked for | `false` | |
+| `lateTools` | tools of servers that are loaded in the middle of a conversation go in the way of the model's maker, where Claude, GPT-6 or Kimi K3 answers | `false` | |
 | `outputSchema` | an answer can be held to a schema | `true` | |
 | `refuses` | fields that are never sent | none | |
 | `body` | fields for each request | none | `body` |

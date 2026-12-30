@@ -60,6 +60,10 @@ pub struct Profile {
     /// The model writes `<think>…</think>` into its text on servers that don't take it out.
     #[serde(default)]
     pub think_tags: bool,
+    /// The form in which this family takes tools that come in the middle of a conversation, in its
+    /// maker's own way. Only a server that hands it on gets them so.
+    #[serde(default)]
+    pub late_tools: Option<Format>,
     /// With more pictures than this in a request, none may be larger than 3,000 pixels.
     #[serde(default)]
     pub large_pictures: Option<usize>,
@@ -267,6 +271,7 @@ impl Profile {
             review: false,
             tool_call_marks: Vec::new(),
             think_tags: true,
+            late_tools: None,
             large_pictures: None,
         }
     }
