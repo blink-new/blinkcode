@@ -495,7 +495,7 @@ fn picture(app: &mut App, cols: usize, rows: usize) -> String {
 mod swarm {
     use super::*;
     use blinkcode_protocol::{Command, SwarmOrder};
-    use blinkcode_tui::{Code, Input, Key};
+    use blinkcode_tui::{Code, Effect, Input, Key};
 
     fn press(app: &mut App, code: Code) {
         app.input(Input::Key(Key::new(code)));
@@ -584,6 +584,35 @@ mod swarm {
         assert_eq!(orders(&mut app), [tell]);
         write(&mut app, "@nobody hello");
         assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+    }
+
+    /// Behind `@` the parts come before the files, and only where a name means one of them.
+    #[test]
+    fn the_parts_are_offered_where_a_prompt_begins() {
+        let offered = |typed: &str| {
+            let mut app = play("swarm");
+            let answered = r#"{"seq":99,"at":1798000123000,"agent_id":"a6","type":"permission_resolved","request_id":"1","allowed":true,"by":"person"}"#;
+            app.event(serde_json::from_str::<Event>(answered).unwrap());
+            app.take_effects();
+            typed.chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+            let asked = app.take_effects().into_iter().rev().find_map(|effect| match effect {
+                Effect::FindFiles { asked, .. } => Some(asked),
+                _ => None,
+            });
+            app.found(asked.unwrap(), vec!["src/orders.rs".into()], true);
+            app
+        };
+        let mut app = offered("@ord");
+        let shown = picture(&mut app, 100, 30);
+        let (part, file) = (shown.find("part of the swarm: "), shown.find("src/orders.rs"));
+        assert!(part.is_some() && part < file, "{shown}");
+        press(&mut app, Code::Enter);
+        write(&mut app, "hurry");
+        let tell = SwarmOrder::Tell { task: "orders".into(), text: "hurry".into() };
+        assert_eq!(orders(&mut app), [tell]);
+        let shown = picture(&mut offered("look at @ord"), 100, 30);
+        assert!(shown.contains("src/orders.rs") && !shown.contains("part of the swarm"), "{shown}");
+        assert!(picture(&mut offered("@"), 100, 30).contains("everybody who works on the swarm"));
     }
 
     /// Nothing is thrown away by the key that says yes to other things.

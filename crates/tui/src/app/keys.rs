@@ -658,9 +658,12 @@ impl App {
 
     /// Files that fit, for the list that asked. Answers to an older question are dropped.
     pub fn found(&mut self, asked: u64, files: Vec<String>, is_first: bool) {
-        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.asked == asked && menu.kind == Kind::File) {
-            let item = |file: String| Item::new(file, "").that_wants_more(true);
-            menu.show(files.into_iter().map(item).collect(), is_first);
+        let is_asked = |menu: &&Menu| menu.asked == asked && menu.kind == Kind::File;
+        let Some(menu) = self.menu.as_ref().filter(is_asked) else { return };
+        let mut items = self.parts_that_fit(menu);
+        items.extend(files.into_iter().map(|file| Item::new(file, "").that_wants_more(true)));
+        if let Some(menu) = &mut self.menu {
+            menu.show(items, is_first);
         }
     }
 

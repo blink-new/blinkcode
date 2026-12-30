@@ -1,6 +1,7 @@
 //! What a person does with a swarm, and what the screen does with its steps.
 
 use super::*;
+use crate::menu::Item;
 
 /// Whether the list of agents speaks about this swarm: from its start until its result is taken.
 pub(super) fn is_shown(swarm: &Swarm) -> bool {
@@ -89,6 +90,23 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The parts of an open swarm for the list behind `@`, before any file. Only at the very
+    /// beginning of a prompt the name of a part means whoever works on it.
+    pub(super) fn parts_that_fit(&self, menu: &Menu) -> Vec<Item> {
+        let Some(swarm) = self.open_swarm().filter(|_| menu.from == 1) else { return Vec::new() };
+        let mut items: Vec<Item> = swarm
+            .tasks()
+            .map(|(task, _)| {
+                let goal = task.goal.lines().next().unwrap_or_default();
+                Item::new(&task.name, format!("part of the swarm: {goal}")).that_wants_more(true)
+            })
+            .collect();
+        items.push(Item::new("all", "everybody who works on the swarm").that_wants_more(true));
+        let names = items.iter().map(|item| item.label.as_str());
+        let order = fuzzy::best(&menu.query, names, items.len(), || false).unwrap_or_default();
+        if menu.query.is_empty() { items } else { order.into_iter().map(|at| items[at].clone()).collect() }
     }
 
     /// Words that begin with `@` and the name of a part are for whoever works on it.

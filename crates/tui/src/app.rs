@@ -2,8 +2,8 @@
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
 use blinkcode_protocol::{
-    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    event::TurnOutcome,
+    Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Swarm,
+    SwarmOrder, SwarmPlan, SwarmStep, Takeover, event::TurnOutcome, swarm::SwarmPhase,
 };
 use serde::Deserialize;
 
@@ -11,12 +11,13 @@ mod agent_keys;
 mod draw;
 mod keys;
 mod reading;
+mod swarming;
 
 pub use keys::RESULTS;
 use reading::Reading;
 
 use crate::{
-    agents::{Agent, AgentList, Agents},
+    agents::{Agent, AgentList, Agents, part_of},
     ansi,
     ask::Ask,
     attach::{self, Dropped},
@@ -30,7 +31,7 @@ use crate::{
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
-    takeover,
+    swarm, takeover,
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
@@ -121,6 +122,8 @@ pub struct App {
     meter: Meter,
     turn: Option<Turn>,
     agents: Agents,
+    /// The last swarm of this session.
+    swarm: Option<Swarm>,
     /// The list of agents is on screen.
     agent_list: Option<AgentList>,
     /// The agent whose conversation is on screen. `transcript` is then its, and the main
@@ -251,6 +254,10 @@ enum What {
     Takeover(Takeover),
     Undo(RewindPlan),
     Trust(trust::Question),
+    /// The plan of a swarm, before anything starts.
+    Swarm(SwarmPlan),
+    /// What throwing a swarm away would lose.
+    Loss(Vec<String>),
 }
 
 impl App {
@@ -268,6 +275,7 @@ impl App {
             meter,
             turn: None,
             agents: Agents::default(),
+            swarm: None,
             agent_list: None,
             shown_agent: None,
             parked: Default::default(),
@@ -321,6 +329,7 @@ impl App {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
+        Swarm::follow(&mut self.swarm, &event);
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
         match event.body {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
@@ -368,6 +377,7 @@ impl App {
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.questions.withdraw(&request_id),
+            EventBody::Swarm(step) => self.swarm_step(&step),
             EventBody::AgentStarted { id, name, model, task } => {
                 self.agents.add(Agent::new(id, name, model, task, self.now));
             }
