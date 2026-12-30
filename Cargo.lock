@@ -92,6 +92,7 @@ dependencies = [
  "blinkcode-protocol",
  "proptest",
  "serde",
+ "serde_json",
  "thiserror 2.0.27",
  "tree-sitter",
  "tree-sitter-bash",
