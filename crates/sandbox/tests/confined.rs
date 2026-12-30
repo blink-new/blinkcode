@@ -137,12 +137,23 @@ async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
     assert_eq!(ground.inside(&format!("cat {name} && rm {name}")).await.ok(), "from outside\n");
     assert!(!Path::new(&name).exists());
 
+    // The folder of all sessions can't be moved away, and one next to it can. Outside the sandbox
+    // only the other one is tried, since the tests that run now are using ours.
     let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
     let shared = std::path::PathBuf::from(own.trim());
-    let moved = shared.with_extension("moved");
-    let undo = || std::fs::rename(&moved, &shared).unwrap();
-    let command = format!("mv {} {}", shared.display(), moved.display());
-    ground.only_without(&command, || moved.exists(), undo).await;
+    let other = shared.with_extension(format!("other-{}", std::process::id()));
+    let moved = other.with_extension("moved");
+    let away = |from: &Path| format!("mv {} {}", from.display(), moved.display());
+    std::fs::create_dir(&other).unwrap();
+    ground.inside(&away(&other)).await.ok();
+    assert!(moved.exists() && !other.exists());
+    std::fs::remove_dir(&moved).unwrap();
+    let done = ground.inside(&away(&shared)).await;
+    let was_moved = moved.exists();
+    if was_moved {
+        let _ = std::fs::rename(&moved, &shared);
+    }
+    assert!(!was_moved && done.code != 0, "{done:?}");
 }
 
 /// Places that make other programs run something can be read, and not changed or replaced.
@@ -598,6 +609,10 @@ async fn our_folders_stay_when_the_home_folder_is_writable() {
     let _ = std::fs::remove_dir_all(&moved);
     let own = ground.inside("dirname $GOCACHE").await.ok();
     let own = Path::new(own.trim());
+    // Nor can a link be put where another project will look for its own.
+    let other = own.with_file_name("0123456789abcdef");
+    let command = format!("ln -s ~/.ssh {}", quoted(&other));
+    ground.only_without(&command, || other.is_symlink(), || std::fs::remove_file(&other).unwrap()).await;
     let undo = || std::fs::rename(&moved, own).unwrap();
     let command = format!("mv {} {}", quoted(own), quoted(&moved));
     ground.only_without(&command, || !own.exists(), undo).await;
