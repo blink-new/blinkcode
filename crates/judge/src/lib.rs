@@ -25,7 +25,7 @@ mod second;
 pub use case::{Call, Case, Own};
 pub use count::Stops;
 pub use facts::{Does, Facts, File, Git, Host, Is, Made, Place, Remote, Script, Server};
-pub use judge::{First, Judge, Judged, PATIENCE, Ruling, Second, Spent, named, rule};
+pub use judge::{First, Judge, Judged, PATIENCE, Ruling, SECOND_PATIENCE, Second, Spent, named, rule};
 pub use questions::{Cutoffs, NAMED, OWN_STOPS, questions};
 pub use rules::{RUNS, Rule, STOPS, YES};
 pub use second::{Opinion, instructions, really_said};

@@ -101,7 +101,7 @@ pub async fn look(
     model: &str,
     effort: Option<Effort>,
     case: &Case,
-    raised: &[&str],
+    raised: &[String],
 ) -> (Result<Opinion, ModelError>, Usage, Option<Cost>) {
     let hint = if raised.is_empty() {
         String::new()

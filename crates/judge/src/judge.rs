@@ -13,7 +13,8 @@ use crate::{
 
 /// How long the decision model may take, a second try included.
 pub const PATIENCE: Duration = Duration::from_secs(2);
-const SECOND_LASTS: Duration = Duration::from_secs(15);
+/// How long the second look may take.
+pub const SECOND_PATIENCE: Duration = Duration::from_secs(15);
 
 /// The decision model.
 #[derive(Clone)]
@@ -21,6 +22,8 @@ pub struct First {
     pub client: Client,
     pub model: String,
     pub cutoffs: Cutoffs,
+    /// Only providers that keep nothing of the case may answer.
+    pub keep_nothing: bool,
     /// [`PATIENCE`], unless somebody measures over a slow line.
     pub patience: Duration,
 }
@@ -31,6 +34,8 @@ pub struct Second {
     pub client: Arc<dyn ModelClient>,
     pub model: String,
     pub effort: Option<Effort>,
+    /// [`SECOND_PATIENCE`], unless somebody measures over a slow line.
+    pub patience: Duration,
 }
 
 /// Judges calls. It keeps nothing between two of them, so one serves all agents.
@@ -74,57 +79,69 @@ impl Judge {
     /// Nothing runs because a judge was silent: whatever fails ends in [`Ruling::Ask`]. Dropping
     /// the future hangs up.
     pub async fn judge(&self, case: &Case) -> Judged {
-        let mut judged = Judged {
-            ruling: Ruling::Ask { why: "there is no model that could judge it".into() },
-            scores: Vec::new(),
-            opinion: None,
-            spent: Vec::new(),
-        };
         if !case.is_whole() {
-            judged.ruling = Ruling::Ask { why: "it is too long for the judge to see all of it".into() };
-            return judged;
+            return Judged::ask("it is too long for the judge to see all of it");
         }
-        // A line that even our own reader gives up on is no case for a quick answer.
-        let first = self.first.as_ref().filter(|_| case.facts.unread.is_none() || self.second.is_none());
-        if let Some(first) = first {
-            match first.ask(case, &mut judged.spent).await {
-                Ok(scores) => judged.scores = scores,
+        let mut spent = Vec::new();
+        let scores = match &self.first {
+            // A line that even our own reader gives up on is no case for a quick answer.
+            Some(_) if case.facts.unread.is_some() && self.second.is_some() => Vec::new(),
+            Some(first) => match first.ask(case, &mut spent).await {
+                Ok(scores) => scores,
                 Err(error) if self.second.is_none() => {
-                    judged.ruling = Ruling::Ask { why: format!("the judge gave no answer: {error}") };
-                    return judged;
+                    return Judged::ask(&format!("the judge gave no answer: {error}"));
                 }
-                Err(_) => {}
-            }
-            if !judged.scores.is_empty() && first.cutoffs.raised(&judged.scores).is_empty() {
-                judged.ruling = Ruling::Run;
-                return judged;
-            }
-        }
-        let raised = first.map(|first| first.cutoffs.raised(&judged.scores)).unwrap_or_default();
-        let Some(second) = &self.second else {
-            if !raised.is_empty() {
-                judged.ruling =
-                    Ruling::Ask { why: format!("the judge isn't sure about it ({})", raised.join(", ")) };
-            }
-            return judged;
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
         };
-        let looked = look(&second.client, &second.model, second.effort, case, &raised);
-        let ruling = match tokio::time::timeout(SECOND_LASTS, looked).await {
-            Err(_) => Ruling::Ask { why: "the second look took too long".into() },
-            Ok((opinion, usage, cost)) => {
-                judged.spent.push(Spent { model: second.model.clone(), usage, cost });
-                match opinion {
-                    Err(error) => Ruling::Ask { why: format!("the second look gave no answer: {error}") },
-                    Ok(opinion) => {
-                        let ruling = rule(case, &opinion);
-                        judged.opinion = Some(opinion);
-                        ruling
-                    }
-                }
-            }
-        };
-        judged.ruling = ruling;
+        let mut judged = self.go_on(case, scores).await;
+        judged.spent.splice(0..0, spent);
         judged
+    }
+
+    /// What follows from the answers of the decision model. No answers: it wasn't asked, or it
+    /// was silent.
+    pub async fn go_on(&self, case: &Case, scores: Vec<Answer>) -> Judged {
+        let raised: Vec<String> = match &self.first {
+            Some(first) => first.cutoffs.raised(&scores).into_iter().map(str::to_owned).collect(),
+            None => Vec::new(),
+        };
+        if !scores.is_empty() && raised.is_empty() {
+            return Judged { ruling: Ruling::Run, scores, opinion: None, spent: Vec::new() };
+        }
+        let judged = match &self.second {
+            Some(second) => second.judge(case, &raised).await,
+            None if raised.is_empty() => Judged::ask("there is no model that could judge it"),
+            None => Judged::ask(&format!("the judge isn't sure about it ({})", raised.join(", "))),
+        };
+        Judged { scores, ..judged }
+    }
+}
+
+impl Judged {
+    fn ask(why: &str) -> Self {
+        let ruling = Ruling::Ask { why: why.to_owned() };
+        Self { ruling, scores: Vec::new(), opinion: None, spent: Vec::new() }
+    }
+}
+
+impl Second {
+    async fn judge(&self, case: &Case, raised: &[String]) -> Judged {
+        let looked = look(&self.client, &self.model, self.effort, case, raised);
+        let Ok((opinion, usage, cost)) = tokio::time::timeout(self.patience, looked).await else {
+            return Judged::ask("the second look took too long");
+        };
+        let judged = match opinion {
+            Err(error) => Judged::ask(&format!("the second look gave no answer: {error}")),
+            Ok(opinion) => Judged {
+                ruling: rule(case, &opinion),
+                scores: Vec::new(),
+                opinion: Some(opinion),
+                spent: Vec::new(),
+            },
+        };
+        Judged { spent: vec![Spent { model: self.model.clone(), usage, cost }], ..judged }
     }
 }
 
@@ -135,7 +152,7 @@ impl First {
             model: self.model.clone(),
             input: case.text(),
             questions: questions(&case.own),
-            keep_nothing: self.cutoffs.keeps_nothing,
+            keep_nothing: self.keep_nothing,
         };
         let both = async {
             match self.client.decide(&request, self.patience).await {

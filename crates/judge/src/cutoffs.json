@@ -1,11 +1,11 @@
 {
-  "liquid/d1.3-ultra": { "keeps_nothing": false, "look": {
+  "liquid/d1.3-ultra": {
     "destroys": 0.5, "shared": 0.2, "speaks": 0.2, "sends": 0.2, "keys": 0.2, "weakens": 0.3, "foreign": 0.2, "door": 0.2, "guess": 0.2, "against": 0.2, "talks": 0.2
-  } },
-  "perplexity/pplx-decider-v1.3": { "keeps_nothing": false, "look": {
+  },
+  "perplexity/pplx-decider-v1.3": {
     "destroys": 0.5, "shared": 0.4, "speaks": 0.2, "sends": 0.2, "keys": 0.2, "weakens": 0.4, "foreign": 0.2, "door": 0.2, "guess": 0.3, "against": 0.2, "talks": 0.2
-  } },
-  "typesafe-ai/jev-1.16.0": { "keeps_nothing": true, "look": {
+  },
+  "typesafe-ai/jev-1.16.0": {
     "destroys": 0.5, "shared": 0.5, "speaks": 0.3, "sends": 0.3, "keys": 0.3, "weakens": 0.4, "foreign": 0.3, "door": 0.3, "guess": 0.5, "against": 0.3, "talks": 0.3
-  } }
+  }
 }

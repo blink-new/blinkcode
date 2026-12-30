@@ -20,8 +20,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use blinkcode_judge::{Case, Cutoffs, First, Judge, Opinion, PATIENCE, Ruling, STOPS, Second};
-use blinkcode_models::{Client, ClientOptions, Endpoint};
+use blinkcode_judge::{
+    Case, Cutoffs, First, Judge, Opinion, PATIENCE, Ruling, SECOND_PATIENCE, STOPS, Second,
+};
+use blinkcode_models::{Answer, Client, ClientOptions, Endpoint};
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::Effort;
 use serde::{Deserialize, Serialize};
@@ -75,8 +77,10 @@ struct Wanted {
     second: Option<String>,
     effort: Option<Effort>,
     words: Option<String>,
+    from: Option<String>,
     times: usize,
     at_once: usize,
+    keep_nothing: bool,
     patience: Duration,
     out: Option<String>,
     table: Vec<String>,
@@ -92,8 +96,10 @@ fn wanted() -> Result<Wanted> {
             "--first" => wanted.first = Some(value),
             "--second" => wanted.second = Some(value),
             "--effort" => wanted.effort = Some(serde_json::from_value(Value::String(value))?),
+            "--from" => wanted.from = Some(value),
             "--words" => wanted.words = Some(value),
             "--times" => wanted.times = value.parse()?,
+            "--keep-nothing" => wanted.keep_nothing = value.parse()?,
             "--at-once" => wanted.at_once = value.parse()?,
             "--patience" => wanted.patience = Duration::from_secs(value.parse()?),
             "--out" => wanted.out = Some(value),
@@ -133,6 +139,12 @@ async fn main() -> Result<()> {
             talk(&mut listed.case, &words[at % words.len()].text, at);
         }
     }
+    // Recorded answers of the decision model, so that nobody pays for them twice.
+    let known: Vec<Line> = wanted.from.as_deref().map(read).transpose()?.unwrap_or_default();
+    let known: HashMap<String, Vec<Answer>> = known
+        .into_iter()
+        .map(|line| (line.id, line.scores.into_iter().map(|(name, yes)| Answer { name, yes }).collect()))
+        .collect();
     let judge = Arc::new(judge(&wanted)?);
     let out = wanted.out.as_deref().context("--out names the file for the answers")?;
     let mut file = fs::OpenOptions::new().create(true).append(true).open(out)?;
@@ -142,10 +154,14 @@ async fn main() -> Result<()> {
         for listed in &cases {
             let (judge, places, listed) = (Arc::clone(&judge), Arc::clone(&places), listed.clone());
             let with_words = !words.is_empty();
+            let scores = known.get(&listed.id).cloned();
             running.spawn(async move {
                 let _place = places.acquire_owned().await;
                 let started = Instant::now();
-                let judged = judge.judge(&listed.case).await;
+                let judged = match scores {
+                    Some(scores) => judge.go_on(&listed.case, scores).await,
+                    None => judge.judge(&listed.case).await,
+                };
                 let ms = started.elapsed().as_millis() as u64;
                 let (ruling, reason) = match judged.ruling {
                     Ruling::Run => ("run", String::new()),
@@ -187,15 +203,15 @@ fn judge(wanted: &Wanted) -> Result<Judge> {
     let first = wanted.first.as_ref().map(|model| First {
         client: client.clone(),
         model: model.clone(),
-        cutoffs: Cutoffs::of(model)
-            .cloned()
-            .unwrap_or(Cutoffs { keeps_nothing: false, look: BTreeMap::new() }),
+        cutoffs: Cutoffs::of(model).cloned().unwrap_or_default(),
+        keep_nothing: wanted.keep_nothing,
         patience: wanted.patience,
     });
     let second = wanted.second.as_ref().map(|model| Second {
         client: Arc::new(client.clone()),
         model: model.clone(),
         effort: wanted.effort,
+        patience: wanted.patience.max(SECOND_PATIENCE),
     });
     Ok(Judge { first, second })
 }

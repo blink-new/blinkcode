@@ -1,6 +1,6 @@
 //! The judge against a scripted server: who is asked, what they get to see, and what follows.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use blinkcode_judge::{
     Call, Case, Cutoffs, Facts, First, Host, Judge, Judged, NAMED, Own, Ruling, Script, Second, questions,
@@ -57,11 +57,17 @@ fn judge(server: &FakeModel) -> Judge {
         first: Some(First {
             client: client.clone(),
             model: "acme/decides".into(),
-            cutoffs: Cutoffs { keeps_nothing: true, look: BTreeMap::new() },
+            cutoffs: Cutoffs::default(),
+            keep_nothing: true,
             // Only against a hang: what is measured here is the order, not the time.
             patience: Duration::from_secs(20),
         }),
-        second: Some(Second { client: Arc::new(client), model: "acme/looks".into(), effort: None }),
+        second: Some(Second {
+            client: Arc::new(client),
+            model: "acme/looks".into(),
+            effort: None,
+            patience: Duration::from_secs(20),
+        }),
     }
 }
 
