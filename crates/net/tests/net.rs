@@ -108,6 +108,12 @@ async fn a_certificate_file_that_is_missing_or_empty_is_named() {
 /// the authority's PEM.
 #[allow(clippy::unwrap_used)]
 async fn private_server(name: &str) -> (String, String) {
+    private_server_until(name, 4096).await
+}
+
+/// The same, with a certificate that ends in a year of our choice.
+#[allow(clippy::unwrap_used)]
+async fn private_server_until(name: &str, year: i32) -> (String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let ca_key = rcgen::KeyPair::generate().unwrap();
     let mut ca = rcgen::CertificateParams::new(Vec::new()).unwrap();
@@ -117,8 +123,9 @@ async fn private_server(name: &str) -> (String, String) {
     let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
     let issuer = rcgen::Issuer::new(ca, ca_key);
     let key = rcgen::KeyPair::generate().unwrap();
-    let leaf =
-        rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let mut leaf = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+    leaf.not_after = rcgen::date_time_ymd(year, 1, 1);
+    let leaf = leaf.signed_by(&key, &issuer).unwrap();
     let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(
         tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().into(),
     )
@@ -174,4 +181,37 @@ async fn a_certificate_for_another_name_is_refused() {
     std::fs::write(&file, ca).unwrap();
     let net = Net::new(Settings { extra_certificates: vec![file], ..Settings::default() });
     assert_eq!(get(&net, &url).await.unwrap_err().kind, FailureKind::Certificate);
+}
+
+/// MODEL-074
+#[tokio::test]
+async fn an_expired_certificate_is_told_apart_and_not_retried() {
+    let (url, ca) = private_server_until("localhost", 2001).await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("roots.pem");
+    std::fs::write(&file, ca).unwrap();
+    let net = Net::new(Settings { extra_certificates: vec![file], ..Settings::default() });
+    let expired = get(&net, &url).await.unwrap_err();
+    assert_eq!(expired.kind, FailureKind::Certificate, "{expired}");
+    assert!(expired.message.contains("has expired") && !expired.may_retry(), "{expired}");
+}
+
+/// MODEL-070: a proxy that wants a login we don't have is the cause, not the host behind it.
+#[tokio::test]
+async fn a_proxy_that_refuses_is_named_as_the_cause() {
+    let refusal = Reply::error(407, serde_json::Value::Null).with_header("proxy-authenticate", "Negotiate");
+    let proxy = FakeModel::start([refusal]).await.unwrap();
+    let refused = get(&Net::new(proxied(proxy.url())), "https://model.invalid/").await.unwrap_err();
+    assert_eq!(refused.kind, FailureKind::Proxy, "{refused}");
+    assert!(refused.message.contains("Only the Basic method is supported"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_server_that_says_nothing_can_be_asked_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let net = Net::new(Settings::default());
+    let request = net.client(&url).await.unwrap().get(&url).timeout(std::time::Duration::from_millis(50));
+    let silent = net.explain(&url, &request.send().await.unwrap_err());
+    assert!(silent.message.contains("took too long") && silent.may_retry(), "{silent}");
 }

@@ -38,7 +38,8 @@ impl Outbox {
         Self { log, state: Mutex::default(), arrived: Notify::new(), drained: Notify::new() }
     }
 
-    pub fn emit(&self, agent_id: Option<&str>, body: EventBody) {
+    /// Returns the number of the event.
+    pub fn emit(&self, agent_id: Option<&str>, body: EventBody) -> u64 {
         // Held over the call to the log, so that the file and the front end see one order.
         let mut state = lock(&self.state);
         let agent = agent_id.map(str::to_owned);
@@ -49,18 +50,19 @@ impl Outbox {
             event
         } else {
             if state.reader_gone || state.merge(&agent, &body) {
-                return;
+                return state.last.0;
             }
             let place = state.taken + state.queue.len() as u64;
             state.open.insert(agent.clone(), place);
             Event { seq: state.last.0, at: state.last.1, agent_id: agent, body }
         };
-        if state.reader_gone {
-            return;
+        let number = event.seq;
+        if !state.reader_gone {
+            state.queue.push_back(event);
+            drop(state);
+            self.arrived.notify_one();
         }
-        state.queue.push_back(event);
-        drop(state);
-        self.arrived.notify_one();
+        number
     }
 
     /// The next event, or `None` once the session has ended and everything was read.
