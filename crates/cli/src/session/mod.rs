@@ -152,6 +152,9 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         saved.store.journal(&saved.writer, roots.clone(), ChangeLimits::default()).map_err(failed)?;
     // The model reads there what was too long for the conversation.
     roots.push(outputs.clone());
+    for text in instructions.problems() {
+        notes.add(text);
+    }
     let facts = opening.text();
     opening.more = vec![instructions.prompt(), config.memory_prompt()];
     let (held_by_files, held_by_words) = (found.held_back().to_vec(), instructions.held_back().to_vec());
