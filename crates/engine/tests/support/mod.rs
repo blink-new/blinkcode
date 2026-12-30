@@ -419,7 +419,6 @@ impl Stage {
                 context_window: 100_000,
                 max_output_tokens: Some(8_000),
                 price: Some(PRICE),
-                accepts_images: true,
                 compact_at: None,
             },
             limits: Limits::default(),

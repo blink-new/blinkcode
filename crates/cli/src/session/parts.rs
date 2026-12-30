@@ -39,7 +39,7 @@ impl ModelCatalog for Models {
                 cached_input: prices.base.cache_read.unwrap_or(prices.base.input),
                 output: prices.base.output,
             }),
-            accepts_images: known.images.unwrap_or(false),
+            compact_at: own.and_then(|own| own.compact_at).or(self.client.profile(model).compact_at),
         }
     }
 }

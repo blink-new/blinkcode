@@ -180,9 +180,9 @@ async fn the_person_can_ask_for_it_and_say_what_to_keep() {
     session.send(prompt_of("yes")).await;
     until_turn_ends(&session).await;
     let messages = &stage.requests()[1].messages;
-    assert_eq!(messages.len(), 1);
-    let text = messages[0].plain_text();
-    assert!(!text.contains("in the middle of the work") && text.ends_with("yes"), "{text}");
+    assert_eq!(messages.len(), 2);
+    assert!(!messages[0].plain_text().contains("in the middle of the work"));
+    assert_eq!(messages[1].plain_text(), "yes");
 }
 
 /// MODEL-205
@@ -275,7 +275,7 @@ async fn words_survive_a_restart_and_another_summary() {
 
     let mut again = small([say("two"), say("three")]).summarises([say("Second.")]);
     let messages = vec![blinkcode_protocol::Message::user(start)];
-    again.resume = Some(Resume { messages, model: Some("main".into()), turn: 1, ..Resume::default() });
+    again.resume = Some(Resume { messages, turn: 1, ..Resume::default() });
     let session = again.start();
     session.send(prompt_of("Now fix it.")).await;
     until_turn_ends(&session).await;

@@ -5,9 +5,10 @@
 //! early, while the work goes on, so nobody waits for it. The person's own words are kept as
 //! they are, and the session file keeps everything.
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
 use blinkcode_api::ModelError;
+use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus,
 };
@@ -17,7 +18,6 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelInfo, RetryPolicy,
     agent::{Agent, MARGIN, Stop},
-    estimate_tokens,
     host::AgentHost,
     listen::{Call, Heard},
     lock,
@@ -308,7 +308,7 @@ async fn write_summary(
         let call = Call { host, info, input, live: false };
         let error = match call.make(request.clone(), reservation, &never).await {
             Heard::Finished { draft, reason, .. } => {
-                let answer = draft.finish(reason, &mut HashSet::new());
+                let answer = draft.finish(reason);
                 // A call in a summary is never run, and half a summary would lose the other half.
                 if answer.has_text() && !answer.has_calls() && reason == FinishReason::Stop {
                     return Ok(answer.message.plain_text().trim().to_owned());
@@ -340,8 +340,9 @@ async fn write_summary(
 /// Shortens a copy of the conversation until a model with a small window can read it: first
 /// the results go, then the oldest messages.
 fn fit(messages: &mut Vec<Arc<Message>>, room: u64) {
-    let size =
-        |messages: &[Arc<Message>]| messages.iter().map(|m| crate::tokens::message_tokens(m)).sum::<u64>();
+    let size = |messages: &[Arc<Message>]| {
+        messages.iter().map(|m| blinkcode_models::estimate_message(m)).sum::<u64>()
+    };
     if size(messages) <= room {
         return;
     }

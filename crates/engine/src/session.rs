@@ -63,8 +63,6 @@ pub struct SessionOptions {
 pub struct Resume {
     /// The conversation, with a result for every call.
     pub messages: Vec<Message>,
-    /// The model that wrote its answers.
-    pub model: Option<String>,
     pub todos: Vec<Todo>,
     /// The number of the last turn.
     pub turn: u64,
@@ -127,7 +125,7 @@ impl Session {
         agent.compaction = options.compaction;
         if let Some(resume) = resume {
             *lock(&host.todos) = resume.todos;
-            agent.resume(resume.messages, resume.model.as_deref(), resume.turn);
+            agent.resume(resume.messages, resume.turn);
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
         let desk =

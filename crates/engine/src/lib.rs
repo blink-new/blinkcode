@@ -25,7 +25,6 @@ mod prompt;
 mod repeat;
 mod retry;
 mod session;
-mod tokens;
 
 pub use arguments::parse_arguments;
 pub use compaction::Compaction;
@@ -36,7 +35,6 @@ pub use ports::{
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use session::{Resume, Session, SessionOptions};
-pub use tokens::estimate_tokens;
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

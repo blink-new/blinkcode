@@ -11,7 +11,8 @@ use blinkcode_account::{Environment, Hosts, KeyRequest, NoKey, Profiles, choose_
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand, Tool};
 use blinkcode_config::{Config, Instructions, Options, Paths, Severity};
 use blinkcode_engine::{
-    Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt, Unrecorded,
+    Compaction, Limits, Parts, Resume, RetryPolicy, Session, SessionLog, SessionOptions, Spent, SystemPrompt,
+    Unrecorded,
 };
 use blinkcode_models::{Client, ClientOptions, Endpoint};
 use blinkcode_net::Net;
@@ -133,6 +134,11 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         permissions: Arc::new(CarefulPermissions { roots }),
         log: saved.log,
     };
+    let compaction = Compaction {
+        auto: settings.compaction.auto.unwrap_or(true),
+        at_percent: settings.compaction.at_percent,
+        instructions: settings.compaction.instructions.clone(),
+    };
     let limits = Limits {
         turns: settings.budget.turn_steps.map(|steps| u32::try_from(steps).unwrap_or(u32::MAX)),
         usd: budget,
@@ -150,6 +156,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             system_prompt: prompt.text(),
             opening: Some(opening.text()),
             limits,
+            compaction,
             attended,
             retry: RetryPolicy::default(),
             masker: Masker::new(provider.key),
@@ -344,7 +351,7 @@ fn replay(writer: &SessionWriter) -> Result<Resume, Failure> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
-    Ok(Resume { messages, model: replay.model, todos: replay.todos, turn: replay.turn, spent })
+    Ok(Resume { messages, todos: replay.todos, turn: replay.turn, spent })
 }
 
 /// A bare name in a deny rule takes the tool away; `--tools` names the only ones to offer.

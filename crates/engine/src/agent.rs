@@ -4,6 +4,7 @@
 use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 use blinkcode_api::ModelError;
+use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     ErrorKind, EventBody, FinishReason, Message, ModelRequest, Part, Role, Todo, TodoStatus, ToolContent,
     ToolResult, ToolSpec, TurnOutcome, Usage,
@@ -14,7 +15,6 @@ use crate::{
     Limits, ModelInfo,
     answer::{Answer, Draft},
     compaction::{Compaction, Room, Why, words_in},
-    estimate_tokens,
     history::History,
     host::{AgentHost, Input, Wanted},
     listen::{Call, Heard},
@@ -111,14 +111,13 @@ impl Agent {
         }
     }
 
-    /// Takes over an earlier conversation. Its answers were written by `model`.
-    pub fn resume(&mut self, messages: Vec<Message>, model: Option<&str>, turn: u64) {
+    /// Takes over an earlier conversation.
+    pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
         for message in messages {
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
             }
-            let author = model.filter(|_| message.role == Role::Assistant);
-            self.history.push(message, author, None);
+            self.history.push(message, None);
         }
         self.turn = turn;
     }
@@ -230,8 +229,7 @@ impl Agent {
 
     fn add(&mut self, message: Message) {
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
-        let model = (message.role == Role::Assistant).then_some(self.using.model.as_str());
-        self.history.push(message, model, Some(number));
+        self.history.push(message, Some(number));
     }
 
     /// A changed model or effort counts from here, so one call never has the settings of two.
@@ -273,7 +271,7 @@ impl Agent {
             match call.make(request, reservation, cancel).await {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);
-                    let answer = draft.finish(reason, &mut self.history.used_ids);
+                    let answer = draft.finish(reason);
                     self.add_answer(&answer, usage);
                     return Ok(answer);
                 }
@@ -332,7 +330,7 @@ impl Agent {
             model: self.using.model.clone(),
             conversation: self.conversation.clone(),
             system: self.system.clone(),
-            messages: self.history.messages_for(&self.using.model, info.accepts_images),
+            messages: self.history.messages(),
             tools: self.specs.clone(),
             effort: self.using.effort,
             temperature: None,
