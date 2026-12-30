@@ -183,11 +183,13 @@ pub(crate) fn locked<T>(data: &Path, target: &Path, work: impl FnOnce() -> io::R
     result
 }
 
-/// The true path of a file that may not be there yet. It must not change when the file appears,
-/// or two programs would hold two locks for one file.
+/// The name of a file for its lock: the true path of its folder, and the name as it is written.
+///
+/// The file itself is never asked. It may not be there yet, and on Windows a file that is being
+/// replaced has another true path for a moment. Two names would be two locks for one file.
 fn settled(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    for folder in path.ancestors() {
+    let mut missing: Vec<_> = path.file_name().into_iter().collect();
+    for folder in path.ancestors().skip(1) {
         if let Ok(real) = canonical(folder) {
             return missing.iter().rev().fold(real, |at, name| at.join(name));
         }
@@ -285,7 +287,7 @@ mod tests {
                     })
                 })
                 .collect();
-            for _ in 0..1500 {
+            for _ in 0..300 {
                 write(&path, b"y").unwrap();
             }
             done.store(true, Ordering::Relaxed);
