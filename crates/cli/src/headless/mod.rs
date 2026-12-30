@@ -196,7 +196,9 @@ async fn drive(
                 match line.map(|line| read_command(&line)) {
                     None => lines = None,
                     Some(Ok(command)) => match run.switch.ready(command).await {
-                        Ok(command) => session.send(command).await,
+                        Ok(command) => {
+                            session.send(command).await;
+                        }
                         Err(problem) => note(&problem),
                     },
                     Some(Err(problem)) => {

@@ -23,7 +23,10 @@ use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use trust::Waiting;
 
 use crate::{
@@ -255,13 +258,15 @@ async fn relay(
     let mut is_leaving = false;
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
-    let mut switching = None;
+    let mut switching: Option<JoinHandle<Result<Command, String>>> = None;
     loop {
         tokio::select! {
             ready = async { switching.as_mut()?.await.ok() }, if switching.is_some() => {
                 switching = None;
                 match ready {
-                    Some(Ok(command)) => session.send(command).await,
+                    Some(Ok(command)) => {
+                        session.send(command).await;
+                    }
                     Some(Err(text)) => {
                         let body = EventBody::Notice { text };
                         inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
