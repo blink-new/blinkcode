@@ -75,6 +75,8 @@ settings! {
         compaction "compaction": Compaction = Join, Anyone;
         /// Limits and defaults for agents started by the agent.
         agents "agents": AgentLimits = Join, Anyone;
+        /// A look at finished changes by an agent that hasn't seen the work.
+        review "review": ReviewSettings = Join, Anyone;
         /// How saved sessions are kept.
         sessions "sessions": Sessions = Join, Person;
         /// How Git worktrees are made.
@@ -365,6 +367,14 @@ settings! {
         effort "effort": Option<Effort> = Replace, Trusted;
         /// Ask before starting more than this many at once.
         ask_above "askAbove": Option<u64> = Smallest, Anyone;
+    }
+
+    /// A look at finished changes by an agent that hasn't seen the work.
+    pub struct ReviewSettings {
+        /// Do it after every turn that changed files. Empty leaves it to the profile of the model.
+        auto "auto": Option<bool> = Replace, Trusted;
+        /// The model that reviews. Empty is the one that did the work.
+        model "model": Option<String> = Replace, Trusted;
     }
 
     /// How saved sessions are kept.

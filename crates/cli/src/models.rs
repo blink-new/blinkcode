@@ -1,0 +1,71 @@
+//! `blinkcode models`: what `--model` takes here, with what fits and what it costs.
+
+use blinkcode_account::NoKey;
+use blinkcode_models::ModelInfo;
+use serde_json::json;
+
+use crate::{account, exit::Exit, headless::args::RunArgs, out, session::offered::offered};
+
+#[derive(clap::Args)]
+pub struct Arguments {
+    /// For scripts: one JSON object
+    #[arg(long)]
+    json: bool,
+}
+
+pub fn run(arguments: &Arguments, usual: &RunArgs) -> Exit {
+    account::run(|here| async move {
+        let all = offered(usual, &here.config).await;
+        let problems: Vec<&str> = all.iter().filter_map(|one| one.problem.as_deref()).collect();
+        let models = || all.iter().flat_map(|one| one.models.iter().map(move |model| (one, model)));
+        if arguments.json {
+            let list: Vec<_> = models()
+                .map(|(one, (id, model))| {
+                    json!({
+                        "model": id, "provider": one.provider, "name": model.name,
+                        "context_window": model.context_window, "max_output_tokens": model.max_output,
+                        "price": model.prices.as_ref().map(|prices| json!({
+                            "input": prices.base.input, "cached_input": prices.base.cache_read,
+                            "output": prices.base.output,
+                        })),
+                    })
+                })
+                .collect();
+            out::line(&json!({"models": list, "problems": problems}).to_string());
+        } else {
+            let width = models().map(|(_, (id, _))| id.chars().count()).max().unwrap_or_default();
+            for (_, (id, model)) in models() {
+                let window = window(model).unwrap_or_else(|| "?".into());
+                let price = price(model).unwrap_or_else(|| "price not known".into());
+                out::line(&format!("{id:<width$}  {window:>5}  {price}"));
+            }
+            for problem in &problems {
+                out::note(problem);
+            }
+        }
+        let some = models().next().is_some();
+        if some && !arguments.json {
+            out::note("Window in tokens, price in dollars for a million tokens. Use one with --model.");
+        } else if !some && problems.is_empty() {
+            out::error(&NoKey::SignedOut.to_string());
+            return Ok(Exit::SignIn);
+        }
+        Ok(if some { Exit::Done } else { Exit::Unavailable })
+    })
+}
+
+/// `200k` or `1M`
+pub fn window(model: &ModelInfo) -> Option<String> {
+    let window = model.context_window?;
+    Some(if window >= 1_000_000 {
+        format!("{}M", window / 1_000_000)
+    } else {
+        format!("{}k", window / 1_000)
+    })
+}
+
+/// `$0.25 in, $1.00 out`, for a million tokens each.
+pub fn price(model: &ModelInfo) -> Option<String> {
+    let prices = model.prices.as_ref()?;
+    Some(format!("${:.2} in, ${:.2} out", prices.base.input, prices.base.output))
+}

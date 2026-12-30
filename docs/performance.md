@@ -31,6 +31,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | Take in what changed on MCP servers with 2,000 tools | 5 ms (same) |
 | Search a million files for a text | 1.5 times as long as it takes to read them all ([load.rs](../crates/tools/tests/load.rs)); 1.6 s on 4 cores |
 | Find a file among a million by name | Twice as long as walking the folders (same); 0.3 s on 4 cores |
+| Decide about a command, with 200 rules | 200 µs for 95 of 100 everyday commands ([load.rs](../crates/permissions/tests/load.rs)) |
 | 1 GB of output from a command | Three times as long as copying it line by line, and 200 MB (same); 4.5 s and 9 MB on 4 cores |
 
 These are targets until the benchmark that checks them lands. Each row then links its benchmark.
