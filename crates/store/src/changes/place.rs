@@ -1,0 +1,589 @@
+//! Reading and changing single files, folders and links of the project.
+//!
+//! Every change is made relative to an open folder whose real path was checked after it was
+//! opened. Swapping a folder for a link between the check and the change leads nowhere.
+
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use serde::{Deserialize, Serialize};
+
+use super::FileState;
+use crate::fsio;
+
+/// What tells whether a file may have changed, without reading it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stat {
+    pub size: u64,
+    /// Nanoseconds since 1970. 0 when it is too fresh to rely on.
+    pub modified: i64,
+    /// When its name, mode or content last changed; a program can't set it. Unix only.
+    pub changed: i64,
+    pub number: u64,
+    pub mode: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    Link,
+    Folder,
+    /// A pipe, socket or device. Never opened.
+    Other,
+}
+
+/// What a file has besides its content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Extra {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<(String, Vec<u8>)>,
+}
+
+/// A state with everything needed to bring it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    #[serde(flatten)]
+    pub state: FileState,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Kept {
+    pub const ABSENT: Self =
+        Self { state: FileState::Absent, extra: Extra { owner: None, attributes: Vec::new() } };
+}
+
+pub(crate) fn kind_of(meta: &fs::Metadata) -> Kind {
+    let kind = meta.file_type();
+    if kind.is_file() {
+        Kind::File
+    } else if kind.is_symlink() {
+        Kind::Link
+    } else if kind.is_dir() {
+        Kind::Folder
+    } else {
+        Kind::Other
+    }
+}
+
+pub(crate) fn stat_of(meta: &fs::Metadata) -> Stat {
+    let nanos = |time: io::Result<SystemTime>| {
+        let since = time.ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        since.and_then(|d| i64::try_from(d.as_nanos()).ok()).unwrap_or(0)
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Stat {
+            size: meta.len(),
+            modified: nanos(meta.modified()),
+            changed: meta.ctime().wrapping_mul(1_000_000_000).wrapping_add(meta.ctime_nsec()),
+            number: meta.ino(),
+            mode: meta.mode() & 0o7777,
+        }
+    }
+    #[cfg(not(unix))]
+    Stat {
+        size: meta.len(),
+        modified: nanos(meta.modified()),
+        changed: nanos(meta.created()),
+        number: 0,
+        mode: if meta.permissions().readonly() { 0o444 } else { 0o644 },
+    }
+}
+
+impl Stat {
+    /// A file that changed this very moment can change again within the same tick of the
+    /// clock. It is read again next time instead of being believed.
+    pub fn unless_fresh(mut self, now: SystemTime) -> Self {
+        let now = now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64);
+        // Some disks count whole or even seconds.
+        let tick = if self.modified % 1_000_000_000 == 0 { 2_000_000_000 } else { 50_000_000 };
+        if self.modified.max(self.changed) > now.saturating_sub(tick) {
+            self.modified = 0;
+        }
+        self
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.modified != 0 && self == other
+    }
+}
+
+/// The state of something that is no file: what a file holds has to be saved first.
+pub(crate) fn state_without_content(path: &Path, kind: Kind, stat: &Stat) -> io::Result<Option<Kept>> {
+    let state = match kind {
+        Kind::Link => FileState::Link { target: fs::read_link(path)? },
+        Kind::Folder => FileState::Folder { mode: stat.mode & 0o777 },
+        Kind::File | Kind::Other => return Ok(None),
+    };
+    Ok(Some(Kept { state, extra: Extra::default() }))
+}
+
+/// Open a file for reading, if it is one. Never waits for a pipe and never follows a link.
+pub(crate) fn open_file(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, not_a_file(&meta)));
+    }
+    Ok((file, meta))
+}
+
+pub(crate) fn not_a_file(meta: &fs::Metadata) -> &'static str {
+    match kind_of(meta) {
+        Kind::Folder => "it is a folder",
+        Kind::Link => "it is a link",
+        _ => "it is a pipe, socket or device, not a file",
+    }
+}
+
+/// Read a file that nobody changes meanwhile. `None` when somebody keeps doing so.
+pub(crate) fn read_steady(path: &Path, most: u64) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
+    for _ in 0..3 {
+        let (file, meta) = open_file(path)?;
+        let before = stat_of(&meta);
+        if before.size > most {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, "it is too large"));
+        }
+        let mut bytes = Vec::with_capacity(before.size as usize);
+        // One byte more shows that it grew, and a file that never ends does not hold us.
+        (&file).take(before.size + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 == before.size && stat_of(&file.metadata()?) == before {
+            return Ok(Some((bytes, before, extra_of(&file, &meta))));
+        }
+    }
+    Ok(None)
+}
+
+/// Attributes larger than this in total are left behind.
+#[cfg(unix)]
+const MOST_ATTRIBUTES: usize = 64 * 1024;
+
+#[cfg(unix)]
+pub(crate) fn extra_of(file: &File, meta: &fs::Metadata) -> Extra {
+    use std::os::unix::fs::MetadataExt;
+    let mut names = Vec::with_capacity(4096);
+    let mut attributes = Vec::new();
+    let mut total = 0;
+    if rustix::fs::flistxattr(file, rustix::buffer::spare_capacity(&mut names)).is_ok() {
+        for name in names.split(|&b| b == 0).filter_map(|n| std::str::from_utf8(n).ok()) {
+            // The system's own marks can't be set by us.
+            if name.is_empty() || name == "com.apple.provenance" || name.starts_with("security.") {
+                continue;
+            }
+            let mut value = Vec::with_capacity(MOST_ATTRIBUTES);
+            if rustix::fs::fgetxattr(file, name, rustix::buffer::spare_capacity(&mut value)).is_ok() {
+                total += value.len();
+                if total <= MOST_ATTRIBUTES {
+                    attributes.push((name.to_owned(), value));
+                }
+            }
+        }
+    }
+    Extra { owner: Some((meta.uid(), meta.gid())), attributes }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn extra_of(_: &File, _: &fs::Metadata) -> Extra {
+    Extra::default()
+}
+
+/// Where the content of a restored file comes from.
+pub(crate) enum Source<'a> {
+    Bytes(&'a [u8]),
+    /// A clone of ours, which shares its space.
+    Clone(&'a Path),
+}
+
+/// Copy a file in no time, by sharing its space. Fails where the disk can't do that.
+pub(crate) fn clone_file(from: &File, to: &Path) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        let (dir, name) = (to.parent().unwrap_or(to), to.file_name().unwrap_or_default());
+        rustix::fs::fclonefileat(from, File::open(dir)?, name, rustix::fs::CloneFlags::NOFOLLOW)?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let file = fsio::private_file().write(true).create_new(true).open(to)?;
+        rustix::fs::ioctl_ficlone(&file, from).map_err(|e| {
+            let _ = fs::remove_file(to);
+            e.into()
+        })
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    {
+        let _ = (from, to);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// An open folder, and the only way anything in the project is changed.
+#[derive(Debug)]
+pub(crate) struct Folder {
+    path: PathBuf,
+    #[cfg(unix)]
+    open: File,
+}
+
+/// Whether the file was replaced in one move or had to be written over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    Moved,
+    WrittenOver,
+}
+
+/// The end of the names of our temporary files.
+const TEMPORARY: &str = ".blinkcode-tmp";
+
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(TEMPORARY)
+}
+
+fn temporary_name(name: &std::ffi::OsStr) -> io::Result<String> {
+    let short: String = name.to_string_lossy().chars().take(40).collect();
+    Ok(format!(".{short}.{}{TEMPORARY}", fsio::hex(&fsio::random::<6>()?)))
+}
+
+#[cfg(unix)]
+mod system {
+    use std::ffi::OsStr;
+
+    use rustix::fs::{AtFlags, CWD, Gid, Mode, OFlags, Uid, XattrFlags};
+
+    use super::*;
+
+    impl Folder {
+        /// Open a folder by its real path.
+        pub fn open(path: &Path) -> io::Result<Self> {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let open = File::from(rustix::fs::openat(CWD, path, flags, Mode::empty())?);
+            if real_path(&open, path)? != path {
+                return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
+            }
+            Ok(Self { path: path.into(), open })
+        }
+
+        pub fn put(
+            &self,
+            name: &OsStr,
+            source: &Source,
+            mode: u32,
+            extra: &Extra,
+            sync: bool,
+            before_writing_over: &dyn Fn() -> io::Result<()>,
+        ) -> io::Result<Way> {
+            let temporary = temporary_name(name)?;
+            match self.put_beside(&temporary, source, mode, extra, sync) {
+                Ok(()) => {
+                    rustix::fs::renameat(&self.open, &temporary, &self.open, name).map_err(|e| {
+                        let _ = rustix::fs::unlinkat(&self.open, &temporary, AtFlags::empty());
+                        io::Error::from(e)
+                    })?;
+                    Ok(Way::Moved)
+                }
+                Err(e) => {
+                    let _ = rustix::fs::unlinkat(&self.open, &temporary, AtFlags::empty());
+                    // The folder takes no new files, or the owner can't be kept. The file
+                    // itself may still be ours to write.
+                    if e.kind() != io::ErrorKind::PermissionDenied || self.stat(name)?.is_none() {
+                        return Err(e);
+                    }
+                    before_writing_over()?;
+                    self.write_over(name, source, sync)?;
+                    Ok(Way::WrittenOver)
+                }
+            }
+        }
+
+        fn put_beside(
+            &self,
+            name: &str,
+            source: &Source,
+            mode: u32,
+            extra: &Extra,
+            sync: bool,
+        ) -> io::Result<()> {
+            let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let private = Mode::from_raw_mode(0o600);
+            let file = match source {
+                Source::Bytes(bytes) => {
+                    let mut file = File::from(rustix::fs::openat(&self.open, name, create, private)?);
+                    file.write_all(bytes)?;
+                    file
+                }
+                Source::Clone(from) => {
+                    let mut from = File::open(from)?;
+                    #[cfg(target_vendor = "apple")]
+                    let cloned =
+                        rustix::fs::fclonefileat(&from, &self.open, name, rustix::fs::CloneFlags::NOFOLLOW)
+                            .and_then(|()| {
+                                let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                                rustix::fs::openat(&self.open, name, flags, Mode::empty())
+                            })
+                            .map(File::from);
+                    #[cfg(target_os = "linux")]
+                    let cloned = rustix::fs::openat(&self.open, name, create, private).and_then(|file| {
+                        rustix::fs::ioctl_ficlone(&file, &from)?;
+                        Ok(File::from(file))
+                    });
+                    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+                    let cloned: io::Result<File> = Err(io::ErrorKind::Unsupported.into());
+                    match cloned {
+                        Ok(file) => file,
+                        Err(_) => {
+                            let _ = rustix::fs::unlinkat(&self.open, name, AtFlags::empty());
+                            let mut file = File::from(rustix::fs::openat(&self.open, name, create, private)?);
+                            io::copy(&mut from, &mut file)?;
+                            file
+                        }
+                    }
+                }
+            };
+            if let Some((user, group)) = extra.owner {
+                let now = rustix::fs::fstat(&file)?;
+                if (now.st_uid, now.st_gid) != (user, group) {
+                    rustix::fs::fchown(&file, Some(Uid::from_raw(user)), Some(Gid::from_raw(group)))?;
+                }
+            }
+            for (name, value) in &extra.attributes {
+                // Some belong to a system or a disk that is not this one.
+                let _ = rustix::fs::fsetxattr(&file, name.as_str(), value, XattrFlags::empty());
+            }
+            // Never the bits that let a file run as somebody else.
+            rustix::fs::fchmod(&file, Mode::from_raw_mode((mode & 0o777) as _))?;
+            if sync {
+                rustix::fs::fsync(&file)?;
+            }
+            Ok(())
+        }
+
+        fn write_over(&self, name: &OsStr, source: &Source, sync: bool) -> io::Result<()> {
+            let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut file = File::from(rustix::fs::openat(&self.open, name, flags, Mode::empty())?);
+            file.set_len(0)?;
+            match source {
+                Source::Bytes(bytes) => file.write_all(bytes)?,
+                Source::Clone(from) => {
+                    io::copy(&mut File::open(from)?, &mut file)?;
+                }
+            }
+            if sync {
+                rustix::fs::fsync(&file)?;
+            }
+            Ok(())
+        }
+
+        pub fn stat(&self, name: &OsStr) -> io::Result<Option<(Kind, Stat)>> {
+            // The same numbers as `stat_of`, by the same way, so that they can be compared.
+            match fs::symlink_metadata(self.path.join(name)) {
+                Ok(meta) => Ok(Some((kind_of(&meta), stat_of(&meta)))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+
+        /// Whether we could write to the file as it is.
+        pub fn may_write(&self, name: &OsStr) -> bool {
+            rustix::fs::accessat(&self.open, name, rustix::fs::Access::WRITE_OK, AtFlags::empty()).is_ok()
+        }
+
+        pub fn link(&self, name: &OsStr, target: &Path) -> io::Result<()> {
+            let temporary = temporary_name(name)?;
+            rustix::fs::symlinkat(target, &self.open, &temporary)?;
+            rustix::fs::renameat(&self.open, &temporary, &self.open, name).map_err(|e| {
+                let _ = rustix::fs::unlinkat(&self.open, &temporary, AtFlags::empty());
+                e.into()
+            })
+        }
+
+        pub fn remove(&self, name: &OsStr) -> io::Result<()> {
+            Ok(rustix::fs::unlinkat(&self.open, name, AtFlags::empty())?)
+        }
+
+        pub fn make_folder(&self, name: &OsStr, mode: u32) -> io::Result<()> {
+            // Ours to fill until the end; the mode it had comes last.
+            rustix::fs::mkdirat(&self.open, name, Mode::from_raw_mode((mode & 0o777 | 0o700) as _))?;
+            Ok(())
+        }
+
+        /// Only an empty one.
+        pub fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            Ok(rustix::fs::unlinkat(&self.open, name, AtFlags::REMOVEDIR)?)
+        }
+
+        pub fn set_mode(&self, name: &OsStr, mode: u32) -> io::Result<()> {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let mode = Mode::from_raw_mode((mode & 0o777) as _);
+            match rustix::fs::openat(&self.open, name, flags, Mode::empty()) {
+                Ok(file) => Ok(rustix::fs::fchmod(file, mode)?),
+                // Not even readable by us, which is what may have to change.
+                Err(_) if matches!(self.stat(name)?, Some((Kind::File | Kind::Folder, _))) => {
+                    Ok(rustix::fs::chmodat(&self.open, name, mode, AtFlags::empty())?)
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+
+        pub fn sync(&self) {
+            // The names in it. The contents were forced to the disk already.
+            let _ = rustix::fs::fsync(&self.open);
+        }
+    }
+
+    /// Where an open folder really is.
+    fn real_path(open: &File, asked: &Path) -> io::Result<PathBuf> {
+        #[cfg(target_vendor = "apple")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let _ = asked;
+            Ok(std::ffi::OsString::from_vec(rustix::fs::getpath(open)?.into_bytes()).into())
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        {
+            use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+            if let Ok(path) = fs::read_link(format!("/proc/self/fd/{}", open.as_raw_fd())) {
+                return Ok(path);
+            }
+            // Without /proc: the path still leads to the folder that is open.
+            let real = asked.canonicalize()?;
+            let (now, ours) = (fs::metadata(&real)?, open.metadata()?);
+            if (now.dev(), now.ino()) == (ours.dev(), ours.ino()) { Ok(real) } else { Ok(PathBuf::new()) }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod system {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    impl Folder {
+        pub fn open(path: &Path) -> io::Result<Self> {
+            if crate::project::real(path)? != path {
+                return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
+            }
+            Ok(Self { path: path.into() })
+        }
+
+        pub fn put(
+            &self,
+            name: &OsStr,
+            source: &Source,
+            mode: u32,
+            _: &Extra,
+            sync: bool,
+            _: &dyn Fn() -> io::Result<()>,
+        ) -> io::Result<Way> {
+            let (path, temporary) = (self.path.join(name), self.path.join(temporary_name(name)?));
+            let put = || {
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+                match source {
+                    Source::Bytes(bytes) => file.write_all(bytes)?,
+                    Source::Clone(from) => {
+                        io::copy(&mut File::open(from)?, &mut file)?;
+                    }
+                }
+                if sync {
+                    file.sync_all()?;
+                }
+                drop(file);
+                // A file that can't be written to can't be replaced either.
+                if path.exists() {
+                    self.set_mode(name, 0o644)?;
+                }
+                fs::rename(&temporary, &path)?;
+                self.set_mode(name, mode)
+            };
+            put().map_err(|e| {
+                let _ = fs::remove_file(&temporary);
+                e
+            })?;
+            Ok(Way::Moved)
+        }
+
+        pub fn stat(&self, name: &OsStr) -> io::Result<Option<(Kind, Stat)>> {
+            match fs::symlink_metadata(self.path.join(name)) {
+                Ok(meta) => Ok(Some((kind_of(&meta), stat_of(&meta)))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+
+        pub fn may_write(&self, name: &OsStr) -> bool {
+            fs::metadata(self.path.join(name)).is_ok_and(|meta| !meta.permissions().readonly())
+        }
+
+        pub fn link(&self, name: &OsStr, target: &Path) -> io::Result<()> {
+            #[cfg(windows)]
+            {
+                let to = self.path.join(name);
+                if self.path.join(target).is_dir() {
+                    std::os::windows::fs::symlink_dir(target, to)
+                } else {
+                    std::os::windows::fs::symlink_file(target, to)
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (name, target);
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+
+        pub fn remove(&self, name: &OsStr) -> io::Result<()> {
+            let path = self.path.join(name);
+            // A link to a folder is removed like a folder here.
+            fs::remove_file(&path).or_else(|e| {
+                let link = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink());
+                if link { fs::remove_dir(&path) } else { Err(e) }
+            })
+        }
+
+        pub fn make_folder(&self, name: &OsStr, _: u32) -> io::Result<()> {
+            fs::create_dir(self.path.join(name))
+        }
+
+        pub fn remove_folder(&self, name: &OsStr) -> io::Result<()> {
+            fs::remove_dir(self.path.join(name))
+        }
+
+        pub fn set_mode(&self, name: &OsStr, mode: u32) -> io::Result<()> {
+            let path = self.path.join(name);
+            let meta = fs::metadata(&path)?;
+            if !meta.is_file() {
+                return Ok(());
+            }
+            let mut permissions = meta.permissions();
+            permissions.set_readonly(mode & 0o200 == 0);
+            fs::set_permissions(path, permissions)
+        }
+
+        pub fn sync(&self) {}
+    }
+}
+
+/// Force everything that was written to the disk of `path`, at once instead of file by file.
+pub(crate) fn sync_all(path: &Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(folder) = File::open(path)
+        && rustix::fs::syncfs(folder).is_ok()
+    {
+        return;
+    }
+    let _ = path;
+    #[cfg(unix)]
+    rustix::fs::sync();
+}

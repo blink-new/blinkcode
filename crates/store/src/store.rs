@@ -230,14 +230,22 @@ impl Store {
     }
 
     /// The journal for the files of this session. `roots` are the folders it may write in:
-    /// the project, and folders the person added.
+    /// the project first, then folders the person added. Finishes or takes back what a crash
+    /// interrupted.
     pub fn journal(
         &self,
-        _session: &SessionWriter,
-        _roots: Vec<PathBuf>,
-        _limits: ChangeLimits,
+        session: &SessionWriter,
+        roots: Vec<PathBuf>,
+        limits: ChangeLimits,
     ) -> Result<ChangeJournal> {
-        Err(StoreError::Unfinished("the change journal"))
+        let project = session.paths().dir().file_name().unwrap_or_default();
+        ChangeJournal::open(self.data.join("changes").join(project), session.clone(), roots, limits)
+    }
+
+    /// Forget changes past their limits, and those of sessions that are gone. Returns the
+    /// bytes that are free now. Run it in the background.
+    pub fn clean_changes(&self, journal: &ChangeJournal) -> Result<u64> {
+        journal.clean(&|id| id.parse().is_ok_and(|id| self.locate(&id).is_ok()))
     }
 }
 

@@ -19,7 +19,8 @@
 //! sessions/<project>/<id>.out/        complete output of tools, as plain files
 //! sessions/<project>/<id>.idx         where each line starts; can be rebuilt
 //! sessions/index-v1.sqlite            lists and search; can be rebuilt
-//! changes/<project>.sqlite            old contents of changed files, once each, compressed
+//! changes/<project>/undo-v1.sqlite    old contents of files, once each, compressed
+//! changes/<project>/clones/           large ones, on disks that can share their space
 //! ```
 //!
 //! Every call here blocks for as long as the disk takes. Appending an event is a single
@@ -36,8 +37,9 @@ mod session;
 mod store;
 
 pub use changes::{
-    ChangeJournal, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, CommandWatch, Conflict,
-    ContentId, FileState, OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
+    BEYOND_UNDO, BaselineState, ChangeJournal, ChangeLimits, ChangeSource, ChangedFile, CommandChanges,
+    CommandWatch, Conflict, ContentId, Encoding, FileState, LineEnd, OnConflict, RewindPlan, RewindReport,
+    RewindScope, TextFormat, Uncovered, UncoveredReason,
 };
 pub use error::{Result, StoreError};
 pub use index::{IndexState, ListQuery, Page, SearchHit, SearchQuery, SessionSummary};
