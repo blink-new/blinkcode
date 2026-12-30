@@ -142,6 +142,7 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// What the project would run, and may not yet.
     held: HeldBack,
+    has_no_sandbox: bool,
     look: Look,
     menu: Option<Menu>,
     /// Counts the questions of the lists, so that an old answer is known as old.
@@ -267,6 +268,7 @@ impl App {
             custom: Vec::new(),
             models: Vec::new(),
             held: HeldBack::default(),
+            has_no_sandbox: false,
             look: Look::default(),
             menu: None,
             asked: 0,
@@ -612,6 +614,11 @@ impl App {
     }
 
     /// Say something that goes away by itself.
+    /// Commands run without walls. The status line says so for as long as the session lasts.
+    pub fn without_sandbox(&mut self) {
+        self.has_no_sandbox = true;
+    }
+
     /// The project would run these, and may not yet. That stops nothing else.
     pub fn hold(&mut self, held: HeldBack) {
         if !held.things.is_empty() && !self.transcript.is_empty() {

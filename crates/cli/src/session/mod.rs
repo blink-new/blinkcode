@@ -49,6 +49,7 @@ use files::ProjectFiles;
 use parts::{Log, Models};
 use stand_ins::StandIns;
 use trial::Trial;
+pub use walls::Held;
 use walls::Walls;
 
 /// Good at calling tools, a million tokens of context, and cheap enough to try things.
@@ -110,6 +111,8 @@ pub struct Assembled {
     pub session_id: String,
     /// What this session has at hand, as the first line of stream-json output.
     pub start: Value,
+    /// What holds the commands. Asking waits for the trial of the sandbox.
+    pub held_by: Box<dyn FnOnce() -> Held + Send>,
     /// What the person should know before they start. Without a screen it was printed already.
     pub notes: Vec<String>,
     /// Temporary files. They are deleted when this is dropped.
@@ -232,6 +235,8 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
     });
 
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
+    let all = walls.clone();
+    let held_by = Box::new(move || all.held(mode, attended));
     let permissions = CarefulPermissions { roots, cautious, walls, commands_run_unasked };
     let parts = Parts {
         model: Arc::new(Fallback::new(client.clone(), stand_ins.clients)),
@@ -289,6 +294,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         session,
         session_id,
         start,
+        held_by,
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,

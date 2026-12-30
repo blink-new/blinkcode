@@ -315,6 +315,45 @@ async fn without_a_sandbox_a_person_decides() {
     }
 }
 
+/// A script sees in the first line what holds the commands, and a person in the status line when
+/// nothing does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_says_what_holds_its_commands() {
+    let stage = stage().await;
+    let json = [GO, &["--output-format", "stream-json"]].concat();
+    let required = [&json[..], &["--settings", r#"{"sandbox": {"required": true}}"#]].concat();
+    let asks = ["-p", "go", "--output-format", "stream-json"];
+    let cases = [
+        (stage.command(&json), "sandbox", ""),
+        (where_nothing_is_confined(&stage, &json), "outside", "can't be confined on this computer"),
+        (where_nothing_is_confined(&stage, &required), "none", "none run without the sandbox"),
+        // Nobody is there to say yes.
+        (where_nothing_is_confined(&stage, &asks), "none", "can't be confined on this computer"),
+    ];
+    for (command, held, because) in cases {
+        plan(&stage, &[run("echo ran > made")]);
+        let ended = stage.end(command, None).await;
+        let first = &ended.lines()[0];
+        assert_eq!(first["commands"], held, "{first}");
+        assert_eq!(first["commands_because"].is_string(), held != "sandbox", "{first}");
+        assert!(first["commands_because"].as_str().unwrap_or_default().contains(because), "{first}");
+        let made = std::fs::remove_file(stage.project.path().join("made")).is_ok();
+        assert_eq!(made, held != "none", "what it says is what happens");
+    }
+
+    let off = ["--settings", r#"{"sandbox": {"enabled": false}}"#];
+    for (args, is_shown) in [(&off[..], true), (&[], false)] {
+        stage.model.push(Reply::text("Hello."));
+        let terminal = open(&stage, args);
+        say(&terminal, "hi");
+        terminal.wait_for("Hello.").unwrap();
+        if is_shown {
+            terminal.wait_for("no sandbox").unwrap();
+        }
+        assert_eq!(terminal.screen().contains("no sandbox"), is_shown, "{}", terminal.screen());
+    }
+}
+
 /// The program inside another sandbox that takes away what it needs for its own.
 fn where_nothing_is_confined(stage: &Stage, args: &[&str]) -> tokio::process::Command {
     behind(stage, args, |command| {
@@ -534,6 +573,36 @@ async fn a_background_command_is_looked_at_and_ended_with_its_children() {
     assert!(got[2].contains("shell_1") && got[2].contains("up"), "the last lines: {}", got[2]);
     let beats: Vec<&str> = got[3].lines().collect();
     assert!(beats.len() == 2 && beats[0] == beats[1], "its child still runs: {beats:?}");
+}
+
+/// F-0481: a stop ends the script, its child and its grandchild, in the sandbox and outside.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_ends_everything_a_command_started() {
+    let stage = stage().await;
+    let beat = |name: &str| format!("while true; do date +%s%N > {name}; sleep 0.1; done");
+    // Nobody waits for the two in the background, and one of them has a parent that is gone.
+    let script = format!(
+        "({} & {}) & (({}) &) ; {}",
+        beat("child"),
+        beat("grandchild"),
+        beat("orphan"),
+        beat("script")
+    );
+    let names = ["child", "grandchild", "orphan", "script"];
+    for (args, call) in [(&[][..], run(&script)), (GO_ON, outside(&script))] {
+        names.iter().for_each(|name| _ = std::fs::remove_file(stage.project.path().join(name)));
+        stage.model.push(Reply::tool_calls(&[("c", call.0, call.1)]));
+        let terminal = open(&stage, args);
+        say(&terminal, "run it");
+        let all_beat = || names.iter().all(|name| stage.project.path().join(name).exists());
+        terminal.wait_until("all four to run", |_| all_beat()).unwrap();
+        terminal.press(Key::Escape).unwrap();
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+        let beats = || names.map(|name| stage.read(name));
+        let last = beats();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(beats(), last, "something still runs: {args:?}");
+    }
 }
 
 /// F-0527

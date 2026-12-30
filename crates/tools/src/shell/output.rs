@@ -10,7 +10,7 @@ use std::{
 use crate::tool::{floor, size};
 
 /// The file with the whole output stops growing here.
-const LARGEST_FILE: u64 = 512 * 1024 * 1024;
+const LARGEST_FILE: u64 = 2 * 1024 * 1024 * 1024;
 const PIECE: usize = 1024;
 
 /// Keeps the first third and the last two thirds of `limit` bytes. Errors are at the end,

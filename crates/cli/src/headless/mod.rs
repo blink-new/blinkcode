@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use crate::{
     exit::Exit,
     out::{error, note},
-    session::{self, Assembled, Failure, Request},
+    session::{self, Assembled, Failure, Held, Request},
 };
 
 pub mod args;
@@ -69,8 +69,22 @@ async fn prepare(args: RunArgs) -> Result<(Session, Input, Run), Failure> {
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, start, scratch, .. } =
+    let Assembled { session, session_id, mut start, scratch, held_by, .. } =
         session::assemble(Request { args: &args, attended: false }).await?;
+    // Only who reads the first line waits for this answer.
+    if args.output_format == OutputFormat::StreamJson
+        && let Ok(held) = tokio::task::spawn_blocking(held_by).await
+    {
+        let (name, why) = match held {
+            Held::Sandbox => ("sandbox", None),
+            Held::Outside(why) => ("outside", Some(why)),
+            Held::NoneRuns(why) => ("none", Some(why)),
+        };
+        start["commands"] = json!(name);
+        if let Some(why) = why {
+            start["commands_because"] = json!(why);
+        }
+    }
     let run = Run {
         _scratch: scratch,
         format: args.output_format,

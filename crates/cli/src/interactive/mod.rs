@@ -24,7 +24,7 @@ use crate::{
     exit::Exit,
     headless::{args::RunArgs, stdin::read_pipe},
     out,
-    session::{Assembled, Failure, Request, assemble},
+    session::{Assembled, Failure, Held, Request, assemble},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -111,6 +111,7 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
+    held_by: Box<dyn FnOnce() -> Held + Send>,
     /// What the project would run, and may not yet.
     held: HeldBack,
     /// Temporary files of a session that leaves none behind.
@@ -118,7 +119,7 @@ struct Started {
 }
 
 async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, held } =
+    let Assembled { session, session_id, start, held_by, notes, scratch, config, held } =
         assemble(Request { args: &args, attended: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
@@ -136,7 +137,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     }
     let notes = notes.into_iter().map(|text| EventBody::Notice { text });
     before.extend(notes.map(|body| Event { seq: 0, at: 0, agent_id: None, body }));
-    Ok(Started { session, id, before, held: waiting.hold(config, held), _scratch: scratch })
+    Ok(Started { session, id, before, held_by, held: waiting.hold(config, held), _scratch: scratch })
 }
 
 /// Shows the session that `start` puts together, until the person leaves.
@@ -208,7 +209,7 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, id, before, held, _scratch } = match start.await {
+    let Started { session, id, before, held_by, held, _scratch } = match start.await {
         Ok(started) => started,
         Err(Failure { exit, message }) => {
             let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
@@ -221,6 +222,12 @@ async fn relay(
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
+    let unheld = inbox.clone();
+    tokio::task::spawn_blocking(move || {
+        if matches!(held_by(), Held::Outside(_)) {
+            unheld.without_sandbox();
+        }
+    });
     let mut is_leaving = false;
     loop {
         tokio::select! {
