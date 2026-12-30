@@ -222,6 +222,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
         catalog: Arc::new(Models {
             client: client.clone(),
             settings: settings.models.clone(),
+            has_own_share: settings.compaction.at_percent.is_some(),
             config: Arc::new(config.clone()),
             provider: provider.name,
         }),
@@ -266,7 +267,7 @@ pub async fn assemble(Request { args: cli, attended }: Request<'_>) -> Result<As
             limits,
             compaction,
             attended,
-            retry: RetryPolicy::default(),
+            retry: RetryPolicy::with_a_person(attended),
             masker: Masker::new(provider.key.into_iter().chain(stand_ins.keys)),
             version: env!("CARGO_PKG_VERSION").into(),
             resume: saved.resume,

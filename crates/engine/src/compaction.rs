@@ -5,7 +5,7 @@
 //! early, while the work goes on, so nobody waits for it. The person's own words are kept as
 //! they are, and the session file keeps everything.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
@@ -330,7 +330,9 @@ async fn write_summary(
     request: ModelRequest,
     input: u64,
 ) -> Result<String, String> {
-    let policy = RetryPolicy { attempts: host.shared.retry.attempts.min(SUMMARY_TRIES), ..host.shared.retry };
+    let attempts = host.shared.retry.attempts.min(SUMMARY_TRIES);
+    // The work goes on without a summary, so nobody waits long for one.
+    let policy = RetryPolicy { attempts, at_least: Duration::ZERO, ..host.shared.retry };
     // It ends when the job is dropped.
     let never = CancellationToken::new();
     let mut failures = Failures::default();

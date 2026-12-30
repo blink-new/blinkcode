@@ -385,6 +385,38 @@ async fn a_large_window_is_used_only_as_far_as_somebody_wants() {
     assert!((180_000..=240_000).contains(&at), "{at}");
 }
 
+/// F-0398: where reading the cache is dear, room is made at 400,000 tokens although the model has a
+/// million. Whoever sets a limit, for one model or for all, is asked first.
+#[tokio::test]
+async fn dear_models_make_room_early_unless_somebody_says_otherwise() {
+    let kimi = "moonshotai/kimi-k3.2-flash";
+    let run = async |model: &str, own: Value| {
+        let stage = Stage::new([]).await;
+        stage.model.route("/api/v1/ai/models", Reply::error(503, json!({})));
+        settings(&stage, &own);
+        let path = stage.write("a.txt", "one line\n");
+        let arguments = json!({"file_path": path}).to_string();
+        for size in [300_000, 420_000] {
+            let function = json!({"name": "Read", "arguments": arguments});
+            let call = json!({"index": 0, "id": format!("c{size}"), "function": function});
+            let delta = json!({"reasoning": "hm", "tool_calls": [call]});
+            stage.model.push(Reply::chunks(vec![
+                json!({"choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]}),
+                json!({"choices": [], "usage": {"prompt_tokens": size, "completion_tokens": 10}}),
+            ]));
+        }
+        stage.model.push(Reply::text("Done."));
+        stage.model.answer_to("replaced by a summary that you write now", Reply::text("A file was read."));
+        let ended = stage.run(&[&["-p", "go", "--model", model], &STREAM[..]].concat()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        ended.lines().iter().any(|line| line["type"] == "compacted")
+    };
+    assert!(run(kimi, json!({})).await);
+    assert!(!run("deepseek/deepseek-v4.1-flash-1214", json!({})).await, "its maker says otherwise");
+    assert!(!run(kimi, json!({"models": {kimi: {"compactAt": 800_000}}})).await);
+    assert!(!run(kimi, json!({"compaction": {"atPercent": 90}})).await);
+}
+
 /// F-0381: one request to each family, against the table people read.
 #[tokio::test]
 async fn each_family_gets_what_the_table_says() {
@@ -400,7 +432,7 @@ async fn each_family_gets_what_the_table_says() {
         .collect();
     assert!(rows.len() >= 10, "{table}");
     for row in rows {
-        let [family, model, form, edit, temperature, efforts, longest, words] = row[..] else {
+        let [family, model, form, edit, temperature, efforts, longest, _room, words] = row[..] else {
             panic!("{row:?}");
         };
         let (path, reply) = match form {
