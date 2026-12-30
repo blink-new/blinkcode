@@ -15,6 +15,7 @@ blinkcode-models.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
 futures-core.workspace = true
+jiff = { version = "1", default-features = false, features = ["std", "tz-fat", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -27,7 +28,9 @@ tokio-util = { workspace = true, features = ["rt"] }
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 
 [dev-dependencies]
+blinkcode-sandbox.workspace = true
 blinkcode-testkit.workspace = true
+blinkcode-tools = { path = "../tools" }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

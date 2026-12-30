@@ -1,0 +1,189 @@
+//! What only Linux has.
+
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, reason = "a test may panic")]
+
+mod support;
+
+use support::{Ground, has, write};
+
+fn has_compiler() -> bool {
+    has("cc", &["--version"])
+}
+
+/// Without a sandbox any program may start a world of its own, with root's powers in it.
+#[tokio::test]
+async fn no_new_namespaces() {
+    let ground = Ground::new();
+    // Ubuntu lets only programs with a profile do that, and bubblewrap has one.
+    let new = "bwrap --unshare-user --unshare-net --ro-bind / / true";
+    ground.without(new).await.ok();
+    let done = ground.inside(new).await;
+    assert!(done.code != 0 && done.err.contains("namespace"), "{done:?}");
+}
+
+/// A 32-bit program has other numbers for the same calls. The filter must not be fooled.
+#[cfg(target_arch = "x86_64")]
+#[tokio::test]
+async fn no_other_calling_convention() {
+    if !has_compiler() {
+        return;
+    }
+    let ground = Ground::new();
+    // unshare(CLONE_NEWUSER) is 310 there, which is another call here.
+    let program = "#include <stdio.h>\n\
+                   int main(void) { long r; __asm__ volatile(\"int $0x80\" : \"=a\"(r) : \"a\"(310L), \
+                   \"b\"(0x10000000L) : \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n\
+                   printf(\"%ld\\n\", r); return r != 0; }";
+    ground.write("old.c", program);
+    ground.without("cc -o old old.c && ./old").await.ok();
+    let done = ground.inside("./old").await;
+    assert_eq!(done.code, 128 + libc::SIGSYS, "{done:?}");
+}
+
+/// Calls that would lead out of the sandbox, and those that programs must be able to do without.
+#[tokio::test]
+async fn calls_get_the_answer_programs_can_handle() {
+    let ground = Ground::new();
+    let call = "import ctypes, errno, sys\n\
+                libc = ctypes.CDLL(None, use_errno=True)\n\
+                done = libc.syscall(*map(int, sys.argv[1:]))\n\
+                print('done' if done >= 0 else errno.errorcode[ctypes.get_errno()])";
+    ground.write("call.py", call);
+    let ask = async |inside: bool, call: &str| {
+        let command = format!("python3 call.py {call}");
+        let done = if inside { ground.inside(&command).await } else { ground.without(&command).await };
+        done.ok().trim().to_owned()
+    };
+    // The key ring of the session: KEYCTL_GET_KEYRING_ID.
+    let keys = format!("{} 0 -3 1", libc::SYS_keyctl);
+    assert_ne!(ask(false, &keys).await, "EPERM");
+    assert_eq!(ask(true, &keys).await, "EPERM");
+    for (call, answer) in [(libc::SYS_clone3, "ENOSYS"), (libc::SYS_io_uring_setup, "ENOSYS")] {
+        assert_ne!(ask(false, &format!("{call} 0 0")).await, "ENOSYS");
+        assert_eq!(ask(true, &format!("{call} 0 0")).await, answer);
+    }
+    let machine = format!("{} {} 1 0", libc::SYS_socket, libc::AF_VSOCK);
+    assert_eq!(ask(true, &machine).await, "EAFNOSUPPORT");
+}
+
+/// SAFE-155: the devices, shared memory and terminals of the computer are not there.
+#[tokio::test]
+async fn devices_of_the_computer_are_not_there() {
+    let ground = Ground::new();
+    let name = format!("/dev/shm/blinkcode-test-{}", std::process::id());
+    std::fs::write(&name, "SECRET").unwrap();
+    ground.only_seen_without(&format!("cat {name}")).await;
+    std::fs::remove_file(&name).unwrap();
+    let all = ground.inside("ls /dev; ls /dev/pts; ls /run").await.ok();
+    for device in ["mem", "kmsg", "sda", "nvme0", "loop0", "systemd", "user", "docker.sock"] {
+        assert!(!all.lines().any(|line| line == device), "{device} in {all}");
+    }
+    let works =
+        "echo x > /dev/null && head -c 4 /dev/urandom | wc -c && echo y > /dev/shm/y && cat /dev/shm/y";
+    assert_eq!(ground.inside(works).await.ok(), "4\ny\n");
+}
+
+/// F-0488: a library named by the project is loaded behind the walls, not by what builds them.
+#[tokio::test]
+async fn a_library_can_not_run_before_the_walls_are_up() {
+    if !has_compiler() {
+        return;
+    }
+    let mut ground = Ground::new();
+    let library = "#include <fcntl.h>\n#include <stdlib.h>\n\
+                   __attribute__((constructor)) static void early(void) { creat(getenv(\"MARK\"), 0600); }";
+    ground.write("early.c", library);
+    ground.without("cc -shared -fPIC -o early.so early.c").await.ok();
+    let mark = ground.outside.join("mark");
+    ground.env.push(("MARK".into(), mark.to_str().unwrap().into()));
+    ground.env.push(("LD_PRELOAD".into(), ground.project.join("early.so").to_str().unwrap().into()));
+    ground.without("true").await.ok();
+    assert!(mark.exists());
+    std::fs::remove_file(&mark).unwrap();
+    ground.inside("true").await.ok();
+    assert!(!mark.exists(), "it ran outside");
+}
+
+/// The cover moves along with what it covers.
+#[tokio::test]
+async fn what_is_hidden_stays_hidden_after_any_move() {
+    let mut ground = Ground::new();
+    ground.write("a/b/key", "SECRET");
+    ground.hidden = vec![ground.project.join("a/b")];
+    ground.only_seen_without("mv a c && cat c/b/key; mv c a").await;
+    ground.only_seen_without("chmod 700 a/b; cat a/b/key").await;
+    let done = ground.inside("umount a/b; rmdir a/b; cat a/b/key").await;
+    assert!(done.code != 0 && !done.out.contains("SECRET"), "{done:?}");
+}
+
+/// The locks that keep empty folders in their place are held by the sandbox itself.
+#[tokio::test]
+async fn protection_lasts_as_long_as_anything_runs() {
+    let ground = Ground::new();
+    let place = ground.project.join(".claude");
+    let mut first = ground.start("echo up; read x; mkdir -p .claude/x", ground.sandbox()).await;
+    support::until(&mut first, "up").await;
+    assert!(place.is_dir());
+    ground.inside("true").await.ok();
+    assert!(place.is_dir(), "the first command still needs it");
+    first.write(b"\n").await.unwrap();
+    assert_ne!(first.wait().await.unwrap(), 0);
+    drop(first);
+    assert!(!place.exists());
+}
+
+/// What a killed run leaves in the project goes when the program next starts, not only once a
+/// command runs there again.
+#[tokio::test]
+async fn a_killed_run_leaves_nothing_for_long() {
+    use blinkcode_api::{CommandRequest, CommandRunner, Confinement};
+    let step = std::env::var("BLINKCODE_TEST_STEP").unwrap_or_default();
+    let runner = blinkcode_sandbox::SandboxRunner::new;
+    if step == "start again" {
+        assert!(runner().can_confine());
+        return;
+    }
+    if step == "be killed" {
+        let cwd = std::env::current_dir().unwrap();
+        let confinement =
+            Confinement::Sandbox { writable: vec![cwd.clone()], unreadable: vec![], network: false };
+        let command = "echo up; read wait".into();
+        let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
+        let mut command = runner().start(request).await.unwrap();
+        support::until(&mut command, "up").await;
+        // SAFETY: ends this process at once, without any clean-up.
+        unsafe { libc::raise(libc::SIGKILL) };
+    }
+    let ground = Ground::new();
+    let run = |step: &str| {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        again.args(["--exact", "a_killed_run_leaves_nothing_for_long"]);
+        again.current_dir(&ground.project).env("BLINKCODE_TEST_STEP", step).output().unwrap()
+    };
+    let places = [".claude", ".git", ".mcp.json"].map(|name| ground.project.join(name));
+    assert!(!run("be killed").status.success());
+    assert!(places.iter().all(|place| place.exists()), "nothing was left behind, so this proves nothing");
+    // The sandbox ends by itself, because nobody holds its input any more.
+    let gone = || run("start again").status.success() && !places.iter().any(|place| place.exists());
+    support::eventually("the next start cleans up", gone).await;
+}
+
+/// A mount can't cover a link, and a command could put something else in its place.
+#[tokio::test]
+async fn a_link_in_a_protected_place_is_refused_with_the_reason() {
+    let ground = Ground::new();
+    std::os::unix::fs::symlink(&ground.outside, ground.project.join(".claude")).unwrap();
+    use blinkcode_api::CommandRunner;
+    let error = ground.runner.start(ground.request("true", ground.sandbox())).await.err().unwrap();
+    assert!(error.to_string().contains(".claude is a symbolic link"), "{error}");
+}
+
+/// SAFE-154: the first process there is bubblewrap, and it knows what it was told to hide.
+#[tokio::test]
+async fn the_first_process_of_the_sandbox_tells_nothing() {
+    let ground = Ground::new();
+    write(&ground.home.join(".ssh/id_test"), "");
+    let all = ground.inside("cat /proc/1/environ /proc/1/cmdline | tr '\\0' '\\n'").await.ok();
+    assert!(all.contains("bwrap") && !all.contains("bind") && !all.contains(".ssh"), "{all}");
+}

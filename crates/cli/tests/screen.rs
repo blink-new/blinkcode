@@ -21,7 +21,7 @@ async fn a_person_asks_and_a_file_is_changed() {
     let edit = json!({"file_path": path, "old_string": "wrold", "new_string": "world"});
     stage.model.push(Reply::tool_calls(&[("c2", "Edit", edit)]));
     stage.model.push(Reply::text("Fixed the **typo**."));
-    let terminal = open(&stage, &[], &[]);
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     terminal.wait_for("Model    model").unwrap();
     say(&terminal, "fix the typo");
@@ -84,7 +84,7 @@ async fn a_session_starts_in_the_folder_that_was_named() {
     let write = json!({"file_path": "note.txt", "content": "here\n"});
     stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
     stage.model.push(Reply::text("Written."));
-    let terminal = open(&stage, &["-C", other.path().to_str().unwrap()], &[]);
+    let terminal = open(&stage, &["-C", other.path().to_str().unwrap(), "--permission-mode", "default"], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     say(&terminal, "write a note");
     terminal.wait_for("note.txt?").unwrap();

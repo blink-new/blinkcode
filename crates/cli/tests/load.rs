@@ -49,18 +49,22 @@ fn repository(stage: &Stage) {
 async fn the_first_request_leaves_within_30_ms() {
     let stage = Stage::new([]).await;
     repository(&stage);
-    let mut times = Vec::new();
-    for _ in 0..21 {
-        stage.model.push(Reply::text("Hi."));
-        let start = Instant::now();
-        let ended = stage.run(&["-p", "hi"]).await;
-        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-        let asked = stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
-        times.push(asked.unwrap().at - start);
+    // The mode depends on the sandbox, which is tried out beside the rest and remembered.
+    for args in [&["-p", "hi"][..], &["-p", "hi", "--permission-mode", "default"]] {
+        let mut times = Vec::new();
+        for _ in 0..21 {
+            stage.model.push(Reply::text("Hi."));
+            let start = Instant::now();
+            let ended = stage.run(args).await;
+            assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+            let asked =
+                stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
+            times.push(asked.unwrap().at - start);
+        }
+        let middle = middle(times);
+        println!("start to first request with {args:?}: {middle:?} in the middle");
+        assert!(middle < Duration::from_millis(30), "{middle:?}");
     }
-    let middle = middle(times);
-    println!("start to first request: {middle:?} in the middle");
-    assert!(middle < Duration::from_millis(30), "{middle:?}");
 }
 
 /// From one request to the next, with a file read or changed in between.

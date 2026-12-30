@@ -182,7 +182,7 @@ pub(crate) fn recovery(entries: &[Entry], mut broken: Vec<BrokenLine>) -> Recove
     Recovery { broken, missing }
 }
 
-const INDEX_MAGIC: &[u8; 8] = b"BCIDX\0\0\x01";
+const INDEX_MAGIC: &[u8; 8] = b"BCIDX\0\0\x02";
 const INDEX_HEAD: usize = 24;
 const INDEX_ENTRY: usize = 24;
 

@@ -100,7 +100,9 @@ impl App {
         let agent = self.agent_in_view();
         let (meter, model) = agent.map_or((&self.meter, &self.model), |agent| (&agent.meter, &agent.model));
         let effort = self.effort.filter(|_| agent.is_none());
-        let mut left = Line::new(mode_name(self.mode), mode_style(self.mode));
+        // Better nothing than a mode that turns out to be another.
+        let mode = if self.mode_is_known { mode_name(self.mode) } else { "" };
+        let mut left = Line::new(mode, mode_style(self.mode));
         // An amount that is cut off is a wrong amount, so all others make room for it.
         let most = place.width.saturating_sub(meter.line(0).width() + 3);
         let model = text::exact(model.rsplit('/').next().unwrap_or(model));
@@ -600,7 +602,7 @@ pub(super) fn mode_name(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "Plans only",
         PermissionMode::Auto => "Auto",
         PermissionMode::DontAsk => "Never asks",
-        PermissionMode::Bypass => "No limits",
+        PermissionMode::Bypass => "No questions",
     }
 }
 

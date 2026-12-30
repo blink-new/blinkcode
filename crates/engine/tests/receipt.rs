@@ -3,7 +3,7 @@
 mod support;
 
 use blinkcode_engine::Limits;
-use blinkcode_protocol::{Event, EventBody, Receipt, TurnOutcome};
+use blinkcode_protocol::{Command, Event, EventBody, GoalEnd, Receipt, TurnOutcome};
 use serde_json::json;
 use support::*;
 
@@ -91,7 +91,8 @@ async fn a_check_before_the_last_change_proves_nothing() {
     *stage.files.changing.lock().unwrap() = Some("changing".into());
     stage.attended = false;
     let made = receipt(&stage.play("go").await);
-    assert!(made.checks.is_empty() && made.unproved.is_empty());
+    assert!(made.checks.is_empty(), "{made:?}");
+    assert_eq!(made.unproved, ["`cargo test` ran before the last change, and nothing after it"]);
     assert_eq!(made.files.changed, 1);
     let note = stage.requests()[3].messages.last().unwrap().plain_text();
     assert!(note.contains("after the last change"), "{note}");
@@ -126,4 +127,37 @@ async fn an_answer_to_a_question_has_only_a_price() {
     let made = receipt(&stage.play("What is this?").await);
     assert!(made.checks.is_empty() && made.unproved.is_empty() && made.cost.is_some());
     assert_eq!(made.usage.input, 1_000);
+}
+
+/// With a failing test the goal is not reached, whatever the agent says, and the work goes on by
+/// itself until the test passes after the last change.
+#[tokio::test]
+async fn a_goal_is_reached_when_a_command_shows_it() {
+    let run = |id: &str, line: &str| call(&[(id, "Bash", &json!({"command": line}).to_string())]);
+    let stage = Stage::new([
+        run("a", "cargo test"),
+        say("All tests pass.\nGOAL: reached"),
+        // The words above are doubted once, before the round ends.
+        say("I was wrong, one fails.\nGOAL: reached"),
+        call(&[("b", "Edit", "{}")]),
+        run("c", "cargo test -q"),
+        say("Repaired.\nGOAL: reached"),
+    ])
+    .with(FakeTool::shell(&[("cargo test", "1 failed", 101), ("cargo test -q", "5 passed", 0)]))
+    .with(FakeTool::echo("Edit").writes());
+    let session = stage.start();
+    session.send(Command::Goal { words: "max $3 all tests pass".into() }).await;
+    let is_end = |body: &EventBody| matches!(body, EventBody::GoalEnded { .. });
+    let EventBody::GoalEnded { goal, end, reason, proved } = wait_for(&session, "the end", is_end).await.body
+    else {
+        unreachable!()
+    };
+    assert_eq!((end, proved), (GoalEnd::Reached, true), "{reason}");
+    assert_eq!(reason, "`cargo test -q` passed after the last change");
+    assert_eq!((goal.rounds, stage.requests().len()), (2, 6));
+    let second = stage.requests()[3].messages.last().unwrap().plain_text();
+    assert!(second.contains("`cargo test` failed when it ran last"), "{second}");
+    assert!(second.contains("<goal>\nall tests pass\n</goal>"), "{second}");
+    session.idle().await;
+    assert_eq!(stage.requests().len(), 6, "and then it is over");
 }
