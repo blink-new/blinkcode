@@ -18,8 +18,8 @@ use std::{
 
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen, Setup,
-    Theme, Trusted, end_by, picture, run, run_plain,
+    App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Options, Screen,
+    SessionReply, SessionWish, Setup, Theme, Trusted, end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -207,6 +207,13 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
 struct ThisFolder;
 
 impl Host for ThisFolder {
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        match wish {
+            SessionWish::Open(session) => Ok(SessionReply::Go(session.clone())),
+            _ => Err("There is only a recording here".into()),
+        }
+    }
+
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
         Ok(())
     }

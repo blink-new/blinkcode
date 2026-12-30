@@ -10,7 +10,12 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, commands::Choice, fuzzy, trust::Trusted};
+use crate::{
+    app::RESULTS,
+    commands::{Choice, SessionReply, SessionWish},
+    fuzzy,
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {

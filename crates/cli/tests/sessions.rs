@@ -1,0 +1,358 @@
+//! Saved sessions through the real program: going on, finding, naming, copying, exporting, and
+//! what other windows see.
+
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::{fs, path::PathBuf, process::Stdio, time::Duration};
+
+use blinkcode_testkit::{Key, Reply};
+use serde_json::{Value, json};
+use support::{person::*, *};
+use tokio::io::AsyncWriteExt;
+
+/// One run that is saved, and its id.
+async fn say_once(stage: &Stage, prompt: &str, answer: &str, more: &[&str]) -> String {
+    stage.model.push(Reply::text(answer));
+    let ended = stage.run(&[&["-p", prompt, "--output-format", "json"], more].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    ended.result()["session_id"].as_str().unwrap().to_owned()
+}
+
+async fn list(stage: &Stage, more: &[&str]) -> Vec<Value> {
+    let ended = stage.run(&[&["sessions", "list", "--json"], more].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    serde_json::from_str::<Value>(&ended.stdout).unwrap()["sessions"].as_array().unwrap().clone()
+}
+
+fn titles(sessions: &[Value]) -> Vec<&str> {
+    sessions.iter().map(|one| one["title"].as_str().unwrap()).collect()
+}
+
+/// Everything a request says, as one text.
+fn all_of(request: &Value) -> String {
+    request["messages"].as_array().unwrap().iter().map(text_of).collect::<Vec<_>>().join("\n")
+}
+
+fn file_of(stage: &Stage, id: &str) -> PathBuf {
+    let sessions = stage.home.path().join("blinkcode/data/sessions");
+    let folders = fs::read_dir(sessions).unwrap().flatten().map(|entry| entry.path());
+    folders.map(|folder| folder.join(format!("{id}.jsonl"))).find(|path| path.exists()).unwrap()
+}
+
+/// F-0494: by its id, the start of its id, its name and its file, also from another folder. A name
+/// that two have lists both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_opened_by_whatever_names_it() {
+    let stage = Stage::new([]).await;
+    let id = say_once(&stage, "look at the refunds", "Seen.", &["--name", "refund bug"]).await;
+    say_once(&stage, "something else", "Other.", &["--name", "twice"]).await;
+    say_once(&stage, "once more", "Other.", &["--name", "twice"]).await;
+    let file = file_of(&stage, &id);
+    let elsewhere = tempfile::tempdir().unwrap();
+    for (name, folder) in [
+        (id.as_str(), elsewhere.path()),
+        (&id[..12], stage.project.path()),
+        ("refund bug", stage.project.path()),
+        ("refund bug", elsewhere.path()),
+        (file.to_str().unwrap(), elsewhere.path()),
+    ] {
+        stage.model.push(Reply::text("Going on."));
+        let mut program = stage.command(&["-p", "go on", "--resume", name]);
+        program.current_dir(folder);
+        let ended = stage.end(program, None).await;
+        assert_eq!(ended.code, Some(0), "--resume {name}: {}", ended.stderr);
+        let asked = stage.asked().pop().unwrap();
+        assert!(all_of(&asked).contains("look at the refunds"), "--resume {name}: {asked}");
+    }
+    let unclear = stage.run(&["-p", "go on", "--resume", "twice"]).await;
+    assert_eq!(unclear.code, Some(2), "{}", unclear.stderr);
+    assert_eq!(unclear.stderr.matches("  twice  ").count(), 2, "{}", unclear.stderr);
+    let nothing = stage.run(&["-p", "go on", "--resume", "no such thing"]).await;
+    assert_eq!(nothing.code, Some(2));
+}
+
+/// F-0493, F-0502: the last one of this folder goes on, and a copy leaves it byte for byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_session_goes_on_and_a_copy_leaves_it_alone() {
+    let stage = Stage::new([]).await;
+    say_once(&stage, "the first one", "One.", &[]).await;
+    let second = say_once(&stage, "the second one", "Two.", &[]).await;
+    say_once(&stage, "go on", "Three.", &["--continue"]).await;
+    let said = all_of(stage.asked().last().unwrap());
+    assert!(said.contains("the second one") && !said.contains("the first one"), "{said}");
+
+    let before = fs::read(file_of(&stage, &second)).unwrap();
+    let copy = say_once(&stage, "another way", "Four.", &["--resume", &second, "--fork-session"]).await;
+    assert_ne!(copy, second);
+    assert!(all_of(stage.asked().last().unwrap()).contains("the second one"));
+    assert_eq!(fs::read(file_of(&stage, &second)).unwrap(), before);
+}
+
+/// F-0076: listed, exported, brought in on another machine with the same messages, archived,
+/// deleted and brought back, all from the shell.
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_managed_from_the_shell() {
+    let stage = Stage::new([]).await;
+    let id = say_once(&stage, "count the refunds", "There are seven.", &[]).await;
+    say_once(&stage, "paint it blue", "Painted.", &[]).await;
+    assert_eq!(titles(&list(&stage, &[]).await), ["paint it blue", "count the refunds"]);
+    assert_eq!(titles(&list(&stage, &["seven"]).await), ["count the refunds"]);
+    assert_eq!(stage.run(&["sessions", "rename", &id, "refunds"]).await.code, Some(0));
+
+    let file = stage.project.path().join("out.json");
+    let export = ["sessions", "export", "refunds", "--output", file.to_str().unwrap()];
+    assert_eq!(stage.run(&export).await.code, Some(0));
+    let again = stage.run(&export).await;
+    assert_eq!(again.code, Some(1), "never over a file");
+    let other = Stage::new([]).await;
+    let brought = other.run(&["sessions", "import", file.to_str().unwrap()]).await;
+    assert_eq!(brought.code, Some(0), "{}", brought.stderr);
+    say_once(&other, "and now?", "Eight.", &["--resume", brought.stdout.trim()]).await;
+    let said = all_of(other.asked().last().unwrap());
+    assert!(said.contains("count the refunds") && said.contains("There are seven."), "{said}");
+    assert_eq!(titles(&list(&other, &[]).await), ["refunds"]);
+
+    assert_eq!(stage.run(&["sessions", "archive", "refunds"]).await.code, Some(0));
+    assert_eq!(titles(&list(&stage, &[]).await), ["paint it blue"]);
+    assert_eq!(titles(&list(&stage, &["--archived"]).await), ["refunds"]);
+    assert_eq!(stage.run(&["sessions", "unarchive", &id]).await.code, Some(0));
+
+    let unasked = stage.run(&["sessions", "delete", &id]).await;
+    assert_eq!(unasked.code, Some(2), "nobody was there to ask");
+    assert_eq!(stage.run(&["sessions", "delete", &id, "--yes"]).await.code, Some(0));
+    assert_eq!(titles(&list(&stage, &[]).await), ["paint it blue"]);
+    assert_eq!(stage.run(&["-p", "x", "--resume", &id]).await.code, Some(2));
+    assert_eq!(stage.run(&["sessions", "undelete", &id]).await.code, Some(0));
+    assert_eq!(list(&stage, &[]).await.len(), 2);
+    assert_eq!(stage.run(&["sessions", "delete", &id, "--yes", "--now"]).await.code, Some(0));
+    let left =
+        fs::read_dir(file_of(&stage, list(&stage, &[]).await[0]["id"].as_str().unwrap()).parent().unwrap());
+    assert!(!left.unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().contains(&id)));
+}
+
+/// F-0506, F-0507: Markdown has every prompt and answer. Without contents, no word is left, and no
+/// key that was typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_is_saved_for_people_or_without_its_contents() {
+    let stage = Stage::new([]).await;
+    let id = say_once(&stage, "my key is hunter2-hunter2", "I keep no keys.", &[]).await;
+    say_once(&stage, "good, thanks", "You're welcome.", &["--resume", &id]).await;
+    let text = stage.run(&["sessions", "export", &id]).await.stdout;
+    for said in ["my key is hunter2-hunter2", "I keep no keys.", "good, thanks", "You're welcome."] {
+        assert!(text.contains(said), "{said:?} is not in\n{text}");
+    }
+    let shape = stage.run(&["sessions", "export", &id, "--without-contents"]).await.stdout;
+    let shape = serde_json::from_str::<Value>(&shape).unwrap().to_string();
+    assert!(!shape.contains("hunter2") && !shape.contains("keys") && !shape.contains("welcome"), "{shape}");
+}
+
+/// F-0505: with 30 days set, a session of 31 days is gone after a start. Without it none goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_sessions_go_only_when_a_time_is_set() {
+    let stage = Stage::new([]).await;
+    let old = say_once(&stage, "long ago", "Yes.", &[]).await;
+    let path = file_of(&stage, &old);
+    let then = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    fs::File::options().append(true).open(&path).unwrap().set_modified(then).unwrap();
+    let is_deleted = || async { list(&stage, &["--deleted"]).await.len() == 1 };
+    let start = |more: Vec<String>| {
+        let stage = &stage;
+        async move {
+            let more: Vec<&str> = more.iter().map(String::as_str).collect();
+            let terminal = open(stage, &more, &[]);
+            terminal.wait_for("Ask for anything").unwrap();
+            terminal
+        }
+    };
+    let terminal = start(vec![]).await;
+    assert_eq!(leave(terminal), 0);
+    assert!(!is_deleted().await, "nothing was set");
+    let terminal = start(vec!["--settings".into(), r#"{"sessions": {"keepDays": 30}}"#.into()]).await;
+    for _ in 0..100 {
+        if is_deleted().await {
+            break;
+        }
+    }
+    assert!(is_deleted().await);
+    assert_eq!(leave(terminal), 0);
+}
+
+/// F-0501, F-0502, F-0503, F-0506: a name, a copy, a file and a new start, from inside a session.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_named_copied_saved_and_left_from_inside() {
+    let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight."), Reply::text("Nine.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "count them");
+    terminal.wait_for("Seven.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    say(&terminal, "/rename the count");
+    terminal.wait_for("It is called “the count” now").unwrap();
+    say(&terminal, "/export");
+    terminal.wait_for("the-count.md").unwrap();
+    let text = stage.read("the-count.md");
+    assert!(text.contains("count them") && text.contains("Seven."), "{text}");
+
+    say(&terminal, "/fork");
+    terminal
+        .wait_until("the copy", |screen| screen.contains("count them") && screen.contains("Seven."))
+        .unwrap();
+    wait_for_sessions(&stage, 2).await;
+    say(&terminal, "count again");
+    terminal.wait_for("Eight.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert!(all_of(&stage.asked()[1]).contains("count them"), "the copy has the history");
+
+    say(&terminal, "/clear");
+    terminal
+        .wait_until("a new start", |screen| !screen.contains("Eight.") && screen.contains("Ask for"))
+        .unwrap();
+    say(&terminal, "something new");
+    terminal.wait_for("Nine.").unwrap();
+    assert!(!all_of(&stage.asked()[2]).contains("count"), "{}", stage.asked()[2]);
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+
+    // Back to the first one by its name. A name nobody has takes nobody away from here.
+    say(&terminal, "/resume nobody has this");
+    terminal.wait_for("no session").unwrap();
+    say(&terminal, "/resume the count");
+    terminal
+        .wait_until("the first one", |screen| screen.contains("Seven.") && !screen.contains("Nine."))
+        .unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(list(&stage, &[]).await.len(), 3);
+}
+
+async fn wait_for_sessions(stage: &Stage, count: usize) {
+    for _ in 0..200 {
+        if list(stage, &[]).await.len() == count {
+            return;
+        }
+    }
+    panic!("{:?}", titles(&list(stage, &[]).await));
+}
+
+async fn agents(stage: &Stage) -> Vec<Value> {
+    let ended = stage.run(&["agents", "--json"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    serde_json::from_str::<Value>(&ended.stdout).unwrap()["agents"].as_array().unwrap().clone()
+}
+
+async fn wait_for_agent(stage: &Stage, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..200 {
+        if let Some(one) = agents(stage).await.into_iter().find(|one| is_so(one)) {
+            return one;
+        }
+    }
+    panic!("no session that {what}: {:?}", agents(stage).await);
+}
+
+/// F-0263, F-0635, F-0636: a session in one window waits for a yes. The shell sees it and for what,
+/// gives the answer, says more, and stops it. Afterwards it can go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_sees_answers_and_stops_a_session_in_a_window() {
+    let stage = Stage::new([]).await;
+    let write = json!({"file_path": "note.txt", "content": "here\n"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Write", write)]));
+    stage.model.push(Reply::text("Written."));
+    assert_eq!(agents(&stage).await, Vec::<Value>::new());
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "write a note");
+    let one = wait_for_agent(&stage, "waits", |one| one["state"] == "needs_you").await;
+    let id = one["id"].as_str().unwrap();
+    assert_eq!((one["title"].as_str(), one["open"].as_bool()), (Some("write a note"), Some(true)));
+    assert_eq!(one["waits_for"][0]["title"], "Write note.txt");
+    let asked = stage.run(&["agents", "answer", id]).await;
+    assert_eq!(asked.code, Some(2));
+    assert!(asked.stderr.contains("Write note.txt"), "{}", asked.stderr);
+    assert!(!stage.project.path().join("note.txt").exists());
+
+    let answered = stage.run(&["agents", "answer", id, "yes"]).await;
+    assert_eq!(answered.code, Some(0), "{}", answered.stderr);
+    terminal.wait_for("Written.").unwrap();
+    assert_eq!(stage.read("note.txt"), "here\n");
+    wait_for_agent(&stage, "is done", |one| one["state"] == "done").await;
+
+    // It works, and is stopped from outside.
+    let gate = Reply::text("never seen").with_pause(Duration::from_secs(60)).split_every(1);
+    stage.model.push(gate);
+    assert_eq!(stage.run(&["agents", "say", id, "now", "think"]).await.code, Some(0));
+    terminal.wait_for("› now think").unwrap();
+    wait_for_agent(&stage, "works", |one| one["state"] == "works").await;
+    let stopped = stage.run(&["agents", "stop", id]).await;
+    assert_eq!(stopped.code, Some(0), "{}", stopped.stderr);
+    wait_for_agent(&stage, "is stopped", |one| one["state"] == "stopped").await;
+    let shown = stage.run(&["agents", "show", id]).await.stdout;
+    assert!(shown.contains("write a note") && shown.contains("Written."), "{shown}");
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(agents(&stage).await, Vec::<Value>::new());
+
+    say_once(&stage, "go on", "Going on.", &["--resume", id]).await;
+    assert!(all_of(stage.asked().last().unwrap()).contains("now think"));
+}
+
+/// F-0510: while one program has a session, a second one is told so and can copy it.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_programs_never_write_one_session() {
+    let stage = Stage::new([Reply::text("First.")]).await;
+    let mut program =
+        stage.command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    let mut holder = program.stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = holder.stdin.take().unwrap();
+    stdin.write_all(format!("{}\n", said("hold it")).as_bytes()).await.unwrap();
+    let one =
+        wait_for_agent(&stage, "is done", |one| one["state"] == "done" && one["line"] == "First.").await;
+    let id = one["id"].as_str().unwrap();
+    let before = fs::read(file_of(&stage, id)).unwrap();
+    let refused = stage.run(&["-p", "me too", "--resume", id]).await;
+    assert_eq!(refused.code, Some(2));
+    assert!(refused.stderr.contains("open in another program"), "{}", refused.stderr);
+    let copy = say_once(&stage, "me too", "Second.", &["--resume", id, "--fork-session"]).await;
+    assert_ne!(copy, id);
+    assert_eq!(fs::read(file_of(&stage, id)).unwrap(), before);
+    let deleted = stage.run(&["sessions", "delete", id, "--yes"]).await;
+    assert_eq!(deleted.code, Some(1), "{}", deleted.stderr);
+    drop(stdin);
+    assert_eq!(ended(holder).await.code, Some(0));
+}
+
+/// F-0511: cut at any byte, a session opens with all its whole lines.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_file_opens_with_everything_before_the_cut() {
+    let stage = Stage::new([]).await;
+    let id = say_once(&stage, "the only question", "The only answer.", &[]).await;
+    let path = file_of(&stage, &id);
+    let whole = fs::read(&path).unwrap();
+    for cut in [whole.len() - 1, whole.len() - 40, whole.len() / 2] {
+        fs::write(&path, &whole[..cut]).unwrap();
+        fs::remove_file(path.with_extension("idx")).ok();
+        say_once(&stage, "still there?", "Yes.", &["--resume", &id]).await;
+        let said = all_of(stage.asked().last().unwrap());
+        assert!(said.contains("still there?"), "{said}");
+        let lines = whole[..cut].iter().filter(|byte| **byte == b'\n').count();
+        let kept = fs::read_to_string(&path).unwrap();
+        let first: Vec<&str> = std::str::from_utf8(&whole).unwrap().lines().take(lines).collect();
+        assert!(kept.starts_with(&first.join("\n")), "cut at {cut}");
+    }
+}
+
+/// F-0495: from inside a session, a word of an old one finds it, and Enter opens it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_finds_an_old_session_and_shows_where_it_was_said() {
+    let stage = Stage::new([]).await;
+    say_once(&stage, "first the login", "The cookie was marzipan.", &[]).await;
+    say_once(&stage, "then the logout", "Fine.", &[]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Ask for anything").unwrap();
+    terminal.type_text("/resume marzipan").unwrap();
+    terminal.wait_until("the one that fits", |screen| screen.contains("first the login")).unwrap();
+    let screen = terminal.screen();
+    assert!(screen.contains("The cookie was") && !screen.contains("then the logout"), "{screen}");
+    terminal.press(Key::Enter).unwrap();
+    let is_open = |screen: &str| screen.contains("The cookie was marzipan.") && !screen.contains("/resume");
+    terminal.wait_until("the old session", is_open).unwrap();
+    assert_eq!(leave(terminal), 0);
+}

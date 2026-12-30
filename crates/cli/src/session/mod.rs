@@ -37,7 +37,7 @@ use tempfile::TempDir;
 use crate::{
     exit::Exit,
     headless::args::{RunArgs, split_rules},
-    out,
+    out, sessions,
 };
 use around::Around;
 use careful::{CarefulPermissions, NoCommands};
@@ -521,9 +521,7 @@ fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, Failu
     let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
-        // A whole id needs no search.
-        let exact = text.parse::<SessionId>().ok().filter(|id| store.read(id).is_ok());
-        Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
+        Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
         Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)

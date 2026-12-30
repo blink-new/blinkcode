@@ -15,7 +15,7 @@ use super::clipboard::Copied;
 use crate::{
     app::Look,
     attach::Dropped,
-    commands::Choice,
+    commands::{Choice, SessionReply},
     trust::{HeldBack, Trusted},
 };
 
