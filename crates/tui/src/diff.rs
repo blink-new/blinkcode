@@ -114,7 +114,7 @@ impl Diff {
             if index > 0 {
                 out.push(Line::new(&format!("{:>digits$}", "⋯"), SOFT));
             }
-            hidden += hunk.rows(width, digits, language, begin + limit, out);
+            hidden += hunk.rows(width, digits, language, begin.saturating_add(limit), out);
         }
         if hidden > 0 {
             let line = Line::new(&format!("{:digits$}  {hidden} more lines", ""), SOFT);

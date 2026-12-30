@@ -35,6 +35,9 @@ pub struct Replay {
     pub cwd: Option<PathBuf>,
     /// The highest turn number so far.
     pub turn: u64,
+    /// How many agents were started, also in turns that were rewound, so that new ones get
+    /// names of their own.
+    pub agents: u64,
     /// Everything that was spent in this session, rewound turns and subagents included, by
     /// model. A budget goes on counting from here. What a fork copied was paid for in the
     /// session it comes from, and is not in it.
@@ -266,6 +269,7 @@ impl Replay {
                 self.model = Some(model.clone());
                 self.permission_mode = Some(*permission_mode);
             }
+            Some(EventBody::AgentStarted { .. }) => self.agents += 1,
             Some(EventBody::TurnStarted { turn }) => self.turn = self.turn.max(*turn),
             Some(EventBody::ModelChanged { model }) if ours => self.model = Some(model.clone()),
             Some(EventBody::EffortChanged { effort }) if ours => self.effort = Some(*effort),

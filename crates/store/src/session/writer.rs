@@ -213,6 +213,16 @@ impl SessionWriter {
         self.inner.shared.paths.id()
     }
 
+    /// The session file, for hooks that read it. It is there from the first event on.
+    pub fn path(&self) -> PathBuf {
+        self.paths().log()
+    }
+
+    /// Where long outputs of tools go. Deleted with the session. Made by whoever writes first.
+    pub fn output_folder(&self) -> PathBuf {
+        self.paths().outputs()
+    }
+
     pub(crate) fn paths(&self) -> &Paths {
         &self.inner.shared.paths
     }

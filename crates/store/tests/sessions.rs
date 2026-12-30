@@ -61,14 +61,21 @@ fn resuming_goes_on_where_it_stopped() {
     add(&session, assistant("hi"));
     add(&session, spent("model-a", 5, Some(0.25)));
     add(&session, EventBody::ModelChanged { model: "model-b".into() });
+    let helper = |name: &str| EventBody::AgentStarted {
+        id: name.into(),
+        name: name.into(),
+        model: "model-c".into(),
+        task: "help".into(),
+    };
+    add(&session, helper("helper"));
     let agent = session.append(Some("helper"), spent("model-c", 7, None)).unwrap();
     assert_eq!(agent.unsaved, None);
     let _ = session.append(Some("helper"), assistant("from the helper")).unwrap();
     drop(session);
 
     let session = place.store.resume(&id).unwrap();
-    assert_eq!(session.last_seq(), 8);
-    assert_eq!(add(&session, user("again")), 9);
+    assert_eq!(session.last_seq(), 9);
+    assert_eq!(add(&session, user("again")), 10);
     let reader = session.reader().unwrap();
     assert_eq!(reader.recovery(), &Default::default());
     let state = reader.replay(None).unwrap();
@@ -79,7 +86,8 @@ fn resuming_goes_on_where_it_stopped() {
     assert_eq!((state.spent["model-c"].usage.output, state.spent["model-c"].reported), (7, false));
     assert_eq!(said(&reader.replay(Some("helper")).unwrap().messages), ["Assistant: from the helper"]);
     let prompts: Vec<_> = reader.prompts().unwrap().into_iter().map(|p| (p.seq, p.text)).collect();
-    assert_eq!(prompts, [(3, "hello".into()), (9, "again".into())]);
+    assert_eq!(prompts, [(3, "hello".into()), (10, "again".into())]);
+    assert_eq!(state.agents, 1, "STATE-190: the next agent gets a name of its own");
 }
 
 /// STATE-151, STATE-157: a finished call keeps its result, a cut off one says so.
