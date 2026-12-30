@@ -18,6 +18,11 @@
   (literal "/dev/dtracehelper"))
 (allow file-write-data (subpath "/dev/fd"))
 
+; The bash of macOS keeps here-documents in a file here for a moment, whatever TMPDIR says. It
+; only takes a folder that looks writable.
+(allow file-write-data (literal "/private/var/tmp"))
+(allow file-write* (regex #"^/private/var/tmp/sh-thd-[0-9]+$"))
+
 ; Terminals that a command makes itself.
 (allow pseudo-tty)
 (allow file-write* file-ioctl (literal "/dev/ptmx"))

@@ -4,7 +4,34 @@ Made by `bench/` from its result files; don't edit it by hand. What isn't measur
 
 ## Tasks solved with the same open model
 
-**Not measured yet.** No paid run has been made.
+{solved}
+### How it is measured
+
+- **Every harness gets the same** model, provider, effort, time, machine and network. A proxy outside the containers sets the first three, counts tokens and dollars the same way for all, and takes out tools that would search the web from the provider's side.
+- **[Harbor](https://github.com/harbor-framework/harbor) runs everything:** the task's own container, Harbor's own adapter for each rival, the task's own grader. Nothing of a task is changed.
+- **The tasks** were written down with a hash before any tuning: [`tasks.json`](../bench/sets/tasks.json). The held-out ones are the other DeepSWE tasks and all of Terminal-Bench 4.1. Nobody looks at them, or at public runs of them.
+- **Every trial counts.** A harness that crashes or runs out of time gets 0. A failure of the provider or the machine is tried again, at most twice, by one rule for all that doesn't look at the result, and has a column of its own.
+- **The solve rate** is the mean over the tries of a task, the tasks of a benchmark, and the two benchmarks. The comparisons with Claude Code and OpenCode were named before the run; the others are secondary.
+- **The test** pairs the harnesses by task and flips the sign of whole tasks, 10,000 times. The interval draws whole tasks, also 10,000 times. Holm's method corrects the two named comparisons.
+- **The words follow the numbers.** Within 5 points on both sides counts as about the same. A wider interval around 0 allows no ranking.
+- **A looked-up answer counts as failed.** Terminal-Bench tasks allow the internet, and their solutions are public. Every solved trial is searched for signs of that, a person reads those that show one, and until then the run has no result.
+
+**What isn't known:** whether a model has seen a public task while it was trained.
+
+### Repeat it
+
+On Linux with Docker and [uv](https://docs.astral.sh/uv/). The first command only prints what the run would cost and how long it would take. The second one pays, stops at the limits you give it, and goes on where it stopped when you start it again.
+
+```sh
+cd bench
+export DEEPSEEK_API_KEY=...
+run="uv run --group harbor python -m blinkcode_bench.compare --set development --model deepseek-v4.1-flash-1214 --effort high --repeats 3 --out runs/dev-1"
+$run
+$run --limit DOLLARS --hours HOURS --spend
+uv run python -m blinkcode_bench.report --add runs/dev-1
+```
+
+Without a key and without cost, the same way with a scripted model: `uv run --group harbor python -m blinkcode_bench.prove --out /tmp/proof`.
 
 ## Speed
 
