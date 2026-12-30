@@ -7,7 +7,7 @@
   ],
   "notes": "Changing the effort in the middle of a session breaks the prompt cache.",
   "formats": ["chat", "messages", "responses"],
-  "effort": { "values": ["low", "high", "max"], "instead": { "minimal": "low", "medium": "high", "xhigh": "max" } },
+  "effort": { "values": ["low", "high", "max"] },
   "thinking": "always",
   "temperature": "fixed",
   "replay": "required",
