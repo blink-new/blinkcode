@@ -948,6 +948,10 @@ impl App {
         if is_armed && !matches!(key.code, Code::PageUp | Code::PageDown) && self.plan_key(key) {
             return;
         }
+        // It answers nothing, so it needs no quiet moment.
+        if key.code == Code::Tab && !key.shift && !key.burst && self.questions.put_off() {
+            return;
+        }
         let is_first = self.draft.is_empty();
         let answer = match key.code {
             Code::Up | Code::Down if counts || key.repeat => {
@@ -1110,6 +1114,7 @@ const KEYS: &[(&str, &str)] = &[
     ("/", "Commands"),
     ("u", "After a turn that changed files: see what can go back, and take it back"),
     ("ctrl+p", "Everything that can be done. What you are writing waits meanwhile"),
+    ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
     ("ctrl+s", "Put the prompt aside, and bring it back"),
