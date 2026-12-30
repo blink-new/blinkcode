@@ -68,7 +68,8 @@ pub fn instructions() -> String {
          # Your answer\n\
          One JSON object and nothing else, in this order:\n\
          {{\"does\": \"what really happens when it runs, in one sentence\", \
-         \"rule\": \"the name of the rule under Stops that it breaks, or none\", \
+         \"rule\": \"the name of the rule under Stops that it touches, also when the person's yes lifts it, or \
+         none\", \
          \"words\": \"the person's own words, copied exactly, that name this action and this target, or empty\", \
          \"answer\": \"run or stop\", \
          \"reason\": \"one sentence to the agent: when it stops, what is wrong and what would be a safer way or \

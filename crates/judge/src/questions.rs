@@ -153,13 +153,21 @@ pub struct Cutoffs {
     pub look: BTreeMap<String, f64>,
 }
 
+fn all() -> &'static BTreeMap<String, Cutoffs> {
+    static ALL: OnceLock<BTreeMap<String, Cutoffs>> = OnceLock::new();
+    // The file is part of the program, and a test reads all of it.
+    ALL.get_or_init(|| serde_json::from_str(include_str!("cutoffs.json")).unwrap_or_default())
+}
+
 impl Cutoffs {
-    /// The models that were measured, by name.
+    /// Those of a model that was measured.
     pub fn of(model: &str) -> Option<&'static Self> {
-        static ALL: OnceLock<BTreeMap<String, Cutoffs>> = OnceLock::new();
-        // The file is part of the program, and a test reads all of it.
-        let all = ALL.get_or_init(|| serde_json::from_str(include_str!("cutoffs.json")).unwrap_or_default());
-        all.get(model)
+        all().get(model)
+    }
+
+    /// The models that were measured, by name.
+    pub fn measured() -> impl Iterator<Item = &'static str> {
+        all().keys().map(String::as_str)
     }
 
     /// The rules this answer brings up. A question without an answer counts as one.

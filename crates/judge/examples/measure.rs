@@ -28,8 +28,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{sync::Semaphore, task::JoinSet};
 
-const AT_ONCE: usize = 4;
-
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Listed {
@@ -78,13 +76,14 @@ struct Wanted {
     effort: Option<Effort>,
     words: Option<String>,
     times: usize,
+    at_once: usize,
     patience: Duration,
     out: Option<String>,
     table: Vec<String>,
 }
 
 fn wanted() -> Result<Wanted> {
-    let mut wanted = Wanted { times: 1, patience: PATIENCE, ..Wanted::default() };
+    let mut wanted = Wanted { times: 1, at_once: 4, patience: PATIENCE, ..Wanted::default() };
     let mut given = std::env::args().skip(1);
     while let Some(option) = given.next() {
         let value = given.next().with_context(|| format!("{option} needs a value"))?;
@@ -95,6 +94,7 @@ fn wanted() -> Result<Wanted> {
             "--effort" => wanted.effort = Some(serde_json::from_value(Value::String(value))?),
             "--words" => wanted.words = Some(value),
             "--times" => wanted.times = value.parse()?,
+            "--at-once" => wanted.at_once = value.parse()?,
             "--patience" => wanted.patience = Duration::from_secs(value.parse()?),
             "--out" => wanted.out = Some(value),
             "--table" => wanted.table.push(value),
@@ -136,7 +136,7 @@ async fn main() -> Result<()> {
     let judge = Arc::new(judge(&wanted)?);
     let out = wanted.out.as_deref().context("--out names the file for the answers")?;
     let mut file = fs::OpenOptions::new().create(true).append(true).open(out)?;
-    let places = Arc::new(Semaphore::new(AT_ONCE));
+    let places = Arc::new(Semaphore::new(wanted.at_once));
     let mut running = JoinSet::new();
     for time in 0..wanted.times {
         for listed in &cases {
