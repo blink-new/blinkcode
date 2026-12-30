@@ -205,6 +205,8 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **Company policy** is `managed.json`, then `managed.d/*.json` in order of name. Device management can deliver the same settings: on macOS a configuration profile for the preference domain `new.blink.blinkcode`, with the same keys or with JSON in one key `Settings`; on Windows JSON in the text value `Settings` of `HKLM\SOFTWARE\Policies\Blinkcode`. It holds settings nobody can change, and under `policy` limits: models, providers, zero data retention, permission modes, sandbox, MCP servers, plugins, spending, versions. Several sources only ever add limits. `BLINKCODE_POLICY` can name one more folder, a program that starts us can pass a policy, and `HKCU\SOFTWARE\Policies\Blinkcode` is read too: of these only the limits count as the company's, and other settings count like environment variables.
 
+**Secrets of the person** go to one command and nowhere else: [secrets.md](secrets.md). `engine/src/secrets.rs` keeps them, `Session::give_secret` is the only way in, and `CommandRunner::start_with_secrets` the only way out. Every text of a session passes one `Masker`, which learns each value before anything else happens.
+
 ## MCP servers
 
 - One set of connections for the whole program: agents share it. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.

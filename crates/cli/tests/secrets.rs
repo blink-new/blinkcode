@@ -203,6 +203,26 @@ async fn no_list_of_programs_shows_it() {
     assert!(results(&stage)[0].contains("had it"), "{:?}", results(&stage));
 }
 
+/// A command in the background can't look into the one that has it. Outside of the sandbox the system
+/// lets every program of the person do that, which shows that the test looks at the right place.
+#[tokio::test]
+async fn no_command_beside_it_can_look_into_it() {
+    for (reason, is_seen) in [(None, false), (Some("the test wants it"), true)] {
+        let stage = stage().await;
+        let look = "until [ -e started ]; do sleep 0.05; done; \
+                    (cat /proc/[0-9]*/environ; ps axwwE) 2>/dev/null | tr '\\0' '\\n' > seen; touch go";
+        let mut beside = json!({"command": look, "run_in_background": true});
+        if let Some(reason) = reason {
+            beside["unconfined_reason"] = json!(reason);
+        }
+        let wait = "touch started; until [ -e go ]; do sleep 0.05; done; echo \"${STRIPE_KEY:0:3}\"";
+        play(&stage, &[], &[("Bash", beside), with_secret(wait)]).await;
+        let seen = stage.read("seen");
+        assert!(!seen.is_empty());
+        assert_eq!(seen.contains(VALUE), is_seen, "with the reason {reason:?}");
+    }
+}
+
 /// F-0692. Without it the run ends at once, with the name and what to do.
 #[tokio::test]
 async fn a_missing_secret_ends_the_run_with_its_name() {
