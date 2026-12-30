@@ -1,0 +1,2 @@
+{"seq": 1, "at": 1798000000000, "type": "session_started", "session_id": "ses_1", "cwd": "/home/ada/code/orders", "model": "deepseek/deepseek-v4.1-flash", "permission_mode": "default", "version": "0.1.0"}
+{"seq": 2, "at": 1798000000000, "type": "effort_changed", "effort": "high"}

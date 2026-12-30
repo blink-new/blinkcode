@@ -94,12 +94,15 @@ impl Account {
         }
     }
 
+    /// Sends something that must not be sent twice, such as a code that works once.
+    pub(crate) async fn post(&self, address: &Url, body: &Value) -> Result<Value, AccountError> {
+        let request = self.net.client(address.as_str()).await?.post(address.clone());
+        let request = request.header("content-type", "application/json").body(body.to_string());
+        Ok(self.send(address, request).await?.1)
+    }
+
     /// One request, one JSON answer. It never repeats by itself.
-    pub(crate) async fn send(
-        &self,
-        address: &Url,
-        request: RequestBuilder,
-    ) -> Result<(u16, Value), AccountError> {
+    async fn send(&self, address: &Url, request: RequestBuilder) -> Result<(u16, Value), AccountError> {
         let network = |error| AccountError::Network(self.net.explain(address.as_str(), &error));
         let client = concat!("blink-code/", env!("CARGO_PKG_VERSION"));
         let request = request.header("x-blink-client", client).timeout(ANSWER_TIME);
