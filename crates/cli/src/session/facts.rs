@@ -7,6 +7,8 @@ use blinkcode_config::{Attribution, Config, Instructions};
 use blinkcode_engine::Opening;
 use tokio::process::Command;
 
+use super::{Draft, Ground};
+
 /// A repository on a slow disk must not hold up the start.
 const GIT_TIME: Duration = Duration::from_secs(1);
 const GIT_LINES: usize = 20;
@@ -14,7 +16,14 @@ const GIT_LINES: usize = 20;
 const SUBJECT: usize = 100;
 const MADE_WITH: &str = "Made with Blink Code (https://github.com/blink-new/blinkcode)";
 
-pub fn opening(cwd: &Path, attended: bool) -> Opening {
+/// What the conversation begins with. The state of the repository comes when it is known.
+pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
+    draft.options.opening = Some(Beginning::of(ground).text(&ground.instructions, &ground.config));
+    let (folder, attribution) = (ground.cwd.clone(), ground.config.settings().attribution.clone());
+    draft.options.opening_rest = Some(Box::pin(async move { repository(&folder, &attribution).await }));
+}
+
+fn opening(cwd: &Path, attended: bool) -> Opening {
     Opening {
         date: today(),
         cwd: cwd.display().to_string(),
@@ -33,6 +42,15 @@ pub struct Beginning {
 }
 
 impl Beginning {
+    pub fn of(ground: &Ground<'_>) -> Self {
+        let mut opening = opening(&ground.cwd, ground.attended);
+        opening.added_folders = ground.roots[2..].iter().map(|root| root.display().to_string()).collect();
+        // Two of a hundred tokens for the list, however many skills there are.
+        let window = ground.provider.client.model(&ground.provider.model).window().0;
+        let room = usize::try_from(window / 50 * 4).unwrap_or(usize::MAX);
+        Self { opening, skills: ground.found.skill_list(room).0 }
+    }
+
     pub fn text(&self, instructions: &Instructions, config: &Config) -> String {
         let within = |mark: &str, text: &str| match text.trim() {
             "" => String::new(),
