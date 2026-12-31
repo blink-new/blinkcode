@@ -77,12 +77,7 @@ pub async fn connect(
     }
     config.policy().workspace(chosen.workspace_id.as_deref().unwrap_or("of this key")).map_err(usage)?;
     let mut endpoint = Endpoint::blink().with_key(chosen.key.clone());
-    let usual =
-        std::mem::replace(&mut endpoint.base_url, hosts.ai("").to_string().trim_end_matches('/').to_owned());
-    // Whoever answers at another address may read over the wish to keep nothing.
-    let is_blink = endpoint.base_url == usual || endpoint.stays_here();
-    endpoint.dialect.zero_retention &= is_blink;
-    endpoint.keeps_nothing = is_blink && own_providers::keeps_nothing(config, BLINK);
+    endpoint.base_url = hosts.ai("").to_string().trim_end_matches('/').to_owned();
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));

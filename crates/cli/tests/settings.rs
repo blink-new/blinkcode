@@ -511,19 +511,18 @@ async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
     assert_eq!(asked.len(), 3, "the agent asked nobody");
     assert!(asked[2].to_string().contains("only providers that keep nothing"), "{}", asked[2]);
 
-    // The company can vouch for Blink. Then each request asks for providers behind it that keep nothing,
-    // and Blink at another address is somebody else.
+    // Not even the company makes Blink one of them, and no address of it does.
     let vouches =
         json!({"providers": {"blink": {"keepsNothing": true}}, "policy": {"zeroDataRetentionOnly": true}});
     office.put("company/managed.json", vouches.to_string());
-    office.stage.model.push(Reply::text("Kept by nobody."));
-    let ended = office.run(&["-p", "hi", "--model", "a/model"]).await;
-    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Kept by nobody."), "{}", ended.stderr);
-    assert_eq!(office.stage.asked()[3]["provider"]["zdr"], true);
-    let elsewhere = [("BLINK_APIS_URL", Path::new("https://blink.example.com"))];
-    let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
-    assert_eq!(ended.code, Some(2), "{}", ended.stderr);
-    assert!(ended.stderr.contains("only providers that keep nothing"), "{}", ended.stderr);
+    for address in ["https://blink.example.com", &office.stage.model.url()] {
+        let elsewhere = [("BLINK_APIS_URL", Path::new(address))];
+        let ended = office.run_with(&["-p", "hi", "--model", "a/model"], &elsewhere).await;
+        assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+        assert!(ended.stderr.contains("Blink doesn't promise to keep nothing"), "{}", ended.stderr);
+        assert!(ended.stderr.contains("`keepsNothing` has no effect for Blink"), "{}", ended.stderr);
+    }
+    assert_eq!(office.stage.asked().len(), 3);
 }
 
 /// F-0109: one run without the question, and nothing of it is kept.

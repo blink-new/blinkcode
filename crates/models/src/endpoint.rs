@@ -87,7 +87,8 @@ pub struct Dialect {
     pub cache_marks: bool,
     /// Whether they are understood in Chat Completions, and where.
     pub chat_cache_marks: Marks,
-    /// Hands a request only to providers that keep nothing of it, when asked with `provider.zdr`.
+    /// A gateway that hands a request only to providers that keep nothing of it, when asked with
+    /// `provider.zdr`. That is no promise about the gateway itself.
     pub zero_retention: bool,
     /// Every earlier answer has to carry the field for reasoning, also when it is empty. Absent,
     /// the model's profile knows.
@@ -198,13 +199,6 @@ impl Dialect {
                     (known.map_or(name, |(_, ours)| *ours), value.clone())
                 }
             };
-            // Whether a gateway passes this wish on is a fact, and no server follows it because
-            // somebody says so here.
-            if in_snake_case(known) == "zero_retention" {
-                complaints
-                    .push(format!("`{name}` can't be set here. `keepsNothing` says that of a provider."));
-                continue;
-            }
             // One field at a time, so that a mistake in one doesn't cost the others.
             let mut all = serde_json::to_value(&*self).unwrap_or_default();
             all[in_snake_case(known)] = value;

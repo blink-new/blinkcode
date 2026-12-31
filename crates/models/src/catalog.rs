@@ -50,15 +50,13 @@ pub struct ModelInfo {
     /// It answers yes-or-no questions with probabilities, see `Client::decide`. It can't talk.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub decides: bool,
-    /// Whether it can be asked for in a way that nobody keeps what it is sent.
+    /// Whether a provider behind the gateway keeps nothing when asked for that. It says nothing about
+    /// the gateway itself, so nobody may be told that this model keeps nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keeps_nothing: Option<bool>,
     /// The smallest Blink plan that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    /// Whether at least one of its providers keeps nothing of a request.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub zero_retention: Option<bool>,
     /// Why it can't be used right now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
@@ -168,7 +166,6 @@ impl ModelInfo {
             // "some": there are providers that keep nothing, and only those are asked when we say so.
             keeps_nothing: row.text("zdr").map(|zdr| ["all", "some"].contains(&zdr)),
             plan: row.text("required_plan").map(str::to_owned),
-            zero_retention: row.text("zdr").map(|providers| providers != "none"),
             unavailable: (row.at("callable") == Some(&Value::Bool(false)))
                 .then(|| row.text("callable_reason").unwrap_or("not available").to_owned()),
             released: first(&["released"]).map(as_seconds),
@@ -479,7 +476,6 @@ fn overlay(below: Option<ModelInfo>, top: &ModelInfo) -> ModelInfo {
         decides: top.decides || below.decides,
         keeps_nothing: top.keeps_nothing.or(below.keeps_nothing),
         plan: top.plan.or(below.plan),
-        zero_retention: top.zero_retention.or(below.zero_retention),
         unavailable: top.unavailable.or(below.unavailable),
         released: top.released.or(below.released),
         retires: top.retires.or(below.retires),

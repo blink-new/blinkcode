@@ -84,11 +84,11 @@ The first of these decides:
 
 With `"zeroRetention": true` no request to a model goes to somebody who keeps anything of it. A company sets `policy.zeroDataRetentionOnly` in `managed.json` for the same, and nobody can switch that off.
 
-- **Blink and OpenRouter** are asked for it with every request (`provider.zdr`). A model that no such provider has is refused before anything is sent, with three that do, and the list of `/model` leaves it out.
-- **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such.
-- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. A server can't be made one that is asked through `compatibility`.
+- **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such. Whether another server on this computer hands requests on, the program can't see.
+- **A provider elsewhere** is refused before anything is sent, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. Under a company's rule only the company can say so, in its own file.
+- **Blink** is refused too, whatever the provider of the model promises, and `keepsNothing` has no effect for it: a request passes through Blink's gateway, which doesn't promise to keep nothing. The same goes for every other gateway until you say `keepsNothing` for the gateway itself. OpenRouter is then also asked with each request to hand it only to providers that keep nothing (`provider.zdr`).
 
-**Under a company's rule only the company's word counts.** A model on this computer can be used, and a provider for which the company's own file sets `keepsNothing`. That goes for Blink and OpenRouter too: `provider.zdr` binds the providers behind them, and what they keep themselves is for the company to judge. Once it has, `{"providers": {"blink": {"keepsNothing": true}}}` allows Blink, and each request still asks. Blink at another address (`BLINK_APIS_URL`) isn't covered by that.
+`/model` leaves out what would be refused.
 
 This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it. Under a company's rule there is no web search, because the services behind it may keep what is searched for.
 

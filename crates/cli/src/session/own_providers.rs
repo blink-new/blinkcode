@@ -3,6 +3,8 @@
 use blinkcode_config::{Config, Level, Protocol, Provider};
 use blinkcode_models::{Dialect, Endpoint, Format, Key, ReasoningStyle};
 
+use super::BLINK;
+
 /// The conversation itself, which no setting replaces.
 const OURS: [&str; 7] = ["model", "stream", "messages", "input", "instructions", "system", "tools"];
 
@@ -19,20 +21,17 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     };
     if let Some(own) = own {
         adjust(&mut endpoint, own);
-        endpoint.keeps_nothing = keeps_nothing(config, name);
+        endpoint.keeps_nothing = own.keeps_nothing == Some(true) && may_say_so(config, name);
     }
     Some(endpoint)
 }
 
-/// Whether somebody who may say so says that this provider keeps nothing. Where the company allows no
-/// others, that is the company alone.
-pub fn keeps_nothing(config: &Config, name: &str) -> bool {
-    let said = config.settings().providers.get(name).and_then(|own| own.keeps_nothing);
-    let may_say_so = !config.policy().zero_data_retention_only()
+/// Where the company allows only providers that keep nothing, it alone says of which one that is true.
+fn may_say_so(config: &Config, name: &str) -> bool {
+    !config.policy().zero_data_retention_only()
         || config
             .origin_at(&["providers", name, "keepsNothing"])
-            .is_some_and(|origin| origin.level == Level::Company);
-    said == Some(true) && may_say_so
+            .is_some_and(|origin| origin.level == Level::Company)
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
@@ -97,6 +96,9 @@ pub fn problems(config: &Config) -> Vec<String> {
     let mut found = Vec::new();
     for (name, own) in &config.settings().providers {
         found.extend(complaint(config, name));
+        if name == BLINK && own.keeps_nothing == Some(true) {
+            found.push("`keepsNothing` has no effect for Blink, which doesn't promise that.".to_owned());
+        }
         if own.api_key_helper.is_some() {
             found.push(format!("This version doesn't use `apiKeyHelper` of the provider `{name}` yet."));
         }

@@ -469,16 +469,17 @@ async fn each_family_gets_what_the_table_says() {
     }
 }
 
-/// F-0378: with `zeroRetention` every request asks for providers that keep nothing, whatever fields
-/// somebody adds. A model that has none, and a provider nobody can ask, are refused before anything
-/// is sent.
+/// F-0378: with `zeroRetention` nothing is sent to anybody who may keep it. Blink is refused whatever
+/// the provider of a model promises, a gateway counts when somebody says it of the gateway, and then
+/// each request asks the same of the providers behind it, whatever fields somebody adds.
 #[tokio::test]
 async fn only_providers_that_keep_nothing() {
-    let stage = Stage::new([Reply::text("Hi.")]).await;
-    let row = |id: &str, kept: &str| json!({"id": id, "context_window": 200_000, "zdr": kept, "supported_parameters": ["tools"]});
-    let listed = json!({"data": [row(MODEL, "some"), row(OTHER, "none")]});
-    stage.model.route("/api/v1/ai/models", Reply::json(listed));
-    let far = FakeModel::start([Reply::text("Kept by nobody.")]).await.unwrap();
+    let stage = Stage::new([]).await;
+    let row =
+        json!({"id": MODEL, "context_window": 200_000, "zdr": "all", "supported_parameters": ["tools"]});
+    stage.model.route("/api/v1/ai/models", Reply::json(json!({"data": [row]})));
+    let replies = [Reply::text("Kept by nobody."), Reply::text("Kept by nobody.")];
+    let far = FakeModel::start(replies).await.unwrap();
     let small = json!({"data": [{"id": "small", "context_length": 64_000}]});
     // A proxy gets the whole address.
     for place in ["http://lab.example/v1/models", "/v1/models"] {
@@ -489,48 +490,52 @@ async fn only_providers_that_keep_nothing() {
         provider.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         provider
     };
+    let gateway = json!({
+        "keepsNothing": true, "compatibility": {"zeroRetention": true},
+        "extraFields": {"provider": {"order": ["here"], "zdr": false}},
+    });
     settings(
         &stage,
         &json!({
             "zeroRetention": true,
-            "models": {MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}}},
             "providers": {
-                "blink": {"models": {"nickname": {"id": OTHER}}},
                 "here": {
                     "baseUrl": format!("{}/v1", far.url()), "models": {"handed-on": {"id": "big:cloud"}},
                 },
-                "lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true}))},
+                "lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true})),
+                "asked": provider(json!({"compatibility": {"zeroRetention": true}})),
+                "gateway": provider(gateway)},
         }),
     );
-    // The list is what says who keeps nothing.
     let listed = stage.run(&["models"]).await;
-    assert!(listed.stdout.contains(MODEL) && !listed.stdout.contains(OTHER), "{}", listed.stdout);
+    assert!(!listed.stdout.contains(MODEL), "{}", listed.stdout);
 
     // An address elsewhere is reached through a proxy, which this server plays.
     let run = async |model: &str| {
         let mut command = stage.command(&["-p", "go", "--model", model]);
-        command.env("HTTP_PROXY", far.url());
+        command.env("HTTP_PROXY", far.url()).env("OPENROUTER_API_KEY", "sk-or-test-0123456789");
         stage.end(command, None).await
     };
-    let ended = run(MODEL).await;
-    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
-    assert_eq!(asked(&stage)[0].body["provider"], json!({"order": ["here"], "zdr": true}));
+    // A name of the person's own doesn't hide that the server on this computer hands a model on.
+    let refused = [
+        (MODEL, "Blink"),
+        ("openrouter:a/b", "OpenRouter"),
+        ("lab:small", "lab"),
+        ("asked:small", "asked"),
+        ("here:handed-on", "here"),
+    ];
+    for (model, title) in refused {
+        let ended = run(model).await;
+        assert_ne!(ended.code, Some(0), "{model}");
+        let why = format!("{title} doesn't promise to keep nothing of a request, and `zeroRetention` is on.");
+        assert!(ended.stderr.contains(&why), "{}", ended.stderr);
+    }
+    let posted = || far.requests().into_iter().filter(|request| request.method == "POST").collect::<Vec<_>>();
+    assert_eq!((asked(&stage).len(), posted().len()), (0, 0), "nothing was sent, a list was at most read");
 
-    let ended = run(OTHER).await;
-    assert_ne!(ended.code, Some(0));
-    let why = format!("No provider of {OTHER} keeps nothing, and `zeroRetention` is on. These do: {MODEL}.");
-    assert!(ended.stderr.contains(&why), "{}", ended.stderr);
-    let ended = run("lab:small").await;
-    assert!(ended.stderr.contains("lab can't be asked to keep nothing"), "{}", ended.stderr);
-    // A name of the person's own hides neither a model without such a provider nor one that the server
-    // on this computer hands on to another.
-    let ended = run("nickname").await;
-    assert!(ended.stderr.contains("No provider of nickname keeps nothing"), "{}", ended.stderr);
-    let ended = run("here:handed-on").await;
-    assert!(ended.stderr.contains("here can't be asked to keep nothing"), "{}", ended.stderr);
-    let answers = far.requests().iter().filter(|request| request.method == "POST").count();
-    assert_eq!((asked(&stage).len(), answers), (1, 0), "nothing was sent, a list was at most read");
-
-    let ended = run("ours:small").await;
-    assert_eq!(ended.stdout.trim(), "Kept by nobody.", "{}", ended.stderr);
+    for model in ["ours:small", "gateway:small"] {
+        let ended = run(model).await;
+        assert_eq!(ended.stdout.trim(), "Kept by nobody.", "{}", ended.stderr);
+    }
+    assert_eq!(posted()[1].body["provider"], json!({"order": ["here"], "zdr": true}));
 }

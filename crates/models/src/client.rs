@@ -752,7 +752,7 @@ impl Client {
         }
     }
 
-    /// Each request says that only providers count that keep nothing.
+    /// Each request tells a gateway to hand it only to providers that keep nothing.
     pub(crate) fn wants_zero_retention(&self) -> bool {
         self.0.options.zero_retention != ZeroRetention::Off && self.0.endpoint.dialect.zero_retention
     }
@@ -760,38 +760,25 @@ impl Client {
     /// Why nothing may be sent for this model while only providers count that keep nothing.
     pub fn retention_problem(&self, model: &str) -> Option<String> {
         let endpoint = &self.0.endpoint;
-        let wanted = self.0.options.zero_retention;
-        // What counts is the model that gets the request, whatever the person calls it.
-        let there = self.name_there(model);
-        // A gateway passes the wish on to the providers behind it.
-        let is_asked = endpoint.dialect.zero_retention;
-        let is_here = !is_asked && endpoint.stays_here() && !is_passed_on(there);
-        let reason = match wanted {
+        let (reason, whose) = match self.0.options.zero_retention {
             ZeroRetention::Off => return None,
-            ZeroRetention::Wanted => "`zeroRetention` is on",
-            ZeroRetention::Required => "your company allows only providers that keep nothing",
+            ZeroRetention::Wanted => ("`zeroRetention` is on", "you set `keepsNothing`"),
+            ZeroRetention::Required => {
+                ("your company allows only providers that keep nothing", "your company sets `keepsNothing`")
+            }
         };
-        if is_asked && self.model(there).zero_retention == Some(false) {
-            let instead = self.others("These do", |other| {
-                other.zero_retention == Some(true) && other.tools == Some(true) && other.unavailable.is_none()
-            });
-            return Some(format!("No provider of {model} keeps nothing, and {reason}. {instead}"));
-        }
-        let title = endpoint.title();
-        match wanted {
-            _ if is_here || endpoint.keeps_nothing => None,
-            ZeroRetention::Wanted if is_asked => None,
-            // What the gateway keeps itself is not for the program to say.
-            ZeroRetention::Required => Some(format!(
-                "Nobody told this program that {title} keeps nothing, and {reason}. A model on this \
-                 computer can be used, such as `--model ollama:NAME`, or one of a provider for which your \
-                 company sets `keepsNothing`."
-            )),
-            _ => Some(format!(
-                "{title} can't be asked to keep nothing, and {reason}. Use Blink, OpenRouter or a model on \
-                 this computer. If your contract with it says so, set `keepsNothing` for this provider."
-            )),
-        }
+        // What counts is the model that gets the request, whatever the person calls it. A gateway hands
+        // it on, wherever its address leads, and that it asks others to keep nothing says nothing of itself.
+        let is_here = endpoint.stays_here()
+            && !endpoint.dialect.zero_retention
+            && !is_passed_on(self.name_there(model));
+        (!is_here && !endpoint.keeps_nothing).then(|| {
+            format!(
+                "{} doesn't promise to keep nothing of a request, and {reason}. Use a model on this \
+                 computer, such as `--model ollama:NAME`, or a provider for which {whose}.",
+                endpoint.title()
+            )
+        })
     }
 
     /// Something in the request this server doesn't take, and that we can do without. Returns
