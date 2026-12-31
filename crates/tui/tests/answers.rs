@@ -4,7 +4,8 @@
 
 mod support;
 
-use blinkcode_tui::Code;
+use blinkcode_protocol::Command;
+use blinkcode_tui::{Code, Key};
 use serde_json::{Value, json};
 use support::*;
 
@@ -67,4 +68,73 @@ fn the_answers_stand_together_and_say_how_long_they_last() {
     assert!(rows[first + 1].contains(lasting), "{screen}");
     assert!(rows[first + 2].contains("No") && rows[first + 3].contains("No, and say what"), "{screen}");
     person.press(Code::Escape);
+}
+
+/// Somebody who has read the question that is on the screen.
+fn has_read(person: &mut Person) -> String {
+    person.screen();
+    person.waits(2_000);
+    person.screen()
+}
+
+fn plan(person: &mut Person) {
+    person.sees(None, json!({"type": "plan_proposed", "request_id": "r1", "plan": "1. Rename it."}));
+    has_read(person);
+}
+
+fn question(person: &mut Person) {
+    let option = |label: &str| json!({"label": label, "description": ""});
+    person.sees(
+        None,
+        json!({"type": "question_asked", "request_id": "r1", "questions": [
+            {"question": "Which one?", "header": "One", "options": [option("Red"), option("Blue")]}]}),
+    );
+    has_read(person);
+}
+
+/// What the person said to the question, whatever kind of question it is.
+fn answers(person: &mut Person) -> Vec<Command> {
+    let sent = person.sent().into_iter();
+    sent.filter(|command| !matches!(command, Command::Prompt { .. } | Command::Interrupt)).collect()
+}
+
+/// S3: a yes is a key by itself. With Ctrl it means something else, and Esc with a quick letter behind it is Alt on
+/// an old terminal.
+#[test]
+fn a_key_with_a_modifier_answers_nothing() {
+    let with = |code, ctrl, alt| Key { ctrl, alt, ..Key::new(code) };
+    for (ctrl, alt) in [(true, false), (false, true), (true, true)] {
+        for code in [Code::Char('y'), Code::Char('1'), Code::Char('2'), Code::Enter] {
+            for destructive in [true, false] {
+                let mut person = Person::new();
+                person.types("typed before");
+                person.ctrl('u');
+                person.sees(
+                    None,
+                    json!({"type": "permission_requested", "request_id": "r1", "reason": "", "destructive": destructive,
+                        "call": {"id": "c1", "name": "Bash", "arguments": "{}"},
+                        "access": {"kind": "execute", "command": "rm -r build", "cwd": "/work/shop"}}),
+                );
+                has_read(&mut person);
+                person.press(with(code, ctrl, alt));
+                assert_eq!(answers(&mut person), [], "ctrl {ctrl} alt {alt} {code:?} {destructive}");
+            }
+            for ask in [plan, question] {
+                let mut person = Person::new();
+                ask(&mut person);
+                person.press(with(code, ctrl, alt));
+                assert_eq!(answers(&mut person), [], "ctrl {ctrl} alt {alt} {code:?}");
+            }
+        }
+    }
+    let mut person = Person::new();
+    wants(&mut person, None);
+    has_read(&mut person);
+    person.press(Key { shift: true, ..Key::new(Code::Enter) });
+    assert_eq!(answers(&mut person), [], "shift and enter is a new line everywhere else");
+    // On a French keyboard the numbers stand above Shift.
+    person.waits(2_000);
+    person.screen();
+    person.press(Key { shift: true, ..Key::new(Code::Char('1')) });
+    assert_eq!(answers(&mut person), allowed("r1"));
 }

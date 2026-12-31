@@ -133,6 +133,31 @@ fn trust_shows_what_would_run() {
     assert!(text(&mut app).contains("Trust this? 2 of 2"));
 }
 
+/// S3: a yes is a key by itself, here too.
+#[test]
+fn trust_takes_no_key_with_a_modifier() {
+    use blinkcode_tui::{Code, Effect, Input, Key};
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/sessions");
+    for code in [Code::Char('y'), Code::Char('2'), Code::Enter] {
+        for (ctrl, alt) in [(true, false), (false, true)] {
+            let mut app = App::new(blinkcode_tui::Options::default());
+            app.set_time(10_000);
+            app.hold(
+                serde_json::from_str(&fs::read_to_string(format!("{folder}/held.json")).unwrap()).unwrap(),
+            );
+            app.ask_for_trust(None);
+            app.settle_for_picture(&mut Screen::new(80, 30));
+            app.input(Input::Key(Key::new(Code::Down)));
+            app.input(Input::Key(Key { ctrl, alt, ..Key::new(code) }));
+            let effects = app.take_effects();
+            assert!(
+                !effects.iter().any(|effect| matches!(effect, Effect::Trust(_))),
+                "{code:?} {ctrl} {alt}"
+            );
+        }
+    }
+}
+
 /// What the program has to say about the start stands under the first screen, not in its place.
 #[test]
 fn a_notice_leaves_the_first_screen_there() {
