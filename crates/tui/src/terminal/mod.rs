@@ -705,8 +705,8 @@ impl Window<'_> {
                     app.set_sandbox(holds);
                     self.is_dirty = true;
                 }
-                Message::Preview { request_id, path, change } => {
-                    app.preview(request_id, &path, &change);
+                Message::Preview { request_id, path, change, is_new } => {
+                    app.preview(request_id, &path, &change, is_new);
                     self.is_dirty = true;
                 }
                 Message::Changes { since, found } => {

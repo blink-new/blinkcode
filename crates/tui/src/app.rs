@@ -174,6 +174,10 @@ pub struct App {
     effort: Option<Effort>,
     mode: PermissionMode,
     mode_is_known: bool,
+    /// The session was started with full access. Only then does the engine let it go back to that.
+    began_with_all: bool,
+    /// Which call each open permission question is about.
+    asked_about: Vec<(String, String)>,
     transcript: Transcript,
     questions: Questions,
     meter: Meter,
@@ -494,6 +498,8 @@ impl App {
             has_clock: false,
             effort: None,
             mode: PermissionMode::Default,
+            began_with_all: false,
+            asked_about: Vec::new(),
             transcript: Transcript::default(),
             questions: Questions::default(),
             meter,
@@ -619,6 +625,16 @@ impl App {
         }
         let is_main = event.agent_id.is_none();
         self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        match &event.body {
+            EventBody::SessionStarted { permission_mode: mode, .. } => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            // In a session that goes on, what holds now comes after all that was, and has no number.
+            EventBody::PermissionModeChanged { mode } if event.seq == 0 => {
+                self.began_with_all = *mode == PermissionMode::Bypass;
+            }
+            _ => {}
+        }
         let listed = self.listed_plans();
         let said = self.goals.hear(&event);
         self.follow_plans(&listed);
@@ -652,6 +668,7 @@ impl App {
                 destructive,
             } => {
                 let agent = self.asker(event.agent_id);
+                self.asked_about.push((request_id.clone(), call.id.clone()));
                 self.notify("A permission is needed".to_owned());
                 self.questions.ask(Permission {
                     request_id,
@@ -663,6 +680,7 @@ impl App {
                     destructive,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
+                    is_new: false,
                 });
             }
             // Whoever has begun something else isn't asked any more.
@@ -699,8 +717,16 @@ impl App {
                     self.transcript.note("You approved the plan. /plan shows it again", SOFT);
                 }
             }
-            EventBody::PermissionResolved { request_id, .. }
-            | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
+            EventBody::PermissionResolved { request_id, allowed, by } => {
+                if let Some(at) = self.asked_about.iter().position(|(id, _)| *id == request_id) {
+                    let (_, call_id) = self.asked_about.swap_remove(at);
+                    if !allowed && by.starts_with("person") {
+                        self.transcript_of(event.agent_id.as_deref()).declined(&call_id);
+                    }
+                }
+                self.withdraw(&request_id);
+            }
+            EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
             EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
@@ -722,8 +748,12 @@ impl App {
 
     fn asker(&mut self, id: Option<String>) -> Option<Asker> {
         let id = id?;
-        let name = self.agents.get(&id).map_or(&id, |agent| &agent.name).clone();
-        Some(Asker { id, name })
+        let (now, waits_already) = (self.now, self.questions.agents().contains(&id));
+        let Some(agent) = self.agents.get(&id) else { return Some(Asker { name: id.clone(), id }) };
+        if !waits_already {
+            agent.asked = now;
+        }
+        Some(Asker { name: agent.name.clone(), id })
     }
 
     /// The conversation of the main agent, or of another one, wherever it is kept.
@@ -1115,8 +1145,8 @@ impl App {
     }
 
     /// The change that a question asks about, as a unified diff with its place in the file.
-    pub fn preview(&mut self, request_id: String, path: &str, change: &str) {
-        self.questions.preview(request_id, Diff::parse(path, change));
+    pub fn preview(&mut self, request_id: String, path: &str, change: &str, is_new: bool) {
+        self.questions.preview(request_id, Diff::parse(path, change), is_new);
     }
 
     /// The project would run these, and may not yet. That stops nothing else.

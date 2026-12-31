@@ -481,7 +481,7 @@ async fn relay(
                             now.changed.send_replace(());
                         }
                         if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                            inbox.preview(request_id, path, change);
+                            inbox.preview(request_id, path, change.text, change.is_new);
                         }
                         inbox.send(shortened(event));
                     }

@@ -195,6 +195,8 @@ pub struct Tool {
     pub detail: Detail,
     /// Why it wasn't allowed to run.
     pub refused: Option<String>,
+    /// The person said no to it. Nothing went wrong then.
+    pub is_declined: bool,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// A large change of a turn that is over is one row.
@@ -479,6 +481,14 @@ impl Transcript {
         self.live_from = self.items.len();
     }
 
+    /// The person said no to this call.
+    pub fn declined(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id) {
+            tool.is_declined = true;
+            *rows = None;
+        }
+    }
+
     pub fn reasoning_delta(&mut self, text: &str, now: u64) {
         if let Some(Item { body: Body::Thinking { text: thought, .. }, rows, .. }) = self.live().last_mut() {
             thought.push_str(text);
@@ -661,6 +671,7 @@ impl Transcript {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
             open: None,
             is_folded: false,
             is_own: true,
@@ -1611,6 +1622,7 @@ impl Tool {
             result: Line::default(),
             detail: Detail::None,
             refused: None,
+            is_declined: false,
             open: None,
             is_folded: false,
             is_own: false,
@@ -1678,7 +1690,13 @@ impl Tool {
         } else if !output.trim().is_empty() {
             self.detail = Detail::output(&output);
         }
-        if let Some(reason) = &self.refused {
+        if self.is_declined && result.is_error {
+            // What the model is told isn't for the person. Their own words are.
+            let words = output.split_once("They said: ").map(|(_, words)| words);
+            (self.state, self.result) = (State::Done, Line::new("declined", SOFT));
+            self.detail = words.map_or(Detail::None, Detail::output);
+            self.open = words.map(|_| true);
+        } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason);
         } else if result.is_error {
@@ -1747,6 +1765,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         },
         detail: if diff.hunks.is_empty() { Detail::None } else { Detail::Diff(diff) },
         refused: None,
+        is_declined: false,
         open: Some(is_open),
         is_folded: false,
         is_own: false,

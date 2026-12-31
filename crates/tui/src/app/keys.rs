@@ -527,21 +527,27 @@ impl App {
         self.search(String::new());
     }
 
-    /// The modes in the order of what may happen without a question. The one without any
-    /// limits isn't one key away.
+    /// The modes in the order of what may happen without a question. The one that never asks is there
+    /// only for who started with it, because one key must not lead there.
     fn next_mode(&mut self) {
-        const MODES: [PermissionMode; 4] = [
+        const MODES: [PermissionMode; 5] = [
             PermissionMode::Default,
             PermissionMode::AcceptEdits,
             PermissionMode::Plan,
             PermissionMode::Auto,
+            PermissionMode::Bypass,
         ];
         let now = self.wanted_mode.unwrap_or(self.mode);
         let at = MODES.iter().position(|mode| *mode == now).map_or(0, |at| at + 1);
         let mut next = MODES.iter().cycle().skip(at).take(MODES.len());
-        let Some(mode) = next.find(|mode| !self.options.forbidden_modes.contains(mode)) else { return };
+        let Some(mode) = next.find(|mode| self.may_choose(**mode)) else { return };
         self.wanted_mode = Some(*mode);
         self.commands.push(Command::SetPermissionMode { mode: *mode });
+    }
+
+    fn may_choose(&self, mode: PermissionMode) -> bool {
+        !self.options.forbidden_modes.contains(&mode)
+            && (mode != PermissionMode::Bypass || self.began_with_all)
     }
 
     fn send(&mut self) {
@@ -957,9 +963,10 @@ impl App {
         let is_known = !commands::choices(name).is_empty()
             || is("keys", name)
             || (is("mcp", name) && !self.servers.is_empty())
-            || is("model", name);
-        // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+            || (is("model", name) && !self.models.is_empty());
+        // Sessions are found by what was said in them, so by any number of words. Modes have names of two.
+        ((is_one_word && is_known) || is("resume", name) || is("mode", name))
+            .then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -1011,9 +1018,8 @@ impl App {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
             _ => None,
         };
-        let forbidden = &self.options.forbidden_modes;
         let is_allowed = |value: &str| match commands::read(&format!("/{name} {value}")) {
-            Asked::Engine(Command::SetPermissionMode { mode }) => !forbidden.contains(&mode),
+            Asked::Engine(Command::SetPermissionMode { mode }) => self.may_choose(mode),
             _ => true,
         };
         let choices = commands::choices(name).iter().filter(|(value, _)| is_allowed(value));
@@ -1021,7 +1027,9 @@ impl App {
             .map(|(value, detail)| match mode(value) {
                 // By the name that stands in the last line, and found by what is typed as well.
                 Some(name) => {
-                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                    let has_none = self.sandbox == Some(false);
+                    let detail = commands::without_sandbox(value).filter(|_| has_none).unwrap_or(detail);
+                    Item { value: Some(name.to_owned()), label: name.to_owned(), ..item(value, detail) }
                         .that_is(value)
                 }
                 None => item(value, detail),

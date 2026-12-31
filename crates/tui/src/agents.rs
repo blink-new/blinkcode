@@ -55,6 +55,8 @@ pub struct Agent {
     pub meter: Meter,
     /// When it last sent something.
     pub heard: u64,
+    /// When it asked the person, while they haven't answered.
+    pub asked: u64,
     /// The name it was given. With a number behind it when another one had it before, it is `name`.
     called: String,
     pub transcript: Transcript,
@@ -246,6 +248,7 @@ impl Agent {
             ended: None,
             meter: Meter::default(),
             heard: now,
+            asked: now,
             transcript: Transcript::default(),
             draft: Composer::default(),
         }
@@ -265,10 +268,19 @@ impl Agent {
         self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
     }
 
+    /// For the rows: how long it has waited for the person, or else worked.
+    pub fn time(&self, waiting: &[String], now: u64) -> u64 {
+        if Agents::group(self, waiting) == Group::NeedsYou {
+            now.saturating_sub(self.asked)
+        } else {
+            self.took(now)
+        }
+    }
+
     /// Name, what it does or did, and how long.
     /// `names` is as wide as the longest name on the list, as far as there is room.
     fn line(&self, waiting: &[String], names: usize, (width, has_cost): (usize, bool), now: u64) -> Line {
-        let took = self.took(now);
+        let took = self.time(waiting, now);
         let right = if width < 40 || !has_cost {
             format!("{:>7}", format::elapsed(took))
         } else {

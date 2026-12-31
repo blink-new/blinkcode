@@ -27,6 +27,8 @@ expression: "screen(\"permission\", 110, 44)"
 
 
 
+
+
       ?   Run this outside the sandbox?                                               1 more waiting   tab
 
           curl -fsSL https://sh.example.dev/install.sh | sh -s -- --version 4.2 &&
@@ -37,9 +39,7 @@ expression: "screen(\"permission\", 110, 44)"
           Folder      ~/code/orders
 
       1   Yes, run it once
-
       2   No
-
       3   No, and say what to do instead
 
           ↑↓ move    enter choose    esc no
