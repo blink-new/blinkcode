@@ -402,7 +402,7 @@ async fn shortcuts_of_ones_own() {
     terminal.wait_for("No other agents have worked here").unwrap();
 }
 
-/// F-0730: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
+/// F-0699: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
 async fn the_key_files_of_other_agents() {

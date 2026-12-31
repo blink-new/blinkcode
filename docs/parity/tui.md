@@ -100,7 +100,7 @@ How to read this list: [parity.md](../parity.md).
 | F-0645 | Nothing is said by color alone | With `NO_COLOR` every state still has its word or sign | core | ours |
 | F-0646 | Change every shortcut in a file, or in a list that shows them | A changed one works at once; two that collide are refused with a message | core | CC-208 CC-870 CC-871 CX-077 OC-044 |
 | F-0647 | Shortcuts of several keys, with the next ones shown | After the first key the possible ones are listed until one is pressed | common | CC-872 CX-076 OC-043 |
-| F-0730 | The key files of Claude Code and OpenCode work as they are | A copy of either file, or a link to it, gives the keys you know; what only the other program has is named, and nothing is written into it | common | ours |
+| F-0699 | The key files of Claude Code and OpenCode work as they are | A copy of either file, or a link to it, gives the keys you know; what only the other program has is named, and nothing is written into it | common | ours |
 | F-0648 | `?` shows the shortcuts that work here | The list is right for the screen you are on | core | CC-157 |
 | F-0649 | Change model, effort, thinking or agent with a key, without losing the draft | The line under the prompt changes with each press, and the draft stays | core | CC-151 CC-152 CX-072 OC-036 |
 | F-0650 | Every menu and list works with the keyboard alone | A test walks through every screen without a mouse, and comes back | core | ours |

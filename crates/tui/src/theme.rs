@@ -609,7 +609,7 @@ mod tests {
         assert!(THEMES.iter().all(|(name, _)| Wish::named(name).is_some()));
     }
 
-    /// F-0699: the colors of a file count as they are, and none of them can hide a word.
+    /// F-0644: the colors of a file count as they are, and none of them can hide a word.
     #[test]
     fn a_theme_from_a_file_is_used_and_always_readable() {
         let night = Rgb(0x1a, 0x1b, 0x26);
