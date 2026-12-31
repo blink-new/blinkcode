@@ -43,7 +43,18 @@ fn repository(stage: &Stage) {
     stage.write("AGENTS.md", &"Use four spaces.\n".repeat(200));
 }
 
-/// From the start of the program until the model has the first request.
+/// The limit is for a machine that starts the smallest program in this time. GitHub's differ by half, and a
+/// slower one gets as much more as it is slower: so what fails here is our code and not the machine.
+const BARE: Duration = Duration::from_micros(600);
+
+fn bare_start() -> Duration {
+    let start = Instant::now();
+    assert!(Command::new("true").status().unwrap().success());
+    start.elapsed()
+}
+
+/// From the start of the program until the model has the first request. The best of many counts, and
+/// before each of them the smallest program is started, so that both meet the same machine.
 #[tokio::test]
 #[ignore = "a limit: run with --release"]
 async fn the_first_request_leaves_within_30_ms() {
@@ -51,9 +62,10 @@ async fn the_first_request_leaves_within_30_ms() {
     repository(&stage);
     // The mode depends on the sandbox, which is tried out beside the rest and remembered.
     for args in [&["-p", "hi"][..], &["-p", "hi", "--permission-mode", "default"]] {
-        let mut times = Vec::new();
-        for _ in 0..21 {
+        let (mut times, mut bare) = (Vec::new(), Vec::new());
+        for _ in 0..41 {
             stage.model.push(Reply::text("Hi."));
+            bare.push(bare_start());
             let start = Instant::now();
             let ended = stage.run(args).await;
             assert_eq!(ended.code, Some(0), "{}", ended.stderr);
@@ -61,9 +73,15 @@ async fn the_first_request_leaves_within_30_ms() {
                 stage.model.requests().into_iter().rfind(|request| request.path.ends_with("completions"));
             times.push(asked.unwrap().at - start);
         }
-        let middle = middle(times);
-        println!("start to first request with {args:?}: {middle:?} in the middle");
-        assert!(middle < Duration::from_millis(30), "{middle:?}");
+        let (best, bare_best) = (*times.iter().min().unwrap(), *bare.iter().min().unwrap());
+        let limit =
+            Duration::from_millis(30).mul_f64((bare_best.as_secs_f64() / BARE.as_secs_f64()).max(1.0));
+        println!("start to first request with {args:?}: {best:?} at best, {:?} in the middle", middle(times));
+        println!(
+            "the smallest program: {bare_best:?} at best, {:?} in the middle, so the limit is {limit:?}",
+            middle(bare)
+        );
+        assert!(best < limit, "{best:?}");
     }
 }
 
@@ -115,13 +133,15 @@ async fn a_tool_call_takes_10_ms() {
 fn the_first_frame_is_there_within_50_ms() {
     use blinkcode_testkit::{Answers, Terminal, TerminalOptions};
     let home = tempfile::tempdir().unwrap();
-    // Somebody who is signed in, and no network, as on a train.
-    let nowhere = "http://127.0.0.1:9";
+    // Somebody who is signed in, and a network that swallows everything, as on a train. One that
+    // refuses at once would bring the card about it in place of the prompt.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let nowhere = &format!("http://{}", silent.local_addr().unwrap());
     let environment: Vec<(String, String)> = [
         ("HOME", home.path().to_str().unwrap()),
         ("BLINK_API_KEY", support::KEY),
-        ("BLINK_APIS_URL", nowhere),
-        ("BLINK_APP_URL", nowhere),
+        ("BLINK_APIS_URL", nowhere.as_str()),
+        ("BLINK_APP_URL", nowhere.as_str()),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .to_vec();
@@ -405,4 +425,64 @@ async fn waiting_for_a_silent_server_takes_no_processor() {
     assert!(child.try_wait().unwrap().is_none(), "it still waits");
     child.kill().await.unwrap();
     assert!(hundredths <= 10, "{hundredths}");
+}
+
+/// Work that begins in a home folder with 300,000 files. Nobody waits for undo there, before a command,
+/// after it or at the end of a turn; and in a project of that size, no longer than its patience.
+#[tokio::test]
+#[cfg(target_os = "linux")]
+#[ignore = "a limit: run with --release"]
+async fn nobody_waits_for_undo_in_a_huge_folder() {
+    let stage = Stage::new([]).await;
+    let folder = stage.project.path().to_owned();
+    for part in 0..3_000 {
+        let path = folder.join(format!("part{}/{part}", part % 60));
+        std::fs::create_dir_all(&path).unwrap();
+        for file in 0..100 {
+            std::fs::write(path.join(format!("{file}.txt")), "x").unwrap();
+        }
+    }
+    std::fs::write(folder.join("list.txt"), "one\n").unwrap();
+    let bash = |command: &str| Reply::tool_calls(&[("c", "Bash", json!({"command": command}))]);
+    let read = json!({"file_path": folder.join("list.txt")});
+    let edit = json!({"file_path": folder.join("list.txt"), "old_string": "one", "new_string": "two"});
+    for (place, is_home) in [("home", true), ("project", false)] {
+        std::fs::write(folder.join("list.txt"), "one\n").unwrap();
+        let replies = [
+            bash("pwd"),
+            bash("ls | head -3"),
+            bash("touch made"),
+            Reply::tool_calls(&[("r", "Read", read.clone())]),
+            Reply::tool_calls(&[("e", "Edit", edit.clone())]),
+            bash("touch made again"),
+            Reply::text("Done."),
+        ];
+        replies.into_iter().for_each(|reply| stage.model.push(reply));
+        let mut command =
+            stage.command(&["-p", "go", "--permission-mode", "bypass", "--output-format", "stream-json"]);
+        if is_home {
+            command.env("HOME", &folder);
+        }
+        let ended = ended(command.spawn().unwrap()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let lines = ended.lines();
+        let at = |line: &serde_json::Value| line["at"].as_u64().unwrap();
+        let mut slowest = 0;
+        for start in lines.iter().filter(|line| line["type"] == "tool_started") {
+            let id = &start["call"]["id"];
+            let is_end = |line: &&serde_json::Value| {
+                line["type"] == "tool_finished" && line["result"]["call_id"] == *id
+            };
+            let end = lines.iter().filter(is_end).find(|line| at(line) >= at(start)).unwrap();
+            let took = at(end) - at(start);
+            println!("{place}: {} took {took} ms", start["title"]);
+            slowest = slowest.max(took);
+        }
+        let of = |kind: &str| at(lines.iter().rfind(|line| line["type"] == kind).unwrap());
+        let ending = of("turn_receipt") - of("message_added");
+        println!("{place}: the end of the turn took {ending} ms");
+        // Twice its patience, and the command itself.
+        let most = if is_home { 150 } else { 600 };
+        assert!(slowest < most && ending < most, "{place}: {slowest} ms, {ending} ms at the end");
+    }
 }

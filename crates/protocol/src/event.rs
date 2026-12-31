@@ -174,6 +174,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// A provider refuses every request with the results in this message, so they are not sent any
+    /// more. It is named by the number of its event, because ids of calls can come twice.
+    Withheld {
+        message: u64,
+    },
     /// The shell of the main agent is in this folder now. The next command begins there, one of
     /// the person too.
     FolderChanged {
@@ -274,11 +279,20 @@ pub enum EventBody {
         name: String,
         model: String,
         task: String,
+        /// The name of its definition, to make the same one again after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Where it works, when that is a copy and not the project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     AgentFinished {
         id: String,
         ok: bool,
         summary: String,
+        /// It was at work when the session ended, and nobody has read that yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut_off: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),
@@ -313,7 +327,12 @@ pub enum EventBody {
     },
     BackgroundFinished {
         id: String,
+        /// Empty for one that ended with an earlier program.
         note: String,
+    },
+    /// A run ended and left this command running on purpose, as a shell would. Nobody watches it any more.
+    BackgroundLeft {
+        id: String,
     },
     Notice {
         text: String,

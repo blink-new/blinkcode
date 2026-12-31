@@ -1,10 +1,12 @@
 use std::{
     collections::VecDeque,
+    io::Read as _,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
+use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -398,6 +400,11 @@ async fn read_request(stream: &mut TcpStream) -> Result<RecordedRequest> {
         }
     }
     let at = Instant::now();
+    if headers.iter().any(|(name, how)| name.eq_ignore_ascii_case("content-encoding") && how == "gzip") {
+        let mut whole = Vec::new();
+        GzDecoder::new(&body[..]).read_to_end(&mut whole)?;
+        body = whole;
+    }
     Ok(RecordedRequest {
         at,
         method,

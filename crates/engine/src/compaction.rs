@@ -86,6 +86,9 @@ fn most(info: &ModelInfo) -> u64 {
     window.saturating_sub(answer + margin(window)).max(1)
 }
 
+/// Tokens of a prompt that is too long to be read at once: its beginning and its end.
+const GLANCE: u64 = 8_000;
+
 /// How much of what comes in at once stays, in tokens as we guess them.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fit {
@@ -94,6 +97,8 @@ pub(crate) struct Fit {
     /// What loses something is made this long. That is less, so that the window isn't full at
     /// once and the next step has room.
     pub shortened: u64,
+    /// Texts get no more of that than this, where the model can open the whole of each.
+    pub texts: u64,
 }
 
 /// What an agent remembers about making room.
@@ -418,12 +423,20 @@ impl Agent {
         self.room_beside(used, free)
     }
 
+    /// The same for what the person sends. The file is there to be read, so of a text that is too long the
+    /// model gets as much as shows what it is. Without a tool for that it gets what there is room for.
+    pub(crate) fn room_for_prompt(&self) -> Fit {
+        let texts = if self.host.tools.has("Read") { GLANCE } else { u64::MAX };
+        Fit { texts, ..self.room_for_unread() }
+    }
+
     fn room_beside(&self, used: u64, free: u64) -> Fit {
         let left = most(&self.info()).saturating_sub(used);
         let share = free * UNREAD_PERCENT / 100;
         Fit {
             whole: self.history.in_our_count(left.max(share)),
             shortened: self.history.in_our_count(share.min(left.max(share / 2))),
+            texts: u64::MAX,
         }
     }
 
@@ -471,6 +484,7 @@ impl Agent {
             plan: plan.map(|plan| within(&plan, limit * PLAN_PERCENT / 100)),
             todos: &lock(&self.host.todos).clone(),
             background: background.iter().map(|(id, title)| format!("{id}: {title}")).collect(),
+            agents: self.host.who_can_be_asked(),
             in_the_middle,
         }
         .write();

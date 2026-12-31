@@ -11,7 +11,7 @@ pub const EXIT_CODES: &str = "Exit codes of -p: 0 done, 1 failed, 2 wrong usage,
                               schema, 10 out of time, 11 a review found something, 130 and 143 interrupted, 141 reader gone";
 
 /// What to do and how. The program adds its subcommands beside it.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub struct RunArgs {
     /// What to do. Put it before options that take several values, or behind `--`
     pub prompt: Option<String>,
@@ -180,7 +180,8 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE|JSON")]
     pub agents: Option<String>,
 
-    /// Let what this folder brings count for this run: its hooks, servers, rules and settings
+    /// Let what this folder brings count for this run: its hooks, servers, rules and settings. In the
+    /// build of a pull request that is what the base branch brings, never what its author changed
     #[arg(long)]
     pub trust: bool,
 
@@ -229,7 +230,7 @@ fn effort(text: &str) -> Result<Effort, String> {
 }
 
 /// Takes our names and the ones scripts for other tools use.
-fn permission_mode(text: &str) -> Result<PermissionMode, String> {
+pub fn permission_mode(text: &str) -> Result<PermissionMode, String> {
     match text.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
         "default" | "manual" => Ok(PermissionMode::Default),
         "acceptedits" => Ok(PermissionMode::AcceptEdits),

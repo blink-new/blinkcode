@@ -1,0 +1,343 @@
+//! What goes wrong in other terminals' programs, tried in the real one: codes that leak, rows that come
+//! twice, a cursor in the wrong place, and a window that is gone.
+
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use std::{process::Command, time::Duration};
+
+use blinkcode_testkit::{Answers, Key, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+fn raw(terminal: &Terminal) -> String {
+    String::from_utf8_lossy(&terminal.raw_output()).into_owned()
+}
+
+fn wait_for_the_end(terminal: &Terminal) {
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+}
+
+fn run(id: &str, command: &str) -> Reply {
+    Reply::tool_calls(&[(id, "Bash", json!({"command": command}))])
+}
+
+const BASH: &[&str] = &["--permission-mode", "default", "--allowed-tools", "Bash"];
+
+/// Whether something but the ground of the terminal is behind these words.
+fn is_painted(terminal: &Terminal, words: &str) -> bool {
+    let shown = terminal.screen_with_colors();
+    let at = shown.find(words).unwrap_or_else(|| panic!("{words:?} is not in {shown:?}"));
+    let mut painted = false;
+    for code in shown[..at].split("\x1b[").skip(1) {
+        let Some((numbers, _)) =
+            code.split_once('m').filter(|(numbers, _)| !numbers.contains(['H', 'J', 'K']))
+        else {
+            continue;
+        };
+        for number in numbers.split(';') {
+            match number {
+                "" | "0" | "49" => painted = false,
+                "40" | "41" | "42" | "43" | "44" | "45" | "46" | "47" | "48" => painted = true,
+                _ => {}
+            }
+        }
+    }
+    painted
+}
+
+/// TUI-041, TUI-042: a tool leaves its color on, and another one prints so many colors that the cut goes
+/// through a code.
+#[tokio::test(flavor = "multi_thread")]
+async fn colors_of_a_tool_stay_in_its_output() {
+    let stage = Stage::new([run("a", "sh one"), run("b", "sh many"), Reply::text("Both have failed.")]).await;
+    // In files, so that the commands themselves have no codes in them.
+    stage.write("one", "printf '\\033[41mred and never reset'; exit 1");
+    stage.write("many", "for n in $(seq 4000); do printf '\\033[38;2;105;120;200mword%s ' $n; done; exit 1");
+    let terminal = open(&stage, BASH, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("Both have failed.").unwrap();
+    wait_for_the_end(&terminal);
+    let screen = terminal.screen();
+    assert!(screen.contains("red and never reset") && screen.contains("word1 word2"), "{screen}");
+    for piece in ["38;2", "105;120", "[41m", "200m"] {
+        assert!(!screen.contains(piece), "{piece} is visible in\n{screen}");
+    }
+    // One word each: between two the terminal moves its cursor.
+    for words in ["Both", "Ask", "Asks"] {
+        assert!(!is_painted(&terminal, words), "{words} has a color of the tool behind it");
+    }
+}
+
+/// TUI-081: an answer of 500 rows. The screen is never wiped, and what is written stays in proportion to
+/// what is new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_answer_never_wipes_the_screen() {
+    let answer: String = (1..=500).map(|line| format!("- line {line} of a long answer\n")).collect();
+    for inline in [false, true] {
+        let stage = Stage::new([Reply::text(&answer)]).await;
+        let args: &[&str] = if inline { &["--inline"] } else { &[] };
+        let terminal = open(&stage, args, &[]);
+        terminal.wait_for("Model    model").unwrap();
+        say(&terminal, "go");
+        let before = terminal.raw_output().len();
+        terminal.wait_for("line 500 of a long answer").unwrap();
+        wait_for_the_end(&terminal);
+        let written = String::from_utf8_lossy(&terminal.raw_output()[before..]).into_owned();
+        assert!(!written.contains("\x1b[2J") && !written.contains("\x1b[3J"), "wiped, inline: {inline}");
+        println!("inline {inline}: {} bytes for {}", written.len(), answer.len());
+        assert!(written.len() < 40 * answer.len(), "{} bytes for {}", written.len(), answer.len());
+    }
+}
+
+/// TUI-083, TUI-085, TUI-099: three commands at once that end in another order, a window that changes its
+/// width twice, and a list that opens and closes twenty times. In the scrollback every row is there once,
+/// and no empty rows have piled up.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scrollback_has_every_row_once() {
+    for (delay, pause) in [(0, 200), (150, 200), (150, 40)] {
+        every_row_once(Duration::from_millis(delay), Duration::from_millis(pause)).await;
+    }
+}
+
+/// In a terminal that answers after `delay`, as over a slow line, and gets another size after each `pause`.
+async fn every_row_once(delay: Duration, pause: Duration) {
+    let part = |name: &str, wait: &str| json!({"command": format!("sleep {wait}; for n in $(seq 6); do echo {name} $n; done; false")});
+    let calls = [
+        ("a", "Bash", part("slow", "0.6")),
+        ("b", "Bash", part("quick", "0")),
+        ("c", "Bash", part("middle", "0.3")),
+    ];
+    let long: String = (1..=60).map(|line| format!("- row {line} of it\n")).collect();
+    // Slow enough that the answer grows beyond the window frame by frame.
+    let long = Reply::text(&long).with_pause(Duration::from_millis(2));
+    let stage = Stage::new([Reply::tool_calls(&calls), long, Reply::text("The end.")]).await;
+    let answers = Answers::modern("rgb:d9/dc/e3", "rgb:0e/10/15").after(delay);
+    let terminal = open_in(answers, &stage, &[BASH, &["--inline"]].concat(), &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("row 60 of it").unwrap();
+    wait_for_the_end(&terminal);
+    for cols in [99, 100] {
+        terminal.resize(40, cols).unwrap();
+        terminal.wait_for("Ask for anything").unwrap();
+        std::thread::sleep(pause);
+    }
+    for _ in 0..20 {
+        terminal.type_text("/").unwrap();
+        terminal.wait_for("› /help").unwrap();
+        terminal.press(Key::Backspace).unwrap();
+        terminal.wait_until("the list to close", |screen| !screen.contains("/help")).unwrap();
+    }
+    say(&terminal, "and now?");
+    terminal.wait_for("The end.").unwrap();
+    wait_for_the_end(&terminal);
+    let all = terminal.scrollback();
+    for line in 1..=60 {
+        let row = format!("row {line} of it\n");
+        assert_eq!(all.matches(&row).count(), 1, "{row:?} in\n{all}");
+    }
+    for name in ["slow", "quick", "middle"] {
+        for n in 1..=6 {
+            assert_eq!(all.matches(&format!("{name} {n}\n")).count(), 1, "{name} {n} in\n{all}");
+        }
+    }
+    let longest =
+        all.split(|letter: char| !letter.is_whitespace()).map(|gap| gap.matches('\n').count()).max();
+    assert!(longest.unwrap() < 12, "{longest:?} empty rows in\n{all}");
+}
+
+/// TUI-086: a prompt of 15 lines in a window of 10 rows. The line one writes in is always there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_that_is_higher_than_the_window() {
+    for args in [&[][..], &["--inline"]] {
+        let stage = Stage::new([]).await;
+        let terminal = open(&stage, args, &[]);
+        terminal.wait_for("Model    model").unwrap();
+        terminal.resize(10, 60).unwrap();
+        for line in 1..=15 {
+            terminal.type_text(&format!("line {line}")).unwrap();
+            let is_there =
+                |_: &str| terminal.before_cursor().is_some_and(|row| row.ends_with(&format!("line {line}")));
+            terminal.wait_until(&format!("the cursor behind line {line}, {args:?}"), is_there).unwrap();
+            if line < 15 {
+                terminal.press(Key::Ctrl('j')).unwrap();
+            }
+        }
+    }
+}
+
+/// TUI-095: the last words have no line end, and the line to the model stays open behind them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_words_are_there_while_the_line_is_open() {
+    let stage = Stage::new([Reply::text("These are the very last words of it").hangs_after(8)]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    let screen = terminal.wait_for("the very last words of it").unwrap();
+    assert!(screen.contains("esc to stop"), "it still waits\n{screen}");
+}
+
+/// TUI-174, TUI-210: the terminal's own cursor stands where one writes, in every field. Magnifiers and
+/// input methods follow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cursor_is_where_somebody_writes() {
+    let question = json!({"questions": [{"question": "Which one?", "header": "One", "multiSelect": false,
+        "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}]}]});
+    let stage = Stage::new([
+        Reply::text("First."),
+        Reply::tool_calls(&[("q", "AskUserQuestion", question)]),
+        Reply::text("Thank you."),
+    ])
+    .await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    let writes = |place: &str, words: &str| {
+        terminal.type_text(words).unwrap();
+        let end: String = words.chars().skip(words.chars().count().saturating_sub(4)).collect();
+        let is_there =
+            |_: &str| terminal.before_cursor().is_some_and(|row| row.trim_end().ends_with(end.trim()));
+        terminal.wait_until(&format!("the cursor behind {end:?} in {place}"), is_there).unwrap();
+    };
+    writes("a prompt over three rows", &format!("{} 한국어 end", "many words in one long line ".repeat(8)));
+    terminal.press(Key::Ctrl('u')).unwrap();
+    writes("a command", "!echo hi");
+    terminal.press(Key::Ctrl('u')).unwrap();
+    terminal.press(Key::Backspace).unwrap();
+    writes("a list over the prompt", "/theme li");
+    terminal.press(Key::Escape).unwrap();
+    terminal.press(Key::Ctrl('u')).unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("First.").unwrap();
+    wait_for_the_end(&terminal);
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("/ search").unwrap();
+    writes("the search", "/First");
+    terminal.press(Key::Escape).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    say(&terminal, "ask me");
+    terminal.wait_for("› 1").unwrap();
+    writes("an answer in own words", "neither");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Thank you.").unwrap();
+}
+
+/// TUI-166: without any color each changed line has its sign.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_can_be_read_without_colors() {
+    let stage = Stage::new([]).await;
+    let path = stage.write("a.txt", "one\ntwo\n");
+    let edit = json!({"file_path": path, "old_string": "two", "new_string": "three"});
+    stage.model.push(Reply::tool_calls(&[("e", "Edit", edit)]));
+    let terminal = open(&stage, ASKS, &[("NO_COLOR", "1")]);
+    terminal.wait_for("Asks first").unwrap();
+    say(&terminal, "go");
+    let screen = terminal.wait_for("Yes, this once").unwrap();
+    let row = |words: &str| {
+        screen.lines().find(|row| row.trim_end().ends_with(words)).unwrap_or_default().to_owned()
+    };
+    assert!(row(" two").contains('−') && row(" three").contains('+'), "{screen}");
+}
+
+/// TUI-303, TUI-317: the window is closed while a command runs. The program ends, nothing it started goes
+/// on, and the next one has the last word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_that_is_closed_loses_nothing() {
+    let wait = "echo begun; while :; do date +%s%N > beat; sleep 0.05; done";
+    let stage =
+        Stage::new([Reply::text("The first answer."), run("a", wait), Reply::text("On again.")]).await;
+    let mut terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "one");
+    terminal.wait_for("The first answer.").unwrap();
+    wait_for_the_end(&terminal);
+    say(&terminal, "two");
+    let beat = || std::fs::read_to_string(stage.project.path().join("beat")).unwrap_or_default();
+    terminal.wait_until("the command to run", |_| !beat().is_empty()).unwrap();
+    let id = terminal.process_id().unwrap().to_string();
+    assert!(Command::new("kill").args(["-HUP", &id]).status().unwrap().success());
+    terminal.wait_for_exit().unwrap();
+    let last = beat();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(beat(), last, "the command went on");
+
+    let terminal = open(&stage, &["--permission-mode", "bypass", "--continue"], &[]);
+    // The conversation comes back piece by piece.
+    let is_back = |screen: &str| {
+        ["The first answer.", "› two", "echo begun"].iter().all(|words| screen.contains(words))
+    };
+    terminal.wait_until("the whole conversation", is_back).unwrap();
+    say(&terminal, "go on");
+    terminal.wait_for("On again.").unwrap();
+    let asked: Value = stage.asked().last().unwrap().clone();
+    assert!(asked.to_string().contains("The first answer."), "{asked}");
+}
+
+/// TUI-316: at the bottom of the terminal, with ten lines that were never sent. What the shell prints next
+/// stands under everything, and one line says how to come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_goes_on_below_the_last_row() {
+    let stage = Stage::new([Reply::text("It is done.")]).await;
+    let script = "for n in $(seq 50); do echo before $n; done; \"$BLINKCODE\" --inline; echo after";
+    let terminal = open_shell(&stage, script, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("It is done.").unwrap();
+    wait_for_the_end(&terminal);
+    for line in 1..=10 {
+        // Several lines at once would be a paste.
+        terminal.type_text(&format!("draft {line}")).unwrap();
+        terminal.wait_for(&format!("draft {line}")).unwrap();
+        terminal.press(Key::Ctrl('j')).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    terminal.wait_for("draft 10").unwrap();
+    let id = terminal.process_id().unwrap().to_string();
+    // The program itself is the child of the shell.
+    let child = Command::new("pgrep").args(["-P", &id]).output().unwrap().stdout;
+    let child = String::from_utf8(child).unwrap().trim().to_owned();
+    assert!(Command::new("kill").args(["-TERM", &child]).status().unwrap().success());
+    terminal.wait_for("after").unwrap();
+    let all = terminal.scrollback();
+    let rows: Vec<&str> = all.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows.last(), Some(&"after"), "{all}");
+    assert!(all.contains("--resume"), "how to come back\n{all}");
+    assert!(!all.contains("draft 3") && !all.contains("Ask for anything"), "{all}");
+    for n in [1, 25, 50] {
+        assert_eq!(all.matches(&format!("before {n}\n")).count(), 1, "{all}");
+    }
+    assert!(!raw(&terminal).contains("\x1b[?1049h"));
+}
+
+/// Ctrl+Z in the terminal's own scrollback: the shell writes below what is done, and after `fg` the prompt
+/// stands below what the shell has written.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_has_the_terminal_in_between() {
+    let stage = Stage::new([Reply::text("It is done."), Reply::text("On again.")]).await;
+    let script = "set -m; \"$BLINKCODE\" --inline; echo said by the shell; sleep 0.3; fg; echo after";
+    // The `sh` of a Mac doesn't go on with a script after a program in it was stopped.
+    let shell = if cfg!(target_os = "macos") { "/bin/dash" } else { "/bin/sh" };
+    let terminal = open_shell(&stage, &format!("exec {shell} -c '{script}'"), &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("It is done.").unwrap();
+    wait_for_the_end(&terminal);
+    terminal.type_text("half a prompt").unwrap();
+    terminal.wait_for("half a prompt").unwrap();
+    terminal.press(Key::Ctrl('z')).unwrap();
+    let is_back = |screen: &str| {
+        screen.split_once("said by the shell").is_some_and(|(_, below)| below.contains("half a prompt"))
+    };
+    terminal.wait_until("the prompt below the shell's words", is_back).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("On again.").unwrap();
+    wait_for_the_end(&terminal);
+    let all = terminal.scrollback();
+    for words in ["It is done.", "said by the shell", "half a prompt", "On again.", "Ask for anything"] {
+        assert_eq!(all.matches(words).count(), 1, "{words:?} in\n{all}");
+    }
+}

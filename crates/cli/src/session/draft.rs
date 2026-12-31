@@ -8,16 +8,17 @@ use blinkcode_engine::{
     SessionOptions, Verdict,
 };
 use blinkcode_models::Client;
-use blinkcode_protocol::{Effort, Masker, RuleScope};
+use blinkcode_protocol::{Effort, Masker, PermissionMode, RuleScope};
 use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
     Failure, Ground, around, cash_desk, extensions, facts, failed,
-    files::ProjectFiles,
+    files::{ProjectFiles, Work},
     own_models,
     parts::{Log, Models},
+    payer::Payer,
     prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
@@ -44,8 +45,9 @@ pub struct Handles {
     /// What somebody chose for this session, if anybody did.
     pub effort: Option<Effort>,
     /// The MCP servers. `None` when there are none.
-    #[allow(dead_code, reason = "the view of the screen is its first user")]
     pub servers: Option<crate::servers::Servers>,
+    /// Who pays, when that is a Blink account.
+    pub payer: Option<Payer>,
     /// What holds the commands. Asking waits for the trial of the sandbox.
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
@@ -76,25 +78,25 @@ impl Draft {
     pub fn new(ground: &Ground<'_>) -> Result<Self, Failure> {
         let (settings, provider, saved) = (ground.config.settings(), &ground.provider, &ground.saved);
         let client = provider.client.clone();
-        let journal = saved
-            .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
-            .map_err(failed)?;
+        let limits = ChangeLimits { stands_in: blinkcode_sandbox::is_placeholder, ..ChangeLimits::default() };
+        let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let parts = Parts::new(
             Arc::new(client.clone()),
             Arc::new(Models {
                 client: client.clone(),
                 settings: own_models::settings(&ground.config, &provider.name),
                 has_own_share: settings.compaction.at_percent.is_some(),
-                config: Arc::new(ground.config.clone()),
+                live: Arc::clone(&ground.live),
                 provider: provider.name.clone(),
                 learned: std::sync::Mutex::default(),
+                looked: tokio::sync::OnceCell::new(),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
                 journal,
                 session: saved.writer.clone(),
                 root: ground.config.project().root.clone(),
+                work: Work::new(&ground.roots),
             }),
             Arc::new(NothingYet),
             Arc::new(Log(saved.writer.clone())),
@@ -134,6 +136,7 @@ impl Draft {
                 client,
                 effort,
                 servers: None,
+                payer: None,
                 held_by: None,
                 background,
                 writer: saved.writer.clone(),
@@ -167,6 +170,10 @@ struct NothingYet;
 impl Permissions for NothingYet {
     fn check(&self, _: &PermissionCheck<'_>) -> Verdict {
         Verdict::Deny { reason: "The rules of this session are missing, so nothing runs.".into() }
+    }
+
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Err("The rules of this session are missing.".into())
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {

@@ -348,7 +348,7 @@ impl Skill {
         Self {
             spec: spec(
                 "Skill",
-                "Load a skill that fits the task.",
+                "Load a skill that fits the task, by its name. Or find one by words.",
                 json!({"skill": {"type": "string"}, "args": {"type": "string"}}),
                 &["skill"],
             ),

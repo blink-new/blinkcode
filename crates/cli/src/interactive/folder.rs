@@ -3,29 +3,34 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use blinkcode_api::holds_a_home;
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
+use blinkcode_protocol::ErrorKind;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Since, Trusted};
+use blinkcode_tui::{Choice, HeldBack, Help, Host, ServerOrder, SignedIn, Since, ThemeFile, Trusted};
 use ignore::WalkBuilder;
 
-use super::{changes, look, trust::Waiting};
+use super::{changes, look, paying::Paying, trust::Waiting};
 use crate::{models, presence};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
+/// A list that takes longer than this has enough to choose from.
+const LONGEST_WALK: Duration = Duration::from_secs(10);
 
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    paying: Paying,
 }
 
 impl Folder {
-    pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+    pub fn new(path: PathBuf, waiting: Waiting, paying: Paying) -> Self {
+        Self { path, waiting, paying }
     }
 
     /// `~/code/orders`
@@ -64,13 +69,16 @@ impl Host for Folder {
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
+        let began = Instant::now();
         let walk = WalkBuilder::new(&self.path)
             .hidden(false)
             .require_git(false)
+            // What lies deeper in a home is found by its path.
+            .max_depth(holds_a_home(&self.path).then_some(1))
             .filter_entry(|entry| entry.file_name() != ".git")
             .build();
         // A folder that can't be read has no files to offer.
-        for entry in walk.flatten() {
+        for entry in walk.flatten().take_while(|_| began.elapsed() < LONGEST_WALK) {
             let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
             if path.as_os_str().is_empty() {
                 continue;
@@ -120,12 +128,70 @@ impl Host for Folder {
         look::replace(&file, text).map_err(|error| error.to_string())
     }
 
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        self.waiting.server(name, order)
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
 
+    fn hooks(&self) -> Vec<(String, String)> {
+        self.waiting.hooks()
+    }
+
+    fn save_line(&self, parts: &[String]) -> Result<(), String> {
+        look::save_line(&self.path, parts)?;
+        self.waiting.saved();
+        Ok(())
+    }
+
+    fn write_line(&self, wish: &str) -> Result<String, String> {
+        look::line_prompt(&self.path, wish)
+    }
+
+    fn themes(&self) -> Vec<ThemeFile> {
+        look::load(&self.path).map(|config| look::themes(&config)).unwrap_or_default()
+    }
+
     fn save(&self, key: &str, value: &str) -> Result<(), String> {
         look::save(&self.path, key, value)
+    }
+
+    fn sign_in(&self) -> Result<Option<SignedIn>, String> {
+        self.paying.sign_in()
+    }
+
+    fn accept_payer(&self) {
+        self.paying.accept();
+    }
+
+    fn sign_out(&self) -> Result<String, String> {
+        self.paying.sign_out()
+    }
+
+    fn help(&self, kind: ErrorKind, page: Option<String>) -> Option<Help> {
+        self.paying.help(kind, page)
+    }
+
+    fn await_money(&self) -> Option<Result<(), String>> {
+        self.paying.money()
+    }
+
+    fn stop_waiting(&self) {
+        self.paying.stop_waiting();
+    }
+
+    fn look_again(&self) -> Option<Help> {
+        self.paying.look_again()
+    }
+
+    fn other_model(&self, is_local: bool) -> Result<bool, String> {
+        self.paying.other_model(is_local)
+    }
+
+    fn held(&self) -> Option<HeldBack> {
+        self.waiting.now()
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

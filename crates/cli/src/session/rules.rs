@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, Edit, Extensions, Level, MemoryScope, Origin};
-use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
+use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{Action, Call, Evaluation, Hold, Made, PermissionEngine, Places, RuleSet};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_tools::{HoldHelpers, PassesOver};
@@ -24,7 +24,7 @@ use super::{
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
-    walls::without_effect(config).into_iter().for_each(|text| notes.add(text));
+    walls::without_effect(config).into_iter().for_each(|note| notes.take(note));
     let build = |cautious| {
         Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
@@ -49,6 +49,20 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
     draft.parts.permissions = rules;
     Ok(())
+}
+
+/// The same for calls from another program, where no session of a person is: the permissions, and what
+/// `Grep` and `Glob` leave out.
+pub fn for_others(
+    live: &Arc<Live>,
+    found: Extensions,
+    outputs: &Path,
+    build: impl Fn(bool) -> Walls,
+) -> (Arc<dyn Permissions>, PassesOver) {
+    let walls = Both { usual: build(false), careful: build(true) };
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs);
+    let passes_over = rules.passes_over();
+    (rules, passes_over)
 }
 
 /// The walls of a session, and those for the time in which something that protects the person
@@ -142,7 +156,8 @@ impl Rules {
         if is_careful {
             engine = engine.asking_about_all();
         }
-        for rule in &now.given {
+        let only_company = config.policy().company_rules_only();
+        for rule in now.given.iter().filter(|_| !only_company) {
             // It was read when it was given.
             let _ = engine.allow(rule, Origin::default());
         }
@@ -207,16 +222,37 @@ impl Permissions for Rules {
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
+        let only_company = config.policy().company_rules_only();
         let (engine, walls) = self.engine_for(config);
-        let verdict = verdict(request, engine.decide(&call(request)), &engine, walls);
+        let mut found = engine.decide(&call(request));
+        // "Don't ask again" would be a rule of the person.
+        found.offer = found.offer.filter(|_| !only_company);
+        let verdict = verdict(request, found, &engine, walls);
         if let (Verdict::Allow { .. }, Access::Execute { command, cwd, .. }) = (&verdict, request.access) {
             engine.begins(command, cwd);
         }
         verdict
     }
 
+    fn does(&self, command: &str, cwd: &Path) -> Does {
+        let engine = self.engine();
+        if engine.only_reads(command, cwd) {
+            Does::OnlyReads
+        } else if engine.destroys(command, cwd) {
+            Does::Destroys
+        } else {
+            Does::Anything
+        }
+    }
+
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
         self.engine().speaks_about(rule, &call(request))
+    }
+
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
+        self.live.may_use_mode(mode)?;
+        let why = self.walls.usual.needs_questions().filter(|_| mode == PermissionMode::Bypass);
+        why.map_or(Ok(()), |why| Err(why.into()))
     }
 
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
@@ -228,6 +264,9 @@ impl Permissions for Rules {
 
     /// Counts at once, and in later sessions when it was kept in a file.
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
+        if self.live.now().policy().company_rules_only() {
+            return Err("your company lets only its own rules allow anything".into());
+        }
         let level = match scope {
             RuleScope::Session => None,
             RuleScope::ProjectLocal => Some(Level::ProjectLocal),
@@ -377,7 +416,7 @@ mod tests {
                 company: vec![at("company")],
                 managed: Vec::new(),
             };
-            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap());
+            let live = Live::new(Config::load(Options::new(paths, at("project"))).unwrap(), false);
             let rules = Rules::new(
                 Arc::clone(&live),
                 Both { usual: walls.clone(), careful: walls },
@@ -436,6 +475,35 @@ mod tests {
         assert_eq!(desk.live.news().len(), 1);
         std::fs::remove_file(desk.folder.path().join("company/managed.json")).unwrap();
         assert!(look(&desk));
+    }
+
+    /// Where only the company's rules allow anything, "don't ask again" isn't offered, and what was
+    /// allowed that way before rests for as long.
+    #[test]
+    fn a_yes_makes_no_rule_where_only_the_companys_count() {
+        let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
+        let offers = || match desk.command("npm run build") {
+            Verdict::Ask { suggested_rule, .. } => suggested_rule.is_some(),
+            other => panic!("{other:?}"),
+        };
+        assert!(offers());
+        desk.rules.remember("Bash(make:*)", RuleScope::Session).unwrap();
+        assert!(is_allowed(&desk.command("make all")));
+        desk.write("company/managed.json", r#"{"policy": {"companyRulesOnly": true}}"#);
+        assert!(!offers() && !is_allowed(&desk.command("make all")));
+        for scope in [RuleScope::Session, RuleScope::ProjectLocal, RuleScope::Project, RuleScope::User] {
+            assert!(desk.rules.remember("Bash(ninja:*)", scope).is_err(), "{scope:?}");
+        }
+        // Written by hand while the session runs.
+        std::fs::create_dir_all(desk.folder.path().join("project/.blinkcode")).unwrap();
+        let by_hand = r#"{"permissions": {"allow": ["Bash(cmake:*)"]}}"#;
+        for file in ["config/settings.json", "project/.blinkcode/settings.local.json"] {
+            desk.write(file, by_hand);
+            assert!(!is_allowed(&desk.command("cmake .")), "{file}");
+        }
+        desk.write("company/managed.json", "{}");
+        assert!(offers() && is_allowed(&desk.command("make all")) && is_allowed(&desk.command("cmake .")));
+        assert!(!is_allowed(&desk.command("ninja")));
     }
 
     #[test]

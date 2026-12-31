@@ -4,12 +4,16 @@
 //! nobody can type. So it moves, is deleted, undone and cut like a letter, and what it stands
 //! for can't be broken by editing beside it.
 
+use std::ops::Range;
+
 use blinkcode_protocol::Part;
+use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     format,
     input::{Code, Key},
+    small::Small,
     style::{ACCENT, TEXT},
     text::{self, Line},
     words::Words,
@@ -24,14 +28,17 @@ const PASTE_BYTES: usize = 1_200;
 const MAX_UNDO: usize = 400;
 
 /// Something in the text that is shown by a short name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chip {
     /// Made once: counting the lines of a long paste for every frame would be felt.
     label: String,
     content: Content,
+    /// Number, columns and rows of its picture, in a terminal that draws them.
+    #[serde(skip)]
+    picture: Option<(u8, usize, usize)>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Content {
     Paste(String),
     Image { path: String, media_type: String, data: String },
@@ -45,14 +52,19 @@ impl Chip {
         } else {
             format!("{} characters", format::count(text.chars().count() as u64))
         };
-        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()) }
+        Self { label: format!("[pasted {size}]"), content: Content::Paste(text.to_owned()), picture: None }
     }
 
     /// `data` is Base64.
     pub fn image(name: &str, path: &str, media_type: &str, data: String) -> Self {
         let name = text::shorten_middle(&text::exact(name), 40).replace('\n', " ");
         let content = Content::Image { path: path.to_owned(), media_type: media_type.to_owned(), data };
-        Self { label: format!("[image {name}]"), content }
+        Self { label: format!("[image {name}]"), content, picture: None }
+    }
+
+    /// The terminal has got this picture for it.
+    pub fn with_picture(self, small: Option<&Small>) -> Self {
+        Self { picture: small.map(|small| (small.id, small.cols, small.rows)), ..self }
     }
 }
 
@@ -78,6 +90,20 @@ enum Last {
     #[default]
     Other,
     Typing,
+}
+
+/// A draft as it stands in a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    text: String,
+    /// Where it came from elsewhere, in bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pasted: Vec<Range<usize>>,
+    cursor: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_own: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chips: Vec<Chip>,
 }
 
 #[derive(Debug, Default)]
@@ -108,6 +134,27 @@ pub struct Row {
 }
 
 impl Composer {
+    pub fn kept(&self) -> Kept {
+        let is_used =
+            |number: usize| self.text().chars().any(|letter| letter as usize == FIRST_CHIP as usize + number);
+        // What was taken out of the text again isn't written down.
+        let chip =
+            |(number, chip): (usize, &Chip)| if is_used(number) { chip.clone() } else { Chip::paste("") };
+        Kept {
+            text: self.text().to_owned(),
+            pasted: self.now.words.ranges().to_vec(),
+            cursor: self.now.cursor,
+            is_own: self.now.is_own,
+            chips: self.chips.iter().enumerate().map(chip).collect(),
+        }
+    }
+
+    pub fn from_kept(kept: Kept) -> Self {
+        let Kept { text, pasted, cursor, is_own, chips } = kept;
+        let cursor = (0..=cursor.min(text.len())).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        Self { now: State { words: Words::with(text, pasted), cursor, is_own }, chips, ..Self::default() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.now.text().is_empty()
     }
@@ -205,6 +252,11 @@ impl Composer {
         }
         self.change(Last::Other);
         self.now = State { cursor: out.len(), words: Words::with(out, brought), is_own: self.now.is_own };
+    }
+
+    /// Number, columns and rows of each picture that stands in the text, in this order.
+    pub fn pictures(&self) -> Vec<(u8, usize, usize)> {
+        self.now.text().chars().filter_map(|letter| self.chip(letter)?.picture).collect()
     }
 
     pub fn has_pictures(&self) -> bool {

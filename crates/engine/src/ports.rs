@@ -90,19 +90,23 @@ impl Parts {
 }
 
 /// What is known about each model.
+#[async_trait::async_trait]
 pub trait ModelCatalog: Send + Sync {
     /// A model nobody knows gets careful defaults, never an error.
     fn info(&self, model: &str) -> ModelInfo;
+
+    /// A limit in dollars needs a price that isn't known. Looks for it once more, for a short time. What it finds
+    /// is in the next [`info`](Self::info).
+    async fn look_for_prices(&self) {}
 
     /// The window of a model is smaller than was known. It holds until the program ends, for
     /// every agent.
     fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 
     /// The effort this model really works at when somebody chose this one, or none.
     fn effort(&self, _model: &str, chosen: Option<Effort>) -> Option<Effort> {
@@ -153,11 +157,26 @@ pub trait Files: Send + Sync {
     /// call is over, however it ended.
     fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
 
-    /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
+    /// Somebody begins to work here. What can be got ready for `watch` is, beside everything else.
+    fn prepare(&self) {}
+
+    /// Called before a command runs that may write, with what it does. `None` when it can't be watched.
+    fn watch(
+        &self,
+        agent_id: Option<&str>,
+        call_id: &str,
+        command: &str,
+        does: Does,
+    ) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
+
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
 
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
@@ -223,9 +242,9 @@ pub trait Surroundings: Send + Sync {
         None
     }
 
-    /// Whether the person should hear that their own set-up adds so much to every request. It
-    /// remembers the answer: once is enough, until it has grown.
-    fn tells_setup(&self, _tokens: u64) -> bool {
+    /// Takes a note about the person's own set-up, such as a hook that did not work, to show it
+    /// when they ask. False when nobody keeps it, and then it is told at once.
+    fn keeps_note(&self, _text: &str) -> bool {
         false
     }
 
@@ -300,8 +319,19 @@ impl Surroundings for Nothing {
 
 /// The files as they were before a command.
 pub trait Watch: Send {
-    /// How many of them the command changed. Called when it has ended, however it ended.
-    fn finish(self: Box<Self>) -> usize;
+    /// How many of them the command changed, or `None` when nobody can say in time. Called when it has ended,
+    /// however it ended.
+    fn finish(self: Box<Self>) -> Option<usize>;
+}
+
+/// What is known about a command before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    /// It changes no file, for certain. Nothing has to be saved for undo.
+    OnlyReads,
+    /// It can destroy a lot, such as `rm -rf`. It is worth waiting until the project is saved once.
+    Destroys,
+    Anything,
 }
 
 /// Decides what a call may do. Called for every tool call, so it must answer at once.
@@ -313,6 +343,15 @@ pub trait Permissions: Send + Sync {
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
     }
+
+    /// What a command does to files, for undo.
+    fn does(&self, _command: &str, _cwd: &Path) -> Does {
+        Does::Anything
+    }
+
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
@@ -434,6 +473,12 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// What an agent of this session had read and said, also in an earlier program. `None` when
+    /// nothing was kept.
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        None
+    }
 
     /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
     /// when it can't be kept.

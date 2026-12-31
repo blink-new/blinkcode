@@ -13,11 +13,14 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::clipboard::Copied;
 use crate::{
-    app::Look,
+    app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
     history::Earlier,
+    own_theme::ThemeFile,
+    payer::Help,
+    servers::Server,
     trust::{HeldBack, Trusted},
 };
 
@@ -40,6 +43,9 @@ pub enum Message {
         files: Vec<String>,
         is_first: bool,
     },
+    Themes(Vec<ThemeFile>),
+    /// For the model, from the person.
+    Words(String),
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,
@@ -55,6 +61,7 @@ pub enum Message {
     Look(Look),
     StatusLine(String),
     Commands(Vec<CustomCommand>),
+    Servers(Vec<Server>),
     /// Text from the clipboard, as if the terminal had pasted it.
     Pasted(String),
     /// The person's own keys, and what to say about it.
@@ -70,9 +77,20 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    Hooks(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
+    /// The same, because the person asked.
+    HeldNow(Option<HeldBack>),
     WithoutSandbox,
+    PullRequest(Option<PullRequest>),
+    /// What helps after a turn that nobody pays for.
+    Help(Option<Help>),
+    /// The same, found before anybody asked.
+    Trouble(Help),
+    LookedAgain(Option<Help>),
+    /// There is money, or the reason why nobody looks for it any more.
+    Money(Result<(), String>),
     /// What a yes to some of it did, or why it did nothing.
     Trusted(Result<Trusted, String>),
     Copied {
@@ -83,6 +101,11 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// Something was kept that somebody wanted when so many notices had been there.
+    Saved {
+        said: String,
+        notices: u64,
+    },
     /// What dropped files turned out to be, or `None` when they don't exist.
     Dropped {
         text: String,
@@ -146,6 +169,11 @@ impl Inbox {
         self.system(Message::Look(look));
     }
 
+    /// All servers of the session. Send them again whenever one of them has changed.
+    pub fn servers(&self, servers: Vec<Server>) {
+        self.system(Message::Servers(servers));
+    }
+
     /// Something the person should know, shown for a moment.
     pub fn say(&self, text: String) {
         self.system(Message::Said(text));
@@ -170,6 +198,16 @@ impl Inbox {
     /// The project would run these. They stay off until the person says yes.
     pub fn hold(&self, held: HeldBack) {
         self.system(Message::Held(held));
+    }
+
+    /// The pull request of the branch, or that there is none any more.
+    pub fn pull_request(&self, pull: Option<PullRequest>) {
+        self.system(Message::PullRequest(pull));
+    }
+
+    /// Nothing will answer in this session, and this is why and what helps.
+    pub fn trouble(&self, help: Help) {
+        self.system(Message::Trouble(help));
     }
 
     /// Commands run without walls in this session.

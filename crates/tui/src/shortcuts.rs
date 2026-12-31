@@ -3,7 +3,10 @@
 
 use serde::de::{Deserializer as _, MapAccess, Visitor};
 
-use crate::input::{Code, Key};
+use crate::{
+    foreign_keys,
+    input::{Code, Key},
+};
 
 /// How long the next key of a shortcut of several keys may take.
 const NEXT_MS: u64 = 3_000;
@@ -15,6 +18,9 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("model", "alt+p", "Another model"),
     ("effort", "alt+t", "How long the model thinks"),
     ("agents", "ctrl+t", "The agents"),
+    ("stop-agents", "alt+x", "Stop all agents, pressed twice"),
+    ("steps", "alt+s", "The steps of the work above the prompt, or away"),
+    ("view", "alt+o", "See more or less: normal, verbose, focus"),
     ("read", "ctrl+o", "Move through the conversation, open, search and copy"),
     ("editor", "ctrl+g", "Write the prompt in your own editor"),
     ("history", "ctrl+r", "Search earlier prompts"),
@@ -68,9 +74,15 @@ impl Shortcuts {
     /// Every line that can't hold is left out and named.
     pub fn read(text: &str) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
-        let entries = match entries(text) {
-            Ok(entries) => entries,
-            Err(error) => return (Self::default(), vec![format!("Your keys can't be read: {error}")]),
+        let entries = match (foreign_keys::read(text), entries(text)) {
+            (Some(theirs), _) => {
+                problems.extend(theirs.problem());
+                theirs.entries
+            }
+            (None, Ok(entries)) => entries,
+            (None, Err(error)) => {
+                return (Self::default(), vec![format!("Your keys can't be read: {error}")]);
+            }
         };
         let mut own: Vec<Own> = Vec::new();
         for (name, does) in entries {
@@ -145,6 +157,9 @@ pub fn may_change(key: Key) -> Result<String, String> {
 
 /// The file with one more line. Another own key of the same action goes away.
 pub fn with(text: &str, key: &str, action: &str) -> Result<String, String> {
+    if let Some(theirs) = foreign_keys::read(text) {
+        return Err(format!("your keys are in the form of {}, so change them in that file", theirs.from));
+    }
     let mut entries = if text.trim().is_empty() { Vec::new() } else { entries(text)? };
     entries.retain(|(name, does)| name != key && does.as_deref() != Some(action));
     entries.push((key.to_owned(), Some(action.to_owned())));
@@ -229,6 +244,9 @@ const NAMES: [(&str, Code); 14] = [
     ("space", Code::Char(' ')),
 ];
 
+/// What other programs call them.
+const OTHER_NAMES: [(&str, Code); 2] = [("return", Code::Enter), ("escape", Code::Escape)];
+
 /// `ctrl+shift+k`
 fn key_named(name: &str) -> Result<Key, String> {
     let lower = name.to_lowercase();
@@ -240,7 +258,7 @@ fn key_named(name: &str) -> Result<Key, String> {
     let mut letters = last.chars();
     let code = match (letters.next(), letters.next()) {
         (Some(only), None) => Code::Char(only),
-        _ => match NAMES.iter().find(|(name, _)| *name == last) {
+        _ => match NAMES.iter().chain(&OTHER_NAMES).find(|(name, _)| *name == last) {
             Some((_, code)) => *code,
             None => last
                 .strip_prefix('f')
@@ -254,7 +272,7 @@ fn key_named(name: &str) -> Result<Key, String> {
     for part in before.split('+').filter(|part| !part.is_empty()) {
         match part {
             "ctrl" | "control" => key.ctrl = true,
-            "alt" | "option" | "meta" => key.alt = true,
+            "alt" | "option" | "opt" | "meta" => key.alt = true,
             "shift" => key.shift = true,
             other => return Err(format!("there is no {other} to hold")),
         }
@@ -310,6 +328,23 @@ mod tests {
         assert_eq!(own.press(key("ctrl+s"), 0), Taken::Nothing);
         assert_eq!(own.press(key("ctrl+g"), 0), Taken::Key(key("ctrl+g")), "the first key still works");
         assert_eq!((own.keys_of("editor").as_str(), own.keys_of("aside").as_str()), ("ctrl+e, ctrl+g", ""));
+    }
+
+    /// A file of another agent, as it is, or as a link to it.
+    #[test]
+    fn the_files_of_other_agents_work_as_they_are() {
+        let claude = r#"{"bindings": [{"context": "Chat", "bindings": {
+            "ctrl+e": "chat:externalEditor", "opt+escape": "chat:stash", "enter": "chat:newline"}}]}"#;
+        let (mut own, problems) = Shortcuts::read(claude);
+        assert_eq!(own.press(key("ctrl+e"), 0), Taken::Key(key("ctrl+g")));
+        assert_eq!(own.press(key("alt+esc"), 0), Taken::Key(key("ctrl+s")));
+        assert!(problems.len() == 1 && problems[0].contains("enter always does the same"), "{problems:?}");
+        let (mut own, problems) = Shortcuts::read(r#"{"keybinds": {"session.new": "<leader>n"}}"#);
+        assert_eq!(problems, Vec::<String>::new());
+        assert!(matches!(own.press(key("ctrl+x"), 0), Taken::Wait(_)));
+        assert_eq!(own.press(key("n"), 10), Taken::Command("/new".into()));
+        // They stay theirs: we never write into them.
+        assert!(with(claude, "f5", "model").unwrap_err().contains("in the form of Claude Code"));
     }
 
     /// CC-872, F-0647: at one second and not at four, and the possible next keys are named.

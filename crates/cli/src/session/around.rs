@@ -19,13 +19,15 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    setup,
+    used_skills,
 };
 
 const REVIEW: &str = "review";
 
 /// A wrong name is no reason to fill the context.
 const MOST_NAMES: usize = 100;
+/// So many skills are described to a model that looks for one by words.
+const MOST_FOUND: usize = 5;
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if !ground.cli.bare {
@@ -42,6 +44,8 @@ struct Around {
     found: Arc<Extensions>,
     session_id: String,
     cwd: PathBuf,
+    /// A session that leaves nothing behind doesn't say which skills it used either.
+    remembers: bool,
     beginning: Beginning,
     /// The day the model knows of.
     day: Mutex<String>,
@@ -59,6 +63,7 @@ impl Around {
             found: Arc::clone(&ground.found),
             session_id: ground.session_id(),
             cwd: ground.cwd.clone(),
+            remembers: !ground.cli.no_session_persistence,
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
@@ -92,7 +97,15 @@ impl Around {
         Ok(SkillText { text, fork: Some(Some(REVIEW.into())) })
     }
 
+    /// For a name that no skill has, which may be words about the task.
     fn no_skill(&self, name: &str) -> String {
+        let found = self.found.find_skills(name, MOST_FOUND);
+        if !found.is_empty() {
+            return format!(
+                "No skill has the name {name}. Load one of these by its name if it fits:\n- {}",
+                found.join("\n- ")
+            );
+        }
         let skills = self.found.skills().iter();
         let usable = skills.filter(|skill| skill.for_model && skill.entry.state != State::PersonOnly);
         let names: Vec<&str> = usable.map(|skill| skill.entry.name.as_str()).take(MOST_NAMES).collect();
@@ -140,7 +153,11 @@ impl Surroundings for Around {
         if !by_person && (!skill.for_model || skill.entry.state == State::PersonOnly) {
             return Some(Err(format!("Only the person can start {name}.")));
         }
-        Some(self.fill(skill, arguments))
+        let filled = self.fill(skill, arguments);
+        if filled.is_ok() && self.remembers {
+            used_skills::add(&self.config().paths().data, name);
+        }
+        Some(filled)
     }
 
     fn touched(&self, agent_id: Option<&str>, paths: &[PathBuf]) -> Option<String> {
@@ -184,15 +201,27 @@ impl Surroundings for Around {
         };
         let notes = Notes::new(true);
         for held in now.held_back().iter().filter(|held| !before.held_back().contains(held)) {
-            notes.add(format!(
-                "{} {} is new or changed. It is off until you say yes to it.",
-                held.kind, held.name
-            ));
+            let what = format!("{} {}", held.kind, held.name);
+            self.live.waits_for_a_yes(what.clone(), held.sum(), &what);
         }
-        let net = Net::new(blinkcode_net::Settings::from_env());
-        // Only the list counts from now on. The variables stay those of the start.
-        let hooks = extensions::hooks(&now, &self.found, &self.cwd, net, false, &Vec::new(), &notes);
-        Some(HooksNow { list: hooks.list, notes: notes.into_kept() })
+        for held in before.held_back() {
+            if !now.held_back().iter().any(|now| (&now.kind, &now.name) == (&held.kind, &held.name)) {
+                self.live.waits_no_more(&format!("{} {}", held.kind, held.name));
+            }
+        }
+        let hooks = |config: &Config, notes: &Notes| {
+            let net = Net::new(blinkcode_net::Settings::from_env());
+            // Only the list counts from now on. The variables stay those of the start.
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
+        };
+        let said_before = Notes::new(true);
+        hooks(&before, &said_before);
+        let said_before = said_before.into_kept();
+        let hooks = hooks(&now, &notes);
+        let new = notes.into_kept().into_iter().filter(|note| !said_before.contains(note));
+        let (now, later): (Vec<_>, Vec<_>) = new.partition(|note| note.speaks_up);
+        later.into_iter().for_each(|note| self.live.take(note));
+        Some(HooksNow { list: hooks.list, notes: now.into_iter().map(|note| note.text).collect() })
     }
 
     fn opening(&self, window: u64) -> Option<String> {
@@ -210,9 +239,8 @@ impl Surroundings for Around {
         Some(text)
     }
 
-    fn tells_setup(&self, tokens: u64) -> bool {
-        let config = self.config();
-        setup::is_news(&config.paths().data, &config.project().main, tokens)
+    fn keeps_note(&self, text: &str) -> bool {
+        self.live.keeps(text)
     }
 
     fn forgotten(&self, agent_id: Option<&str>) {

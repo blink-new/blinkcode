@@ -22,7 +22,7 @@ use tokio::task::{JoinSet, spawn_blocking};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use answer::read;
-pub(crate) use answer::{Permission, Said};
+pub(crate) use answer::{Fault, Permission, Said};
 pub use run::Started;
 
 use crate::{
@@ -38,6 +38,10 @@ const SHORT_TIME: Duration = Duration::from_secs(30);
 const END_TIME: Duration = Duration::from_millis(1_500);
 /// Longer text for the model goes to a file, and the model gets the path.
 const LONGEST_CONTEXT: usize = 10_000;
+
+/// At these moments a hook can refuse something. One that is missing or broken there leaves a gap
+/// like a missing `deny` rule, so the person hears of it at once.
+const GUARDS: [&str; 3] = ["PreToolUse", "PermissionRequest", "UserPromptSubmit"];
 
 /// One hook, ready to run.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +69,9 @@ pub struct Hook {
     /// The person or the company wrote it. What another hook exports counts only for commands in
     /// the sandbox, because the agent can change what lies behind it.
     pub is_own: bool,
+    /// Its yes answers a question. Not where a company lets only its own rules allow anything, and
+    /// somebody else wrote the hook: that would be a rule by another name.
+    pub may_allow: bool,
 }
 
 /// Variables hooks wrote for later commands.
@@ -158,6 +165,8 @@ pub(crate) struct HookSet {
     setup: Hooks,
     session_id: String,
     done_once: Mutex<HashSet<String>>,
+    /// Hooks that did not work, by event and name. Each is told once.
+    faulty: Mutex<HashSet<(String, String)>>,
     /// Hooks nobody waits for, except the end of the session, for a moment.
     pub aside: TaskTracker,
     pub exported: Arc<Mutex<Exports>>,
@@ -188,6 +197,7 @@ impl HookSet {
             setup,
             session_id,
             done_once: Mutex::default(),
+            faulty: Mutex::default(),
             aside: TaskTracker::new(),
             exported: Arc::default(),
         }
@@ -196,6 +206,7 @@ impl HookSet {
     /// Settings changed. Hooks that run now go on to their end.
     pub fn replace(&self, list: Vec<Hook>) {
         *lock(&self.hooks) = Arc::new(list);
+        lock(&self.faulty).clear();
     }
 
     /// A folder for texts that are too long for the conversation.
@@ -304,11 +315,32 @@ impl AgentHost {
         for text in said.messages.drain(..) {
             self.emit(EventBody::Notice { text });
         }
+        said.faults.drain(..).for_each(|fault| self.tell_fault(fault));
         self.limit_context(&mut said);
         said
     }
 
-    /// For moments nobody waits for, such as a notification.
+    /// Once for each hook, not at each call.
+    fn tell_fault(&self, Fault { event, name, text }: Fault) {
+        let guards = GUARDS.contains(&event.as_str());
+        if !lock(&self.shared.hooks.faulty).insert((event, name)) {
+            return;
+        }
+        if guards {
+            // In the main conversation, whichever agent's call went through.
+            self.shared.outbox.emit(None, EventBody::Notice { text });
+        } else {
+            self.note_on_set_up(text);
+        }
+    }
+
+    /// About what the person set up themselves. It can wait until they ask, if somebody keeps it.
+    pub fn note_on_set_up(&self, text: String) {
+        if !self.shared.parts.surroundings.keeps_note(&text) {
+            self.emit(EventBody::Notice { text });
+        }
+    }
+
     /// Takes over hooks of changed settings.
     pub async fn hear_of_hooks(&self) {
         let around = Arc::clone(&self.shared.parts.surroundings);
@@ -319,6 +351,7 @@ impl AgentHost {
         }
     }
 
+    /// For moments nobody waits for, such as a notification.
     pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
@@ -350,7 +383,8 @@ impl AgentHost {
         if let Some(reason) = said.block.filter(|_| wakes) {
             self.deliver(Input::Note(format!("A hook in the background reports: {reason}")));
         }
-        for text in said.context.into_iter().chain(said.messages) {
+        let faults = said.faults.into_iter().map(|fault| fault.text);
+        for text in said.context.into_iter().chain(said.messages).chain(faults) {
             self.deliver(Input::Aside(format!("A hook in the background says: {text}")));
         }
     }
@@ -377,6 +411,16 @@ impl AgentHost {
         };
         let exit_code = done.exit_code;
         let mut said = read(done, hook);
+        if !hook.may_allow && said.permission == Some(Permission::Allow) {
+            said.permission = None;
+            // Once is enough. No event is called that.
+            if lock(&set.done_once).insert(format!("its yes\n{name}")) {
+                said.messages.push(format!(
+                    "The yes of the hook `{name}` doesn't count, because your company lets only its own rules \
+                     allow anything."
+                ));
+            }
+        }
         said.mask(&self.shared.masker);
         let outcome = match (&said.block, &said.trouble) {
             (Some(_), _) => HookOutcome::Blocked,

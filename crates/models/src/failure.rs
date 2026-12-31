@@ -193,7 +193,8 @@ impl Place {
             401 | 500.. => {
                 ModelError::Unavailable { message, retry_after: refusal.retry_after, status: Some(status) }
             }
-            _ => ModelError::Refused { message },
+            // A firewall may have taken offence at what a tool had read.
+            _ => ModelError::Refused { message, about_content: true },
         }
     }
 
@@ -229,6 +230,7 @@ impl Place {
         if kind == Kind::RateLimited && retry_after.is_none() && is_for_long(&said.message.to_lowercase()) {
             kind = Kind::DayLimit;
         }
+        let about_content = is_about_content(&said);
         let message = self.compose(&said, status, request_id, kind);
         match kind {
             Kind::SignIn => ModelError::SignIn { message },
@@ -237,7 +239,7 @@ impl Place {
             Kind::Limit | Kind::DayLimit => ModelError::Payment { message, url: None },
             Kind::RateLimited => ModelError::RateLimited { message, retry_after, status },
             Kind::TooLong => ModelError::ContextTooLong { message },
-            Kind::Refused => ModelError::Refused { message },
+            Kind::Refused => ModelError::Refused { message, about_content },
             Kind::BadRequest => ModelError::BadRequest { message },
             Kind::Unavailable => ModelError::Unavailable { message, retry_after, status },
         }
@@ -346,6 +348,15 @@ fn first_link(text: &str) -> Option<String> {
     let end = text[start..].find(|c: char| c.is_whitespace() || "\"'<>()".contains(c));
     let link = end.map_or(&text[start..], |end| &text[start..start + end]);
     Some(link.trim_end_matches(['.', ',', ';', ':']).to_owned())
+}
+
+/// Whether a refusal is about what stands in the request, by its code or by its words.
+fn is_about_content(said: &Said) -> bool {
+    const CODES: [&str; 3] = ["content_policy_blocked", "content_policy_violation", "content_filter"];
+    const WORDS: [&str; 4] = ["content policy", "content_policy", "flagged", "moderation"];
+    let words = said.message.to_lowercase();
+    said.codes.iter().any(|code| CODES.contains(&code.as_str()))
+        || WORDS.iter().any(|word| words.contains(word))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

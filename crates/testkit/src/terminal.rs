@@ -10,6 +10,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtyPair, PtySize, native_pty_system};
 
+use crate::HANGS;
+
 pub struct TerminalOptions {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -98,6 +100,13 @@ impl Answers {
     pub fn also(mut self, question: impl Into<Vec<u8>>, answer: impl Into<Vec<u8>>) -> Self {
         self.pairs.push((question.into(), answer.into()));
         self
+    }
+
+    /// Says that the window is in front as often as a program asks for focus reports, as Ghostty does,
+    /// and tmux.
+    #[must_use]
+    pub fn telling_focus(self) -> Self {
+        self.also("\x1b[?1004h", "\x1b[I")
     }
 
     /// Every answer comes this much later.
@@ -402,6 +411,14 @@ impl Terminal {
         lock(&self.screen).look().contents()
     }
 
+    /// The text of the row that the cursor stands in, up to the cursor. `None` when it is hidden.
+    pub fn before_cursor(&self) -> Option<String> {
+        let mut sight = lock(&self.screen);
+        let screen = sight.look();
+        let (row, col) = screen.cursor_position();
+        (!screen.hide_cursor()).then(|| screen.rows(0, col).nth(usize::from(row)).unwrap_or_default())
+    }
+
     /// The screen with its colors, as escape codes, for turning into a picture.
     pub fn screen_with_colors(&self) -> String {
         lock(&self.screen).look().contents_formatted()
@@ -444,21 +461,21 @@ impl Terminal {
 
     /// The screen that passed the check.
     pub fn wait_until(&self, what: &str, check: impl Fn(&str) -> bool) -> Result<String> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANGS;
         loop {
             let screen = self.screen();
             if check(&screen) {
                 return Ok(screen);
             }
             if Instant::now() > deadline {
-                bail!("waited 15 s for {what}. The screen was:\n{screen}");
+                bail!("waited {} s for {what}. The screen was:\n{screen}", HANGS.as_secs());
             }
             thread::sleep(Duration::from_millis(5));
         }
     }
 
     pub fn wait_for_exit(&mut self) -> Result<u32> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + HANGS;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait()? {
                 self.wait_for_last_words();
@@ -466,7 +483,7 @@ impl Terminal {
             }
             thread::sleep(Duration::from_millis(5));
         }
-        bail!("the program did not exit within 15 s. The screen was:\n{}", self.screen());
+        bail!("the program did not exit within {} s. The screen was:\n{}", HANGS.as_secs(), self.screen());
     }
 }
 

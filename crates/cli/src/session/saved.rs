@@ -2,8 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{Opening, Resume, Spent};
-use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
+use blinkcode_engine::{EarlierAgent, EarlierCommand, Opening, Resume, Spent};
+use blinkcode_store::{
+    AgentLeft, CommandLeft, ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError,
+};
 use tempfile::TempDir;
 
 use super::{Failure, failed, usage};
@@ -49,6 +51,15 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     Ok(Saved { store, writer, scratch: None, resume })
 }
 
+fn earlier(agent: AgentLeft) -> EarlierAgent {
+    let AgentLeft { id, name, kind, folder, model, is_done } = agent;
+    EarlierAgent { id, name, kind, folder, model, is_done }
+}
+
+fn earlier_command(CommandLeft { id, title, goes_on }: CommandLeft) -> EarlierCommand {
+    EarlierCommand { id, title, goes_on }
+}
+
 pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
     let replay: Replay = writer.reader()?.replay(None)?;
     let mut messages = replay.messages;
@@ -70,6 +81,8 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         turn: replay.turn,
         spent,
         agents: replay.agents,
+        crew: replay.crew.into_iter().map(earlier).collect(),
+        commands: replay.commands.into_iter().map(earlier_command).collect(),
         schedules: replay.schedules,
         goal: replay.goal,
         swarm: replay.swarm,

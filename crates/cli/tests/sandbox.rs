@@ -626,6 +626,25 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// While a command runs, the sandbox puts empty folders and files into the project, where nothing may be made.
+/// They are no change of anybody: no receipt, no word about checking, and nothing to take back.
+#[tokio::test]
+async fn a_command_that_only_runs_changed_nothing() {
+    let stage = Stage::apart().await;
+    // It goes on in the background after a second, and the run ends beside it.
+    let calls = [("Bash", json!({"command": "exec sleep 600", "timeout": 1000})), run("ls -A")];
+    plan(&stage, &calls);
+    let ended = stage.run(&[GO, &["--output-format", "json"]].concat()).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let got = results(&stage);
+    if cfg!(target_os = "linux") {
+        assert!(got[1].contains(".agents") && got[1].contains(".vscode"), "nothing stood in: {}", got[1]);
+    }
+    assert!(!got.concat().contains("not checked yet"), "{got:#?}");
+    let files = &ended.result()["receipt"]["files"];
+    assert_eq!([&files["created"], &files["changed"], &files["deleted"]], [0, 0, 0], "{files}");
+}
+
 /// A script has its answer, so a command that only took too long doesn't hold it up. The model was told
 /// so, and can wait for one it needs: see the test before.
 #[tokio::test]
@@ -635,6 +654,36 @@ async fn a_run_does_not_wait_for_a_command_that_took_too_long() {
     let ended = tokio::time::timeout(Duration::from_secs(30), stage.run(GO)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
     assert!(ended.stderr.contains("shell_1 still ran and ends with this run"), "{}", ended.stderr);
+}
+
+/// While a command runs, empty folders stand where protected files are missing. The settings are read
+/// again just then, and what the person changed in them counts, without a word about those folders.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nobody_hears_of_the_folders_that_protect_a_project() {
+    let stage = Stage::apart().await;
+    stage.write("a.txt", "a");
+    let waits = json!({"command": until("go"), "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("a", "Bash", waits)]));
+    let read = Reply::tool_calls(&[("b", "Read", json!({"file_path": "a.txt"}))]);
+    stage.model.push(read.with_pause(Duration::from_millis(500)));
+    ["It runs.", "Hi.", "Done."].iter().for_each(|text| stage.model.push(Reply::text(text)));
+    let meanwhile = async {
+        stage.until_asked(2).await;
+        for name in [".mcp.json", ".claude", ".agents", ".vscode", ".blinkcode"] {
+            assert!(stage.project.path().join(name).is_dir(), "{name}, or this test shows nothing");
+        }
+        at_home(&stage, "blinkcode/settings.json", r#"{"permissions": {"deny": ["Read(a.txt)"]}}"#);
+        stage.until_asked(3).await;
+        let other = stage.run(PLAIN).await;
+        stage.write("go", "");
+        other
+    };
+    let (first, second) = tokio::join!(stage.run(GO), meanwhile);
+    assert_eq!(first.stdout, "Done.\n", "{}", first.stderr);
+    assert!(first.stderr.starts_with("Read was refused."), "the changed setting counts: {}", first.stderr);
+    assert_eq!(first.stderr.lines().count(), 1, "and nothing else is said: {}", first.stderr);
+    assert_eq!((second.stdout.as_str(), second.stderr.as_str()), ("Hi.\n", ""));
 }
 
 /// F-0526
@@ -690,7 +739,7 @@ async fn a_stop_ends_everything_a_command_started() {
                 }
             }
         };
-        let silent = tokio::time::timeout(Duration::from_secs(20), silent).await;
+        let silent = tokio::time::timeout(HANGS, silent).await;
         assert!(silent.is_ok(), "something still runs: {args:?}");
     }
 }
@@ -1031,6 +1080,7 @@ async fn a_setting_without_effect_is_named() {
     let set = r#"{"sandbox": {"network": {"allowedDomains": ["a.example"]}}}"#;
     let ended = stage.run(&["-p", "go", "--settings", set]).await;
     assert!(ended.stderr.contains("sandbox.network has no effect in this version"), "{}", ended.stderr);
+    assert!(!ended.stderr.contains("deniedDomains"), "{}", ended.stderr);
 }
 
 /// F-0471. Single places are opened, for reading and for writing, and closed. A file of the project opens none.
@@ -1081,6 +1131,31 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert_eq!(std::fs::read_to_string(aws("config")).unwrap(), "region\n", "{got:#?}");
     let told = "sandbox.readable counts only in your own settings";
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
+}
+
+/// F-0471: a file with keys is a question, and here nobody can answer it. Who names the file has answered it,
+/// and who names the folder around it hasn't.
+#[tokio::test]
+async fn a_file_with_keys_that_is_named_itself_can_be_read() {
+    let stage = Stage::apart().await;
+    stage.write("named.pem", "KEY=named\n");
+    stage.write("other.pem", "KEY=other\n");
+    let settings = json!({"sandbox": {"readable": [stage.project.path(), "named.pem"]}});
+    at_home(&stage, "blinkcode/settings.json", &settings.to_string());
+    let read = |name: &str| ("Read", json!({"file_path": stage.project.path().join(name)}));
+    let calls = [
+        read("named.pem"),
+        run("cat named.pem"),
+        ("Grep", json!({"pattern": "KEY=", "output_mode": "content"})),
+        read("other.pem"),
+        run("cat other.pem"),
+        ("Write", json!({"file_path": stage.project.path().join("named.pem"), "content": "changed"})),
+    ];
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "default"], &calls).await;
+    assert!(got[..3].iter().all(|text| text.contains("KEY=named")), "{got:#?}");
+    assert!(!got.concat().contains("KEY=other"), "{got:#?}");
+    assert!(got[3].contains("can hold keys") && got[4].contains("can hold keys"), "{got:#?}");
+    assert_eq!(stage.read("named.pem"), "KEY=named\n", "{got:#?}");
 }
 
 /// F-0471: who opens a folder around a place with keys doesn't open that place. It has to be named itself.

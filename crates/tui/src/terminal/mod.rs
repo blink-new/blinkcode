@@ -9,6 +9,7 @@ mod modes;
 mod notify;
 mod open;
 mod parser;
+mod saver;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -33,14 +34,15 @@ pub use inbox::{Inbox, Message as Arrived, keep_end};
 use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
+use saver::Saver;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
-    own, shortcuts, theme::Wish, words::Words,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, SignedIn, Theme, app::Effect, attach, drafts, history,
+    input::Input, own, shortcuts, small, theme::Wish, words::Words,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -59,6 +61,8 @@ pub struct Setup {
     pub depth: Depth,
     /// Can show OSC 8 links.
     pub links: bool,
+    /// Can draw pictures where characters stand for them.
+    pub pictures: bool,
     /// Where text goes that something prints to standard error meanwhile.
     pub log: Option<PathBuf>,
     /// The file of earlier prompts.
@@ -106,6 +110,7 @@ impl Setup {
             term,
             depth,
             links,
+            pictures: small::can_draw(variable),
             log: None,
             history: None,
             inline: false,
@@ -122,10 +127,18 @@ pub enum Ended {
     Left,
     /// The person wants to go on with that session, or to begin a new one.
     Switched(Option<String>),
+    /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
+    /// the last prompt still waits for its answer.
+    Elsewhere { draft: String, goes_on: bool },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
     Gone,
+}
+
+fn elsewhere(app: &App) -> Ended {
+    let (draft, goes_on) = app.left_behind();
+    Ended::Elsewhere { draft, goes_on }
 }
 
 /// End the program the way this signal would have.
@@ -165,13 +178,16 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
+        draws_pictures: setup.pictures && matches!(setup.depth, Depth::Many | Depth::True),
+        has_pictures: false,
+        saver: Saver::start(),
         finder: Finder::new(Arc::clone(&setup.host), inbox),
         host: Arc::clone(&setup.host),
         shortcuts: String::new(),
         history: setup.history.clone(),
         title: String::new(),
         codes: Vec::new(),
-        inline: (kind == Kind::Inline).then(Inline::default),
+        inline: (kind == Kind::Inline).then(Inline::begin),
         asked: VecDeque::new(),
         questions: 0,
         answers: false,
@@ -191,8 +207,13 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         let end = inline.end(&mut app, &window.screen, &window.theme, window.abilities);
         let _ = system::write_all(&end);
     }
+    if window.has_pictures {
+        window.writer.wait_until_free(Duration::from_millis(500));
+        let _ = system::write_all(small::FORGET_ALL);
+    }
     window.writer.stop();
     system.close(inbox);
+    window.saver.finish();
     result
 }
 
@@ -234,6 +255,10 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
+    /// The terminal draws pictures, and it has got some.
+    draws_pictures: bool,
+    has_pictures: bool,
+    saver: Saver,
     finder: Finder,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
@@ -265,11 +290,34 @@ enum Proof {
 /// The cursor is put somewhere else for a moment, and the terminal says where it is. Another place each
 /// time says which question an answer belongs to, also after one that got lost.
 struct Asked {
-    proof: Proof,
-    /// Row and column, counted from 0.
-    place: (usize, usize),
+    what: What,
     at: Instant,
 }
+
+enum What {
+    /// With row and column, counted from 0.
+    Proof(Proof, (usize, usize)),
+    /// Where the part that changes stands now, in the terminal's own scrollback.
+    Top,
+    /// The same, and it is too late for it: something was drawn since then.
+    Late,
+}
+
+impl Asked {
+    fn is_for(&self, wanted: Proof) -> bool {
+        matches!(&self.what, What::Proof(proof, _) if *proof == wanted)
+    }
+
+    fn is_at(&self, wanted: (usize, usize)) -> bool {
+        matches!(&self.what, What::Proof(_, place) if *place == wanted)
+    }
+}
+
+/// So long the terminal's own scrollback waits for an answer: from a terminal that answers, also over a slow
+/// line, and from one that may never do it.
+const PATIENCE_INLINE: (Duration, Duration) = (Duration::from_secs(1), Duration::from_millis(300));
+/// An answer that hasn't come by then is lost.
+const LOST: Duration = Duration::from_secs(5);
 
 /// A program that had the terminal meanwhile may have taken the answer.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
@@ -280,6 +328,7 @@ impl Window<'_> {
     fn run(&mut self, app: &mut App, send: &mut dyn FnMut(Command)) -> io::Result<Ended> {
         let started = Instant::now();
         if self.inline.is_some() {
+            self.asked.push_back(Asked { what: What::Top, at: started });
             system::write_all(inline::QUESTION)?;
         }
         if self.kind.is_modern() {
@@ -338,16 +387,23 @@ impl Window<'_> {
                         });
                     }
                     Effect::Remember { words, is_own } => self.remember(app, words, is_own),
+                    Effect::KeepDraft { name, draft } => {
+                        let folder = app.folder().to_owned();
+                        self.write_beside_history(move |path| drafts::keep(path, &folder, &name, draft));
+                    }
+                    Effect::DropDraft(name) => {
+                        self.write_beside_history(move |path| drafts::drop_one(path, &name));
+                    }
                     Effect::Copy { text, what } => self.copy(text, what),
                     Effect::Open(address) => self.open(address),
                     Effect::Save { key, value } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
-                            let said = match host.save(key, &value) {
-                                Ok(()) => format!("{value}, from now on"),
-                                Err(why) => format!("{value}, for this session: {why}"),
-                            };
-                            inbox.system(Message::Said(said));
+                        let notices = app.notices();
+                        self.saver.add(move || {
+                            inbox.system(match host.save(key, &value) {
+                                Ok(()) => Message::Saved { said: format!("{value}, from now on"), notices },
+                                Err(why) => Message::Said(format!("{value}, for this session: {why}")),
+                            });
                         });
                     }
                     Effect::Changes(since) => {
@@ -359,7 +415,7 @@ impl Window<'_> {
                     }
                     Effect::SaveKey { key, action } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
-                        thread::spawn(move || {
+                        self.saver.add(move || {
                             let old = host.shortcuts();
                             let new = shortcuts::with(&old, &key, action)
                                 .and_then(|text| host.save_shortcuts(&text).map(|()| text));
@@ -373,12 +429,36 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::SaveLine(parts) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || {
+                            if let Err(why) = host.save_line(&parts) {
+                                inbox.system(Message::Said(format!("Not kept: {why}")));
+                            }
+                        });
+                    }
+                    Effect::WriteLine(wish) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(host.write_line(&wish).map_or_else(Message::Said, Message::Words));
+                        });
+                    }
+                    Effect::FindThemes => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+                    }
+                    Effect::ShowPicture(small) => {
+                        self.has_pictures = true;
+                        self.codes.extend(small.codes());
+                        self.is_dirty = true;
+                    }
                     Effect::TakeClipboard => {
-                        let inbox = self.inbox.clone();
+                        let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
                         thread::spawn(move || {
                             inbox.system(match clipboard::take() {
                                 clipboard::Taken::Picture(bytes) => {
-                                    let files = Some(vec![attach::picture("from the clipboard", &bytes)]);
+                                    let files =
+                                        Some(vec![attach::picture("from the clipboard", &bytes, draws)]);
                                     Message::Dropped { text: String::new(), files }
                                 }
                                 clipboard::Taken::Text(text) => Message::Pasted(text),
@@ -386,15 +466,68 @@ impl Window<'_> {
                             });
                         });
                     }
+                    Effect::Server { name, order } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let said = host.server(&name, order).unwrap_or_else(|why| why);
+                            inbox.system(Message::Said(said));
+                        });
+                    }
                     Effect::Status => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || inbox.system(Message::Status(host.status())));
                     }
+                    Effect::Held => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::HeldNow(host.held())));
+                    }
+                    Effect::Hooks => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Hooks(host.hooks())));
+                    }
                     Effect::Trust(which) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         // It reads and writes files, and may start what was off.
-                        thread::spawn(move || inbox.system(Message::Trusted(host.trust(&which))));
+                        self.saver.add(move || inbox.system(Message::Trusted(host.trust(&which))));
                     }
+                    Effect::SignIn => {
+                        let result = self.with_the_terminal(app, |host| host.sign_in())?;
+                        if matches!(result, Ok(Some(SignedIn::Anew))) {
+                            return Ok(elsewhere(app));
+                        }
+                        app.signed_in(result);
+                    }
+                    Effect::OtherModel { is_local } => {
+                        match self.with_the_terminal(app, |host| host.other_model(is_local))? {
+                            Ok(true) => return Ok(elsewhere(app)),
+                            Ok(false) => app.say("Nothing was changed. /login asks again"),
+                            Err(why) => app.say(&why),
+                        }
+                    }
+                    Effect::LookAgain => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::LookedAgain(host.look_again())));
+                    }
+                    Effect::AcceptPayer => self.host.accept_payer(),
+                    Effect::SignOut => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            inbox.system(Message::Said(host.sign_out().unwrap_or_else(|why| why)));
+                        });
+                    }
+                    Effect::FindHelp { kind, url } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.system(Message::Help(host.help(kind, url))));
+                    }
+                    Effect::AwaitMoney => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            if let Some(result) = host.await_money() {
+                                inbox.system(Message::Money(result));
+                            }
+                        });
+                    }
+                    Effect::StopWaiting => self.host.stop_waiting(),
                     Effect::Edit(text) => self.edit(app, &text)?,
                     Effect::Notify(text) => {
                         let variable = |name: &str| std::env::var(name).unwrap_or_default();
@@ -455,7 +588,7 @@ impl Window<'_> {
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
-                    self.refresh();
+                    self.take_back(app);
                 }
                 Message::Suspend => self.suspend(app)?,
                 Message::Signal(signal) => return Ok(Some(Ended::Signal(signal))),
@@ -466,6 +599,14 @@ impl Window<'_> {
                 }
                 Message::Sessions { asked, sessions } => {
                     app.found_sessions(asked, sessions);
+                    self.is_dirty = true;
+                }
+                Message::Themes(files) => {
+                    app.set_themes(&files);
+                    self.is_dirty = true;
+                }
+                Message::Words(words) => {
+                    app.send_words(words);
                     self.is_dirty = true;
                 }
                 Message::Paths { asked, paths } => {
@@ -482,6 +623,10 @@ impl Window<'_> {
                 }
                 Message::Look(look) => {
                     app.set_look(look);
+                    self.is_dirty = true;
+                }
+                Message::PullRequest(pull) => {
+                    app.set_pull_request(pull);
                     self.is_dirty = true;
                 }
                 Message::WithoutSandbox => {
@@ -513,6 +658,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Commands(commands) => app.set_commands(commands),
+                Message::Servers(servers) => {
+                    app.set_servers(servers);
+                    self.is_dirty = true;
+                }
                 Message::StatusLine(text) => {
                     app.set_status_line(&text);
                     self.is_dirty = true;
@@ -521,16 +670,44 @@ impl Window<'_> {
                     app.show_status(&more);
                     self.is_dirty = true;
                 }
+                Message::Hooks(hooks) => {
+                    app.show_hooks(&hooks);
+                    self.is_dirty = true;
+                }
                 Message::Held(held) => {
                     app.hold(held);
+                    self.is_dirty = true;
+                }
+                Message::HeldNow(held) => {
+                    app.ask_for_trust(held);
                     self.is_dirty = true;
                 }
                 Message::Trusted(result) => {
                     app.trusted(result);
                     self.is_dirty = true;
                 }
+                Message::Help(help) => {
+                    app.help(help);
+                    self.is_dirty = true;
+                }
+                Message::Trouble(help) => {
+                    app.trouble(help);
+                    self.is_dirty = true;
+                }
+                Message::LookedAgain(help) => {
+                    app.looked_again(help);
+                    self.is_dirty = true;
+                }
+                Message::Money(result) => {
+                    app.money(result);
+                    self.is_dirty = true;
+                }
                 Message::Codes(codes) => {
                     self.codes.extend(codes);
+                    self.is_dirty = true;
+                }
+                Message::Saved { said, notices } => {
+                    app.say_unless_newer(&said, notices);
                     self.is_dirty = true;
                 }
                 Message::Said(text) => {
@@ -567,7 +744,7 @@ impl Window<'_> {
                     if let Input::Focus(is_front) = input {
                         self.host.in_front(is_front);
                     }
-                    if input == Input::Focus(true) {
+                    if input == Input::Focus(true) && app.is_away() {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
                         self.refresh();
@@ -596,7 +773,7 @@ impl Window<'_> {
             // A window without a second row shows no question either.
             _ if self.answers && self.screen.rows() < 2 => None,
             proof if self.answers => {
-                let asked = self.asked.iter().find(|asked| asked.proof == proof);
+                let asked = self.asked.iter().find(|asked| asked.is_for(proof));
                 Some(asked.map_or(Duration::ZERO, |asked| ASK_AGAIN.saturating_sub(asked.at.elapsed())))
             }
             // A key is on its way, and it is here in a moment.
@@ -608,9 +785,10 @@ impl Window<'_> {
     /// To go out behind the frame, or it would prove nothing about it.
     fn ask(&mut self, app: &App, out: &mut Vec<u8>) {
         let Some(proof) = self.unproved(app) else { return };
-        let place = if let Some(asked) = self.asked.iter_mut().find(|asked| asked.proof == proof) {
-            asked.at = Instant::now();
-            asked.place
+        let known = self.asked.iter_mut().find(|asked| asked.is_for(proof));
+        let place = if let Some(Asked { what: What::Proof(_, place), at }) = known {
+            *at = Instant::now();
+            *place
         } else {
             // Never the first row: a key says the same about that one.
             let (rows, cols) = ((self.screen.rows() - 1).min(9), self.screen.cols().clamp(1, 40));
@@ -619,7 +797,7 @@ impl Window<'_> {
             if self.asked.len() == MOST_ASKED {
                 self.asked.pop_front();
             }
-            self.asked.push_back(Asked { proof, place, at: Instant::now() });
+            self.asked.push_back(Asked { what: What::Proof(proof, place), at: Instant::now() });
             place
         };
         self.parser.expects_answers = true;
@@ -630,20 +808,72 @@ impl Window<'_> {
 
     /// The terminal has said where the cursor is.
     fn cursor(&mut self, app: &mut App, place: (usize, usize)) {
-        if let Some(at) = self.asked.iter().position(|asked| asked.place == place) {
+        if let Some(at) = self.asked.iter().position(|asked| asked.is_at(place)) {
             let asked = self.asked.drain(..=at).next_back();
-            self.parser.expects_answers = !self.asked.is_empty();
-            match asked.map(|asked| asked.proof) {
-                Some(Proof::Seen(sight)) => app.seen(sight),
-                Some(Proof::NoKeys(at)) => app.settle(at),
-                None => {}
+            match asked.map(|asked| asked.what) {
+                Some(What::Proof(Proof::Seen(sight), _)) => app.seen(sight),
+                Some(What::Proof(Proof::NoKeys(at), _)) => app.settle(at),
+                _ => {}
             }
         } else if let Some(inline) = &mut self.inline {
-            inline.cursor(place.0, &self.screen);
             self.answers = true;
+            // Answers come in the order of the questions. A smaller window can have moved the place of one.
+            if let Some(Asked { what: What::Top, .. }) = self.asked.pop_front() {
+                inline.cursor(place.0, &self.screen);
+            }
         } else {
             // Some answer the same whatever the place is.
             self.answers |= place == modes::PLACE_ASKED;
+        }
+        self.parser.expects_answers = !self.asked.is_empty();
+    }
+
+    /// The terminal's own scrollback: the window has another size, and nobody has said yet where the text
+    /// has moved to. Whatever is drawn before that stands in the wrong place.
+    fn is_place_unknown(&mut self, size: (usize, usize)) -> bool {
+        let Some(inline) = &mut self.inline else { return false };
+        let is_new = inline.has_new_size(size);
+        let patience = if self.answers { PATIENCE_INLINE.0 } else { PATIENCE_INLINE.1 };
+        let is_waiting = inline.is_waiting(patience);
+        if is_new || !is_waiting {
+            let tops = self.asked.iter_mut().filter(|asked| matches!(asked.what, What::Top));
+            tops.for_each(|asked| asked.what = What::Late);
+        }
+        if is_new {
+            self.asked.retain(|asked| asked.at.elapsed() < LOST);
+            self.ask_where_it_stands();
+        }
+        is_waiting
+    }
+
+    fn ask_where_it_stands(&mut self) {
+        self.asked.push_back(Asked { what: What::Top, at: Instant::now() });
+        self.parser.expects_answers = true;
+        self.codes.extend_from_slice(inline::QUESTION);
+    }
+
+    /// Before another program gets the terminal. In the terminal's own scrollback the part that changes goes
+    /// away, and the other program writes in its place.
+    fn give_away(&mut self) -> io::Result<()> {
+        self.writer.wait_until_free(Duration::from_millis(200));
+        self.inline.as_ref().map_or(Ok(()), |inline| system::write_all(&inline.clear(&self.screen)))
+    }
+
+    /// Another program had the terminal, and nothing is known any more about what stands in it. It may
+    /// have switched the focus reports off as well.
+    fn take_back(&mut self, app: &mut App) {
+        app.forget_focus();
+        if self.kind.is_modern() {
+            self.codes.extend_from_slice(modes::FOCUS_REPORTS);
+        }
+        self.parser.forget();
+        self.asked.clear();
+        self.screen.forget();
+        self.is_dirty = true;
+        self.refresh();
+        if let Some(inline) = &mut self.inline {
+            *inline = Inline::begin();
+            self.ask_where_it_stands();
         }
     }
 
@@ -662,7 +892,7 @@ impl Window<'_> {
 
     fn mix_colors(&mut self) {
         let ground = self.ground.0.zip(self.ground.1).map(|(text, paper)| Ground { text, paper });
-        let theme = Theme::wanted(self.wish, self.depth, ground);
+        let theme = Theme::wanted(&self.wish, self.depth, ground);
         if theme != self.theme {
             self.theme = theme;
             self.screen.forget();
@@ -691,33 +921,45 @@ impl Window<'_> {
     }
 
     fn remember(&self, app: &App, words: Words, is_own: bool) {
-        let Some(path) = self.history.clone() else { return };
         let folder = app.folder().to_owned();
-        // A full disk costs the history, not the work.
-        thread::spawn(move || history::add(&path, &folder, &words, is_own));
+        self.write_beside_history(move |path| history::add(path, &folder, &words, is_own));
+    }
+
+    /// A full disk costs the history, not the work.
+    fn write_beside_history(&self, write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static) {
+        if let Some(path) = self.history.clone() {
+            self.saver.add(move || drop(write(&path)));
+        }
     }
 
     fn read_dropped(&self, text: String, paths: Vec<String>) {
-        let inbox = self.inbox.clone();
+        let (inbox, draws) = (self.inbox.clone(), self.draws_pictures);
         thread::spawn(move || {
-            let files = attach::read(&paths);
+            let files = attach::read(&paths, draws);
             inbox.system(Message::Dropped { text, files });
         });
+    }
+
+    /// As with the editor: the terminal belongs to somebody else meanwhile, and the draft stays.
+    fn with_the_terminal<T>(&mut self, app: &mut App, step: impl FnOnce(&dyn Host) -> T) -> io::Result<T> {
+        self.give_away()?;
+        self.system.pause();
+        system::restore();
+        let result = step(&*self.host);
+        self.system.resume()?;
+        self.take_back(app);
+        Ok(result)
     }
 
     /// The editor gets the whole terminal. Meanwhile everything else goes on, and what
     /// arrives is shown afterwards.
     fn edit(&mut self, app: &mut App, text: &str) -> io::Result<()> {
-        self.writer.wait_until_free(Duration::from_millis(200));
+        self.give_away()?;
         self.system.pause();
         system::restore();
         let result = editor::edit(text);
         self.system.resume()?;
-        self.parser.forget();
-        self.asked.clear();
-        self.screen.forget();
-        self.is_dirty = true;
-        self.refresh();
+        self.take_back(app);
         app.edited(result);
         Ok(())
     }
@@ -752,16 +994,11 @@ impl Window<'_> {
     }
 
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
-        self.writer.wait_until_free(Duration::from_millis(200));
-        if self.system.suspend()? {
-            self.parser.forget();
-            self.asked.clear();
-            self.screen.forget();
-            self.is_dirty = true;
-            self.refresh();
-        } else {
+        self.give_away()?;
+        if !self.system.suspend()? {
             app.say("Nothing could wake it up again from here, so it goes on");
         }
+        self.take_back(app);
         Ok(())
     }
 
@@ -775,13 +1012,16 @@ impl Window<'_> {
 
     fn draw(&mut self, app: &mut App) {
         let (cols, rows) = self.system.size();
-        if self.inline.as_mut().is_some_and(|inline| inline.is_waiting((cols, rows), &mut self.codes)) {
+        if self.is_place_unknown((cols, rows)) {
             // Asked, and drawn as soon as the answer is here.
             return self.write_codes();
         }
         if (cols, rows) != (self.screen.cols(), self.screen.rows()) {
-            // The places may lie outside now.
-            self.asked.clear();
+            // The places may lie outside now. Where answers are counted, theirs still come.
+            match self.inline {
+                Some(_) => self.asked.iter_mut().for_each(|asked| asked.what = What::Late),
+                None => self.asked.clear(),
+            }
         }
         self.screen.resize(cols, rows);
         if app.colors() != self.wish {

@@ -1,16 +1,19 @@
 //! `blinkcode mcp`
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_config::{Config, Options, Paths};
 use blinkcode_mcp::{Error, NewServer, Scope, Settings};
+use blinkcode_protocol::PermissionMode;
 use clap::ValueEnum;
 
 use super::{ServerFiles, import, show, sign_in};
 use crate::{
     account::{self, Failure},
     exit::Exit,
+    headless::args::{RunArgs, permission_mode},
     out,
+    session::serve,
 };
 
 #[derive(clap::Args)]
@@ -93,6 +96,19 @@ enum Command {
         /// Don't ask
         #[arg(short, long)]
         yes: bool,
+    },
+    /// Be a server: give our tools for files and the web to another program, over stdin and stdout
+    Serve {
+        /// What may happen without a question: default, acceptEdits, plan or bypass. Your settings
+        /// don't count for this. What needs a yes is refused, because nobody is there to ask
+        #[arg(long, value_parser = permission_mode, value_name = "MODE")]
+        permission_mode: Option<PermissionMode>,
+        /// More folders to read and change
+        #[arg(long, num_args = 1.., value_name = "FOLDER")]
+        add_dir: Vec<PathBuf>,
+        /// The only tools to offer, separated by commas
+        #[arg(long, value_name = "NAMES")]
+        tools: Option<String>,
     },
     /// Take back every yes for this folder, so that its servers, hooks and commands ask again
     Reset,
@@ -191,6 +207,13 @@ pub fn run(arguments: Arguments) -> Exit {
                 Ok(Exit::Done)
             }
             Command::Import { names, yes } => import::run(&files, &names, yes),
+            Command::Serve { permission_mode, add_dir, tools } => {
+                let args = RunArgs { permission_mode, add_dir, tools, ..RunArgs::default() };
+                let tools = serve::for_others(&args)
+                    .map_err(|failure| Failure::new(failure.message, failure.exit))?;
+                blinkcode_mcp::serve_stdio(Arc::new(tools)).await.map_err(refused)?;
+                Ok(Exit::Done)
+            }
             Command::Reset => {
                 files.change(|config| config.distrust_project()).map_err(refused)?;
                 out::line("What this folder brings waits for your yes again.");

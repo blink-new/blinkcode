@@ -17,13 +17,21 @@ use tokio::{io::AsyncWriteExt, process::Command};
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
 
-/// Only ends a broken test.
-pub const HANGS: Duration = Duration::from_secs(60);
+pub use blinkcode_testkit::HANGS;
 
 pub struct Stage {
     pub model: FakeModel,
     pub home: TempDir,
     pub project: TempDir,
+}
+
+/// A program that is an MCP server. The word after it says how it behaves.
+pub fn test_server() -> String {
+    let test = std::env::current_exe().unwrap();
+    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
+    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
+    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
+    found.to_str().unwrap().to_owned()
 }
 
 pub struct Ended {
@@ -37,6 +45,12 @@ impl Stage {
         let model = FakeModel::start(replies).await.unwrap();
         let stage = Self { model, home: tempfile::tempdir().unwrap(), project: tempfile::tempdir().unwrap() };
         stage.has_models(&[(MODEL, 200_000)]);
+        // The account behind the key. The program looks at it by itself, and that must not take an
+        // answer of the model.
+        let route = |path: &str, body: Value| stage.model.route(path, Reply::json(body));
+        route("/api/v1/ai/key", json!({"data": {"plan": "pro", "is_free_tier": false}}));
+        route("/api/v1/ai/credits", json!({"data": {"remaining": 20.0, "plan_credits": 0}}));
+        route("/api/usage/summary", json!({"balance": {"workspace": {"id": "wsp_1", "name": "Acme"}}}));
         stage
     }
 
@@ -91,6 +105,7 @@ impl Stage {
             .env("BLINKCODE_MODEL", MODEL)
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")
+            .env("BLINKCODE_TEST_WAITS_FOR_UNDO", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -171,10 +171,13 @@ async fn always_answers_the_other_open_questions_too() {
 
 #[tokio::test]
 async fn a_new_mode_settles_an_open_question() {
-    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+    let mut stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
         .with(FakeTool::echo("Bash"))
         .asks_about("Bash");
+    // Only a session that began without limits can go back to that.
+    stage.mode = PermissionMode::Bypass;
     let session = stage.start();
+    session.send(Command::SetPermissionMode { mode: PermissionMode::Default }).await;
     session.send(prompt_of("go")).await;
     wait_for(&session, "the question", is_question).await;
     session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
@@ -431,7 +434,7 @@ async fn an_error_that_can_not_get_better_is_not_repeated() {
     let errors = [
         ModelError::SignIn { message: "sign in".into() },
         ModelError::Payment { message: "no money".into(), url: None },
-        ModelError::Refused { message: "no".into() },
+        ModelError::Refused { message: "no".into(), about_content: false },
         ModelError::BadRequest { message: "bad".into() },
     ];
     for error in errors {
@@ -628,7 +631,10 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     })
     .await;
     let EventBody::Unscheduled { reason, .. } = gone.body else { unreachable!() };
-    assert_eq!(reason, "it reached its limit of $0.03");
+    assert!(
+        reason.starts_with("its limit of $0.03 doesn't allow the next call. The limit of $0.03 is reached"),
+        "{reason}"
+    );
     assert_eq!((stage.requests().len(), stage.tools[0].count()), (2, 0));
     let refused = text_of(&results(&stage.requests()[1])[0]);
     assert!(refused.contains("nobody is here to give it"), "{refused}");

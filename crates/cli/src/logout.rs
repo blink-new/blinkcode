@@ -28,24 +28,40 @@ pub fn run(arguments: Arguments) -> Exit {
 }
 
 fn logout(here: &Here, arguments: Arguments) -> Result<Exit, Failure> {
+    let said = forget(here, arguments.profile)?;
+    said.done.iter().for_each(|line| out::line(line));
+    said.notes.iter().for_each(|line| out::note(line));
+    Ok(Exit::Done)
+}
+
+/// What to tell the person after a sign-in was forgotten.
+#[derive(Default)]
+pub struct Said {
+    pub done: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// Takes a sign-in off this computer: the one in use, or the named one.
+pub fn forget(here: &Here, profile: Option<String>) -> Result<Said, Failure> {
+    let mut said = Said::default();
     let active = here.active.get()?;
-    let name = arguments.profile.or(active.clone()).unwrap_or_else(|| Profiles::DEFAULT.into());
+    let name = profile.or(active.clone()).unwrap_or_else(|| Profiles::DEFAULT.into());
     let found = here.profiles.remove(&name)?;
     if active.as_ref() == Some(&name) {
         here.active.set(None)?;
     }
     if found {
-        out::line(&format!("Signed out of \"{name}\" on this computer."));
+        said.done.push(format!("Signed out of \"{name}\" on this computer."));
         let page = here.account.hosts().keys_page();
-        out::line(&format!("The key itself still works until you delete it: {page}"));
+        said.done.push(format!("The key itself still works until you delete it: {page}"));
     } else {
-        out::line(&format!("There was no sign-in named \"{name}\"."));
+        said.done.push(format!("There was no sign-in named \"{name}\"."));
     }
     if active.as_ref() == Some(&name) && here.profiles.get(Profiles::DEFAULT)?.is_some() {
-        out::note("Blink Code uses the sign-in \"default\" from now on.");
+        said.notes.push("Blink Code uses the sign-in \"default\" from now on.".into());
     }
     if here.environment.get("BLINK_API_KEY").is_some() {
-        out::note("BLINK_API_KEY is still set, and its key is used.");
+        said.notes.push("BLINK_API_KEY is still set, and its key is used.".into());
     }
-    Ok(Exit::Done)
+    Ok(said)
 }

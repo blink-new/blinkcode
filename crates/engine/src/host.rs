@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     path::{Path, PathBuf},
+    pin::pin,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Compaction, Parts, PermissionCheck, RetryPolicy, ReviewOptions, SkillText, Verdict,
     asides::RunLimits,
-    crew::{Crew, held_to},
+    crew::{Crew, Touched, held_to},
     hooks::HookSet,
     lock,
     meter::{Meter, Purses},
@@ -80,7 +81,12 @@ pub(crate) struct Shared {
     pub attended: bool,
     /// A prompt runs that came by itself, so nobody may be looking.
     pub is_alone: AtomicBool,
+    /// The files were told that somebody works here.
+    pub is_prepared: AtomicBool,
+    /// Changed only by [`set_mode`](Self::set_mode).
     pub mode: Mutex<PermissionMode>,
+    /// The session was started without limits. Only then can it go back to that.
+    pub may_bypass: bool,
     pub retry_now: Notify,
     pub open: Mutex<BTreeMap<u64, OpenRequest>>,
     pub last_request: AtomicU64,
@@ -241,12 +247,26 @@ impl Shared {
         self.check_open_requests();
     }
 
-    pub fn set_mode(&self, mode: PermissionMode) {
+    /// The one way into another mode while the session runs, whoever asks. False when it isn't
+    /// allowed: the mode stays as it was, and a notice says who forbids it.
+    pub fn set_mode(&self, mode: PermissionMode) -> bool {
+        let allowed = match self.parts.permissions.may_use(mode) {
+            Ok(()) if mode == PermissionMode::Bypass && !self.may_bypass => {
+                Err("Only a session that was started without limits can go back to that.".to_owned())
+            }
+            allowed => allowed,
+        };
+        if let Err(reason) = allowed {
+            let text = format!("The permission mode stays as it was. {reason}");
+            self.outbox.emit(None, EventBody::Notice { text });
+            return false;
+        }
         if std::mem::replace(&mut *lock(&self.mode), mode) == mode {
-            return;
+            return true;
         }
         self.outbox.emit(None, EventBody::PermissionModeChanged { mode });
         self.check_open_requests();
+        true
     }
 
     /// Asks first from now on, if `from` is still the mode.
@@ -327,6 +347,8 @@ pub(crate) struct AgentHost {
     pub purses: Purses,
     pub inbox: Mutex<VecDeque<Input>>,
     pub woken: Notify,
+    /// Told when the person says something, for everybody who waits in the place of this agent.
+    pub spoken: Notify,
     pub todos: Mutex<Vec<Todo>>,
     /// Taken over at the next model call, never in the middle of one.
     pub wanted: Mutex<Wanted>,
@@ -351,6 +373,8 @@ pub(crate) struct AgentHost {
     pub is_ending: AtomicBool,
     /// Calls that really ran.
     pub tool_calls: AtomicU64,
+    /// What became of its changes to files, since its last report.
+    pub touched: Mutex<Touched>,
     me: Weak<AgentHost>,
 }
 
@@ -378,6 +402,7 @@ impl AgentHost {
                 shared,
                 inbox: Mutex::default(),
                 woken: Notify::new(),
+                spoken: Notify::new(),
                 todos: Mutex::default(),
                 wanted: Mutex::new(Wanted { model: String::new(), effort: None }),
                 background: Mutex::default(),
@@ -392,6 +417,7 @@ impl AgentHost {
                 last_request: Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 tool_calls: AtomicU64::new(0),
+                touched: Mutex::default(),
                 me: me.clone(),
             };
             set(&mut host);
@@ -428,8 +454,25 @@ impl AgentHost {
     }
 
     pub fn deliver(&self, input: Input) {
+        let is_spoken = matches!(input, Input::Prompt(_));
         lock(&self.inbox).push_back(input);
         self.woken.notify_one();
+        if is_spoken {
+            self.spoken.notify_waiters();
+        }
+    }
+
+    /// Returns when there are words of the person that this agent hasn't read yet.
+    pub async fn is_spoken_to(&self) {
+        loop {
+            let mut spoken = pin!(self.spoken.notified());
+            // From here on none is missed.
+            spoken.as_mut().enable();
+            if lock(&self.inbox).iter().any(|input| matches!(input, Input::Prompt(_))) {
+                return;
+            }
+            spoken.await;
+        }
     }
 
     /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
@@ -628,11 +671,11 @@ impl SessionHost for AgentHost {
                 };
                 *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
-                self.shared.set_mode(if mode == PermissionMode::Plan {
-                    PermissionMode::Default
-                } else {
-                    mode
-                });
+                let mode = if mode == PermissionMode::Plan { PermissionMode::Default } else { mode };
+                if !self.shared.set_mode(mode) {
+                    // The yes holds. In a mode nobody may use, each change is asked about instead.
+                    self.shared.set_mode(PermissionMode::Default);
+                }
                 Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
@@ -694,6 +737,6 @@ impl SessionHost for AgentHost {
     }
 
     async fn sent_to_background(&self, call_id: &str) {
-        self.shared.switches.sent_behind(call_id).await;
+        self.shared.switches.sent_behind(self.id.as_deref(), call_id).await;
     }
 }

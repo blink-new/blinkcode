@@ -18,12 +18,13 @@ use blinkcode_protocol::{
 use blinkcode_tools::{Background, LeftRunning};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::sync::{mpsc, watch};
 
 use crate::{
     exit::Exit,
-    out::{error, note},
-    session::{self, Assembled, Failure, Held, Live, Request},
+    out::{self, error, note},
+    plan_credits,
+    session::{self, Assembled, Failure, Held, Live, Request, payer::Payer},
+    streams::{Printer, Signals},
 };
 
 pub mod args;
@@ -103,7 +104,8 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         InputFormat::StreamJson => Input::Lines,
     };
     let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
-        session::assemble(Request { args: &args, attended: args.attended, has_screen: false }).await?;
+        session::assemble(Request { args: &args, attended: args.attended, has_screen: false, folder: None })
+            .await?;
     // Only who reads the first line waits for this answer.
     if args.output_format == OutputFormat::StreamJson
         && let Some(held_by) = handles.held_by
@@ -133,6 +135,7 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         max_time: args.max_time,
         keep_running: false,
         background: handles.background,
+        payer: handles.payer,
         session_id,
         start,
         live,
@@ -158,6 +161,8 @@ struct Run {
     /// Background commands live on by themselves, so nothing waits for them.
     keep_running: bool,
     background: Background,
+    /// Who pays, when that is a Blink account.
+    payer: Option<Payer>,
     session_id: String,
     /// The first line of stream-json: what this run has at hand.
     start: Value,
@@ -201,7 +206,7 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
-    leave(&run, &mut report, forced.is_none()).await;
+    leave(&session, &run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
         show(&event, &run, &mut report, &mut printer).await;
@@ -215,11 +220,12 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
 }
 
 /// What a shell would leave running, we leave running, and say so. The rest ends with this run.
-async fn leave(run: &Run, report: &mut Report, is_done: bool) {
+async fn leave(session: &Session, run: &Run, report: &mut Report, is_done: bool) {
     // A session that is not kept takes its files with it.
     report.left = run.background.leave(is_done, run._scratch.is_some()).await;
     for left in &report.left {
         report.late.remove(&left.id);
+        session.tell(EventBody::BackgroundLeft { id: left.id.clone() });
         let command = left.command.lines().next().unwrap_or_default();
         let end = end_of(left).map(|end| format!(" End it with `{end}`.")).unwrap_or_default();
         let file = left.file.as_ref().map_or_else(
@@ -537,7 +543,7 @@ impl Report {
                 self.error = Some((*kind, message.clone(), url.clone()));
             }
             EventBody::TurnReceipt { receipt, .. } => self.receipt = Some(receipt.clone()),
-            EventBody::Context { report } => self.answer = context::table(report),
+            EventBody::Context { report } => self.answer = out::short(&context::table(report)),
             EventBody::Usage { report } => self.answer = context::costs(report),
             EventBody::Beside { answer, is_error: false, .. } => self.answer = answer.clone(),
             EventBody::Beside { answer, .. } => {
@@ -611,7 +617,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
-        EventBody::Notice { text } => note(text),
+        EventBody::Notice { text } => {
+            plan_credits::once(text, "blinkcode usage").iter().for_each(|text| note(&out::short(text)));
+        }
         EventBody::Goal { goal } if goal.rounds == 0 => {
             note(&format!("The goal gets ${:.2} and time until {}.", goal.budget_usd, clock(goal.until)));
         }
@@ -651,8 +659,13 @@ async fn finish(
     if report.is_told && exit == report.exit() {
         return;
     }
+    let step = next_step(run, report, exit).await;
     if run.format != OutputFormat::Text {
-        printer.line(result(session, run, report, exit, took, &answer).to_string()).await;
+        let mut result = result(session, run, report, exit, took, &answer);
+        if let Some(step) = &step {
+            result["error"]["next_step"] = step.as_str().into();
+        }
+        printer.line(result.to_string()).await;
     } else if exit.is_done() {
         printer.line(answer).await;
     }
@@ -664,7 +677,14 @@ async fn finish(
         if let Some((_, _, Some(url))) = &report.error {
             note(url);
         }
+        step.iter().for_each(|step| note(step));
     }
+}
+
+/// What helps when the account is why the run failed.
+async fn next_step(run: &Run, report: &Report, exit: Exit) -> Option<String> {
+    let (kind, ..) = report.error.as_ref().filter(|_| !exit.is_done())?;
+    run.payer.as_ref()?.in_words(*kind).await
 }
 
 /// Why the run did not end well, in words.
@@ -765,103 +785,4 @@ fn fail(format: OutputFormat, exit: Exit, message: &str) -> Exit {
         Ok(()) => exit,
         Err(_) => Exit::ReaderGone,
     }
-}
-
-/// Writes lines on a thread of its own, so that a slow reader never blocks a signal.
-struct Printer {
-    lines: Option<mpsc::Sender<String>>,
-    gone: mpsc::Receiver<()>,
-    thread: Option<thread::JoinHandle<bool>>,
-}
-
-impl Printer {
-    fn start() -> Self {
-        let (lines, mut received) = mpsc::channel::<String>(64);
-        let (tell, gone) = mpsc::channel(1);
-        let thread = thread::spawn(move || {
-            let mut out = std::io::stdout().lock();
-            while let Some(mut line) = received.blocking_recv() {
-                line.push('\n');
-                if out.write_all(line.as_bytes()).and_then(|()| out.flush()).is_err() {
-                    tell.try_send(()).ok();
-                    return false;
-                }
-            }
-            // Kept until here, so that a normal end is not taken for a reader that left.
-            drop(tell);
-            true
-        });
-        Self { lines: Some(lines), gone, thread: Some(thread) }
-    }
-
-    async fn line(&mut self, line: String) {
-        if let Some(lines) = &self.lines {
-            // It fails only when the reader is gone, which `reader_gone` reports.
-            lines.send(line).await.ok();
-        }
-    }
-
-    async fn reader_gone(&mut self) {
-        if self.gone.recv().await.is_none() {
-            std::future::pending::<()>().await;
-        }
-    }
-
-    /// Waits until everything is written. False when the reader went away before that.
-    async fn close(mut self) -> bool {
-        self.lines = None;
-        let Some(thread) = self.thread.take() else { return false };
-        tokio::task::spawn_blocking(move || thread.join().unwrap_or(false)).await.unwrap_or(false)
-    }
-}
-
-/// The signals that ended the run so far. Listening from the start means none is missed.
-#[derive(Clone)]
-struct Signals(watch::Receiver<Vec<Exit>>);
-
-impl Signals {
-    fn listen() -> Self {
-        let (tell, told) = watch::channel(Vec::new());
-        tokio::spawn(async move {
-            #[cfg(unix)]
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-            #[cfg(not(unix))]
-            let mut terminate = None::<Never>;
-            while let Some(exit) = next_signal(&mut terminate).await {
-                tell.send_modify(|seen| seen.push(exit));
-            }
-        });
-        Self(told)
-    }
-
-    /// The signal that came after `count` others.
-    async fn after(&mut self, count: usize) -> Exit {
-        match self.0.wait_for(|seen| seen.len() > count).await {
-            Ok(seen) => seen[count],
-            Err(_) => std::future::pending().await,
-        }
-    }
-}
-
-#[cfg(unix)]
-async fn next_signal(terminate: &mut Option<tokio::signal::unix::Signal>) -> Option<Exit> {
-    let terminated = async {
-        match terminate {
-            Some(signal) => signal.recv().await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        interrupted = tokio::signal::ctrl_c() => interrupted.ok().map(|()| Exit::Interrupted),
-        _ = terminated => Some(Exit::Terminated),
-    }
-}
-
-#[cfg(not(unix))]
-enum Never {}
-
-#[cfg(not(unix))]
-async fn next_signal(_: &mut Option<Never>) -> Option<Exit> {
-    tokio::signal::ctrl_c().await.ok().map(|()| Exit::Interrupted)
 }
