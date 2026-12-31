@@ -147,7 +147,7 @@ async fn the_steps_are_shown_and_hidden_with_a_key() {
     alt(&terminal, 's');
     let screen = terminal.wait_for("○ Test it").unwrap();
     assert!(screen.contains("✓ Read the code") && screen.contains("▸ Write it"), "{screen}");
-    terminal.resize(14, 60).unwrap();
+    terminal.resize(12, 60).unwrap();
     let screen = terminal.wait_for("1 of 3 done   Write it").unwrap();
     assert!(!screen.contains("Test it"), "{screen}");
     terminal.resize(40, 100).unwrap();
@@ -195,6 +195,8 @@ async fn one_chooses_how_much_one_sees() {
     terminal.press(Key::Enter).unwrap();
     terminal.wait_until("the calls to go", |screen| !screen.contains("file28")).unwrap();
     terminal.press(Key::Escape).unwrap();
+    // Esc and the next key together would be another key.
+    terminal.wait_until("the prompt to be back", |screen| !screen.contains("{ } prompts")).unwrap();
 
     alt(&terminal, 'o');
     let screen = terminal.wait_for("normal: ").unwrap();
