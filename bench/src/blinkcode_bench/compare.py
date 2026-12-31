@@ -122,9 +122,18 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--ablation",
-        choices=("baseline", "review-off", "reminder-off", "own-addresses"),
+        choices=("baseline", "review-off", "reminder-off", "own-addresses", "own-look"),
         default="baseline",
         help="one Blink Code switch to remove for a paired run; use a new --out folder for each value",
+    )
+    parser.add_argument(
+        "--review-when",
+        choices=("always", "large", "never"),
+        help="set Blink Code's review policy explicitly for this run",
+    )
+    parser.add_argument(
+        "--measure",
+        help="comma-separated Blink Code measurement switches, such as own-look,own-addresses",
     )
     parser.add_argument("--repeats", type=int, required=True)
     parser.add_argument("--out", type=Path, required=True, help="the folder of this run")
@@ -143,14 +152,25 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--hours", type=float, help="no trial begins after this")
     parser.add_argument("--spend", action="store_true", help="really run, and pay")
     options = parser.parse_args(arguments)
-    options.blinkcode_settings = None
-    options.blinkcode_measure = None
+    settings: dict[str, Any] = {}
+    if options.review_when:
+        settings["review"] = {"when": options.review_when}
     if options.ablation == "review-off":
-        options.blinkcode_settings = {"review": {"when": "never"}}
+        if options.review_when:
+            parser.error("--ablation review-off cannot be combined with --review-when")
+        settings["review"] = {"when": "never"}
     elif options.ablation == "reminder-off":
-        options.blinkcode_settings = {"models": {options.model: {"remindToCheck": False}}}
-    elif options.ablation == "own-addresses":
-        options.blinkcode_measure = "own-addresses"
+        settings["models"] = {options.model: {"remindToCheck": False}}
+    elif options.ablation == "own-look":
+        settings["review"] = {"when": "always"}
+    measures = [part.strip() for part in (options.measure or "").split(",") if part.strip()]
+    if options.ablation in {"own-addresses", "own-look"}:
+        measures.append(options.ablation)
+    unknown = sorted(set(measures) - {"own-look", "own-addresses"})
+    if unknown or len(measures) != len(set(measures)):
+        parser.error("--measure accepts each of own-look and own-addresses at most once")
+    options.blinkcode_settings = settings or None
+    options.blinkcode_measure = ",".join(measures) or None
     options.out = options.out.resolve()
     if options.spend and not (options.limit and options.hours):
         parser.error("--spend needs --limit and --hours")

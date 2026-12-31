@@ -43,15 +43,21 @@ writes its ablation into `run.json`.
 ```sh
 base='uv run --group harbor python -m blinkcode_bench.compare --set development \
   --model deepseek-v4.1-flash-1214 --effort high --repeats 3 --arms blinkcode'
-$base --out results/runs/abl-baseline --limit DOLLARS --hours HOURS --spend
+$base --review-when always --out results/runs/abl-baseline --limit DOLLARS --hours HOURS --spend
 $base --ablation review-off --out results/runs/abl-review-off --limit DOLLARS --hours HOURS --spend
 $base --ablation reminder-off --out results/runs/abl-reminder-off --limit DOLLARS --hours HOURS --spend
 $base --ablation own-addresses --out results/runs/abl-own-addresses --limit DOLLARS --hours HOURS --spend
+$base --ablation own-look --out results/runs/abl-own-look --limit DOLLARS --hours HOURS --spend
+$base --measure own-look,own-addresses --review-when always \
+  --out results/runs/abl-own-look-own-addresses --limit DOLLARS --hours HOURS --spend
 uv run python -m blinkcode_bench.ablations \
-  --baseline results/runs/abl-baseline --variant results/runs/abl-review-off
+  --baseline results/runs/abl-baseline --variant results/runs/abl-own-look
 ```
 
 Use the same final held-out set only after the code is frozen and open it with
 `--open-held-out`. The comparison output pairs each task and reports solved
 rate, seconds, dollars, receipt review status, and `cache_read_input_tokens`.
 A run without `--spend` only prints the estimate and never starts a harness.
+`--review-when always` makes the fresh-review and own-look runs use the same
+review policy. `--measure own-look,own-addresses` enables both engine
+measurement switches, and the order is recorded in `run.json`.

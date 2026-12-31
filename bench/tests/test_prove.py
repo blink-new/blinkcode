@@ -35,6 +35,11 @@ def test_the_review_is_known_by_the_words_the_engine_uses():
     assert prove.REVIEW.when in engine and f'"{prove.REVIEW.say.splitlines()[-1]}"' in engine
 
 
+def test_the_script_answers_fresh_and_own_look_prompts():
+    for prompt, scene in ((prove.REVIEW_NEW.when, prove.REVIEW_NEW), (prove.OWN_LOOK.when, prove.OWN_LOOK)):
+        assert play([scene], asked(prompt)).answer.text == scene.say
+
+
 def test_a_request_the_script_has_no_answer_to_is_named(tmp_path):
     calls = [{"status": 200}, {"status": 400, "error": "no shell"}, {"status": 400, "error": "no shell"}]
     (tmp_path / "model.jsonl").write_text("".join(json.dumps(call) + "\n" for call in calls))

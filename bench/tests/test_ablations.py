@@ -45,6 +45,12 @@ def test_compare_parse_registers_each_switch():
     }
     own = parse([*common, "--ablation", "own-addresses"])
     assert own.blinkcode_settings is None and own.blinkcode_measure == "own-addresses"
+    look = parse([*common, "--ablation", "own-look"])
+    assert look.blinkcode_settings == {"review": {"when": "always"}}
+    assert look.blinkcode_measure == "own-look"
+    both = parse([*common, "--measure", "own-look,own-addresses", "--review-when", "always"])
+    assert both.blinkcode_settings == {"review": {"when": "always"}}
+    assert both.blinkcode_measure == "own-look,own-addresses"
 
 
 def test_source_records_ablation_in_blinkcode_arm(tmp_path):

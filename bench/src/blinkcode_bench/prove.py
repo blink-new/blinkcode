@@ -36,6 +36,16 @@ REVIEW = Scene(
     when="You see the whole change with the lines around it, and what the checks said.",
     say="It does what was asked.\n\nVERDICT: ok",
 )
+# The receipt-and-review branch asks the fresh reviewer with this shorter prompt.
+REVIEW_NEW = Scene(
+    when="Check the change against the task.",
+    say="It does what was asked.\n\nVERDICT: ok",
+)
+# The measured own-look path sends this note back to the agent instead of starting a reviewer.
+OWN_LOOK = Scene(
+    when="Before your work counts, look at it once more",
+    say="It does what was asked.\n\nVERDICT: ok",
+)
 MODEL = "deepseek-v4.1-flash-1214"
 #: Where containers reach this machine in a default Docker installation.
 DOCKER_HOST = "172.17.0.1"
@@ -147,7 +157,7 @@ async def prove(
     # The script needs to read them. They stay out of this repository.
     for task in chosen:
         await harbor_job.fetch(task.package, out / "home", out / "tasks")
-    scenes = [REVIEW, *(scene(out / "tasks" / task.name, solve) for task in chosen)]
+    scenes = [REVIEW, REVIEW_NEW, OWN_LOOK, *(scene(out / "tasks" / task.name, solve) for task in chosen)]
     server = ModelServer(scenes, out / "model.jsonl")
     await server.start()
     model = scripted(prices.model(MODEL), server.port)
@@ -174,6 +184,18 @@ async def prove(
     return [line for ended in bench.ledger.ended.values() for line in ended]
 
 
+def normalize_measure(value: str | None) -> str | None:
+    """Validate and preserve the comma-separated switches used by the engine's scripted runs."""
+    if not value:
+        return None
+    switches = [part.strip() for part in value.split(",") if part.strip()]
+    allowed = {"own-look", "own-addresses"}
+    unknown = sorted(set(switches) - allowed)
+    if unknown or len(switches) != len(set(switches)):
+        raise SystemExit("--measure accepts each of own-look and own-addresses at most once")
+    return ",".join(switches)
+
+
 def main() -> None:
     known = harbor_job.arms()
     parser = argparse.ArgumentParser(
@@ -190,10 +212,20 @@ def main() -> None:
     parser.add_argument(
         "--blinkcode", type=Path, help="the program to test, in place of a build of this checkout"
     )
+    parser.add_argument(
+        "--measure",
+        help="comma-separated Blink Code measurement switches, such as own-look,own-addresses",
+    )
     options = parser.parse_args()
     harbor_job.harbor()
     wanted = "failed" if options.do_nothing else "solved"
-    chosen = source.with_program([known[key] for key in options.arms], options.blinkcode)
+    measure = normalize_measure(options.measure)
+    chosen = source.with_program(
+        [known[key] for key in options.arms],
+        options.blinkcode,
+        settings={"review": {"when": "always"}},
+        measure=measure,
+    )
     out = options.out.resolve()
     key = f"sk-{secrets.token_hex(24)}"
     found = asyncio.run(prove(chosen, options.tasks, out, not options.do_nothing, key, options.from_kits))
