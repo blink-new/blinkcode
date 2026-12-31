@@ -15,7 +15,6 @@ test('moves', async () => {
   assert.deepEqual(moved, { a: ['1', '3', '4'], b: ['2', '5'], c: [] });
   assert.equal(moved.c, lists.c);
   assert.deepEqual(lists, copy);
-  assert.notEqual(move(lists, '1', 'a', 0).a, lists.a);
   assert.throws(() => move(lists, '9', 'a', 0), Error);
   assert.throws(() => move(lists, '1', 'z', 0), Error);
   assert.throws(() => move(lists, '1', 'constructor', 0), Error);

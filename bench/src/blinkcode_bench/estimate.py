@@ -142,7 +142,8 @@ def estimate(
     unknown = set()
     for trial in planned:
         benchmark = trial.task.benchmark
-        if mine := own.get((trial.arm.key, benchmark)):
+        # A variant of an arm costs about what the arm does.
+        if mine := own.get((trial.arm.key, benchmark)) or own.get((trial.arm.key.split("+")[0], benchmark)):
             cost, lowest, highest, lasts = model.dollars(mine.tokens), None, None, mine.seconds
             from_own += 1
         elif benchmark in public:
