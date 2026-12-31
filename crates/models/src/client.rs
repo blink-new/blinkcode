@@ -834,8 +834,9 @@ impl Client {
         notices.iter().for_each(|notice| to.notice(notice));
         let is_json = header(&response, "content-type").is_some_and(|kind| kind.contains("json"));
         let packed = header(&response, "content-encoding").filter(|how| how != "identity");
-        // Only servers people run themselves cut a prompt without a word.
-        let local = self.0.endpoint.is_local();
+        // Only servers people run themselves cut a prompt without a word. Of all others the log tells.
+        let may_cut = self.0.endpoint.is_started_here();
+        let is_counted = may_cut || tracing::enabled!(target: "model", tracing::Level::DEBUG);
         let mut reading = Reading::new(format, &profile, to, place.clone());
         reading.ends_without_reason = self.0.endpoint.dialect.ends_without_reason;
         let live = Live {
@@ -846,7 +847,8 @@ impl Client {
             silent: Duration::ZERO,
             whole: is_json.then(Vec::new),
             packed,
-            estimate: if local { estimate_request(request) } else { 0 },
+            estimate: if is_counted { estimate_request(request) } else { 0 },
+            may_cut,
             model: request.model.clone(),
             conversation: request.conversation.clone(),
             client: self.clone(),
@@ -1062,6 +1064,8 @@ struct Live {
     packed: Option<String>,
     /// How many tokens we think we sent, or 0 when it doesn't matter.
     estimate: u64,
+    /// See [`Endpoint::is_started_here`].
+    may_cut: bool,
     model: String,
     conversation: Option<String>,
     client: Client,
@@ -1118,6 +1122,9 @@ impl Live {
                 if *name != self.model && name == self.client.name_there(&self.model) =>
             {
                 return Ok(ModelEvent::Start { model: Some(self.model.clone()), id: id.clone() });
+            }
+            Ok(ModelEvent::Usage { usage, .. }) if !self.may_cut && was_cut(self.estimate, usage) => {
+                tracing::debug!(target: "model", counted = usage.input, estimate = self.estimate, "fewer tokens than expected");
             }
             Ok(ModelEvent::Usage { usage, .. }) if was_cut(self.estimate, usage) => {
                 let text = format!(

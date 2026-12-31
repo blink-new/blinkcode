@@ -383,6 +383,12 @@ impl Endpoint {
         self.addresses().any(|url| url.contains("127.0.0.1") || url.contains("localhost"))
     }
 
+    /// Whether whoever sits here has started the server, and can start it with a larger window. Blink is
+    /// never such a server, wherever its address leads.
+    pub fn is_started_here(&self) -> bool {
+        self.id != "blink" && self.is_local()
+    }
+
     /// A server on this machine that wants no key belongs to whoever sits here. Nobody sends them a
     /// bill, so what it answers adds nothing to a total, and no price is missing.
     pub fn is_ones_own(&self) -> bool {
