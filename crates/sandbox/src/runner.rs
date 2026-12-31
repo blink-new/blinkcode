@@ -284,6 +284,7 @@ mod unix {
             let (cache, mut variables) = folders::caches(&project)
                 .or_else(|_| folders::caches_in(&temporary.own.join("cache")))
                 .map_err(|error| format!("there is no place for its caches: {error}"))?;
+            variables.extend(crate::java::variables(&project, &cache, request));
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 variables.push((name.into(), temporary.short.clone().into_os_string()));
             }

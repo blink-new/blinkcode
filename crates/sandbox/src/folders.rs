@@ -116,10 +116,7 @@ pub fn cache() -> PathBuf {
 /// The caches of commands in the sandbox. Each project has its own and nothing outside the
 /// sandbox uses them, so what a command leaves there can't reach another project or the person.
 pub fn caches(project: &Path) -> io::Result<(PathBuf, Variables)> {
-    let (folder, mut variables) =
-        caches_in(&cache().join("sandbox").join(format!("{:016x}", number(project))))?;
-    variables.extend(crate::java::variables(project, &folder));
-    Ok((folder, variables))
+    caches_in(&cache().join("sandbox").join(format!("{:016x}", number(project))))
 }
 
 pub fn caches_in(folder: &Path) -> io::Result<(PathBuf, Variables)> {
