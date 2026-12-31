@@ -78,12 +78,7 @@ fn row(one: &LiveSession) {
         one.summary.title
     ));
     for waits_for in &one.waits_for {
-        let asks = match waits_for {
-            WaitsFor::Permission { title, .. } => title.as_str(),
-            WaitsFor::Questions { questions, .. } => questions.first().map_or("", |one| &one.question),
-            WaitsFor::Plan { .. } => "whether to do this plan",
-        };
-        out::line(&format!("    asks: {asks}"));
+        out::line(&format!("    asks: {}", waits_for.in_short()));
     }
     if one.waits_for.is_empty() && !one.line.is_empty() {
         out::line(&format!("    {}", one.line));

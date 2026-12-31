@@ -301,6 +301,31 @@ impl WaitsFor {
             | Self::Plan { request_id, .. } => request_id,
         }
     }
+
+    /// For a list: one line without anything that could steer a terminal. Too little to answer by.
+    pub fn in_short(&self) -> String {
+        match self {
+            Self::Permission { title, .. } => title.clone(),
+            Self::Questions { questions, .. } => {
+                questions.first().map(|one| meta::one_line(&one.question)).unwrap_or_default()
+            }
+            Self::Plan { .. } => "whether to do this plan".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_in_a_list_steers_no_terminal() {
+        let question =
+            serde_json::json!({"question": "Which\none?\u{1b}]52;c;eA==\u{7}", "header": "x", "options": []});
+        let questions = vec![serde_json::from_value(question).unwrap()];
+        let waits_for = WaitsFor::Questions { request_id: "q".into(), questions };
+        assert_eq!(waits_for.in_short(), "Which one?]52;c;eA==");
+    }
 }
 
 fn waits_for(body: &EventBody) -> Option<WaitsFor> {

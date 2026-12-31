@@ -89,7 +89,7 @@ enum Command {
     Plugin(plugin::Arguments),
     /// Your sessions: list, find, name, export, import, archive and delete them
     Sessions(sessions::Arguments),
-    /// What is open right now, in every window: look in, answer, stop
+    /// What is open right now, in every window and script, and what it waits for
     Agents(agents::Arguments),
     /// Look for a new version, install it, or go back to the one before
     #[command(alias = "upgrade")]
