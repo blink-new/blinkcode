@@ -96,7 +96,14 @@ impl Output {
             let mut lines = self.left_out_lines;
             if let Some(at) = tail.find('\n').filter(|at| *at < 500) {
                 tail.drain(..=at);
-                lines += 1;
+                // The rest of a line whose beginning is missing, with all that it stands for.
+                let end = self.left_out_bytes + at as u64 + 1;
+                lines += 1 + self
+                    .folded
+                    .iter()
+                    .filter(|(fold, _)| *fold <= end)
+                    .map(|(_, more)| more)
+                    .sum::<u64>();
             }
             let start = text.rfind('\n').filter(|at| text.len() - at < 500).map_or(text.len(), |at| at + 1);
             text.truncate(start);
@@ -454,9 +461,7 @@ mod tests {
             })
             .sum();
         let printed = 2_000 * 3 + 286 * 10;
-        // A sign at the edge of the middle can have lost its line.
-        let counted = seen + gap.unwrap().lines;
-        assert!(counted.abs_diff(printed) <= 5, "{counted} of {printed}: {text}");
+        assert_eq!(seen + gap.unwrap().lines, printed, "{text}");
     }
 
     #[test]

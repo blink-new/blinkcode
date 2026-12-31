@@ -79,7 +79,7 @@ async fn a_very_long_output_says_how_much_there_is() {
     terminal.wait_for("esc back").unwrap();
     // To the end, and up again to where the middle is missing.
     terminal.type_text("/left out").unwrap();
-    let file = |screen: &str| screen.contains("The whole output is in ");
+    let file = |screen: &str| screen.contains("The whole output is in");
     terminal.wait_until("the place of the middle, with the file", file).unwrap();
     drop(terminal);
     let terminal = open(&stage, &["--continue"], &[]);
