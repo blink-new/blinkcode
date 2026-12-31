@@ -90,7 +90,7 @@ unsafe fn environment() -> *const *mut libc::c_char {
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     leave_no_memory_behind();
-    let can_ask = ground.attended && SCREEN_ASKS;
+    let can_ask = ground.attended && ground.cli.has_hidden_field && SCREEN_ASKS;
     draft.options.secrets = SecretOptions {
         can_ask,
         given: ground.cli.secrets.clone(),

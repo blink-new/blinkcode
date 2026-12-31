@@ -172,6 +172,10 @@ pub struct RunArgs {
     /// What the variables of `secret_env` held. They are gone from the environment.
     #[arg(skip)]
     pub secrets: Vec<(String, blinkcode_protocol::Secret)>,
+    /// The full screen has a field for secrets that shows nothing. Plain lines don't, and no client of the
+    /// app-server can hand one over, so nobody is asked there.
+    #[arg(skip)]
+    pub has_hidden_field: bool,
 
     /// Attach a file, or a folder's list of names
     #[arg(short = 'f', long = "file", value_name = "FILE")]

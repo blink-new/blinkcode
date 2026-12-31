@@ -522,6 +522,7 @@ fn hook(event: &str, url: &str) -> Hook {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }
 }
 

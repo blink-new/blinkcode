@@ -1923,8 +1923,12 @@ mod tests {
         let command = "cd /work/shop && make test";
         let arguments = serde_json::json!({"command": command}).to_string();
         let call = ToolCall { id: "c".into(), name: "Bash".into(), arguments };
-        let access =
-            Access::Execute { command: command.into(), cwd: "/work/shop".into(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: "/work/shop".into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         transcript.tool_started(&call, &access, command, 1);
         let check =
             |command: &str| Check { command: command.into(), exit_code: 0, summary: None, duration_ms: None };

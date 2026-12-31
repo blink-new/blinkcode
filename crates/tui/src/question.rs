@@ -543,7 +543,7 @@ impl Questions {
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
         let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
         // The sums of files say nothing to a person.
-        let shown = if while_unchanged(&rule).is_some() { in_words(&rule) } else { rule.clone() };
+        let shown = if while_unchanged(&rule).is_some() { in_words(&rule, &self.root) } else { rule.clone() };
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {shown} in this project"), ""),
@@ -636,7 +636,7 @@ fn in_words(rule: &str, root: &str) -> String {
         return listed(&hosts.iter().map(name).collect::<Vec<_>>());
     }
     if let Some((files, rule)) = while_unchanged(rule) {
-        return format!("{}, while {} stay as they are", in_words(&rule), listed(&files));
+        return format!("{}, while {} stay as they are", in_words(&rule, root), listed(&files));
     }
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
@@ -657,12 +657,12 @@ fn in_words(rule: &str, root: &str) -> String {
     };
     if let Some(path) = inside("Edit") {
         return match path.strip_suffix("/**").filter(|folder| !folder.contains('*')) {
-            Some(folder) => format!("changes in {}", place_of(folder)),
-            None => format!("changes to {}", place_of(path)),
+            Some(folder) => format!("changes in {}", place(folder)),
+            None => format!("changes to {}", place(path)),
         };
     }
     if let Some(path) = inside("Read") {
-        return format!("reading {}", place_of(path));
+        return format!("reading {}", place(path));
     }
     rule.to_owned()
 }

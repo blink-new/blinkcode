@@ -214,7 +214,8 @@ fn one_session(
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
     let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, args.clone(), (waiting, paying))
+    let args = RunArgs { has_hidden_field: plain.is_none(), ..args.clone() };
+    show(app, &setup, &inbox, plain, first, args, (waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.

@@ -137,7 +137,7 @@ pub enum EventBody {
         /// Without one, the command is asked about when it comes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
-        /// The folder it runs in. The yes counts there and nowhere else.
+        /// Where it runs. The yes counts for this command in this folder, so it is there with every command.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<PathBuf>,
         /// What that command can reach.
