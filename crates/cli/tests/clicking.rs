@@ -45,7 +45,7 @@ async fn every_screen_can_be_clicked_through() {
     terminal.type_text("/us").unwrap();
     terminal.wait_for("/usage").unwrap();
     click(&terminal, "/usage");
-    terminal.wait_for("in this session").unwrap();
+    terminal.wait_for("This session").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
 

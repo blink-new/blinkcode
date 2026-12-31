@@ -71,6 +71,8 @@ impl App {
         if let Some(effort) = self.effort {
             model.push_str(&format!(", {}", foot::effort_name(effort)));
         }
+        // What requests call it, too: that is the name to write into a file.
+        model.push_str(&format!(" · {}", self.model));
         let folder = &self.options.folder;
         let folder = match &self.options.branch {
             Some(branch) => format!("{folder} on {branch}"),

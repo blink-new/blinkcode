@@ -16,6 +16,7 @@ const NARROW_NAMES: usize = 14;
 const WIDEST: usize = 56;
 /// From this share on something soon runs out.
 const NEARLY: f64 = 0.85;
+const OWN_PRICE: &str = "pays the provider's own price";
 const FULL: &str = "█";
 const EMPTY: &str = "░";
 const STEPS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -81,6 +82,13 @@ impl Page<'_> {
             return vec![self.row(name, "Your account didn't answer", SOFT), Line::default()];
         };
         let Some(allowance) = allowance else {
+            // Who has no credits pays in dollars.
+            if let Some(balance) = self.in_dollars() {
+                return vec![
+                    self.row("AI balance", &money(balance), TEXT.bold()),
+                    self.row("", OWN_PRICE, SOFT),
+                ];
+            }
             let left = credits_left.map(|left| format!("{} left", credits(left)));
             return vec![self.row(name, &left.unwrap_or_else(|| "none".to_owned()), TEXT), Line::default()];
         };
@@ -106,14 +114,21 @@ impl Page<'_> {
         vec![self.bar("Context", context as f64 / window as f64, "full"), self.fitting("", &words)]
     }
 
+    /// The balance of somebody who has no credits at all.
+    fn in_dollars(&self) -> Option<f64> {
+        let account = self.usage.known_account()?;
+        let has_credits = account.allowance.is_some() || account.credits_left.is_some_and(|left| left > 0.0);
+        account.balance.filter(|balance| *balance > 0.0 && !has_credits)
+    }
+
     /// Only when there is money in it.
     fn balance(&self) -> Vec<Line> {
+        if self.in_dollars().is_some() {
+            return Vec::new();
+        }
         let balance = self.usage.known_account().and_then(|account| account.balance);
         let Some(balance) = balance.filter(|balance| *balance > 0.0) else { return Vec::new() };
-        let words = [
-            (money(balance), TEXT),
-            (format!("{GAP}pays the provider's own price, before your credits"), SOFT),
-        ];
+        let words = [(money(balance), TEXT), (format!("{GAP}{OWN_PRICE}, before your credits"), SOFT)];
         vec![self.fitting("AI balance", &words)]
     }
 
@@ -250,7 +265,7 @@ impl Page<'_> {
         // Something is never drawn as nothing, nor nearly all as all.
         let mut filled = (share * room as f64).round() as usize;
         if share > 0.0 && share < 1.0 {
-            filled = filled.clamp(1.min(room), room.saturating_sub(1));
+            filled = filled.clamp(1, room.saturating_sub(1).max(1)).min(room);
         }
         let style = if share >= 1.0 {
             BAD
@@ -546,6 +561,10 @@ mod tests {
             shown.contains("970 left") && !shown.contains("used") && !shown.contains("AI balance"),
             "{shown}"
         );
+        let dollars = Account { allowance: None, credits_left: Some(0.0), balance: Some(20.0), ..account() };
+        let shown = text(&usage(Some(dollars)), &meter(19_000), 88);
+        assert!(shown.starts_with("AI balance      $20.00\n") && !shown.contains("credits left"), "{shown}");
+        assert_eq!(shown.matches("AI balance").count(), 1, "{shown}");
         let own = Usage { payer: Some(Payer::Other("anthropic, ANTHROPIC_API_KEY".into())), ..usage(None) };
         let shown = text(&own, &meter(19_000), 88);
         assert!(!shown.contains("Plan credits") && shown.contains("Context"), "{shown}");
