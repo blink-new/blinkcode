@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Effort};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{App, Code, Effect, Input, Mouse, MouseKind, Options};
+use blinkcode_tui::{App, Code, Effect, Input, Mouse, MouseKind, Options, Server, ServerState};
 use serde_json::json;
 use support::*;
 
@@ -443,4 +443,31 @@ fn the_address_for_money_can_be_read() {
     assert!(person.press(Code::Char('d')).contains(page), "{}", person.screen());
     let opened = person.app.take_effects().into_iter().any(|effect| effect == Effect::Open(page.into()));
     assert!(opened, "a browser is asked for all the same");
+}
+
+/// Before the first word it is our own estimate and says so, and a server that is still starting has no number.
+/// Once it runs the agent looks again.
+#[test]
+fn the_context_before_the_first_word() {
+    let mut person = Person::new();
+    let server = |state: ServerState| Server { name: "mcp|slow".into(), state, ..Server::default() };
+    person.app.set_servers(vec![server(ServerState::Starting)]);
+    run(&mut person, "/context");
+    assert_eq!(person.sent(), [Command::Context]);
+    let mut report = filling();
+    report["report"]["is_estimate"] = true.into();
+    report["report"]["starting"] = json!(["mcp|slow"]);
+    person.sees(None, report.clone());
+    insta::assert_snapshot!(person.screen());
+    assert!(person.press(Code::Char('d')).contains("mcp|slow is starting"));
+    for cols in 1..130 {
+        person.size = (cols, 40);
+        person.screen();
+    }
+    assert_eq!(person.sent(), []);
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [Command::Context]);
+    person.sees(None, filling());
+    person.app.set_servers(vec![server(ServerState::Ready)]);
+    assert_eq!(person.sent(), [], "nothing is waited for any more");
 }

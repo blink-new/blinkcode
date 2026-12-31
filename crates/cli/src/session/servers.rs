@@ -25,7 +25,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 }
 
 /// How long the first request waits for them. One that is slower comes in at a later prompt.
-const PATIENCE: Duration = Duration::from_secs(1);
+pub const PATIENCE: Duration = Duration::from_secs(1);
 /// Ending them takes two seconds at most. This is for when even that hangs.
 const GOODBYE: Duration = Duration::from_secs(3);
 
@@ -83,6 +83,11 @@ impl blinkcode_engine::Servers for SessionServers {
 
     fn for_agent(&self, context_window: u64) -> Arc<dyn ToolSource> {
         Arc::new(OfAgent(self.0.mcp.toolset(context_window)))
+    }
+
+    fn starting(&self) -> Vec<String> {
+        let servers = self.0.mcp.servers().into_iter();
+        servers.filter(|server| server.state == ServerState::Connecting).map(|server| server.name).collect()
     }
 
     async fn read(&self, mention: &str) -> Option<Result<Vec<ToolContent>, String>> {

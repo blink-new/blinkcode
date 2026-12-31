@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::report::{ContextKind, ContextReport};
 
-use crate::{format, text};
+use crate::{format, look::bar::percent, text};
 
 /// More rows than this say nothing more.
 const SHOWN: usize = 20;
@@ -26,13 +26,16 @@ pub fn context_lines(report: &ContextReport) -> Vec<String> {
     let parts =
         parts.map(|(tokens, what)| format!("{} tokens: {}", format::count(tokens), text::prose(&what)));
     let advice = report.advice.iter().map(|advice| text::prose(advice).into_owned());
-    std::iter::once(format!("{}.", used(report))).chain(parts).chain(advice).collect()
+    let starting =
+        report.starting.iter().map(|name| format!("MCP server {}: still starting", text::prose(name)));
+    std::iter::once(format!("{}.", used(report))).chain(parts).chain(starting).chain(advice).collect()
 }
 
 fn used(report: &ContextReport) -> String {
-    let share = report.used * 100 / report.window.max(1);
+    let share = percent(report.used as f64 / report.window.max(1) as f64);
     let (used, window) = (format::count(report.used), format::count(report.window));
-    format!("{used} of {window} tokens are in use ({share}%)")
+    let about = if report.is_estimate { "About " } else { "" };
+    format!("{about}{used} of {window} tokens are in use ({share})")
 }
 
 /// The largest parts, and one for all the rest.
