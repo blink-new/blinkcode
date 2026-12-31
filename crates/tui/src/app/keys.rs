@@ -61,7 +61,8 @@ impl App {
             self.answered = None;
         }
         (self.pointer, self.clicked) = (None, None);
-        if let Some(action) = self.rekeying.take() {
+        // A question goes before it, and its keys are for that.
+        if let Some(action) = self.rekeying.take().filter(|_| self.questions.is_empty()) {
             return self.new_key(action, key);
         }
         match self.shortcuts.press(key, self.now) {
@@ -797,8 +798,8 @@ impl App {
             },
             Asked::Changes(since) => self.effects.push(Effect::Changes(since)),
             Asked::Keys(action) => {
+                // It stands in place of the prompt as long as it waits.
                 self.rekeying = Some(action);
-                self.say(&format!("Press the new key for {action}    esc cancel"));
             }
             Asked::Server(name) => {
                 self.open_servers();
