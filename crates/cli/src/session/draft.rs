@@ -8,7 +8,7 @@ use blinkcode_engine::{
     SessionOptions, Verdict,
 };
 use blinkcode_models::Providers;
-use blinkcode_protocol::{Effort, RuleScope};
+use blinkcode_protocol::{Effort, PermissionMode, RuleScope};
 use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
@@ -180,6 +180,10 @@ struct NothingYet;
 impl Permissions for NothingYet {
     fn check(&self, _: &PermissionCheck<'_>) -> Verdict {
         Verdict::Deny { reason: "The rules of this session are missing, so nothing runs.".into() }
+    }
+
+    fn may_use(&self, _: PermissionMode) -> Result<(), String> {
+        Err("The rules of this session are missing.".into())
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {

@@ -37,7 +37,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.settings().memory.enabled != Some(false) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
-    let has_skills = !ground.found.skill_list(0).0.is_empty();
+    let has_skills = !ground.found.skill_list(0, &[]).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =
         choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);
@@ -54,7 +54,7 @@ fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<P
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
 /// and those are all sent.
-fn choose_tools(
+pub fn choose_tools(
     cli: &RunArgs,
     config: &Config,
     mut tools: Tools,

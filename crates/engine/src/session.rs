@@ -18,7 +18,7 @@ use blinkcode_protocol::{
     Role, Schedule, Swarm, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{Notify, RwLock, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
 };
 use tokio_util::sync::CancellationToken;
@@ -30,7 +30,7 @@ use crate::{
     asides::RunLimits,
     compaction::ask_beside,
     crew::{Crew, TASK},
-    goal::{After, Pursuit},
+    goal::{self, After, Pursuit},
     hooks::{Exports, HookSet},
     host::{AgentHost, Input, Shared, Wanted},
     lock,
@@ -194,6 +194,9 @@ pub struct EarlierAgent {
 pub struct Session {
     orders: mpsc::Sender<Order>,
     pub(crate) shared: Arc<Shared>,
+    pub(crate) host: Arc<AgentHost>,
+    /// Calls from outside: those that change something wait for each other.
+    pub(crate) turns: Arc<RwLock<()>>,
     task: JoinHandle<()>,
 }
 
@@ -216,6 +219,8 @@ impl Session {
         let opening = (!all.is_empty()).then(|| all.join("\n\n"));
         parts.commands =
             Arc::new(WithExports { inner: parts.commands, exported: Arc::clone(&hooks.exported) });
+        let refused = parts.permissions.may_use(options.permission_mode).err();
+        let mode = if refused.is_some() { PermissionMode::Default } else { options.permission_mode };
         let mut resume = options.resume;
         let session_id = options.session_id.clone();
         let earlier_swarm = resume.as_mut().and_then(|resume| resume.swarm.take());
@@ -247,7 +252,8 @@ impl Session {
             cwd: options.cwd.clone(),
             attended: options.attended,
             is_alone: AtomicBool::new(false),
-            mode: Mutex::new(options.permission_mode),
+            mode: Mutex::new(mode),
+            may_bypass: mode == PermissionMode::Bypass,
             retry_now: Notify::new(),
             open: Mutex::new(BTreeMap::new()),
             last_request: AtomicU64::new(0),
@@ -260,11 +266,15 @@ impl Session {
                     session_id: options.session_id,
                     cwd: options.cwd.display().to_string(),
                     model: options.model.clone(),
-                    permission_mode: options.permission_mode,
+                    permission_mode: mode,
                     version: options.version,
                     forked_from: None,
                 },
             );
+        }
+        if let Some(reason) = refused {
+            let text = format!("This session asks before each change. {reason}");
+            shared.outbox.emit(None, EventBody::Notice { text });
         }
         let wanted = Wanted { model: options.model, effort: options.effort };
         let window = shared.parts.catalog.info(&wanted.model).context_window;
@@ -312,6 +322,7 @@ impl Session {
             });
         }
         let (orders, received) = mpsc::channel(COMMAND_QUEUE);
+        let main = Arc::clone(&host);
         let desk = Desk {
             host,
             received,
@@ -327,7 +338,7 @@ impl Session {
             own: JoinSet::new(),
         };
         desk.tell(Ok(changes));
-        Self { orders, shared, task: tokio::spawn(desk.run()) }
+        Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
     }
 
     /// False when the session has ended.
@@ -692,8 +703,16 @@ impl Desk {
                     matches!(input, Input::Compact(_) | Input::Aside(_) | Input::Own(_) | Input::Look)
                 })
         };
+        let is_round = self.goal.as_ref().is_some_and(|goal| goal.is_running);
+        let shared = is_round.then(|| Arc::clone(&self.host.shared));
         let task = tokio::spawn(async move {
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             let outcome = if only_compact { agent.compact(cancel).await } else { agent.turn(cancel).await };
+            if let Some(shared) = &shared {
+                goal::look(shared).await;
+            }
             (agent, outcome)
         });
         self.running = Some(Running { task });
@@ -773,7 +792,7 @@ impl Desk {
 
     fn hear_goal(&mut self, words: &str) {
         let is_running = self.goal.as_ref().is_some_and(|goal| goal.is_running);
-        match (words, &mut self.goal) {
+        match (goal::wish(words), &mut self.goal) {
             ("" | "stop" | "go on", None) => self.say("There is no goal. Set one: /goal all tests pass"),
             ("", Some(goal)) => {
                 let goal = goal.goal.clone();
@@ -786,14 +805,14 @@ impl Desk {
             ("stop", Some(_)) => self.end_goal(GoalEnd::Stopped, "you stopped it".into(), false),
             ("go on", Some(_)) if !self.goal_rests => self.say("The work on the goal goes on already."),
             ("go on", Some(goal)) => {
-                goal.go_on();
+                goal.go_on(self.host.shared.evidence.now());
                 self.goal_rests = false;
                 self.begin_round();
             }
             (_, Some(_)) if !self.goal_rests => {
                 self.say("There is a goal already. End it first: /goal stop");
             }
-            (words, _) => match Pursuit::read(words) {
+            (words, _) => match Pursuit::read(words, self.host.shared.evidence.now()) {
                 Err(problem) => self.say(&problem),
                 Ok(goal) => {
                     (self.goal, self.goal_rests) = (Some(goal), false);
@@ -826,10 +845,21 @@ impl Desk {
     fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
         let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
         if !goal.is_running {
-            // The person asked for something in between, and the goal goes on after it.
-            return (outcome == TurnOutcome::Done).then(|| goal.round(""));
+            // The person asked for something in between, and the goal goes on after it. When that didn't come to
+            // its end, neither does the goal go on by itself.
+            let (end, reason) = match outcome {
+                TurnOutcome::Done => return Some(goal.round("")),
+                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it"),
+                TurnOutcome::Failed => (GoalEnd::Failed, "the turn before its next round failed"),
+                TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
+                    (GoalEnd::Limit, "the turn before its next round reached a limit")
+                }
+            };
+            self.end_goal(end, reason.into(), false);
+            return None;
         }
-        let after = goal.after(outcome, answer, &self.host.shared.evidence.standing());
+        let now_known = self.host.shared.evidence.standing_since(goal.since);
+        let after = goal.after(outcome, answer, &now_known);
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();

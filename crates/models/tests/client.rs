@@ -700,7 +700,7 @@ async fn dropping_the_stream_hangs_up() {
     });
     let stream = client(preset("blink", &url)).stream(hello("m")).await.unwrap();
     drop(stream);
-    tokio::time::timeout(Duration::from_secs(5), server).await.expect("still connected").unwrap();
+    tokio::time::timeout(blinkcode_testkit::HANGS, server).await.expect("still connected").unwrap();
 }
 
 /// MODEL-298, MODEL-299, MODEL-300

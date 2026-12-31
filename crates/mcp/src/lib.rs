@@ -53,7 +53,7 @@ pub use host::{
 };
 pub use import::{Found, Imported, Places, find_foreign, import};
 pub use manager::{Mcp, Options, Prompt, PromptArgument, Resource};
-pub use serve::{Toolbox, serve, serve_stdio};
+pub use serve::{Offered, Toolbox, serve, serve_stdio};
 pub use settings::{Choices, Scope, ServerEntry, Settings};
 pub use sign_in::SignIn;
 pub use status::{ServerReview, ServerState, ServerStatus, ToolChange, ToolStatus};

@@ -99,10 +99,9 @@ pub trait ModelCatalog: Send + Sync {
     fn learn_window(&self, _model: &str, _window: u64) {}
 
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
-    /// the company doesn't allow it.
-    fn find(&self, name: &str) -> Result<String, String> {
-        Ok(name.to_owned())
-    }
+    /// the company doesn't allow it. Asked for every way to a model, also during a session, so
+    /// there is no default.
+    fn find(&self, name: &str) -> Result<String, String>;
 
     /// Whether this model works with a tool. Some have two for one job, each made for other models.
     fn fits(&self, _model: &str, _tool: &str) -> bool {
@@ -163,6 +162,12 @@ pub trait Files: Send + Sync {
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
+
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
 
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
@@ -318,6 +323,10 @@ pub trait Permissions: Send + Sync {
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
     }
+
+    /// Whether the company and the settings allow a mode at all. The error names who doesn't.
+    /// Asked for every way into a mode, also during a session, so there is no default.
+    fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
     /// The files with code that a command runs, for a yes that has to end when one of them changes.
     /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files

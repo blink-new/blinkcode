@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use blinkcode_testkit::{Key, Reply, Terminal, TerminalOptions};
@@ -108,7 +108,7 @@ impl Computer {
     /// Windows deletes a program only once it has ended.
     fn program_goes(&self) {
         let folder = self.program().parent().unwrap().to_owned();
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + blinkcode_testkit::HANGS;
         while fs::read_dir(&folder).unwrap().count() > 0 {
             assert!(
                 Instant::now() < end,
@@ -190,8 +190,11 @@ fn an_open_session_is_never_deleted() {
     assert_eq!(refused.status.code(), Some(1));
     assert_eq!(err(&refused), "A session is open. End it first. Nothing was removed.\n");
     assert_eq!(computer.everything().len(), before);
+    // Windows takes its time with the lock of a file that is only closed.
+    lock.unlock().unwrap();
     drop(lock);
-    assert!(computer.run(&["--yes", "--data"]).status.success());
+    let removed = computer.run(&["--yes", "--data"]);
+    assert!(removed.status.success(), "{}", err(&removed));
 }
 
 /// STATE-138

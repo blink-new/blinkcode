@@ -24,6 +24,7 @@ mod compaction;
 mod copies;
 mod crew;
 mod delivery;
+mod direct;
 mod filling;
 mod fit;
 mod goal;

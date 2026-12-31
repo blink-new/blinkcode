@@ -27,6 +27,7 @@ mod prompt;
 mod provider;
 mod rules;
 mod saved;
+pub mod serve;
 mod servers;
 mod settings;
 mod setup;
@@ -36,9 +37,13 @@ mod swarm;
 mod switch;
 mod tools;
 mod trial;
+mod used_skills;
 mod walls;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
@@ -114,6 +119,8 @@ pub struct Request<'a> {
     pub attended: bool,
     /// Without a screen, notes go to standard error at once.
     pub has_screen: bool,
+    /// The folder to work in. Absent, the one the program is in.
+    pub folder: Option<PathBuf>,
 }
 
 pub struct Assembled {

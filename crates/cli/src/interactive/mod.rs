@@ -12,6 +12,7 @@ mod look;
 mod own_line;
 mod paying;
 mod preview;
+mod pull_request;
 mod servers;
 mod status;
 mod takeover;
@@ -223,7 +224,7 @@ struct Started {
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
     let Assembled { session, session_id, start, notes, scratch, config, model, live, held, skills, handles } =
-        assemble(Request { args, attended: true, has_screen: true }).await?;
+        assemble(Request { args, attended: true, has_screen: true, folder: None }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -536,6 +537,8 @@ impl Current {
             });
         }
         let (tell, told) = watch::channel(started.facts.clone());
+        let folder = started.facts.folder().to_owned();
+        tokio::spawn(pull_request::keep(folder, told.clone(), inbox.clone()));
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         Self { started, was_used, tell }
     }
