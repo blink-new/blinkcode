@@ -47,6 +47,12 @@ pub struct ModelInfo {
     pub efforts: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prices: Option<Prices>,
+    /// It answers yes-or-no questions with probabilities, see `Client::decide`. It can't talk.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub decides: bool,
+    /// Whether it can be asked for in a way that nobody keeps what it is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keeps_nothing: Option<bool>,
     /// The smallest Blink plan that has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -117,6 +123,7 @@ impl ModelInfo {
             let list = inputs?.as_array()?;
             Some(list.iter().filter_map(Value::as_str).any(|input| names.contains(&input)))
         };
+        let decides = kind.is_some_and(|kind| ["evaluation", "decision"].contains(&kind));
         let capability = |name: &str| row.at(&format!("capabilities.{name}.supported"))?.as_bool();
         Some(Self {
             id: id.to_owned(),
@@ -146,7 +153,9 @@ impl ModelInfo {
                 .or_else(|| capability("image_input"))
                 .or_else(|| (row.text("type") == Some("vlm")).then_some(true)),
             pdfs: reads(&["pdf", "file"]).or_else(|| capability("pdf_input")),
-            tools: knows("tools")
+            tools: decides
+                .then_some(false)
+                .or_else(|| knows("tools"))
                 .or_else(|| row.at("model_info.supports_function_calling")?.as_bool())
                 .or_else(|| {
                     let list = row.list("capabilities")?;
@@ -155,6 +164,9 @@ impl ModelInfo {
             output_schema: knows("structured_outputs").or_else(|| capability("structured_outputs")),
             efforts: efforts(row),
             prices: prices(row),
+            decides,
+            // "some": there are providers that keep nothing, and only those are asked when we say so.
+            keeps_nothing: row.text("zdr").map(|zdr| ["all", "some"].contains(&zdr)),
             plan: row.text("required_plan").map(str::to_owned),
             zero_retention: row.text("zdr").map(|providers| providers != "none"),
             unavailable: (row.at("callable") == Some(&Value::Bool(false)))
@@ -460,6 +472,8 @@ fn overlay(below: Option<ModelInfo>, top: &ModelInfo) -> ModelInfo {
         output_schema: top.output_schema.or(below.output_schema),
         efforts: top.efforts.or(below.efforts),
         prices: top.prices.or(below.prices),
+        decides: top.decides || below.decides,
+        keeps_nothing: top.keeps_nothing.or(below.keeps_nothing),
         plan: top.plan.or(below.plan),
         zero_retention: top.zero_retention.or(below.zero_retention),
         unavailable: top.unavailable.or(below.unavailable),
@@ -511,6 +525,20 @@ mod tests {
         assert_eq!(prices.tiers.len(), 1);
         assert_eq!((prices.tiers[0].min_input, prices.tiers[0].rates.input), (272_001, 4.0));
         assert_eq!(model.unavailable, None);
+    }
+
+    #[test]
+    fn a_decision_model_is_none_to_talk_to() {
+        let row =
+            |zdr: &str| json!({"id": "acme/yes", "type": "evaluation", "context_window": 32000, "zdr": zdr});
+        let read = |row: Value| ModelInfo::from_row(&row).unwrap();
+        let model = read(row("all"));
+        assert!(model.decides);
+        assert_eq!((model.tools, model.keeps_nothing), (Some(false), Some(true)));
+        assert_eq!(read(row("some")).keeps_nothing, Some(true), "some of its providers do");
+        assert_eq!(read(row("none")).keeps_nothing, Some(false));
+        let other = read(blink_row());
+        assert_eq!((other.decides, other.keeps_nothing), (false, None), "it wasn't said");
     }
 
     #[test]

@@ -71,11 +71,12 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
 | `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
-| `models` | Chat Completions, Responses and Messages clients; model list; [a profile for each model](models.md) | `api`, `net` |
+| `models` | Chat Completions, Responses and Messages clients; decision models; model list; [a profile for each model](models.md) | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
 | `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
+| `judge` | In `auto`: the case, the questions to a decision model, the second look, and the cases it is measured with | `api`, `models`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
@@ -127,6 +128,10 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 **Commits** follow the project: the model sees the state of the repository and its last five subject lines, and which line to put at the end of a commit message and a pull request (`attribution`; empty text means none).
 
 **A question on the side** (`/btw`) is answered from the conversation as it is, while the work goes on. No tool runs for it, and neither the question nor the answer becomes a part of the conversation. The agent kind `fork` begins with a copy of the whole conversation, byte for byte, so the provider's cache counts.
+
+**Commands of the person** (`!` at the screen) run as in their own terminal: outside the sandbox, without a question, without hooks and rules, and without our keys. They work beside a turn and never start one. The next request has the command and what it printed. Only an interface with a person at it can send one: the type for it can't be read from a line that another program wrote.
+
+**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
@@ -199,12 +204,15 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
 
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project, `/tmp` and a temporary folder of its own, no network, and keys and logins can't be read. [What it covers and what it doesn't](sandbox.md). Where it can't be enforced the program says so and asks for each command that isn't known to only read. A command that fails because of the sandbox can ask to run outside it, with a reason.
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command that isn't known to only read, where nothing can be confined or the person has switched the sandbox off.
 
 - **Every mode keeps the walls.** `bypass` takes the questions away: a command that gives a reason to leave the sandbox runs outside without one, and any other slip, such as `rm -rf ~`, still does no harm. In `plan` a command writes only to its temporary folder.
+- **Variables:** a command gets the person's variables without those that look like keys. `env` in the settings adds some, for commands and hooks, and `"DATABASE_URL": "${DATABASE_URL}"` lets one through on purpose. Only the person's and the company's settings can take a value from the environment that way, never a file of the project. **What a file of the project sets counts only in the sandbox,** and so does what a hook of the project or of a plugin exports. No hook gets it and no command outside, whose result names what it didn't get. A value can lead to a script or a whole folder of programs, such as `PATH` or `PYTHONPATH`, and the agent can change both after the person has looked at them.
+- **A run says what holds its commands.** The first line of `stream-json` has `commands`: `sandbox`, `outside` when they run without walls, after a yes or in `bypass`, or `none` when no command runs. For the last two `commands_because` says why. The status line of the screen shows "no sandbox" where there is none, in every mode, and nothing otherwise.
 - **`sandbox.allowUnconfined: false` holds in every mode.** Then nothing runs outside, whatever the reason. A company can force it.
 - **One function decides it:** `Walls::confinement` in `crates/cli/src/session/walls.rs` makes every `Confinement` from the mode, the folders and the settings. Nothing else does. A sandbox that can't be built ends the call, and nothing is tried without it.
-- **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link.
+- **The next command can read what a result points to.** The whole output of a command goes to a folder of its own in the session's data. That folder is open to commands, and what lies beside it stays hidden. Since commands can write there, we only make new files in it and follow no link. One output grows to 2 GB at most, and all of them together to 5 GB. What is over that goes from the session that takes the most, its oldest first, so no session costs another one its outputs. A tenth of the disk, and at most 5 GB, always stays free: then the rest isn't saved, and the result says so.
 
 **The mode a session starts in** is `acceptEdits` when three things are true: nothing in the folder waits for a yes, commands are confined here, and undo is on. Then an edit can't run anything outside the sandbox and can be taken back, and a question at each one would only teach people to say yes. Otherwise it is `default`, and always in the home folder, in one above it and at the root of the disk. The command line, the settings and the company's limits come first. Whether commands can be confined is tried out at every start. When it worked the last time, with the same version, kernel and `bwrap`, the session doesn't wait: if the trial then fails, it goes back to `default` and says so. A failure is never remembered. The screen shows no mode until it is known.
 

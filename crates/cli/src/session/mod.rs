@@ -16,6 +16,7 @@ mod ground;
 mod live;
 mod notes;
 pub mod offered;
+mod outputs;
 mod own_models;
 mod parts;
 mod plan_model;
@@ -48,6 +49,7 @@ use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
 pub use switch::Switch;
+pub use walls::Held;
 
 /// The name of the Blink gateway among the providers.
 pub const BLINK: &str = "blink";

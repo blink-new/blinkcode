@@ -285,6 +285,7 @@ dependencies = [
  "blinkcode-mcp",
  "blinkcode-models",
  "blinkcode-net",
+ "blinkcode-permissions",
  "blinkcode-protocol",
  "blinkcode-sandbox",
  "blinkcode-store",
@@ -380,7 +381,9 @@ dependencies = [
  "blinkcode-models",
  "blinkcode-net",
  "blinkcode-protocol",
+ "blinkcode-sandbox",
  "blinkcode-testkit",
+ "blinkcode-tools",
  "futures-core",
  "jiff",
  "regex",
@@ -391,6 +394,26 @@ dependencies = [
  "thiserror 2.0.27",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "blinkcode-judge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "blinkcode-api",
+ "blinkcode-config",
+ "blinkcode-models",
+ "blinkcode-net",
+ "blinkcode-permissions",
+ "blinkcode-protocol",
+ "blinkcode-testkit",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
 ]
 
 [[package]]
@@ -568,6 +591,7 @@ dependencies = [
  "image",
  "memchr",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "similar 3.3.0",

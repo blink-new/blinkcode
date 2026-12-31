@@ -25,7 +25,10 @@ pub use blinkcode_lsp as lsp;
 use tool::Shared;
 
 pub use files::Formatters;
-pub use options::{EditForm, Helper, HoldHelpers, SearchHit, SearchProvider, SearchQuery, ToolOptions};
+pub use options::{
+    EditForm, Helper, HoldHelpers, RoomFor, SearchHit, SearchProvider, SearchQuery, ToolOptions, Variables,
+    disk_has_room,
+};
 pub use web::{BlinkSearch, searches_of_this_person};
 
 /// Every built-in tool, for one session.

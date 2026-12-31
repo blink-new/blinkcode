@@ -39,6 +39,8 @@ impl Bench {
     pub fn with(change: impl FnOnce(&mut ToolOptions)) -> Self {
         let outputs = tempfile::tempdir().unwrap();
         let mut options = ToolOptions::new(outputs.path());
+        // However full this machine is.
+        options.room = Arc::new(|_| Ok(u64::MAX));
         change(&mut options);
         let mut bench = Self {
             folder: tempfile::tempdir().unwrap(),
@@ -62,6 +64,9 @@ impl Bench {
         Confinement::Sandbox {
             writable: vec![self.root(), self.outputs.path().into()],
             unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
             network: false,
         }
     }

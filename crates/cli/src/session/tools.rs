@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use blinkcode_api::Tool;
+use blinkcode_api::{CommandRunner, Tool};
 use blinkcode_config::Config;
+use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
 
-use super::{Draft, Ground, Notes, notes};
+use super::{Draft, Ground, Notes, extensions, notes, outputs};
 use crate::headless::args::RunArgs;
 
 /// Seldom wanted, so their descriptions are sent only once the model asks for them.
@@ -23,12 +24,15 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.policy().provider("tavily").is_ok() && config.policy().provider("brave").is_ok() {
         search.extend(searches_of_this_person(&provider.net, |name| std::env::var(name).ok()));
     }
+    draft.tools.room = outputs::room(&config.paths().data);
+    draft.tools.variables = extensions::variables(config, &ground.notes);
     let mut options = draft.tools.clone();
     // The model can change, and each gets the way of editing it was made for.
     options.edit_form = EditForm::Every;
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);
+    draft.parts.person = person_shell(&tools, ground.trial.runner());
     if config.settings().memory.enabled != Some(false) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
@@ -39,6 +43,12 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
 }
 
 type Tools = Vec<Arc<dyn Tool>>;
+
+/// What the person's own commands run with, whatever the model is offered.
+fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<PersonShell> {
+    let find = |name: &str| tools.iter().find(|tool| tool.spec().name == name).cloned();
+    Some(PersonShell { run: find("Bash")?, kill: find("KillShell")?, commands: Arc::new(runner) })
+}
 
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,

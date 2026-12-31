@@ -17,6 +17,7 @@ blinkcode-engine.workspace = true
 blinkcode-mcp.workspace = true
 blinkcode-models.workspace = true
 blinkcode-net.workspace = true
+blinkcode-permissions.workspace = true
 blinkcode-protocol.workspace = true
 blinkcode-sandbox.workspace = true
 blinkcode-store.workspace = true
@@ -42,6 +43,7 @@ rustix = { version = "1.1", features = ["fs"] }
 
 [dev-dependencies]
 base64 = "0.23"
+blinkcode-sandbox = { path = "../sandbox" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 blinkcode-testkit.workspace = true
 flate2 = "1"

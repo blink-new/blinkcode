@@ -8,6 +8,7 @@
     "headers": { "X-Title": "Blink Code" },
     "key_url": "https://core.blink.new/api/v1/ai/key",
     "generation_url": "https://core.blink.new/api/v1/ai/generation?id={id}",
+    "decisions": true,
     "dialect": {
       "zero_retention": true,
       "reasoning": "object",
@@ -32,6 +33,7 @@
     "base_url": "https://api.openai.com/v1",
     "formats": ["responses", "chat"],
     "key": { "env": ["OPENAI_API_KEY"] },
+    "decisions": true,
     "dialect": {
       "reasoning": "effort",
       "conversation_field": "prompt_cache_key",
@@ -56,6 +58,15 @@
       "chat_cache_marks": "by_model",
       "body": { "usage": { "include": true } }
     }
+  },
+  {
+    "id": "vercel",
+    "name": "Vercel AI Gateway",
+    "base_url": "https://ai-gateway.vercel.sh/v1",
+    "formats": ["chat", "responses"],
+    "key": { "env": ["AI_GATEWAY_API_KEY"] },
+    "decisions": true,
+    "dialect": { "reasoning": "object", "reasoning_field": "reasoning" }
   },
   {
     "id": "deepseek",
