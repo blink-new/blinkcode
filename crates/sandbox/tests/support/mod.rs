@@ -69,7 +69,8 @@ impl Ground {
             std::env::remove_var("XDG_CACHE_HOME");
             std::env::remove_var("XDG_CONFIG_HOME");
         }
-        let options = SandboxOptions { grants: grants.iter().copied().collect() };
+        let options =
+            SandboxOptions { grants: grants.iter().copied().collect(), ..SandboxOptions::default() };
         let runner = SandboxRunner::with_options(options);
         // Never left out in silence: these tests prove nothing where nothing is confined.
         assert!(runner.can_confine(), "no sandbox here: {:?}", runner.why_unconfined());
