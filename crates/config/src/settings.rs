@@ -21,6 +21,8 @@ settings! {
         fallback_models "fallbackModels": Vec<String> = Replace, Trusted;
         /// How hard the model thinks: off, minimal, low, medium, high, xhigh or max.
         effort "effort": Option<Effort> = Replace, Trusted;
+        /// The most a model may think, whoever asks for more.
+        max_effort "maxEffort": Option<Effort> = Replace, Person;
         /// Settings for one model, by its name.
         models "models": BTreeMap<String, ModelSettings> = Join, Trusted;
         /// The models the picker shows, in this order. Empty shows all of them.
@@ -114,6 +116,27 @@ settings! {
         max_output_tokens "maxOutputTokens": Option<u64> = Replace, Trusted;
         /// How much answers vary. Zero is the least.
         temperature "temperature": Option<f64> = Replace, Trusted;
+        /// Tell the model after a change that nothing has checked it yet. This is on unless you
+        /// switch it off.
+        remind_to_check "remindToCheck": Option<bool> = Replace, Trusted;
+        /// What it costs you. It counts in place of every price we know.
+        price "price": Price = Join, Trusted;
+        /// What its provider calls it. Everywhere else it keeps the name it has here.
+        name_at_provider "nameAtProvider": Option<String> = Replace, Trusted;
+        /// Fields to add to each request, as the provider names them. One of ours with the same name is replaced.
+        extra_fields "extraFields": BTreeMap<String, Value> = Join, Trusted;
+    }
+
+    /// Dollars for a million tokens.
+    pub struct Price {
+        /// Tokens sent.
+        input "input": Option<f64> = Replace, Trusted;
+        /// Tokens written by the model.
+        output "output": Option<f64> = Replace, Trusted;
+        /// Tokens read from the provider's cache. Absent, they cost what others do.
+        cached_input "cachedInput": Option<f64> = Replace, Trusted;
+        /// Tokens written to the provider's cache. Absent, they cost what others do.
+        cache_write "cacheWrite": Option<f64> = Replace, Trusted;
     }
 
     /// A place to get models from.
@@ -130,6 +153,10 @@ settings! {
         headers_helper "headersHelper": Option<String> = Replace, Person;
         /// The names of the models it has.
         models "models": Vec<String> = Join, Person;
+        /// How many requests it gets at the same time; the others wait. A server that answers one after the other wants 1.
+        parallel "parallel": Option<u64> = Replace, Person;
+        /// How many milliseconds an answer may be silent before it is asked for again.
+        idle_timeout_ms "idleTimeoutMs": Option<u64> = Replace, Person;
     }
 
     /// What tools may do. A rule looks like `Bash(git status:*)` or `Read(./secrets/**)`.
@@ -374,8 +401,8 @@ settings! {
 
     /// A look at finished changes by an agent that hasn't seen the work.
     pub struct ReviewSettings {
-        /// Do it after every turn that changed files. Empty leaves it to the profile of the model.
-        auto "auto": Option<bool> = Replace, Trusted;
+        /// After which turns that changed files. Empty leaves it to the profile of the model.
+        when "when": Option<ReviewWhen> = Replace, Trusted;
         /// The model that reviews. Empty is the one that did the work.
         model "model": Option<String> = Replace, Trusted;
     }
@@ -487,6 +514,15 @@ words! {
         PersonOnly = "person-only" | "user-only" | "user-invocable-only",
         /// Nobody can use it, and the model never hears of it.
         Off = "off",
+    }
+
+    /// Which changes a fresh agent looks at.
+    pub enum ReviewWhen {
+        #[default]
+        Always = "always",
+        /// Not a small one whose tests or build passed after the last edit.
+        Large = "large",
+        Never = "never",
     }
 
     /// The form of requests to a provider.

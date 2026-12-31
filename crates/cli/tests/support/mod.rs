@@ -63,6 +63,17 @@ impl Stage {
         std::fs::read_to_string(self.project.path().join(name)).unwrap()
     }
 
+    /// Its home and its project don't lie below `/tmp`, where everybody may read and write.
+    pub async fn apart() -> Self {
+        let mut stage = Self::new([]).await;
+        (stage.home, stage.project) = (folder_apart(), folder_apart());
+        // Else the project would be this repository, which is around it.
+        let mut git = std::process::Command::new("git");
+        git.args(["init", "-q"]).current_dir(stage.project.path()).env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(git.status().unwrap().success());
+        stage
+    }
+
     /// The program with this home and project, and nothing of whoever runs the tests.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_blinkcode"));
@@ -77,6 +88,7 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
+            .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -170,6 +182,10 @@ pub fn text_of(message: &Value) -> String {
         }
         _ => String::new(),
     }
+}
+
+pub fn folder_apart() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
 
 /// A program that is spoken to line by line.

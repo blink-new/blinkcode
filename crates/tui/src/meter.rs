@@ -3,7 +3,7 @@
 use blinkcode_protocol::{Cost, Usage};
 
 use crate::{
-    format,
+    format::{self, Spent},
     style::{ACCENT, BAD, FAINT, SOFT, TEXT, WARN},
     text::{self, Line},
 };
@@ -15,7 +15,7 @@ const NEARLY_FULL: f64 = 0.85;
 pub struct Meter {
     /// Everything this session used, subagents included.
     pub total: Usage,
-    pub dollars: f64,
+    pub spent: Spent,
     /// False once any part of the price is our own estimate.
     pub reported: bool,
     /// Tokens in the main conversation, after the last call.
@@ -23,7 +23,7 @@ pub struct Meter {
     pub window: u64,
     pub budget: Option<f64>,
     /// The same total by who used it: the agent, or `None` for the main one, and the model.
-    parts: Vec<(Option<String>, String, Usage, f64)>,
+    parts: Vec<(Option<String>, String, Usage, Spent)>,
 }
 
 impl Meter {
@@ -32,19 +32,22 @@ impl Meter {
     }
 
     pub fn add(&mut self, agent: Option<&str>, model: &str, usage: Usage, cost: Option<Cost>) {
-        let dollars = cost.map_or(0.0, |cost| cost.usd);
         let known = self.parts.iter_mut().find(|(who, what, ..)| who.as_deref() == agent && what == model);
         match known {
             Some((.., tokens, spent)) => {
                 *tokens += usage;
-                *spent += dollars;
+                spent.add(cost);
             }
-            None => self.parts.push((agent.map(str::to_owned), model.to_owned(), usage, dollars)),
+            None => {
+                let mut spent = Spent::default();
+                spent.add(cost);
+                self.parts.push((agent.map(str::to_owned), model.to_owned(), usage, spent));
+            }
         }
         self.reported =
             cost.is_some_and(|cost| cost.reported) && (self.reported || self.total == Usage::default());
         self.total += usage;
-        self.dollars += dollars;
+        self.spent.add(cost);
     }
 
     /// `/usage`: where the tokens and the money went.
@@ -54,8 +57,8 @@ impl Meter {
         let row = |name: &str, tokens: u64| format!("| {name} | {} |\n", format::count(tokens));
         let mut page = format!(
             "**{}** in this session{}\n\n| Tokens | |\n|---|--:|\n",
-            format::dollars(self.dollars),
-            if self.reported || self.dollars == 0.0 { "" } else { ", partly our own estimate" }
+            self.spent.text(),
+            if self.reported || self.spent.usd == 0.0 { "" } else { ", partly our own estimate" }
         );
         page.push_str(&row("Read from the cache", cache_read));
         page.push_str(&row("Read at the full price", fresh));
@@ -68,16 +71,16 @@ impl Meter {
         }
         if self.parts.len() > 1 {
             let mut parts: Vec<_> = self.parts.iter().collect();
-            parts.sort_by(|a, b| b.3.total_cmp(&a.3));
+            parts.sort_by(|a, b| b.3.usd.total_cmp(&a.3.usd));
             page.push_str("\n| Who | Model | Read | Written | |\n|---|---|--:|--:|--:|\n");
-            for (agent, model, usage, dollars) in parts {
+            for (agent, model, usage, spent) in parts {
                 page.push_str(&format!(
                     "| {} | {} | {} | {} | {} |\n",
                     text::exact(agent.as_deref().unwrap_or("you and the main agent")),
                     text::exact(model.rsplit('/').next().unwrap_or(model)),
                     format::count(usage.input),
                     format::count(usage.output),
-                    format::dollars(*dollars)
+                    spent.text()
                 ));
             }
         }
@@ -102,10 +105,13 @@ impl Meter {
     /// Context, cache and money. The last part goes first when there is no room.
     pub fn line(&self, room: usize) -> Line {
         let mut parts: Vec<Line> = Vec::new();
-        let mut money = Line::new(&format::dollars(self.dollars), TEXT);
+        let mut money = Line::new(&self.spent.text(), TEXT);
         if let Some(budget) = self.budget {
-            money.push(&format!(" of {}", format::dollars(budget)), SOFT);
-            let share = self.dollars / budget.max(f64::EPSILON);
+            let of_budget = format!(" of {}", format::dollars(budget));
+            if money.width() + of_budget.len() <= room {
+                money.push(&of_budget, SOFT);
+            }
+            let share = self.spent.usd / budget.max(f64::EPSILON);
             if share >= NEARLY_FULL {
                 let end = money.text.len();
                 money.restyle(0, end, |_| if share >= 1.0 { BAD } else { WARN });
@@ -155,7 +161,8 @@ mod tests {
     fn the_meter_says_what_was_used() {
         assert_eq!(meter().line(80).text, "38k of 200k   91% cached   $0.041 of $2.00");
         assert_eq!(meter().line(30).text, "38k of 200k   $0.041 of $2.00");
-        assert_eq!(meter().line(5).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(15).text, "$0.041 of $2.00");
+        assert_eq!(meter().line(5).text, "$0.041");
         assert_eq!(meter().rule(10).text, "━━────────");
     }
 

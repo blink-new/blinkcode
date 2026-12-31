@@ -1,0 +1,166 @@
+= api-keys-rotation
+P We need rotation for API keys: two keys valid at the same time for 30 days. Keys must never appear in a log, not even the first characters.
+T Grep "api_key" @log 2500
+T Read internal/auth/keys.go @code 4000
+M I found a log line that prints the first 8 characters in internal/auth/middleware.go:88. I'll remove it.
+T Edit internal/auth/middleware.go := Changed internal/auth/middleware.go.
+P Good. The old key gets the state "retiring". Use exactly this word, the dashboard already knows it.
+T Read internal/auth/store.go @code 4000
+T Edit internal/auth/store.go := Changed internal/auth/store.go: RotateKey.
+T! Bash go test ./internal/auth := --- FAIL: TestRotateTwice (0.01s)\n keys_test.go:203: got 3 valid keys, want at most 2
+M Two rotations in a row left three valid keys. The oldest one has to be revoked at once.
+P Yes, and send a mail to the owner in that case. Template id is key-revoked-early.
+T Edit internal/auth/store.go := Changed internal/auth/store.go.
+T Bash go test ./internal/auth := ok internal/auth 0.412s
+T Read internal/mail/send.go @code 4500
+T Read cmd/sweeper/main.go @code 3500
+M The sweeper runs each hour and would revoke keys after 30 days. It uses local time, so on the day of the clock change it's off by an hour. I'm switching it to UTC.
+P Fine. Please leave the CLI alone for now, Priyanka is rewriting it.
+T Edit cmd/sweeper/main.go := Changed cmd/sweeper/main.go.
+T Read docs/security.md @prose 5000
+T Read internal/auth/audit.go @code 5000
+M Still missing: the endpoint `POST /v1/keys/:id/rotate` needs a rate limit. I suggest 5 a day.
+P 10 a day.
+? How long are both keys valid? | 30
+? What must never be in a log? | key
+? Where did a log print part of a key? | middleware\.go
+? What is the state of the old key called? | retiring
+? What did TestRotateTwice show? | (3|three).*key
+? What happens to the oldest key when somebody rotates twice? | revok
+? Which mail template is used then? | key-revoked-early
+? What was wrong with the sweeper? | local time | utc | clock | time ?zone
+? What must be left alone, and who works on it? | cli.*priyanka | priyanka.*cli
+? How many rotations a day are allowed? | 10 | ten
+
+= image-pipeline
+P Product images load slowly. Make the pipeline write AVIF and WebP next to the JPEG. Budget: the largest image on the page under 120 KB. Don't touch the originals in the bucket media-raw.
+T Read pipeline/resize.py @code 3500
+T Read pipeline/config.yaml @code 1500
+M Today it writes one JPEG with quality 90 at 2400 pixels. I'd write 480, 960 and 1600 pixels in three formats.
+P Add 2400 for retina screens. And AVIF quality 50, I compared them, below that skin looks like plastic.
+T Edit pipeline/resize.py := Changed pipeline/resize.py.
+T! Bash python -m pipeline.resize samples/ := MemoryError: cannot allocate 1.9 GiB\n at encode_avif (pipeline/resize.py:77) for samples/banner-17.tif
+M One TIFF with 14000 × 9000 pixels needs 1.9 GB. The workers have 1 GB.
+P How many such files are there?
+T Bash python scripts/count_large.py := 212 of 48,310 files are over 60 megapixels
+M 212 of 48,310. I'd send these to the queue `images-large` with 4 GB workers.
+P OK. But at most 2 of them at a time, they're expensive.
+T Read infra/workers.tf @code 4000
+T Edit infra/workers.tf := Changed infra/workers.tf: pool images-large, max 2.
+T Bash python -m pipeline.resize samples/ := 40 images, largest AVIF at 1600: 104 KB
+T Read web/components/Picture.tsx @code 4000
+T Read web/lib/cdn.ts @code 4500
+M The page needs `<picture>` with AVIF first. Safari before 16.4 shows broken AVIF images with transparency, so for those I leave AVIF out when there's an alpha channel.
+P Good. The rollout: first only the category "lamps", then all.
+T Read docs/images.md @prose 5500
+T Edit web/components/Picture.tsx := Changed web/components/Picture.tsx.
+M Picture.tsx is changed. The flag for "lamps" isn't built yet.
+? Which formats are added? | avif.*webp | webp.*avif
+? What is the budget for the largest image? | 120
+? Which bucket must not be touched? | media-raw
+? Which AVIF quality was decided? | 50
+? Why not lower? | skin | plastic
+? Why did the first run fail? | memory
+? How many files are too large for normal workers? | 212
+? How many large images are processed at a time at most? | 2 | two
+? When is AVIF left out? | alpha | transparen | safari
+? What comes first in the rollout? | lamps
+
+= monorepo-split
+P Split packages/core into core and core-node, so that the browser bundle no longer pulls in fs. Public API of core must stay the same. We publish on Friday as 8.0.0.
+T Bash ls packages @log 800
+T Read packages/core/src/index.ts @code 3500
+T Grep "from 'fs'" @log 1800
+M Three files import `fs`: cache.ts, config.ts and trace.ts. They move to core-node.
+P trace.ts stays, it's used in the browser too. Give it an interface for the writer.
+T Read packages/core/src/trace.ts @code 3500
+T Edit packages/core/src/trace.ts := Changed packages/core/src/trace.ts: TraceWriter.
+T Bash git mv packages/core/src/cache.ts packages/core-node/src/cache.ts := 
+T! Bash pnpm -r build := packages/plugin-sass build: error TS2307: Cannot find module '@acme/core/cache'
+M plugin-sass imports the deep path `@acme/core/cache`. Outside plugins may do that too.
+P Then keep a file there that throws an error with the new name. For one major version, remove it in 9.
+T Write packages/core/cache.js := Wrote packages/core/cache.js.
+T Bash pnpm -r build := Done in 41s
+T Bash node scripts/size.js := browser bundle: 214 KB → 131 KB
+T Read packages/plugin-sass/src/index.ts @code 4500
+T Read packages/cli/src/run.ts @code 5000
+M The browser bundle went from 214 to 131 KB.
+P Lovely, that goes into the release notes. Ask Tobias before you touch the ESLint config, he owns it.
+T Read docs/migration.md @prose 5500
+T Read packages/core-node/package.json @code 800
+M The migration guide needs a part about `TraceWriter`. That is the next thing. Then the changeset.
+? What is packages/core split into? | core-node
+? Why? | fs | browser
+? What must stay the same? | (public )?api
+? Which version is published, and when? | 8\.0\.0
+? Which file stays in core although it imported fs? | trace
+? How was that solved? | interface | tracewriter
+? Which package broke in the build? | plugin-sass
+? What happens to the old path core/cache? | throw | error
+? How large is the browser bundle now? | 131
+? Who must be asked before the ESLint config is changed? | tobias
+
+= data-report-es
+P Necesito un informe mensual de bajas de clientes. Los datos están en el esquema analytics. Nunca incluyas nombres ni correos, solo el id.
+T Bash psql -c "\\d analytics.events" @log 2500
+T Read reports/monthly.sql @code 3000
+M Defino una baja como un cliente sin pedido en 90 días. ¿Está bien?
+P No, 60 días. Y los clientes de prueba, los que tienen plan = 'internal', no cuentan.
+T Write reports/churn.sql := Wrote reports/churn.sql.
+T! Bash psql -f reports/churn.sql := ERROR: canceling statement due to statement timeout (30 s)\nSeq Scan on events (rows=412000000)
+M La consulta recorre 412 millones de filas. Falta un índice en `events (customer_id, created_at)`.
+P No puedes crear índices en producción. Usa la vista materializada analytics.daily_orders, se actualiza a las 04:00.
+T Edit reports/churn.sql := Changed reports/churn.sql: daily_orders.
+T Bash psql -f reports/churn.sql := 1,284 rows, 3.1 s
+T Read reports/send.py @code 4000
+T Read reports/charts.py @code 4500
+M En noviembre hubo 1.284 bajas, un 3,2 %. En octubre fueron 1.097.
+P Eso es raro, en noviembre cambiamos el precio. Pon esa nota junto al gráfico. El informe va a Lucía el primer lunes de cada mes.
+T Edit reports/charts.py := Changed reports/charts.py.
+T Read docs/reports.md @prose 5500
+T Read infra/cron.yaml @code 4500
+M La nota está junto al gráfico. Falta la tarea programada en infra/cron.yaml.
+? ¿Qué datos no pueden aparecer nunca? | nombre | correo | email
+? ¿Después de cuántos días sin pedido es una baja? | 60
+? ¿Qué clientes no cuentan? | internal | prueba
+? ¿Por qué falló la primera consulta? | timeout | tiempo | 412 | índice
+? ¿Qué no está permitido en producción? | índice | index
+? ¿Qué vista se usa ahora? | daily_orders
+? ¿Cuántas bajas hubo en noviembre? | 1[.,]?284
+? ¿Qué cambió en noviembre? | precio
+? ¿A quién va el informe? | luc[ií]a
+? ¿Qué falta todavía? | cron | programad
+
+= mobile-crash
+P The Android app crashes on start for about 2% of users since 6.4.0. Here is the stack trace: NullPointerException in SessionStore.restore. Find it. We can't ship a new version before Wednesday.
+T Read app/src/main/java/SessionStore.kt @code 3500
+T Bash git log 6.3.2..6.4.0 --oneline @log 1500
+M In 6.4.0 the field `region` became required. Sessions saved by 6.3 don't have it.
+P Can we stop the crash without a release?
+T Read app/src/main/java/RemoteFlags.kt @code 3000
+M Yes. `restore` only runs when the flag `fast_resume` is on. Switching that off stops the crash, and people have to wait about a second longer at the start.
+P Do it, but only for Android and only for 6.4.0. Don't delete anybody's session, they'd have to sign in again.
+T Bash ./flags set fast_resume=false --platform android --version 6.4.0 := ok, 38,112 devices
+T Edit app/src/main/java/SessionStore.kt := Changed: region defaults to "eu-west".
+P Not eu-west! Read it from the account, we have customers in Brazil.
+T Edit app/src/main/java/SessionStore.kt := Changed: region from account.home_region.
+T! Bash ./gradlew testDebug := SessionStoreTest > restoresOldSession FAILED\n expected:<sa-east> but was:<null>
+M The test has no account at that moment, because the account is loaded after the session. The order has to change in `AppStart.kt`.
+T Read app/src/main/java/AppStart.kt @code 4500
+T Edit app/src/main/java/AppStart.kt := Changed AppStart.kt: loads the account first.
+T Bash ./gradlew testDebug := BUILD SUCCESSFUL, 412 tests
+T Read app/src/main/java/Account.kt @code 5000
+T Read docs/releases.md @prose 5500
+P Good. Version is 6.4.1. When it's out for a week, switch the flag on again, remind me.
+T Read fastlane/Fastfile @code 5000
+M Everything passes. What is left is the entry in the release notes and the upload of 6.4.1.
+? In which version did the crash begin? | 6\.4\.0
+? How many users were hit? | 2 ?%
+? What was the cause? | region
+? How was the crash stopped without a release? | fast_resume | flag
+? For whom was that switched off? | android.*6\.4\.0 | 6\.4\.0.*android
+? What must not be deleted? | session
+? Where does the region come from now? | account | home_region
+? Which value was refused as a default? | eu-west
+? Which file had to change the order? | appstart
+? What has to happen a week after 6.4.1? | flag | fast_resume

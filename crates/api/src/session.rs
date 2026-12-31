@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
@@ -29,6 +31,9 @@ pub trait SessionHost: Send + Sync {
         std::future::pending().await
     }
 
+    /// The shell of this agent is in another folder now, and its next command begins there.
+    fn folder_changed(&self, _folder: &Path) {}
+
     /// A command goes on after its call returned. The session shows it, and a script waits for
     /// it before it ends.
     fn background_started(&self, id: &str, title: &str);
@@ -36,6 +41,11 @@ pub trait SessionHost: Send + Sync {
     /// Wake the model with `note`: the command ended, a line matched, or its time is up. An
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
+
+    /// Variables that commands have in the sandbox and never outside it.
+    fn lost_outside(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {
