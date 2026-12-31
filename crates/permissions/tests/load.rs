@@ -1,5 +1,6 @@
 //! The limits of docs/performance.md. Run in the `limits` profile.
 #![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::print_stdout, reason = "a test may panic, and says what it measured")]
 
 mod common;
 
@@ -45,4 +46,48 @@ fn a_decision_takes_no_time() {
     println!("half {:?}, 95% {:?}, slowest {:?}", at(50).0, at(95).0, at(100));
     assert!(at(50).0 < Duration::from_micros(200) && at(95).0 < Duration::from_micros(200), "{:?}", at(95));
     assert!(at(100).0 < Duration::from_millis(2), "{:?}", at(100));
+}
+
+/// Before each command the refused files of the project are looked up. That adds no more than
+/// 10 ms, in a project with 100,000 files too.
+#[test]
+#[ignore = "measures time"]
+fn refused_files_are_found_at_once() {
+    let world = World::new();
+    let refuse = |rules: &[&str]| {
+        let set = rules.iter().fold(RuleSet::new(), |set, rule| set.with(Behavior::Deny, rule));
+        world.engine(set, true)
+    };
+    for folder in 0..1_000 {
+        let folder = world.root.join(format!("packages/p{}/src/m{folder}", folder % 50));
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in 0..100 {
+            std::fs::write(folder.join(format!("part{file}.ts")), "").unwrap();
+        }
+    }
+    let deep = world.root.join("packages/p7/.env");
+    std::fs::write(&deep, "x").unwrap();
+    for rules in
+        [&["Read(.env)"][..], &["Read(**/.env)", "Read(**/*.p12)", "Read(secrets/**)", "Read(~/.aws/**)"]]
+    {
+        let engine = refuse(rules);
+        let started = Instant::now();
+        assert_eq!(engine.refused_files().files, [world.root.join(".env"), deep.clone()]);
+        println!("the first time: {:?}", started.elapsed());
+        // What has just changed is read again.
+        std::thread::sleep(Duration::from_secs(4));
+        engine.refused_files();
+        let best = (0..10).map(|_| {
+            let started = Instant::now();
+            std::hint::black_box(engine.refused_files());
+            started.elapsed()
+        });
+        let best = best.min().unwrap();
+        println!(
+            "refused files with {} rules: {best:?}, unseen {:?}",
+            rules.len(),
+            engine.refused_files().unseen.is_some()
+        );
+        assert!(best < Duration::from_millis(10), "{best:?}");
+    }
 }

@@ -2,6 +2,9 @@
 // Each test program uses another part of it.
 #![allow(dead_code)]
 
+pub mod recorder;
+pub mod scrub;
+
 use blinkcode_protocol::{Cost, FinishReason, Message, ModelEvent, Part, Role, ToolCall, Usage};
 
 /// Collects the events of one answer. It works for an answer that broke off as well: then
