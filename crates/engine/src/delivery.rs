@@ -49,7 +49,7 @@ impl AgentHost {
             call: &ToolCall { id: "swarm-apply".into(), name: "Write".into(), arguments: input.to_string() },
             input: &input,
             access: &Access::Write { paths: files.iter().map(|file| file.path.clone()).collect() },
-            reason: format!("The result of the swarm changes this. {}", reasons(&asked)),
+            reason: format!("The swarm would change these files. {}", reasons(&asked)),
             suggested_rule: None,
             destructive,
         };
@@ -58,7 +58,7 @@ impl AgentHost {
         match answered.map(|answered| answered.decision) {
             Some(Decision::Allow | Decision::AllowAlways { .. }) => Ok(()),
             Some(Decision::Deny { .. }) | None => {
-                Err(kept("You declined changes to these files.", &asked[..]))
+                Err(kept("Changes to these files weren't approved.", &asked[..]))
             }
         }
     }
@@ -88,7 +88,14 @@ fn reasons(files: &[(&Delivered, String)]) -> String {
     let mut all: Vec<&str> = files.iter().map(|(_, reason)| reason.as_str()).collect();
     all.sort_unstable();
     all.dedup();
-    all.join(" ")
+    all.into_iter()
+        .map(
+            |reason| {
+                if reason.ends_with(['.', '?', '!']) { reason.to_owned() } else { format!("{reason}.") }
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What would be written, as the arguments of a call. For one file it has the form of the usual

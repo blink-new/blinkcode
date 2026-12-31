@@ -33,7 +33,7 @@ impl AgentHost {
                 crew.approved.fetch_max(all, Ordering::Relaxed);
                 return;
             }
-            format!("You limited this session to {limit} agents at a time.")
+            format!("This session is limited to {limit} agents at a time.")
         } else {
             format!("Running more than {limit} agents at once needs approval, and this run can't ask for it.")
         };

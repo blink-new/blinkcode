@@ -343,9 +343,7 @@ async fn many_agents_need_a_yes_and_work_on_their_own_model() {
     assert_eq!(talk.until("result").await["result"], "Some.");
     assert_eq!(cheap(), 8);
     assert!(
-        stage.asked().last().unwrap()["messages"]
-            .to_string()
-            .contains("You limited this session to 2 agents")
+        stage.asked().last().unwrap()["messages"].to_string().contains("This session is limited to 2 agents")
     );
     talk.finish().await;
     assert_eq!(ended(child).await.code, Some(0));

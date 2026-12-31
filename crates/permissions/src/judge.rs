@@ -1200,7 +1200,7 @@ impl Judge<'_> {
                 if given.arguments.is_empty() {
                     let home = self.places.home.iter().map(|home| Spot::new(home)).collect();
                     judged.files.push(FileUse {
-                        shown: "your home folder".into(),
+                        shown: "the home folder".into(),
                         place: Where::At(home),
                         writes: false,
                         via: Via::Argument,
@@ -2093,11 +2093,11 @@ impl Judge<'_> {
             |spot| {
                 let path = spot.real.display();
                 if self.places.home.as_deref() == Some(&spot.real) {
-                    format!("it takes your whole home folder {path}")
+                    format!("it deletes the entire home folder {path}")
                 } else if self.places.roots.contains(&spot.real) {
-                    format!("it takes the whole project {path}")
+                    format!("it deletes the entire project {path}")
                 } else {
-                    format!("it takes {path} and everything in it, your files included")
+                    format!("it deletes {path} and everything in it, including personal files")
                 }
             },
         )
