@@ -26,6 +26,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     draft.tools.room = outputs::room(&config.paths().data);
     draft.tools.variables = extensions::variables(config, &ground.notes);
+    draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
     // The model can change, and each gets the way of editing it was made for.
     options.edit_form = EditForm::Every;

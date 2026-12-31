@@ -9,7 +9,7 @@ use blinkcode_lsp::Servers;
 use blinkcode_net::{Net, Settings};
 use blinkcode_protocol::PermissionMode;
 
-use crate::files::Formatters;
+use crate::{files::Formatters, shell::Background};
 
 /// What differs between models, front ends and tests.
 #[derive(Clone)]
@@ -32,6 +32,8 @@ pub struct ToolOptions {
     /// Let background commands live on when the session ends, for "start the server and leave
     /// it running". Otherwise nothing is left behind.
     pub keep_running: bool,
+    /// What still runs when the session is over.
+    pub background: Background,
     /// The longer side of a picture sent to the model, in pixels.
     pub image_side: u32,
     /// Report the errors an edit makes, as the language servers on this machine see them. They
@@ -61,6 +63,7 @@ impl ToolOptions {
             command_time: Duration::from_secs(300),
             background_limit: None,
             keep_running: false,
+            background: Background::default(),
             image_side: 1568,
             language_servers: None,
             formatters: None,
