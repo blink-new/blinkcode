@@ -218,6 +218,21 @@ async fn a_call_written_as_text_is_never_run() {
     assert!(stage.requests()[1].messages.last().unwrap().plain_text().contains("wrote a tool call as text"));
 }
 
+/// Without tools such words are no answer, however often they come.
+#[tokio::test]
+async fn a_call_as_text_is_no_answer_where_there_are_no_tools() {
+    let as_text = || say("<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"bash\">\nls");
+    let stage = Stage::new([as_text(), say("I can't look.")]);
+    let events = stage.play("list").await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let told = stage.requests()[1].messages.last().unwrap().plain_text();
+    assert!(told.contains("There are no tools here"), "{told}");
+
+    let stage = Stage::new([as_text(), as_text(), as_text()]);
+    let events = stage.play("list").await;
+    assert_eq!((outcome(&events), errors(&events)[0].0), (TurnOutcome::Failed, ErrorKind::EmptyAnswer));
+}
+
 /// MODEL-159
 #[tokio::test]
 async fn a_refused_answer_is_said_and_not_repeated() {

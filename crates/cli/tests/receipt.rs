@@ -158,33 +158,58 @@ async fn a_change_comes_back_with_a_word_about_checking() {
     }
 }
 
-/// The review costs one request, and none for a few lines whose tests passed. Its reader gets the
-/// names of files as the person writes them, and hears of no tool it doesn't have.
+/// Every change is reviewed, or only large ones, or none. The reader gets the names of files as the
+/// person writes them, and hears of no tool it doesn't have.
 #[tokio::test]
-async fn a_review_is_one_request_or_none() {
+async fn a_fresh_reviewer_looks_at_the_change() {
     let settings = |when: &str| json!({"review": {"when": when}}).to_string();
-    for (when, is_reviewed) in [("large", false), ("always", true), ("never", false)] {
+    for (when, is_reviewed) in [("always", true), ("large", false), ("never", false)] {
         let stage = stage().await;
         stage.write("AGENTS.md", "Prices are whole numbers.");
         write(&stage, "12");
         bash(&stage, "sh ./run_tests.sh");
         stage.model.push(Reply::text("Set."));
+        bash(&stage, "cat price.txt");
         stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
         let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", &settings(when)];
         let receipt = stage.run(&args).await.result()["receipt"].clone();
         let is_small = json!("small, and its tests passed");
         assert_eq!(receipt["not_reviewed"] == is_small, when == "large", "{when}: {receipt}");
         assert_eq!(receipt["review"]["passed"] == json!(true), is_reviewed, "{when}: {receipt}");
-        assert_eq!(stage.asked().len(), if is_reviewed { 4 } else { 3 }, "{when}");
+        assert_eq!(stage.asked().len(), if is_reviewed { 5 } else { 3 }, "{when}");
         if is_reviewed {
             let asked = stage.asked().pop().unwrap();
             let sent = asked["messages"].to_string();
-            assert!(sent.contains("+++ b/price.txt") && sent.contains("3 passed in 0.01s"), "{sent}");
+            assert!(sent.contains("+++ b/price.txt"), "{sent}");
             assert!(sent.contains("Prices are whole numbers."), "it knows the rules of the project: {sent}");
-            assert!(asked["tools"].as_array().is_none_or(Vec::is_empty), "{}", asked["tools"]);
+            let tools = asked["tools"].as_array().unwrap().iter();
+            let tools: Vec<&str> = tools.filter_map(|tool| tool["function"]["name"].as_str()).collect();
+            assert!(
+                tools.contains(&"Bash") && !tools.contains(&"Edit") && !tools.contains(&"Task"),
+                "{tools:?}"
+            );
             assert!(!sent.contains("Kinds of agents") && !sent.contains("More tools"), "{sent}");
         }
     }
+}
+
+/// The benchmark compares it with a fresh reviewer.
+#[tokio::test]
+async fn the_agent_looks_again_itself_when_it_is_measured() {
+    let stage = stage().await;
+    write(&stage, "12");
+    bash(&stage, "sh ./run_tests.sh");
+    stage.model.push(Reply::text("Set."));
+    stage.model.push(Reply::text("It is right: the price is 12."));
+    let settings = r#"{"review":{"when":"always"}}"#;
+    let mut command =
+        stage.command(&["-p", "Set the price to 12", "--output-format", "json", "--settings", settings]);
+    command.env("BLINKCODE_MEASURE", "own-look");
+    let result = stage.end(command, None).await.result();
+    assert_eq!(result["result"], "It is right: the price is 12.");
+    assert_eq!(result["receipt"]["not_reviewed"], "The agent looked at its own change again", "{result}");
+    let sent = stage.asked().pop().unwrap()["messages"].to_string();
+    assert!(sent.contains("+++ b/price.txt") && sent.contains("3 passed in 0.01s"), "{sent}");
 }
 
 /// F-0209: twenty steps that edit and test in the project need no yes with the settings we ship.
