@@ -42,7 +42,11 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("shift+enter", newline, "or type \\ then press enter"),
         key("tab", "queue a follow-up", "move to the next question when several are waiting"),
         key("esc", "stop or close", ""),
-        key("esc esc", "clear the prompt", "go back to an earlier prompt if it's empty"),
+        key(
+            "esc esc",
+            "clear or go back",
+            "↑ restores a cleared prompt. If the prompt is empty, choose an earlier one.",
+        ),
         key("up", "browse prompts", "down moves forward"),
         key("/", "show commands", ""),
         key("@", "find files", "folders work too"),

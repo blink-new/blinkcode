@@ -165,6 +165,7 @@ fn the_keys_fit_into_a_usual_window() {
         assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
         for words in [
             "enter        send",
+            "clear or go back",
             "show all",
             "change the mode",
             "alt+x twice  stop all agents",
@@ -194,6 +195,7 @@ fn shortcuts_read_the_same_in_both_places() {
     person.types("/help");
     let help = person.press(Code::Enter);
     for (key, label) in [
+        ("esc esc", "clear or go back"),
         ("ctrl+s", "save draft"),
         ("alt+t", "change how long it thinks"),
         ("alt+o", "switch views"),
@@ -214,6 +216,23 @@ fn shortcuts_read_the_same_in_both_places() {
     for note in ["empty prompt", "outside the sandbox", "tmux", "ctrl+j", "ctrl+y"] {
         assert!(help.contains(note), "{note}: {help}");
     }
+}
+
+/// 3F8: a new session has nothing to go back to. A draft and a previous turn behave differently.
+#[test]
+fn two_escapes_clear_a_draft_or_go_back() {
+    let mut person = Person::new();
+    assert!(!person.screen().contains("esc esc"));
+    person.types("unfinished");
+    assert!(person.press(Code::Escape).contains("esc again clear prompt"));
+    assert!(!person.press(Code::Escape).contains("unfinished"));
+    assert!(person.press(Code::Up).contains("unfinished"));
+
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    assert!(person.press(Code::Escape).contains("earlier prompt"));
+    let list = person.press(Code::Escape);
+    assert!(list.contains("Go back") && list.contains("split the work"), "{list}");
 }
 
 /// F-0648: custom keys use the same names and replace the default on both pages.
