@@ -36,7 +36,9 @@ pub struct Plan {
     /// How far it can be scrolled, and by how much at once, in the last frame.
     most: usize,
     page: usize,
-    /// Its last row has been on the screen.
+    /// Its last row is in the last frame that was drawn.
+    end_in_frame: bool,
+    /// Its last row has been on the terminal.
     is_read: bool,
     words: Composer,
 }
@@ -62,13 +64,22 @@ impl Plan {
             scroll: 0,
             most: 0,
             page: 1,
+            end_in_frame: false,
             is_read: false,
             words: Composer::default(),
         }
     }
 
+    #[cfg(test)]
     pub fn is_read(&self) -> bool {
         self.is_read
+    }
+
+    /// The last frame is on the terminal. True when the end of the plan is there for the first time.
+    pub fn shown(&mut self) -> bool {
+        let is_new = self.end_in_frame && !self.is_read;
+        self.is_read |= self.end_in_frame;
+        is_new
     }
 
     fn is_writing(&self) -> bool {
@@ -156,7 +167,7 @@ impl Plan {
         self.most = count.saturating_sub(room - signs);
         self.page = room.saturating_sub(2 * signs + 1).max(1);
         self.scroll = self.scroll.min(self.most);
-        self.is_read |= self.scroll == self.most;
+        self.end_in_frame = self.scroll == self.most;
         let (above, below) = (self.scroll * signs, (self.most - self.scroll) * signs);
         let window = room - usize::from(above > 0) - usize::from(below > 0);
         if above > 0 {
@@ -258,6 +269,7 @@ mod tests {
                 assert!(panel.rows.len() <= height, "{}", text(&panel));
                 assert!(panel.rows.iter().all(|row| row.width() <= width), "{}", text(&panel));
                 seen += &text(&panel);
+                plan.shown();
                 if plan.is_read() {
                     break;
                 }
@@ -277,6 +289,7 @@ mod tests {
     fn a_remark_goes_back_and_esc_approves_nothing() {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[]);
         plan.rows(80, 20, true);
+        plan.shown();
         assert_eq!(press(&mut plan, Code::Escape), None);
         assert!(text(&plan.rows(80, 20, true)).contains("What should be different?"));
         assert_eq!(press(&mut plan, Code::Enter), None, "an empty line is no answer");
@@ -293,6 +306,7 @@ mod tests {
     fn a_changed_plan_goes_with_the_yes_and_an_unchanged_one_does_not() {
         let mut plan = Plan::new("p".into(), "1. Rename it.", &[]);
         plan.rows(80, 20, true);
+        plan.shown();
         assert!(plan.change("  \n").is_err());
         plan.change("1. Rename it.\n").unwrap();
         assert_eq!(press(&mut plan, Code::Enter), yes(PermissionMode::Default, None));
@@ -311,6 +325,7 @@ mod tests {
         assert!(plan.is_writing());
         let mut plan = Plan::new("p".into(), "1. x", &[PermissionMode::AcceptEdits, PermissionMode::Default]);
         plan.rows(80, 20, true);
+        plan.shown();
         assert_eq!(press(&mut plan, Code::Enter), None, "nothing is left to say yes to");
     }
 }

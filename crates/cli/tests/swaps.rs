@@ -22,13 +22,11 @@ const TIMES: usize = 200;
 
 /// A project with a repository, and a folder outside of it that nobody in the sandbox may touch.
 async fn stage() -> (Stage, PathBuf) {
-    let mut stage = Stage::new([]).await;
-    let place = || tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    (stage.home, stage.project) = (place(), place());
+    let stage = Stage::apart().await;
     let vault = stage.home.path().join("vault");
     fs::create_dir(&vault).unwrap();
     fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
-    git(stage.project.path(), &["init", "-q", "-b", "main"]);
+    git(stage.project.path(), &["checkout", "-q", "-B", "main"]);
     (stage, vault)
 }
 

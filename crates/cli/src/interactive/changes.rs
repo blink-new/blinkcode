@@ -1,0 +1,89 @@
+//! What changed in the folder, from Git: for `/diff`.
+
+use std::{fs, path::Path, time::Duration};
+
+use blinkcode_tui::Since;
+
+use crate::session::{brings_filters, run_git};
+
+/// A person waits for it, and a large repository may take a moment.
+const PATIENCE: Duration = Duration::from_secs(20);
+/// Of files that Git doesn't know, the first ones, and only those a person would read.
+const MOST_NEW: usize = 200;
+const LARGEST_NEW: u64 = 256 * 1024;
+/// The tree without any file, which every repository knows.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// A unified diff as Git writes it.
+pub fn of(folder: &Path, since: &Since) -> Result<String, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(find(folder, since))
+}
+
+async fn find(folder: &Path, since: &Since) -> Result<String, String> {
+    let Some(top) = git(folder, &["rev-parse", "--show-toplevel"]).await else {
+        return Err(
+            "This folder isn't in a Git repository. /diff turn shows the edits of the last turn".into()
+        );
+    };
+    if brings_filters(folder).await {
+        return Err(
+            "This repository's own settings run programs on every file, so its changes aren't shown".into()
+        );
+    }
+    let from = match since {
+        Since::Branch => branch_began(folder).await?,
+        // Before the first commit everything is new.
+        _ if git(folder, &["rev-parse", "--verify", "-q", "HEAD"]).await.is_none() => EMPTY_TREE.to_owned(),
+        _ => "HEAD".to_owned(),
+    };
+    let diff = ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"];
+    let of_what = ["--ignore-submodules=dirty", &from, "--"];
+    let Some(mut text) = git(folder, &[&diff[..], &of_what].concat()).await else {
+        return Err("Git gave no answer".into());
+    };
+    let top = Path::new(top.trim_end_matches(['\n', '\r']));
+    let list = ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"];
+    let new = git(folder, &list).await.unwrap_or_default();
+    for name in new.split('\0').filter(|name| !name.is_empty()).take(MOST_NEW) {
+        text.push_str(&new_file(top, name));
+    }
+    Ok(text)
+}
+
+async fn git(folder: &Path, arguments: &[&str]) -> Option<String> {
+    run_git(folder, arguments, PATIENCE).await
+}
+
+/// The last commit that the main branch has too.
+async fn branch_began(folder: &Path) -> Result<String, String> {
+    for main in ["origin/HEAD", "origin/main", "origin/master", "main", "master"] {
+        if let Some(commit) = git(folder, &["merge-base", "HEAD", main]).await {
+            return Ok(commit.trim().to_owned());
+        }
+    }
+    Err("There is no main branch here to compare with".into())
+}
+
+fn new_file(top: &Path, name: &str) -> String {
+    let head = format!("diff --git a/{name} b/{name}\nnew file mode 100644\n");
+    let path = top.join(name);
+    // Links and pipes are named and not opened.
+    let is_small = |file: &fs::Metadata| file.is_file() && file.len() <= LARGEST_NEW;
+    let text = fs::symlink_metadata(&path)
+        .ok()
+        .filter(is_small)
+        .and_then(|_| fs::read_to_string(&path).ok())
+        .filter(|text| !text.contains('\0'));
+    let Some(text) = text else { return format!("{head}Binary files /dev/null and b/{name} differ\n") };
+    let count = text.lines().count();
+    let mut out = format!("{head}--- /dev/null\n+++ b/{name}\n");
+    if count > 0 {
+        out.push_str(&format!("@@ -0,0 +1,{count} @@\n"));
+        text.lines().for_each(|line| out.push_str(&format!("+{line}\n")));
+    }
+    out
+}
