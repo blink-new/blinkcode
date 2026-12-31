@@ -64,8 +64,11 @@ pub(super) async fn command(
     input: &str,
     time: Duration,
     exported: &Arc<Mutex<Vec<(String, String)>>>,
+    folder: &Path,
 ) -> Done {
-    let env_file = tempfile::NamedTempFile::new().ok();
+    // Not in the temporary folder: commands write there too, and what it says counts outside their sandbox.
+    let new = || std::fs::create_dir_all(folder).and_then(|()| tempfile::NamedTempFile::new_in(folder));
+    let env_file = new().ok();
     let env_path = env_file.as_ref().map(|file| file.path().to_owned());
     let start = move |line: CommandLine| {
         let mut command = line.command();

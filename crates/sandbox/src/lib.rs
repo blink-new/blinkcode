@@ -36,7 +36,7 @@ mod running;
 mod spawn;
 
 #[cfg(unix)]
-pub use folders::cache as cache_folder;
+pub use folders::{cache as cache_folder, shared as temporary_folder};
 pub use grant::Grant;
 pub use network::NetworkPolicy;
 #[cfg(unix)]

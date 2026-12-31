@@ -138,7 +138,7 @@ pub struct Hooks {
     pub transcript: Option<PathBuf>,
     /// For hooks that are web addresses. Without it they fail.
     pub net: Option<Net>,
-    /// Where long texts for the model go.
+    /// Where long texts for the model go, and what a hook hands on. No command may write there.
     pub scratch: PathBuf,
 }
 
@@ -354,8 +354,8 @@ impl AgentHost {
         let time = set.time_for(hook);
         let done = match &hook.action {
             HookAction::Command(command) => {
-                run::command(&**command, &self.place.cwd, self.hook_env(hook), input, time, &set.exported)
-                    .await
+                let (cwd, env) = (&self.place.cwd, self.hook_env(hook));
+                run::command(&**command, cwd, env, input, time, &set.exported, set.scratch()).await
             }
             HookAction::Http { url, headers } => match &set.setup.net {
                 Some(net) => run::http(net, url, headers, input, time).await,

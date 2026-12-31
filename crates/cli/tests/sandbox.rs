@@ -753,26 +753,26 @@ async fn a_command_never_writes_what_a_hook_hands_on() {
     }
 }
 
-/// Without a session file ours lie in the temporary folder until the end, and are ours alone there too:
-/// what was said, and what an undo would bring back.
+/// Without a session file ours lie among the temporary files until the end, and are closed to commands there
+/// too: what was said, and what an undo would bring back.
 #[tokio::test]
-async fn a_command_finds_nothing_of_a_session_that_is_not_kept() {
+async fn no_command_opens_a_session_that_is_not_kept() {
     let stage = stage().await;
-    let look = "grep -rl 'wal[n]ut' \"$SHARED\"; for place in \"$SHARED\"/.tmp*; do touch \"$place/planted\" && echo written; done; true";
-    plan(
-        &stage,
-        &[
-            run(look),
-            outside("find \"$SHARED\" -name planted; grep -rl 'wal[n]ut' \"$SHARED\" | wc -l | tr -d ' '"),
-        ],
-    );
-    let mut command = stage.command(&["-p", "walnut", GO_ON[0], "--no-session-persistence"]);
+    let find = "find \"$SHARED\" /tmp/blinkcode-* -name '*.jsonl' -exec grep -l \"$MARK\" {} + 2> /dev/null";
+    let plant = "for place in \"$SHARED\"/.tmp* /tmp/blinkcode-*/.tmp*; do touch \"$place/planted\"; done 2> /dev/null";
+    let show = format!("file=$({find}); ln -s \"$file\" link; ls \"${{file%/sessions/*}}\"");
+    plan(&stage, &[run(&format!("{plant}; {find}; echo looked")), outside(&show)]);
+    let mark = format!("walnut-{}", std::process::id());
+    let mut command =
+        stage.command(&["-p", &mark, "--permission-mode", "bypass", "--no-session-persistence"]);
     let shared = shared_folder(&mut command);
-    command.env("SHARED", shared.path());
+    command.env("SHARED", shared.path()).env("MARK", &mark);
     let ended = stage.end(command, None).await;
     let got = results(&stage);
-    assert!(!got[0].contains(".jsonl") && !got[0].contains("written"), "{} {}", got[0], ended.stderr);
-    assert!(!got[1].contains("planted") && !got[1].starts_with('0'), "{} {}", got[1], ended.stderr);
+    assert_eq!(got[0], "looked\n", "{}", ended.stderr);
+    assert!(got[1].contains("sessions") && !got[1].contains("planted"), "{got:?} {}", ended.stderr);
+    let file = std::fs::read_link(stage.project.path().join("link")).unwrap();
+    assert!(!file.exists(), "it goes with the end of the run");
 }
 
 /// A setting that does nothing yet is named, so that nobody counts on it.
