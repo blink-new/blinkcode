@@ -581,7 +581,7 @@ impl Files for FakeFiles {
 struct NoFiles;
 
 impl FileJournal for NoFiles {
-    fn read(&self, _: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _: &Path, _: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Err(ToolError::Failed("no files in this test".into()))
     }
 

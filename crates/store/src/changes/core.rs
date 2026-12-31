@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
-    fs,
+    fs::{self, File},
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
     sync::{
@@ -687,16 +687,14 @@ impl Core {
         Err(ToolError::Failed(format!("{shown} is outside the folders this session may change.{leads}")))
     }
 
-    pub fn read(&self, seen: &Mutex<HashMap<PathBuf, String>>, path: &Path) -> Result<Vec<u8>, ToolError> {
-        let failed = |why: String| ToolError::Failed(format!("{}: {why}", path.display()));
-        if path.as_os_str().as_encoded_bytes().contains(&0) {
-            return Err(failed("a path can't contain a zero byte".into()));
-        }
-        let real = project::real(&self.project.join(path)).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => failed("no such file".into()),
-            _ => failed(e.to_string()),
-        })?;
-        let read = place::read_steady(&real, MOST_READ).map_err(|e| match e.kind() {
+    pub fn read(
+        &self,
+        seen: &Mutex<HashMap<PathBuf, String>>,
+        real: &Path,
+        file: &File,
+    ) -> Result<Vec<u8>, ToolError> {
+        let failed = |why: String| ToolError::Failed(format!("{}: {why}", real.display()));
+        let read = place::read_open(file, MOST_READ).map_err(|e| match e.kind() {
             ErrorKind::FileTooLarge => {
                 failed("it is too large to read as a whole; read or search a part of it".into())
             }
@@ -705,7 +703,7 @@ impl Core {
         })?;
         let (bytes, ..) =
             read.ok_or_else(|| failed("it keeps changing while it is read; try again later".into()))?;
-        locked(seen).insert(real, db::hash(&bytes));
+        locked(seen).insert(real.to_owned(), db::hash(&bytes));
         Ok(bytes)
     }
 
@@ -1751,7 +1749,7 @@ mod tests {
         let limits = ChangeLimits { disk: 10, ..ChangeLimits::default() };
         let core = Core::open(store.data().join("changes/p"), session, vec![root.clone()], limits).unwrap();
         let seen = Mutex::default();
-        core.read(&seen, &root.join("a")).unwrap();
+        core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
         let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
         assert!(error.contains("too large to be kept for undo"), "{error}");
