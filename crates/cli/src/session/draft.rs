@@ -8,8 +8,8 @@ use blinkcode_engine::{
     SessionOptions, Verdict,
 };
 use blinkcode_models::Providers;
-use blinkcode_protocol::{Effort, RuleScope};
-use blinkcode_store::ChangeLimits;
+use blinkcode_protocol::{Effort, Masker, RuleScope};
+use blinkcode_store::{ChangeLimits, SessionWriter};
 use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
@@ -51,6 +51,8 @@ pub struct Handles {
     pub held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What still runs when the session is over.
     pub background: Background,
+    /// The session's file, for a session that nobody wants after all.
+    pub writer: SessionWriter,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -134,7 +136,15 @@ impl Draft {
             tools,
             start: json!({}),
             refuses: Arc::new(|_| true),
-            handles: Handles { providers, switch, effort, servers: None, held_by: None, background },
+            handles: Handles {
+                providers,
+                switch,
+                effort,
+                servers: None,
+                held_by: None,
+                background,
+                writer: saved.writer.clone(),
+            },
         })
     }
 }
