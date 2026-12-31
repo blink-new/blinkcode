@@ -203,6 +203,12 @@ impl AgentHost {
         if cancel.is_cancelled() {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
+        // One that works in a copy of the project changes files only there, whatever anybody says.
+        if let Access::Write { paths } = &access
+            && !self.is_apart()
+        {
+            self.shared.parts.files.allow(self.id.as_deref(), &id, paths);
+        }
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });

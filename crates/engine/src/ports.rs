@@ -122,6 +122,10 @@ pub trait Files: Send + Sync {
     /// The journal for one agent: what one has read, another has not seen.
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
+    /// Somebody who may decide it has said yes to a call that changes these files. For this one call of
+    /// this agent they may lie outside the folders of the session.
+    fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
+
     /// Called before a command runs that may write. `None` when it can't be watched.
     fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
 

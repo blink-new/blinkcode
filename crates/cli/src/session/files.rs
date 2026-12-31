@@ -56,6 +56,10 @@ impl Files for ProjectFiles {
         Arc::new(self.journal.for_agent(agent_id))
     }
 
+    fn allow(&self, agent_id: Option<&str>, call_id: &str, places: &[PathBuf]) {
+        self.journal.for_agent(agent_id).allow(call_id, places.to_vec());
+    }
+
     fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
         let watch = self.journal.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
         Some(Box::new(Watched(watch)))
