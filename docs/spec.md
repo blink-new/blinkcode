@@ -153,7 +153,7 @@ A swarm has one limit, $3 unless the person says otherwise, for planning, worker
 
 **Commands of the person** (`!` at the screen) run as in their own terminal: outside the sandbox, without a question, without hooks and rules, and without our keys. They work beside a turn and never start one. The next request has the command and what it printed. Only an interface with a person at it can send one: the type for it can't be read from a line that another program wrote.
 
-**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done.
+**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done. When the person writes while the model waits for agents, these are left behind by themselves, so that nobody waits for an agent to be heard.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 

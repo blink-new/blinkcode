@@ -548,6 +548,41 @@ async fn an_agent_that_goes_on_has_the_rights_of_today() {
     assert!(refused.contains("Agent a1 was of the kind maker, which is gone."), "{refused}");
 }
 
+/// Two agents take their time. What the person writes meanwhile reaches the model before either is done, and
+/// both reports come later.
+#[tokio::test]
+async fn the_person_is_heard_while_agents_work() {
+    let stage = Stage::new([]).await;
+    let gate = Arc::new(Barrier::new(3));
+    stage.model.push(start(&[
+        task("c1", json!({"prompt": "Look for apples."})),
+        task("c2", json!({"prompt": "Look for pears."})),
+    ]));
+    stage.model.answer_to("Look for apples.", Reply::text("Red ones.").waits_at(&gate));
+    stage.model.answer_to("Look for pears.", Reply::text("Green ones.").waits_at(&gate));
+    stage.model.answer_to("What time is it?", Reply::text("Noon."));
+    let mut child = stage
+        .command(&["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    stage.until_asked(3).await;
+    let words = json!({"type": "prompt", "parts": [{"type": "text", "text": "What time is it?"}]});
+    talk.say(&words.to_string()).await;
+    // Both agents still wait for their model here.
+    stage.until_asked(4).await;
+    assert_eq!(last_text(&stage.asked()[3]), "What time is it?");
+    stage.model.answer_to("Red ones.", Reply::text("Apples are red."));
+    stage.model.answer_to("Green ones.", Reply::text("And pears are green."));
+    gate.wait().await;
+    talk.finish().await;
+    assert_eq!(ended(child).await.code, Some(0));
+    let all: String = stage.asked().iter().map(last_text).collect();
+    assert!(all.contains("Red ones.") && all.contains("Green ones."), "{all}");
+}
+
 /// AGENT-134: the folder in which an agent works is deleted by another one. Its next command doesn't
 /// run somewhere else.
 #[cfg(unix)]

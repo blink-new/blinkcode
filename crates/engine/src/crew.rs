@@ -446,19 +446,31 @@ impl AgentHost {
             async move { host.run_member(&name, Some(tie)).await }
         });
         let (switches, call) = (&self.shared.switches, request.call_id.as_str());
-        let report = tokio::select! {
+        let why = tokio::select! {
             biased;
-            report = &mut work => report,
-            () = turn.cancelled() => { tie.cancel(); work.await }
-            () = switches.stopped(self.id.as_deref(), call) => { tie.cancel(); work.await }
+            report = &mut work => {
+                self.tell_finished(&id, &report);
+                return if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) };
+            }
+            () = turn.cancelled() => None,
+            () = switches.stopped(self.id.as_deref(), call) => None,
             () = self.shared.crew.sent_behind(&id, switches.sent_behind(self.id.as_deref(), call)) => {
-                self.leave_behind(&id, &request.description, work);
-                return Ok(ToolOutput::text(format!(
-                    "Agent {id} is not done. The person sent it to the background, where it goes on. You are told \
-                     when it is done. Don't wait for it by asking; go on with other work, or end your answer."
-                )));
+                Some("The person sent it to the background, where it goes on.")
+            }
+            // Nobody has to wait for an agent before they are heard.
+            () = self.is_spoken_to() => {
+                Some("The person has written to you, so it goes on in the background. Read what they say first.")
             }
         };
+        if let Some(why) = why {
+            self.leave_behind(&id, &request.description, work);
+            return Ok(ToolOutput::text(format!(
+                "Agent {id} is not done. {why} You are told when it is done. Don't wait for it by asking; go on with \
+                 other work, or end your answer."
+            )));
+        }
+        tie.cancel();
+        let report = work.await;
         self.tell_finished(&id, &report);
         if report.ok() { Ok(ToolOutput::text(report.text)) } else { Err(failed(report.text)) }
     }
