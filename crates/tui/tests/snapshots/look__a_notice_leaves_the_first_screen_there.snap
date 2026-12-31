@@ -8,9 +8,9 @@ expression: of_any_version(&screen.text())
 
                     Blink Code   v0.1.2
 
-
-
                     ~/code
+
+
 
 
 
@@ -19,7 +19,7 @@ expression: of_any_version(&screen.text())
 
           @ files    / commands    ? help    alt+p model    esc esc go back
 
-          settings.json:3: `colour` isn't a setting
+          3 notes about your set-up · /doctor
 
 
 

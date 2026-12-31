@@ -23,6 +23,8 @@ pub struct Start<'a> {
     pub pull_request: Option<&'a PullRequest>,
     /// What answers, and who is paid for it. Empty as long as nobody knows.
     pub model: &'a str,
+    /// How long it thinks.
+    pub effort: &'a str,
     pub payer: &'a str,
     pub is_signed_out: bool,
     /// Keys with Alt reach the program.
@@ -233,6 +235,10 @@ impl Start<'_> {
         }
         if !self.model.is_empty() {
             row.push(&text::shorten(&text::exact(self.model), width), TEXT.bold(), Hit::List("/model "));
+        }
+        if !row.line.is_empty() && !self.effort.is_empty() {
+            row.line.push("  ", TEXT);
+            row.push(self.effort, SOFT, Hit::List("/effort "));
         }
         let payer = text::exact(self.payer);
         if !payer.is_empty() && row.line.width() + GAP.len() + text::width(&payer) + 10 <= width {

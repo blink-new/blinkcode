@@ -106,7 +106,7 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
     let terminals = [empty, stage].map(|stage| {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         terminal
     });
     let [first, terminal] = &terminals;
@@ -168,7 +168,7 @@ async fn files_made_for_other_programs_add_no_line() {
     let [empty, full] = &stages.each_ref().map(|stage| {
         stage.model.push(good_morning());
         let terminal = open(stage, ASKS, &[]);
-        terminal.wait_for("Asks first").unwrap();
+        terminal.wait_for("Ask first").unwrap();
         // The answer comes after all files were read.
         ask(&terminal)
     });
