@@ -36,6 +36,9 @@ const BATCH: usize = 2000;
 /// Paths named in a `Rewound` event.
 const MOST_NAMES: usize = 1000;
 
+/// The agent, when it isn't the main one, and its id for the call.
+type CallOfAgent = (Option<String>, String);
+
 pub(crate) struct Core {
     dir: PathBuf,
     pub session: SessionWriter,
@@ -43,7 +46,8 @@ pub(crate) struct Core {
     /// Real paths. The first is the project.
     roots: RwLock<Vec<PathBuf>>,
     project: PathBuf,
-    allowed: Mutex<HashMap<String, Vec<PathBuf>>>,
+    /// What somebody allowed outside the project, by agent and call, for as long as the call runs.
+    allowed: Mutex<HashMap<CallOfAgent, Vec<PathBuf>>>,
     db: Mutex<Db>,
     /// The project as it was when we last looked. Locked for as long as a look takes.
     catalog: Mutex<Option<Catalog>>,
@@ -127,8 +131,10 @@ impl Core {
         self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    pub fn allow(&self, call: &str, paths: Vec<PathBuf>) {
-        locked(&self.allowed).insert(call.to_owned(), paths);
+    pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
+        let call = (agent.map(str::to_owned), call.to_owned());
+        let mut allowed = locked(&self.allowed);
+        if paths.is_empty() { drop(allowed.remove(&call)) } else { drop(allowed.insert(call, paths)) }
     }
 
     pub fn contents(&self) -> Result<Contents> {
@@ -647,7 +653,7 @@ impl Core {
     // ---- Changing files ----
 
     /// The real path behind what a tool names, if it may be changed.
-    fn target(&self, path: &Path, call: &str) -> Result<PathBuf, ToolError> {
+    fn target(&self, path: &Path, allowed: &[PathBuf]) -> Result<PathBuf, ToolError> {
         let shown = path.display();
         let failed = |why: String| ToolError::Failed(format!("{shown}: {why}"));
         if path.as_os_str().as_encoded_bytes().contains(&0) {
@@ -679,8 +685,7 @@ impl Core {
             }
         };
         let inside = self.roots().iter().any(|root| real.starts_with(root) && real != *root);
-        let allowed = locked(&self.allowed).get(call).is_some_and(|paths| paths.contains(&real));
-        if inside || allowed {
+        if inside || allowed.contains(&real) {
             return Ok(real);
         }
         let leads = if real == full { String::new() } else { format!(" It leads to {}.", real.display()) };
@@ -716,7 +721,9 @@ impl Core {
     ) -> Result<(), ToolError> {
         let fail = |e: StoreError| ToolError::Failed(format!("{e}. Nothing was changed."));
         let _alone = self.alone().map_err(fail)?;
-        let steps = self.prepare(seen, call, changes)?;
+        let key = (agent.map(str::to_owned), call.to_owned());
+        let allowed = locked(&self.allowed).get(&key).cloned().unwrap_or_default();
+        let steps = self.prepare(seen, &allowed, changes)?;
         if steps.is_empty() {
             return Ok(());
         }
@@ -763,7 +770,7 @@ impl Core {
     fn prepare(
         &self,
         seen: &Mutex<HashMap<PathBuf, String>>,
-        call: &str,
+        allowed: &[PathBuf],
         changes: Vec<FileChange>,
     ) -> Result<Vec<Step>, ToolError> {
         let mut steps: Vec<Step> = Vec::new();
@@ -771,7 +778,7 @@ impl Core {
         for change in changes {
             let shown = change.path.display().to_string();
             let failed = |why: &str| ToolError::Failed(format!("{shown}: {why}. Nothing was changed."));
-            let path = self.target(&change.path, call)?;
+            let path = self.target(&change.path, allowed)?;
             if steps.iter().any(|step| step.path == path) {
                 return Err(failed("it is named twice in one change; put its changes together"));
             }

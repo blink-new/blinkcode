@@ -149,7 +149,8 @@ pub trait Files: Send + Sync {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
     /// Somebody who may decide it has said yes to a call that changes these files. For this one call of
-    /// this agent they may lie outside the folders of the session.
+    /// this agent they may lie outside the folders of the session. Called again without any when the
+    /// call is over, however it ended.
     fn allow(&self, _agent_id: Option<&str>, _call_id: &str, _places: &[PathBuf]) {}
 
     /// Called before a command runs that may write. `None` when it can't be watched.

@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    PermissionCheck, Verdict, Watch,
+    Files, PermissionCheck, Verdict, Watch,
     agent::from_program,
     arguments::parse_arguments,
     crew::TASK,
@@ -202,11 +202,12 @@ impl AgentHost {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         }
         // One that works in a copy of the project changes files only there, whatever anybody says.
-        if let Access::Write { paths } = &access
-            && !self.is_apart()
-        {
-            self.shared.parts.files.allow(self.id.as_deref(), &id, paths);
-        }
+        let _allowed = match &access {
+            Access::Write { paths } if !self.is_apart() => {
+                Some(AllowedPlaces::of(&self.shared.parts.files, self.id.clone(), &id, paths))
+            }
+            _ => None,
+        };
         let title = self.shared.masker.mask(&ready.tool.title(&ready.input)).into_owned();
         self.tool_calls.fetch_add(1, Ordering::Relaxed);
         self.emit(EventBody::ToolStarted { call: ready.call.clone(), access: access.clone(), title });
@@ -716,6 +717,27 @@ fn hinted(mut result: ToolResult, plan: &Plan, guard: &mut LoopGuard) -> ToolRes
         result.content.push(ToolContent::Text { text });
     }
     result
+}
+
+/// The places a yes opened for one call. They close with it, because the next call of this agent can have the same
+/// id.
+struct AllowedPlaces {
+    files: Arc<dyn Files>,
+    agent: Option<String>,
+    call: String,
+}
+
+impl AllowedPlaces {
+    fn of(files: &Arc<dyn Files>, agent: Option<String>, call: &str, places: &[PathBuf]) -> Self {
+        files.allow(agent.as_deref(), call, places);
+        Self { files: Arc::clone(files), agent, call: call.to_owned() }
+    }
+}
+
+impl Drop for AllowedPlaces {
+    fn drop(&mut self) {
+        self.files.allow(self.agent.as_deref(), &self.call, &[]);
+    }
 }
 
 #[cfg(test)]

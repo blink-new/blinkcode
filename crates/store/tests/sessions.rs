@@ -122,6 +122,37 @@ fn every_call_has_a_result_after_a_crash() {
     assert!(state.interrupted.is_empty());
 }
 
+/// Some models count the ids of their calls from the start in every answer. A call that was cut off never gets the
+/// result of an earlier one with its id.
+#[test]
+fn a_cut_call_never_gets_the_result_of_an_earlier_one() {
+    let place = Place::new();
+    let session = place.start();
+    let first = call("call_0", "ls");
+    add(&session, user("go"));
+    add(&session, calls(std::slice::from_ref(&first)));
+    add(&session, tool_started(&first));
+    add(&session, tool_finished("call_0", "the old files"));
+    add(&session, results(vec![ToolResult::ok("call_0", "the old files")]));
+    let second = call("call_0", "make");
+    add(&session, calls(std::slice::from_ref(&second)));
+    let last = || {
+        let state = session.reader().unwrap().replay(None).unwrap();
+        let Some(Part::ToolResult(result)) = state.messages.last().and_then(|message| message.parts.first())
+        else {
+            panic!()
+        };
+        (text_of(result).to_owned(), state.interrupted)
+    };
+    let (told, cut) = last();
+    assert!(told.contains("Not run") && cut.is_empty(), "{told}");
+    add(&session, tool_started(&second));
+    let (told, cut) = last();
+    assert!(told.contains("may have partly run") && cut == [second], "{told}");
+    add(&session, tool_finished("call_0", "built"));
+    assert_eq!(last().0, "built");
+}
+
 /// STATE-173: a question that was open is still open.
 #[test]
 fn an_open_permission_question_survives() {
