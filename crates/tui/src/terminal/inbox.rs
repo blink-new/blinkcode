@@ -13,7 +13,7 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::clipboard::Copied;
 use crate::{
-    app::Look,
+    app::{Look, PullRequest},
     attach::Dropped,
     changes::Since,
     commands::{Choice, CustomCommand},
@@ -83,6 +83,7 @@ pub enum Message {
     /// The same, because the person asked.
     HeldNow(Option<HeldBack>),
     WithoutSandbox,
+    PullRequest(Option<PullRequest>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
     /// The same, found before anybody asked.
@@ -197,6 +198,11 @@ impl Inbox {
     /// The project would run these. They stay off until the person says yes.
     pub fn hold(&self, held: HeldBack) {
         self.system(Message::Held(held));
+    }
+
+    /// The pull request of the branch, or that there is none any more.
+    pub fn pull_request(&self, pull: Option<PullRequest>) {
+        self.system(Message::PullRequest(pull));
     }
 
     /// Nothing will answer in this session, and this is why and what helps.

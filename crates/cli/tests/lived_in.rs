@@ -29,9 +29,7 @@ fn put(folder: &Path, name: &str, text: &str) {
     fs::write(file, text).unwrap();
 }
 
-/// Skills made for several agents, hooks that talk and one that fails, long instructions, a server
-/// that is gone, a mistake in the settings, and the sign-in of another program of ours.
-fn live_in(home: &Path) {
+fn skills_of_others(home: &Path) {
     for number in 0..SKILLS {
         let foreign = FOREIGN[number % FOREIGN.len()];
         let folder = if number % 2 == 0 { ".agents" } else { ".claude" };
@@ -43,6 +41,12 @@ fn live_in(home: &Path) {
             ),
         );
     }
+}
+
+/// Skills made for several agents, hooks that talk and one that fails, long instructions, a server
+/// that is gone, a mistake in the settings, and the sign-in of another program of ours.
+fn live_in(home: &Path) {
+    skills_of_others(home);
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "command": command}]}]);
     let settings = json!({
         "$schema": "https://example.com/settings.json",
@@ -148,6 +152,28 @@ async fn a_home_that_was_lived_in_starts_in_silence() {
         assert!(text.contains(words), "{words}: {screen}");
     }
     assert!(!screen.contains("inputs") && !screen.contains(home), "{screen}");
+}
+
+/// Skills, agents and commands of other programs are no mistake, so there is nothing at all to say about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_made_for_other_programs_add_no_line() {
+    let stages = [Stage::new([]).await, Stage::new([]).await];
+    let home = stages[1].home.path();
+    skills_of_others(home);
+    for (number, foreign) in FOREIGN.iter().enumerate() {
+        let text = format!("---\nname: other-{number}\ndescription: Does it.\n{foreign}\n---\nDo it.\n");
+        put(home, &format!(".claude/agents/other-{number}.md"), &text);
+        put(home, &format!(".claude/commands/do-{number}.md"), &text);
+    }
+    let [empty, full] = &stages.each_ref().map(|stage| {
+        stage.model.push(good_morning());
+        let terminal = open(stage, ASKS, &[]);
+        terminal.wait_for("Asks first").unwrap();
+        // The answer comes after all files were read.
+        ask(&terminal)
+    });
+    assert_eq!(more_than(full, empty), [""; 0], "{full}");
+    assert!(!full.contains("isn't a") && !full.contains("/doctor"), "{full}");
 }
 
 /// The same for somebody who hears the screen, and in `blinkcode doctor`, which also says that keys
