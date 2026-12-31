@@ -78,6 +78,30 @@ fn a_question_names_the_file_with_its_folder() {
     }
 }
 
+/// 3N4: only the program's own backticks are markup in an approval question.
+#[test]
+fn a_permission_reason_keeps_literal_backticks() {
+    for (access, reason, shown) in [
+        (
+            json!({"kind":"execute","command":"echo `date`","cwd":"/work"}),
+            "`echo `date`` runs",
+            "`echo `date`` runs",
+        ),
+        (json!({"kind":"write","paths":["a", "b`v1`"]}), "Changes b`v1`", "Changes b`v1`"),
+        (json!({"kind":"read","paths":["a`b"]}), "Reads `a`b`", "Reads `a`b`"),
+        (json!({"kind":"execute","command":"date","cwd":"/work"}), "`date` runs", "date runs"),
+    ] {
+        let mut person = Person::with_agents(0);
+        person.sees(
+            None,
+            json!({"type":"permission_requested", "request_id":"p", "reason":reason,
+                "call":{"id":"c", "name":"Bash", "arguments":"{}"}, "access":access}),
+        );
+        let screen = person.screen();
+        assert!(line_with(&screen, "Why").contains(shown), "{screen}");
+    }
+}
+
 /// While somebody is asked the time is theirs.
 #[test]
 fn the_clock_of_a_turn_rests_while_a_question_waits() {
@@ -165,6 +189,7 @@ fn the_keys_fit_into_a_usual_window() {
         assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
         for words in [
             "enter        send",
+            "clear or go back",
             "show all",
             "change the mode",
             "alt+x twice  stop all agents",
@@ -194,6 +219,7 @@ fn shortcuts_read_the_same_in_both_places() {
     person.types("/help");
     let help = person.press(Code::Enter);
     for (key, label) in [
+        ("esc esc", "clear or go back"),
         ("ctrl+s", "save draft"),
         ("alt+t", "change how long it thinks"),
         ("alt+o", "switch views"),
@@ -214,6 +240,52 @@ fn shortcuts_read_the_same_in_both_places() {
     for note in ["empty prompt", "outside the sandbox", "tmux", "ctrl+j", "ctrl+y"] {
         assert!(help.contains(note), "{note}: {help}");
     }
+}
+
+/// 3F8: a new session has nothing to go back to. A draft and a previous turn behave differently.
+#[test]
+fn two_escapes_clear_a_draft_or_go_back() {
+    let mut person = Person::new();
+    assert!(!person.screen().contains("esc esc"));
+    person.types("unfinished");
+    assert!(person.press(Code::Escape).contains("esc again clear prompt"));
+    assert!(!person.press(Code::Escape).contains("unfinished"));
+    assert!(person.press(Code::Up).contains("unfinished"));
+
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    assert!(person.press(Code::Escape).contains("earlier prompt"));
+    let list = person.press(Code::Escape);
+    assert!(list.contains("Go back") && list.contains("split the work"), "{list}");
+}
+
+/// 3N4: display inline code in messages without interpreting literal input, paths or shell commands.
+#[test]
+fn messages_show_code_and_leave_literal_text_alone() {
+    let mut person = Person::new();
+    person.types("/statusline session");
+    let hints = person.screen();
+    assert!(hints.contains("Session ID for --resume"), "{hints}");
+
+    let mut person = Person::new();
+    person.app.say("Run `ollama serve`.");
+    assert!(person.screen().contains("Run ollama serve."));
+    person.types("echo `date`");
+    assert!(person.screen().contains("echo `date`"));
+
+    let mut person = Person::with_agents(0);
+    person.sees(
+        None,
+        json!({"type": "error", "kind": "internal", "message": "Set `baseUrl` under `providers`."}),
+    );
+    person.app.say("Did you mean `screen.notify`?");
+    let shown = person.screen();
+    assert!(
+        shown.contains("Set baseUrl under providers.") && shown.contains("Did you mean screen.notify?"),
+        "{shown}"
+    );
+    person.asks(None, "p", "echo `date`");
+    assert!(person.screen().contains("echo `date`"));
 }
 
 /// F-0648: custom keys use the same names and replace the default on both pages.

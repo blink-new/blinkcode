@@ -97,7 +97,7 @@ pub fn run(arguments: &Arguments) -> Exit {
                 State::Problem => "PROBLEM",
             };
             let says = masker.mask(says).replace('\n', "\n                    ");
-            out::line(&format!("{state:<8} {part:<10} {says}"));
+            out::advice(&format!("{state:<8} {part:<10} {says}"));
         }
     }
     if findings.has_problem() { Exit::Failed } else { Exit::Done }

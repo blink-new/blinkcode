@@ -132,6 +132,32 @@ async fn an_early_esc_is_never_lost() {
     assert!(!stage.project.path().join("made").exists());
 }
 
+/// 3N4: backticks in a file name stay in the reason, also for a screen reader.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_permission_reason_keeps_literal_backticks() {
+    for plain in [false, true] {
+        let command = "touch 'note`v1`.txt'";
+        let run = Reply::tool_calls(&[("c1", "Bash", json!({"command": command}))]);
+        let stage = Stage::new([run]).await;
+        let mut args = vec!["--permission-mode", "default"];
+        if plain {
+            args.push("--plain");
+        }
+        let terminal = open(&stage, &args, &[]);
+        if plain {
+            terminal.wait_for("/help lists the commands").unwrap();
+            terminal.type_text("make it\r").unwrap();
+        } else {
+            terminal.wait_until("an empty prompt", is_idle).unwrap();
+            say(&terminal, "make it");
+        }
+        let screen = terminal.wait_for("so this mode asks").unwrap();
+        assert!(screen.contains(command), "{screen}");
+        assert!(screen.contains("changes 'note`v1`.txt'"), "{screen}");
+    }
+}
+
 /// The question about a line says what the agent wants with it, and all that would happen. The yes for good that it
 /// offers keeps its word: the same line then runs without a question.
 #[tokio::test(flavor = "multi_thread")]
@@ -510,12 +536,14 @@ async fn a_long_list_of_notes_does_not_hide_the_conversation() {
 async fn without_an_earlier_session_nothing_opens() {
     let stage = Stage::new([]).await;
     for (args, says) in [
-        (&["-c"][..], "No session to resume in this folder. Run `blinkcode` to start a new session."),
+        (&["-c"][..], "No session to resume in this folder. Run blinkcode to start a new session."),
         (&["--resume", "nothing like this"], "No session is called “nothing like this”."),
     ] {
         let mut terminal = open(&stage, args, &[]);
         assert_eq!(terminal.wait_for_exit().unwrap(), 2);
         wait_for_words(&terminal, says);
+        let screen = terminal.screen();
+        assert!(!screen.contains('`'), "{screen}");
     }
 }
 

@@ -224,7 +224,8 @@ impl Server {
             fact("In", &self.folder, SOFT, &mut out);
         }
         if let ServerState::Failed(why) | ServerState::Blocked(why) = &self.state {
-            fact("Why", why, WARN, &mut out);
+            let why = Line::with_code(&text::exact(why).replace('\n', " "), WARN);
+            frame::fact("Why", SOFT, &why, width, &mut out);
             for line in &self.last_output {
                 fact("", line, SOFT, &mut out);
             }
@@ -245,7 +246,9 @@ impl Server {
             out.push(ledger(verb, SOFT, &name, TEXT, &what, width));
         }
         for (at, (name, why)) in self.skipped_tools.iter().enumerate() {
-            fact(if at == 0 { "Skipped" } else { "" }, &format!("{name}: {why}"), SOFT, &mut out);
+            let mut words = Line::new(&text::exact(&format!("{name}: ")).replace('\n', " "), SOFT);
+            words.push_line(&Line::with_code(&text::exact(why).replace('\n', " "), SOFT));
+            frame::fact(if at == 0 { "Skipped" } else { "" }, SOFT, &words, width, &mut out);
         }
         out
     }

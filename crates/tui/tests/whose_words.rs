@@ -141,6 +141,25 @@ fn what_comes_back_goes_to_the_agent_it_was_for() {
     assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
 }
 
+/// The words of a hook come from outside: a backtick in them is one, on the first screen and later, and also in plain lines.
+#[test]
+fn a_refusal_keeps_its_backticks() {
+    let reason = "A hook did not let this through: use `git push` and not `git push --force`";
+    let back = json!({"type": "prompts_returned", "prompts": [[{"type": "text", "text": "push it"}]], "reason": reason});
+    for has_begun in [false, true] {
+        let mut person = if has_begun { Person::with_agents(0) } else { Person::new() };
+        person.size = (120, 30);
+        if !has_begun {
+            person.sees(None, json!({"type": "turn_started", "turn": 1}));
+        }
+        person.sees(None, back.clone());
+        assert!(person.screen().contains(reason), "{has_begun}: {}", person.screen());
+        person.turn_ends();
+        person.waits(60_000);
+        assert!(person.screen().contains(reason), "{has_begun}: {}", person.screen());
+    }
+}
+
 /// 2C16: what a hook refused is a warning, it stays while the person mends the prompt, and goes with the next one.
 #[test]
 fn a_refused_prompt_says_why_until_the_next_one() {

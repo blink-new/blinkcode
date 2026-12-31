@@ -243,6 +243,7 @@ async fn a_question_mark_shows_the_keys() {
     // In columns, so that all of them are there at once.
     let keys = [
         "open your editor",
+        "clear or go back",
         "save draft",
         #[cfg(unix)]
         "pause and go to the shell",
@@ -252,6 +253,7 @@ async fn a_question_mark_shows_the_keys() {
     terminal.type_text("?").unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/help");
+    terminal.wait_for("clear or go back").unwrap();
     terminal.wait_for("save draft").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the prompt after /help", is_idle).unwrap();

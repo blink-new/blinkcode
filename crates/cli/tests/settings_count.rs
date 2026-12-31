@@ -148,6 +148,7 @@ async fn a_setting_without_effect_says_so() {
     assert!(!screen.contains("telemetry") && !screen.contains("worktree.base"), "{screen}");
     say(&terminal, "/doctor");
     terminal.wait_for("sends no records to anybody").unwrap();
-    let screen = terminal.wait_for("`worktree.base` has no effect in this version").unwrap();
+    let screen = terminal.wait_for("worktree.base has no effect in this version").unwrap();
+    assert!(!screen.contains('`'), "{screen}");
     assert!(!screen.contains("editorMode") && screen.contains("plansDirectory"), "{screen}");
 }

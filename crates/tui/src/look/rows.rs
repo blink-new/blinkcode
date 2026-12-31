@@ -110,7 +110,7 @@ impl Body {
             Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
-                    wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
+                    wrap(&Line::with_code(line, *style), width, &Line::default(), &Line::default(), out);
                 }
             }
         }
@@ -182,6 +182,12 @@ impl Tool {
                 None
             }
             (Detail::Output(printed), Rest::Here(all)) => from_file(printed, all, width, out),
+            (Detail::Output(printed), _) if printed.is_message => {
+                for line in text::output(printed.text.trim_end()).split('\n') {
+                    wrap(&Line::with_code(line, TEXT), width, &none, &none, out);
+                }
+                None
+            }
             (Detail::Output(printed), _) => {
                 let is_running = matches!(self.state, State::Running { .. });
                 from_memory(printed, rest, is_running, width, out)
@@ -436,7 +442,11 @@ fn output_rows(
         let most = width * 16;
         let end = (0..=most.min(line.len())).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0);
         let line = text::output(&line[..end]);
-        let line = Line::new(&text::shorten(&line, room), SOFT);
+        let line = if printed.is_message {
+            Line::with_code(&line, SOFT).shortened(room, SOFT)
+        } else {
+            Line::new(&text::shorten(&line, room), SOFT)
+        };
         wrap(&line, width, &indent, &indent, out);
     };
     let first = if printed.before(limit) == Hidden::Nothing { Vec::new() } else { printed.first(first) };

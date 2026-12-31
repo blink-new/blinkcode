@@ -18,7 +18,7 @@ use crate::{
     menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
     receipt,
-    style::Ink,
+    style::{Ink, Style},
     transcript::one_line,
 };
 
@@ -215,11 +215,11 @@ impl App {
         let field_end = usual + rows + 2;
         arranged.draw(screen, &place, rows - 1, floor, since);
         self.draw_prompt(screen, &place, field_end, true);
-        if let Some((said, style)) = self.passing() {
+        if let Some(said) = self.passing() {
             // For as long as it is there, it covers what stands below the field.
             let mut rows = Vec::new();
             let none = Line::default();
-            wrap(&Line::new(&text::prose(said), style), place.width, &none, &none, &mut rows);
+            wrap(&said, place.width, &none, &none, &mut rows);
             rows.truncate(floor.saturating_sub(field_end + 1));
             for row in field_end..(field_end + rows.len() + 1).min(floor) {
                 screen.paint(place.mark, row, place.right, TEXT);
@@ -367,7 +367,8 @@ impl App {
         match self.said.as_ref().filter(|(_, until)| *until > self.now && !self.questions.is_empty()) {
             Some((said, _)) => {
                 let said = text::prose(said).replace('\n', " ");
-                screen.put(place.left, row, place.right, &text::shorten(&said, place.width), SOFT);
+                let line = Line::with_code(&said, SOFT).shortened(place.width, SOFT);
+                screen.put_line(place.left, row, place.right, &line);
             }
             None => Foot { has_model, ..self.foot() }.draw(screen, place, row),
         }
@@ -816,10 +817,10 @@ impl App {
         // A blank row stands below it, where there is room.
         let air = usize::from(screen.rows() >= LOW);
         let Some(row) = bottom.checked_sub(1 + air) else { return 0 };
-        if let Some((said, style)) = self.passing() {
+        if let Some(said) = self.passing() {
             let none = Line::default();
             let mut rows = Vec::new();
-            wrap(&Line::new(&text::prose(said), style), place.width, &none, &none, &mut rows);
+            wrap(&said, place.width, &none, &none, &mut rows);
             rows.truncate(4);
             let top = row.saturating_sub(rows.len() - 1);
             for (at, line) in rows.iter().enumerate() {

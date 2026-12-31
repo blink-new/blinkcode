@@ -241,10 +241,10 @@ async fn leave(session: &Session, run: &Run, report: &mut Report, is_done: bool)
             || " Its output is lost from here on.".to_owned(),
             |file| format!(" It prints to {}.", file.display()),
         );
-        note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
+        out::literal_note(&format!("{} goes on after this run: {command}.{end}{file}", left.id));
     }
     for (id, title) in &report.late {
-        note(&format!("{id} still ran and ends with this run: {title}"));
+        out::literal_note(&format!("{id} still ran and ends with this run: {title}"));
     }
 }
 
@@ -631,9 +631,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
-        EventBody::Notice { text } | EventBody::PromptsReturned { reason: Some(text), .. } => {
-            note(&out::short(text));
-        }
+        EventBody::Notice { text } => note(&out::short(text)),
+        // The words of a hook, letter for letter.
+        EventBody::PromptsReturned { reason: Some(text), .. } => out::literal_note(&out::short(text)),
         body @ EventBody::UsageUpdated { .. } => {
             plan_credits::first_time(body, "blinkcode usage").iter().for_each(|text| note(text));
         }
@@ -643,7 +643,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         EventBody::GoalEnded { end: GoalEnd::Reached, reason, .. } => {
             note(&format!("The goal is reached: {reason}."))
         }
-        EventBody::Scheduled { schedule } if schedule.rounds == 0 => note(&planned(schedule)),
+        EventBody::Scheduled { schedule } if schedule.rounds == 0 => out::literal_note(&planned(schedule)),
         EventBody::Unscheduled { id, reason, .. } if reason != ON_TIME => {
             note(&format!("{id} comes no more: {reason}."))
         }
@@ -656,7 +656,9 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         EventBody::PermissionDenied { call, reason, .. } => {
             note(&format!("{} was refused. {reason}", call.name))
         }
-        EventBody::ToolStarted { call, title, .. } if run.verbose => note(&format!("{} {title}", call.name)),
+        EventBody::ToolStarted { call, title, .. } if run.verbose => {
+            out::literal_note(&format!("{} {title}", call.name))
+        }
         _ => {}
     }
 }
@@ -689,12 +691,12 @@ async fn finish(
         printer.line(answer).await;
     }
     if run.format == OutputFormat::Text {
-        report.receipt.iter().flat_map(receipt::lines).for_each(|line| note(&line));
+        report.receipt.iter().flat_map(receipt::lines).for_each(|line| out::literal_note(&line));
     }
     if !exit.is_done() && run.format == OutputFormat::Text {
         error(&reason(report, exit));
         if let Some((_, _, Some(url))) = &report.error {
-            note(url);
+            out::literal_note(url);
         }
         step.iter().for_each(|step| note(step));
     }

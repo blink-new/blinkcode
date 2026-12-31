@@ -67,7 +67,7 @@ use crate::{
     servers::{OtherServer, Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, Paper, SOFT, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
@@ -1693,12 +1693,14 @@ impl App {
         self.notices += 1;
     }
 
-    /// What is said in passing, or else why the last prompt came back.
-    fn passing(&self) -> Option<(&str, Style)> {
+    /// What is said in passing, or else why the last prompt came back. That one has the words of a hook, so nothing in
+    /// it is a sign of ours.
+    fn passing(&self) -> Option<Line> {
         let refused = self.refused.as_deref();
         let said = self.said.as_ref().filter(|(_, until)| *until > self.now).map(|(said, _)| said.as_str());
         let words = said.or(refused.filter(|_| self.turn.is_none()))?;
-        Some((words, if Some(words) == refused { WARN } else { SOFT }))
+        let clean = text::prose(words);
+        Some(if Some(words) == refused { Line::new(&clean, WARN) } else { Line::with_code(&clean, SOFT) })
     }
 
     /// How much has been said until now, for [`Self::say_unless_newer`].

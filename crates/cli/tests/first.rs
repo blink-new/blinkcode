@@ -686,7 +686,7 @@ async fn a_dead_sign_in_is_said_at_the_start_and_replaced() {
     terminal.wait_for(ENDED).unwrap();
     let screen = terminal.wait_for("enter").unwrap();
     for way in
-        ["The `blink` command uses it too", "Sign in with Blink", "Use my own API key", "on this computer"]
+        ["The blink command uses it too", "Sign in with Blink", "Use my own API key", "on this computer"]
     {
         assert!(screen.contains(way), "{way}: {screen}");
     }

@@ -163,7 +163,7 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
         out.push(ledger("Keep", TEXT, &text::exact(path), TEXT, &why, width));
     }
     for lost in plan.uncovered.iter().take(MOST) {
-        let why = Line::new(&text::exact(&lost.reason), SOFT);
+        let why = Line::with_code(&text::exact(&lost.reason), SOFT);
         out.push(ledger("Lost", WARN, &text::exact(&lost.path), TEXT, &why, width));
     }
     let hidden = plan.conflicts.len().saturating_sub(MOST) + plan.uncovered.len().saturating_sub(MOST);
@@ -172,7 +172,7 @@ fn exceptions(plan: &RewindPlan, width: usize) -> Vec<Line> {
     }
     for note in &plan.notes {
         let none = Line::default();
-        text::wrap(&Line::new(&text::prose(note), SOFT), width, &none, &none, &mut out);
+        text::wrap(&Line::with_code(&text::prose(note), SOFT), width, &none, &none, &mut out);
     }
     out
 }
