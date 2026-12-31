@@ -40,6 +40,7 @@ use crate::{
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
+    servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
@@ -172,6 +173,7 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     look: Look,
+    servers: Vec<Server>,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
     menu: Option<Menu>,
@@ -295,6 +297,11 @@ pub enum Effect {
     Changes(Since),
     /// Do this with the session as a whole; answer with [`App::session_replied`].
     Session(SessionWish),
+    /// Do this with a server; what came of it is said with [`App::say`].
+    Server {
+        name: String,
+        order: ServerOrder,
+    },
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -338,6 +345,8 @@ enum What {
     Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
+    /// One server, and how far its tools are scrolled.
+    Server(Box<Server>, usize),
 }
 
 impl What {
@@ -347,6 +356,7 @@ impl What {
             Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
+            Self::Server(server, _) => server.choices().0.len(),
         }
     }
 }
@@ -388,6 +398,7 @@ impl App {
             models: Vec::new(),
             held: HeldBack::default(),
             look: Look::default(),
+            servers: Vec::new(),
             own_lines: Vec::new(),
             menu: None,
             asked: 0,
@@ -853,6 +864,23 @@ impl App {
         self.shortcuts = shortcuts;
         for problem in problems {
             self.transcript.note(&problem, WARN);
+        }
+    }
+
+    /// All servers as they are now. A view of one that is open changes with it.
+    pub fn set_servers(&mut self, servers: Vec<Server>) {
+        self.servers = servers;
+        let Some(panel) = &mut self.panel else { return };
+        let What::Server(shown, _) = &mut panel.what else { return };
+        match self.servers.iter().find(|server| server.name == shown.name) {
+            Some(server) if **shown == *server => {}
+            Some(server) => {
+                **shown = server.clone();
+                // Other choices may stand there now, so a key has to wait again.
+                panel.selected = panel.selected.min(panel.what.count() - 1);
+                panel.quiet_since = None;
+            }
+            None => self.panel = None,
         }
     }
 

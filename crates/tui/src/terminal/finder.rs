@@ -16,6 +16,7 @@ use crate::{
     changes::Since,
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    servers::ServerOrder,
     trust::Trusted,
 };
 
@@ -71,6 +72,11 @@ pub trait Host: Send + Sync {
     }
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
+
+    /// Do this with a server of the session. Says what came of it.
+    fn server(&self, _name: &str, _order: ServerOrder) -> Result<String, String> {
+        Err("There are no servers here".into())
+    }
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {

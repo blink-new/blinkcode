@@ -416,6 +416,13 @@ impl Window<'_> {
                     });
                 });
             }
+            Effect::Server { name, order } => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    let said = host.server(&name, order).unwrap_or_else(|why| why);
+                    inbox.system(Message::Said(said));
+                });
+            }
             Effect::Session(wish) => {
                 let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
                 thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
@@ -721,6 +728,7 @@ fn tell(session: &mut Session, message: Message) {
         Message::StatusLine(text) => {
             app.set_status_line(&text);
         }
+        Message::Servers(servers) => app.set_servers(servers),
         Message::Session(reply) => app.session_replied(reply),
         Message::Status(more) => {
             app.show_status(&more);

@@ -19,7 +19,8 @@ use std::{
 use blinkcode_protocol::{Command, Event};
 use blinkcode_tui::{
     App, Choice, Code, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Opened, Opener, Options,
-    Screen, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture, run, run_plain,
+    Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture, run,
+    run_plain,
 };
 
 struct Arguments {
@@ -39,6 +40,8 @@ struct Arguments {
     typed: String,
     /// What the project would run, from a file.
     held: Option<String>,
+    /// Servers for `/mcp`, from a file.
+    servers: Option<String>,
     /// What `/diff` shows in a picture, from a file.
     changes: Option<String>,
     /// Lines in words instead of a screen.
@@ -55,6 +58,9 @@ fn main() -> ExitCode {
     let result = arguments().and_then(|arguments| {
         let events = read_events(&arguments.session)?;
         let mut app = App::new(read_options(arguments.options.as_deref())?);
+        if let Some(path) = &arguments.servers {
+            app.set_servers(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
+        }
         if let Some(path) = &arguments.held {
             app.hold(serde_json::from_str(&read(path)?).map_err(|error| format!("{path}: {error}"))?);
         }
@@ -83,6 +89,7 @@ fn arguments() -> Result<Arguments, String> {
         agents: false,
         typed: String::new(),
         held: None,
+        servers: None,
         changes: None,
         plain: false,
         inline: false,
@@ -99,6 +106,7 @@ fn arguments() -> Result<Arguments, String> {
             "--plain" => out.plain = true,
             "--inline" => out.inline = true,
             "--agents" => out.agents = true,
+            "--servers" => out.servers = Some(value()?),
             "--held" => out.held = Some(value()?),
             "--changes" => out.changes = Some(value()?),
             "--type" => out.typed = value()?,
@@ -244,6 +252,10 @@ impl Host for ThisFolder {
             SessionWish::Open(session) => Ok(SessionReply::Go(session.clone())),
             _ => Err("There is only a recording here".into()),
         }
+    }
+
+    fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {
+        Ok(format!("{name}: {order:?}"))
     }
 
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {
