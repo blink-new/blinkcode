@@ -132,9 +132,117 @@ impl Answers {
     }
 }
 
+/// A frame of ours begins with this where the terminal can show frames in one piece (mode 2026).
+const BEGIN: &[u8] = b"\x1b[?2026h";
+const END: &[u8] = b"\x1b[?2026l";
+/// Elsewhere it begins with hiding the cursor, and ends with showing it. When there is no cursor,
+/// the next frame ends it.
+const HIDE: &[u8] = b"\x1b[?25l";
+const SHOW: &[u8] = b"\x1b[?25h";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// What comes now belongs to none, as from any other program.
+    None,
+    /// Its end always comes.
+    Marked,
+    Unmarked,
+}
+
+impl Frame {
+    /// How long nothing may come before the frame is shown without its end. Some programs hide the
+    /// cursor and never show it again.
+    fn patience(self) -> Duration {
+        Duration::from_secs(if self == Self::Marked { 5 } else { 1 })
+    }
+}
+
+/// What a person sees: whole frames, and never the part of one that has arrived so far.
+struct Sight {
+    parser: vt100::Parser,
+    /// Arrived and not shown yet: a frame without its end, or a sign that was cut in two.
+    held: Vec<u8>,
+    /// Before this place in `held` nothing has to be looked for again.
+    searched: usize,
+    frame: Frame,
+    began: Instant,
+    arrived: Instant,
+    /// Nothing comes any more.
+    is_over: bool,
+}
+
+impl Sight {
+    fn new(rows: u16, cols: u16) -> Result<Self> {
+        Ok(Self {
+            parser: vt100::Parser::new(cells(rows)?, cells(cols)?, 10_000),
+            held: Vec::new(),
+            searched: 0,
+            frame: Frame::None,
+            began: Instant::now(),
+            arrived: Instant::now(),
+            is_over: false,
+        })
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        self.arrived = Instant::now();
+        self.held.extend_from_slice(bytes);
+        while let Some((at, sign)) = self.next_sign() {
+            let ends = matches!((self.frame, sign), (Frame::Marked, _) | (Frame::Unmarked, SHOW));
+            self.show(if ends { at + sign.len() } else { at });
+            self.frame = match sign {
+                _ if ends => Frame::None,
+                BEGIN => Frame::Marked,
+                _ => Frame::Unmarked,
+            };
+            self.searched = if ends { 0 } else { sign.len() };
+            self.began = self.arrived;
+        }
+        if self.frame == Frame::None {
+            // The rest of a sign may be on its way. Half a code shows nothing anyway.
+            let is_cut = |end: &[u8]| [BEGIN, HIDE].iter().any(|sign| sign.starts_with(end));
+            let last = self.held.iter().rposition(|byte| *byte == 0x1b);
+            let cut = last.map(|at| &self.held[at..]).filter(|end| is_cut(end)).map(<[u8]>::len);
+            self.show(self.held.len() - cut.unwrap_or(0));
+        } else {
+            self.searched = self.searched.max((self.held.len() + 1).saturating_sub(BEGIN.len()));
+        }
+    }
+
+    /// The next place where a frame begins or ends.
+    fn next_sign(&self) -> Option<(usize, &'static [u8])> {
+        let signs: &[&[u8]] = match self.frame {
+            Frame::None => &[BEGIN, HIDE],
+            Frame::Marked => &[END],
+            Frame::Unmarked => &[SHOW, HIDE, BEGIN],
+        };
+        (self.searched..self.held.len()).find_map(|at| {
+            let sign = signs.iter().find(|sign| self.held[at..].starts_with(sign))?;
+            Some((at, *sign))
+        })
+    }
+
+    fn show(&mut self, count: usize) {
+        self.parser.process(&self.held[..count]);
+        self.held.drain(..count);
+        self.searched = 0;
+    }
+
+    /// The screen now. A frame that never ends is shown too, once it is clear that nothing more comes.
+    fn look(&mut self) -> &vt100::Screen {
+        let patience = self.frame.patience();
+        let is_stuck = self.arrived.elapsed() > patience || self.began.elapsed() > 3 * patience;
+        if self.is_over || self.frame != Frame::None && is_stuck {
+            self.show(self.held.len());
+            self.frame = Frame::None;
+        }
+        self.parser.screen()
+    }
+}
+
 /// The real program in a real pseudo-terminal.
 pub struct Terminal {
-    screen: Arc<Mutex<vt100::Parser>>,
+    screen: Arc<Mutex<Sight>>,
     raw: Arc<Mutex<Vec<u8>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Box<dyn MasterPty + Send>,
@@ -167,8 +275,7 @@ impl Terminal {
         // Held open here, the slave would keep the reader below from ever ending.
         drop(pair.slave);
 
-        let screen =
-            Arc::new(Mutex::new(vt100::Parser::new(cells(options.rows)?, cells(options.cols)?, 10_000)));
+        let screen = Arc::new(Mutex::new(Sight::new(options.rows, options.cols)?));
         let raw = Arc::new(Mutex::new(Vec::new()));
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
         let mut reader = pair.master.try_clone_reader()?;
@@ -196,8 +303,8 @@ impl Terminal {
                 let bytes = &buffer[..count];
                 let cursor = {
                     let mut screen = lock(&screen_in);
-                    screen.process(bytes);
-                    screen.screen().cursor_position()
+                    screen.take(bytes);
+                    screen.parser.screen().cursor_position()
                 };
                 let found = {
                     let mut raw = lock(&raw_in);
@@ -211,6 +318,7 @@ impl Terminal {
                 }
                 drop(lock(&may_read));
             }
+            lock(&screen_in).is_over = true;
         });
         Ok(Self { screen, raw, writer, master: pair.master, child, started, reading })
     }
@@ -247,18 +355,18 @@ impl Terminal {
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<()> {
         self.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
-        lock(&self.screen).screen_mut().set_size(cells(rows)?, cells(cols)?);
+        lock(&self.screen).parser.screen_mut().set_size(cells(rows)?, cells(cols)?);
         Ok(())
     }
 
-    /// What is on the screen now, one line per row, without trailing spaces.
+    /// What is on the screen now, one line per row, without trailing spaces. Never half a frame.
     pub fn screen(&self) -> String {
-        lock(&self.screen).screen().contents()
+        lock(&self.screen).look().contents()
     }
 
     /// The screen with its colors, as escape codes, for turning into a picture.
     pub fn screen_with_colors(&self) -> String {
-        lock(&self.screen).screen().contents_formatted()
+        lock(&self.screen).look().contents_formatted()
     }
 
     /// Every byte the program wrote, for tests about flicker and escape codes.
@@ -266,17 +374,24 @@ impl Terminal {
         lock(&self.raw).clone()
     }
 
-    /// Wait until the screen shows `text`; the error shows the screen instead.
-    pub fn wait_for(&self, text: &str) -> Result<Duration> {
+    /// Since the start of the program.
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Wait until the screen shows `text`, and give back that screen. The next look can find another
+    /// one. The error shows the screen instead.
+    pub fn wait_for(&self, text: &str) -> Result<String> {
         self.wait_until(&format!("the screen to show {text:?}"), |screen| screen.contains(text))
     }
 
-    pub fn wait_until(&self, what: &str, check: impl Fn(&str) -> bool) -> Result<Duration> {
+    /// The screen that passed the check.
+    pub fn wait_until(&self, what: &str, check: impl Fn(&str) -> bool) -> Result<String> {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let screen = self.screen();
             if check(&screen) {
-                return Ok(self.started.elapsed());
+                return Ok(screen);
             }
             if Instant::now() > deadline {
                 bail!("waited 15 s for {what}. The screen was:\n{screen}");
@@ -289,11 +404,23 @@ impl Terminal {
         let deadline = Instant::now() + Duration::from_secs(15);
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait()? {
+                self.wait_for_last_words();
                 return Ok(status.exit_code());
             }
             thread::sleep(Duration::from_millis(5));
         }
         bail!("the program did not exit within 15 s. The screen was:\n{}", self.screen());
+    }
+}
+
+impl Terminal {
+    /// They can arrive after the end of the program. Windows never says that nothing comes any more,
+    /// and elsewhere a program that runs on can hold the terminal open.
+    fn wait_for_last_words(&self) {
+        let deadline = Instant::now() + Duration::from_millis(if cfg!(windows) { 200 } else { 1_000 });
+        while !lock(&self.screen).is_over && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 }
 
@@ -356,9 +483,73 @@ mod tests {
             cols: 80,
         };
         let terminal = Terminal::start_with(options, answers).unwrap();
-        assert!(terminal.wait_for("end").unwrap() >= Duration::from_millis(150));
-        let screen = terminal.screen();
+        let screen = terminal.wait_for("end").unwrap();
+        assert!(terminal.elapsed() >= Duration::from_millis(150));
         assert!(screen.contains("]11;rgb:f/f/f033\\033[?62;22c"), "{screen}");
+    }
+
+    /// Everything that somebody sees who looks all the time, until `last` is there.
+    fn seen(terminal: &Terminal, last: &str) -> Vec<String> {
+        let all = Mutex::new(Vec::new());
+        let look = |screen: &str| {
+            let mut all = lock(&all);
+            if all.last().is_none_or(|last| last != screen) {
+                all.push(screen.to_owned());
+            }
+            screen.contains(last)
+        };
+        terminal.wait_until(last, look).unwrap();
+        all.into_inner().unwrap()
+    }
+
+    /// A frame that arrives in two halves, 200 ms apart, also when a sign itself is cut in two.
+    #[test]
+    fn nobody_sees_half_a_frame() {
+        let clear = r"\033[2J\033[H";
+        for (begin, cut, end) in [
+            (r"\033[?2026h\033[?25l", "", r"\033[?25h\033[?2026l"),
+            (r"\033[?25l", "", r"\033[?25h"),
+            // The next frame ends this one.
+            (r"\033[?25l", "", r"\033[?25l"),
+            // Between the halves stands the first part of the sign that ends it.
+            (r"\033[?2026h", r"\033[?20", r"26l"),
+        ] {
+            let frame = |a: &str, b: &str| {
+                let (rest, cut) = if cut.is_empty() { (b, "") } else { ("", cut) };
+                let first = if cut.is_empty() { a.to_owned() } else { format!("{a}{b}") };
+                format!("printf '{begin}{clear}{first}{cut}'; sleep 0.2; printf '{rest}{end}'; ")
+            };
+            let script =
+                format!("printf 'old'; sleep 0.1; {}{}read end", frame("one ", "1"), frame("two ", "2"));
+            let terminal = shell(&script);
+            let seen = seen(&terminal, "two 2");
+            let known = ["", "old", "one 1", "two 2"];
+            assert!(seen.iter().all(|screen| known.contains(&screen.trim_end())), "{begin}: {seen:?}");
+            assert!(seen.iter().any(|screen| screen == "one 1"), "{begin}: {seen:?}");
+        }
+    }
+
+    /// The program is gone before all it wrote was read.
+    #[test]
+    fn the_last_words_are_there_after_the_exit() {
+        for _ in 0..20 {
+            let mut terminal =
+                shell("i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done; echo last");
+            terminal.wait_for_exit().unwrap();
+            assert!(terminal.screen().ends_with("last"), "{}", terminal.screen());
+        }
+    }
+
+    /// Some programs hide the cursor for good, and some die in the middle of a frame.
+    #[test]
+    fn a_frame_without_an_end_is_shown_all_the_same() {
+        let hides = shell(r"printf '\033[?25lcounting'; read end");
+        hides.wait_for("counting").unwrap();
+        let writes_on = shell(r"printf '\033[?25l'; while :; do printf 'x'; sleep 0.05; done");
+        writes_on.wait_for("xxx").unwrap();
+        let mut dies = shell(r"printf '\033[?2026hlast words'");
+        dies.wait_for_exit().unwrap();
+        assert_eq!(dies.screen(), "last words");
     }
 
     #[test]

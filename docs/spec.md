@@ -71,11 +71,12 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
 | `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
-| `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api`, `net` |
+| `models` | Chat Completions, Responses and Messages clients; decision models; model list; a profile for each model | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
 | `permissions` | Rules, reading shell lines, the table of commands, the decision | `protocol`, `config` |
+| `judge` | In `auto`: the case, the questions to a decision model, the second look, and the cases it is measured with | `api`, `models`, `config` |
 | `sandbox` | Running commands: process groups, output limits, confinement on each system | `api` |
 | `store` | Session files and their index, the change journal, undo | `api` |
 | `tools` | Built-in tools | `api`, `lsp`, `net` |
@@ -134,6 +135,10 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 **Commits** follow the project: the model sees the state of the repository and its last five subject lines, and which line to put at the end of a commit message and a pull request (`attribution`; empty text means none).
 
 **A question on the side** (`/btw`) is answered from the conversation as it is, while the work goes on. No tool runs for it, and neither the question nor the answer becomes a part of the conversation. The agent kind `fork` begins with a copy of the whole conversation, byte for byte, so the provider's cache counts.
+
+**Commands of the person** (`!` at the screen) run as in their own terminal: outside the sandbox, without a question, without hooks and rules, and without our keys. They work beside a turn and never start one. The next request has the command and what it printed. Only an interface with a person at it can send one: the type for it can't be read from a line that another program wrote.
+
+**One thing alone** can be stopped, or left to go on in the background: a command of the person, a call that runs, or an agent. The turn goes on, and what was left behind reports when it is done.
 
 **Interrupting** takes effect at once. A tool gets two seconds to clean up. Messages the model had not read go back to the person; what they type next starts the next turn.
 
@@ -206,6 +211,7 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **What the sandbox holds isn't everything.** A program we don't know, such as `./build.sh`, runs in the sandbox without a question. It can change any file in the project except the protected ones, and read files outside the project that aren't keys or logins. Undo brings the project back.
 
+**The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): write inside the project, `/tmp` and a temporary folder of its own, no network, and keys and logins can't be read. [What it covers and what it doesn't](sandbox.md). Where it can't be enforced the program says so and asks for each command that isn't known to only read. A command that fails because of the sandbox can ask to run outside it, with a reason.
 **The sandbox is on by default** on macOS (Seatbelt) and Linux (bubblewrap with seccomp): commands write in the project, in added folders and in temporary folders, have no network, and can't read keys, logins or our own data. [What it covers and what it doesn't](sandbox.md). A confined command needs no question. One that needs more gives a reason and is asked about, and so is every command that isn't known to only read, where nothing can be confined or the person has switched the sandbox off.
 
 - **Every mode keeps the walls.** `bypass` takes the questions away: a command that gives a reason to leave the sandbox runs outside without one, and any other slip, such as `rm -rf ~`, still does no harm. In `plan` a command writes only to its temporary folder.

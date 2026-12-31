@@ -228,11 +228,21 @@ fn an_earlier_session_is_found_and_opened() {
 fn a_model_and_an_effort_are_chosen_from_lists() {
     let played = play("first-start", &[], light());
     let terminal = &played.terminal;
-    terminal.wait_for("Ask for anything").unwrap();
-    terminal.type_text("/model").unwrap();
-    terminal.wait_for("› /model").unwrap();
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("› deepseek/deepseek-v4.1-flash").unwrap();
+    // The first frame is there before anything of the session is.
+    terminal.wait_for("deepseek-v4.1-flash high").unwrap();
+    // The models come from a thread of their own, and `/model` opens no list before them.
+    loop {
+        terminal.wait_for("Ask for anything").unwrap();
+        terminal.type_text("/model").unwrap();
+        terminal.wait_for("Go on with another model").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        let is_taken = |screen: &str| !screen.contains("Go on with another model");
+        let screen = terminal.wait_until("the command to be taken", is_taken).unwrap();
+        if screen.contains("› deepseek/deepseek-v4.1-flash") {
+            break;
+        }
+        terminal.press(Key::Ctrl('u')).unwrap();
+    }
     terminal.type_text("kimi").unwrap();
     terminal.wait_for("› moonshotai/kimi-k3.2-flash").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -358,8 +368,7 @@ fn any_size_ends_in_the_same_screen_as_a_fresh_start() {
     let fresh = |screen: &str| {
         screen.contains("esc to stop") && screen.contains("38k of 1M") | screen.contains("39k of 1M")
     };
-    played.terminal.wait_until("the last size", fresh).unwrap();
-    let rows = played.terminal.screen().lines().count();
+    let rows = played.terminal.wait_until("the last size", fresh).unwrap().lines().count();
     assert!(rows <= 30, "{rows}");
 }
 

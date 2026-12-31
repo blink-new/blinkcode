@@ -32,6 +32,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    switch::Switches,
     toolbox::Toolbox,
 };
 
@@ -54,6 +55,8 @@ pub(crate) struct Shared {
     /// The plan the person said yes to. It outlives a summary.
     pub plan: Mutex<Option<String>>,
     pub crew: Crew,
+    /// What runs now and can be stopped alone.
+    pub switches: Arc<Switches>,
     /// What every new conversation begins with, and the same without instruction files.
     pub opening: Option<String>,
     pub facts: Option<String>,
@@ -296,6 +299,8 @@ pub(crate) enum Input {
     Note(String),
     /// A notice that wakes nobody. It goes with the next message.
     Aside(String),
+    /// A command the person ran, and what it printed. It wakes nobody either.
+    Own(String),
     /// Make the conversation smaller, with what the summary must keep.
     Compact(Option<String>),
     /// The person wants to know what fills the context.
@@ -305,7 +310,7 @@ pub(crate) enum Input {
 impl Input {
     /// Whether it is a reason to start working.
     pub fn wakes(&self) -> bool {
-        !matches!(self, Self::Aside(_) | Self::Look)
+        !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
 }
 
@@ -426,6 +431,31 @@ impl AgentHost {
     pub fn deliver(&self, input: Input) {
         lock(&self.inbox).push_back(input);
         self.woken.notify_one();
+    }
+
+    /// Tells what a background command did, as `kind`: with a note that wakes the model, or not.
+    pub fn hear_background(&self, id: &str, note: String, ended: bool, kind: fn(String) -> Input) {
+        let note = self.shared.masker.mask(&note).into_owned();
+        let was_running = ended && lock(&self.background).remove(id).is_some();
+        if !note.is_empty() {
+            self.deliver(kind(format!("Background command {id}: {note}")));
+        }
+        // Last, so that a script that waits for it finds the note already there.
+        if was_running {
+            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
+        }
+    }
+
+    /// What the person ran since the last message.
+    pub fn take_own(&self) -> Vec<String> {
+        let mut inbox = lock(&self.inbox);
+        let (own, rest) =
+            std::mem::take(&mut *inbox).into_iter().partition(|input| matches!(input, Input::Own(_)));
+        *inbox = rest;
+        let own: VecDeque<Input> = own;
+        own.into_iter()
+            .filter_map(|input| if let Input::Own(text) = input { Some(text) } else { None })
+            .collect()
     }
 
     /// Everything that waits, or `None` when the turn was interrupted: words that came after
@@ -553,18 +583,34 @@ impl SessionHost for AgentHost {
         };
         lock(&self.shared.open).remove(&request_id);
         let approved = matches!(answer, Some(PlanAnswer::Approve { .. }));
-        self.emit(EventBody::PlanAnswered { request_id: request_id.to_string(), approved });
+        let changed = match &answer {
+            Some(PlanAnswer::Approve { plan: Some(text), .. }) => {
+                Some(text.trim()).filter(|text| !text.is_empty() && *text != plan.trim()).map(str::to_owned)
+            }
+            _ => None,
+        };
+        self.emit(EventBody::PlanAnswered {
+            request_id: request_id.to_string(),
+            approved,
+            plan: changed.clone(),
+        });
         match answer {
             None => Err(ToolError::Interrupted("the plan was not answered".into())),
-            Some(PlanAnswer::Approve { mode }) => {
-                *lock(&self.shared.plan) = Some(plan);
+            Some(PlanAnswer::Approve { mode, .. }) => {
+                let said = match &changed {
+                    Some(text) => format!(
+                        "The person changed the plan and approved it. This is the plan now. Carry it out step by step:\n\n{text}"
+                    ),
+                    None => "The person approved the plan. Carry it out now, step by step.".into(),
+                };
+                *lock(&self.shared.plan) = Some(changed.unwrap_or(plan));
                 // A yes to a plan that left us planning would mean nothing.
                 self.shared.set_mode(if mode == PermissionMode::Plan {
                     PermissionMode::Default
                 } else {
                     mode
                 });
-                Ok(ToolOutput::text("The person approved the plan. Carry it out now, step by step."))
+                Ok(ToolOutput::text(said))
             }
             Some(PlanAnswer::Revise { feedback }) => {
                 let said = feedback.filter(|text| !text.trim().is_empty());
@@ -605,14 +651,10 @@ impl SessionHost for AgentHost {
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        let note = self.shared.masker.mask(&note).into_owned();
-        let was_running = ended && lock(&self.background).remove(id).is_some();
-        if !note.is_empty() {
-            self.deliver(Input::Note(format!("Background command {id}: {note}")));
-        }
-        // Last, so that a script that waits for it finds the note already there.
-        if was_running {
-            self.emit(EventBody::BackgroundFinished { id: id.into(), note });
-        }
+        self.hear_background(id, note, ended, Input::Note);
+    }
+
+    async fn sent_to_background(&self, call_id: &str) {
+        self.shared.switches.sent_behind(call_id).await;
     }
 }

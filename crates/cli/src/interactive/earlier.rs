@@ -1,7 +1,9 @@
 //! What was said before, when an earlier session goes on.
 
+use std::collections::HashSet;
+
 use blinkcode_config::Paths;
-use blinkcode_protocol::Event;
+use blinkcode_protocol::{Event, EventBody, event::TurnOutcome};
 use blinkcode_store::{Record, RecordBody, SessionId, Store};
 
 /// Read this many records at a time.
@@ -21,7 +23,57 @@ pub fn events(session_id: &str) -> Vec<Event> {
         let records = reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default();
         out.extend(records.into_iter().filter_map(to_event));
     }
+    leave_open_requests_out(&mut out);
+    end_what_was_cut_off(&mut out);
     out
+}
+
+/// The program ended while something waited for the person. Nobody listens to an answer now.
+fn leave_open_requests_out(events: &mut Vec<Event>) {
+    let answered: HashSet<String> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            EventBody::PermissionResolved { request_id, .. }
+            | EventBody::QuestionAnswered { request_id, .. }
+            | EventBody::PlanAnswered { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .collect();
+    events.retain(|event| match &event.body {
+        EventBody::PermissionRequested { request_id, .. }
+        | EventBody::QuestionAsked { request_id, .. }
+        | EventBody::PlanProposed { request_id, .. } => answered.contains(request_id),
+        _ => true,
+    });
+}
+
+/// A program that is killed writes no end. Without one, its last turn and its agents would seem to
+/// work for ever.
+fn end_what_was_cut_off(events: &mut Vec<Event>) {
+    let Some((seq, at)) = events.last().map(|last| (last.seq, last.at)) else { return };
+    let mut agents = Vec::new();
+    let mut turn = None;
+    for event in events.iter() {
+        match &event.body {
+            EventBody::AgentStarted { id, .. } => agents.push(id.clone()),
+            EventBody::AgentFinished { id, .. } => agents.retain(|open| open != id),
+            EventBody::TurnStarted { turn: number } if event.agent_id.is_none() => {
+                turn = Some((*number, event.at));
+            }
+            EventBody::TurnFinished { .. } if event.agent_id.is_none() => turn = None,
+            _ => {}
+        }
+    }
+    let summary = "The program ended before it was done.";
+    let ends =
+        agents.into_iter().map(|id| EventBody::AgentFinished { id, ok: false, summary: summary.into() });
+    let end = turn.map(|(turn, since)| EventBody::TurnFinished {
+        turn,
+        outcome: TurnOutcome::Interrupted,
+        duration_ms: at.saturating_sub(since),
+    });
+    let ends: Vec<_> = ends.chain(end).map(|body| Event { seq, at, agent_id: None, body }).collect();
+    events.extend(ends);
 }
 
 fn to_event(record: Record) -> Option<Event> {

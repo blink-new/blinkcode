@@ -656,6 +656,7 @@ impl Agent {
                 }
                 Input::Compact(wishes) => compact.push(wishes),
                 Input::Look => {}
+                Input::Own(text) => parts.push(Part::Text { text }),
                 Input::Note(note) | Input::Aside(note) => {
                     parts.push(Part::Text { text: from_program(&note) });
                 }
@@ -667,7 +668,7 @@ impl Agent {
         compact
     }
 
-    fn add(&mut self, message: Message) {
+    pub fn add(&mut self, message: Message) {
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }
