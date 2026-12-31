@@ -1926,6 +1926,19 @@ mod tests {
         assert_eq!(app.draft.text(), "/etc x/y", "after any other key it belongs to the line");
     }
 
+    /// Skills are read after the first picture, and a person can be faster.
+    #[test]
+    fn an_open_list_gets_the_skills_when_they_come() {
+        let mut app = App::new(Options::default());
+        typed(&mut app, &letters("/kstack"));
+        assert!(app.menu.as_ref().unwrap().items.is_empty());
+        app.set_commands(skills());
+        assert!(!app.menu.as_ref().unwrap().items.is_empty());
+        typed(&mut app, &[Code::Escape]);
+        app.set_commands(skills());
+        assert!(app.menu.is_none(), "a closed one stays closed");
+    }
+
     /// Page by page through a long list, and not beyond its ends.
     #[test]
     fn a_list_has_pages() {

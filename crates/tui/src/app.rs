@@ -42,7 +42,7 @@ use crate::{
     hooks::{self, HookRow},
     input::{Code, Input, Key},
     look::{foot, frame::Place, signs, wordmark},
-    menu::Menu,
+    menu::{Kind, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
     page::{About, Page},
@@ -635,6 +635,10 @@ impl App {
     pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
         commands.retain(|custom| !commands::is_builtin(&custom.name));
         self.custom = commands;
+        // Somebody may have typed faster than they were read.
+        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Command) {
+            self.list_again();
+        }
     }
 
     /// Milliseconds since 1970, like the time of an event. Only for a moment in which no key is on its
