@@ -171,6 +171,11 @@ pub enum EventBody {
         cost: Option<Cost>,
         context_window: u64,
     },
+    /// A provider refuses every request with the results of these calls in it, so they are not
+    /// sent any more.
+    Withheld {
+        call_ids: Vec<String>,
+    },
     /// The shell of the main agent is in this folder now. The next command begins there, one of
     /// the person too.
     FolderChanged {
@@ -267,11 +272,20 @@ pub enum EventBody {
         name: String,
         model: String,
         task: String,
+        /// The name of its definition, to make the same one again after a restart.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+        /// Where it works, when that is a copy and not the project.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
     AgentFinished {
         id: String,
         ok: bool,
         summary: String,
+        /// It was at work when the session ended, and nobody has read that yet.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut_off: bool,
     },
     /// A step of the swarm. [`Swarm`](crate::Swarm) is made from them.
     Swarm(SwarmStep),

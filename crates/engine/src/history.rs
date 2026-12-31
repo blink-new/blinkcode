@@ -5,7 +5,10 @@
 //! result, and nothing that was cut off is in it. What a provider's own form needs beyond
 //! that is up to the model client.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use blinkcode_models::estimate_message;
 use blinkcode_protocol::{Message, Part, Role, ToolCall, ToolContent, Usage, report::ContextKind};
@@ -29,6 +32,14 @@ struct Entry {
     tokens: u64,
     /// The number of its event. Messages of an earlier run have none.
     number: Option<u64>,
+}
+
+/// Results that were taken out, and what stood there.
+#[derive(Debug)]
+pub(crate) struct Withheld {
+    pub calls: Vec<String>,
+    at: usize,
+    was: Arc<Message>,
 }
 
 impl History {
@@ -171,6 +182,103 @@ impl History {
         found
     }
 
+    /// Takes the oldest pictures out when there are more than a provider reads, and then half of
+    /// them, so that the start of the conversation doesn't change with every new one. Gives how
+    /// many went.
+    pub fn limit_pictures(&mut self, most: usize, bytes: usize) -> usize {
+        let sizes: Vec<usize> = self.entries.iter().flat_map(|entry| pictures(&entry.message)).collect();
+        if sizes.len() <= most && sizes.iter().sum::<usize>() <= bytes {
+            return 0;
+        }
+        let (mut kept, mut size) = (0, 0);
+        for next in sizes.iter().rev() {
+            size += next;
+            // The newest stays in any case. Whoever sent it wants an answer to it.
+            if kept > 0 && (kept >= most / 2 || size > bytes / 2) {
+                break;
+            }
+            kept += 1;
+        }
+        let mut left = sizes.len() - kept;
+        let gone = left;
+        const OLD: &str =
+            "[An older picture was here. It was left out to make room. Read its file again if you need it.]";
+        for entry in &mut self.entries {
+            if left == 0 {
+                break;
+            }
+            if !has_picture(&entry.message) {
+                continue;
+            }
+            let instead = |left: &mut usize| left.checked_sub(1).map(|rest| *left = rest).is_some();
+            for part in &mut Arc::make_mut(&mut entry.message).parts {
+                match part {
+                    Part::Image { .. } if instead(&mut left) => *part = Part::Text { text: OLD.into() },
+                    Part::ToolResult(result) => {
+                        for content in &mut result.content {
+                            if matches!(content, ToolContent::Image { .. }) && instead(&mut left) {
+                                *content = ToolContent::Text { text: OLD.into() };
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            entry.tokens = estimate_message(&entry.message);
+        }
+        if gone > 0 {
+            self.counted = None;
+        }
+        gone
+    }
+
+    /// Whether a line stands in what a tool gave back.
+    pub fn is_in_results(&self, line: &str) -> bool {
+        let results = self.entries.iter().rev().flat_map(|entry| &entry.message.parts);
+        let mut texts = results.filter_map(|part| {
+            if let Part::ToolResult(result) = part { Some(&result.content) } else { None }
+        });
+        texts.any(|contents| {
+            contents
+                .iter()
+                .any(|content| matches!(content, ToolContent::Text { text } if text.contains(line)))
+        })
+    }
+
+    /// Takes out the results of the last calls, which no provider has accepted yet. `None` when
+    /// the last message is no result.
+    pub fn withhold_last(&mut self) -> Option<Withheld> {
+        let at = self.entries.iter().rposition(|entry| entry.message.role != Role::User)?;
+        let entry = self.entries.get_mut(at).filter(|entry| entry.message.role == Role::Tool)?;
+        let was = Arc::clone(&entry.message);
+        let calls: Vec<String> = was
+            .parts
+            .iter()
+            .filter_map(
+                |part| if let Part::ToolResult(result) = part { Some(result.call_id.clone()) } else { None },
+            )
+            .collect();
+        Arc::make_mut(&mut entry.message).withhold(&calls);
+        entry.tokens = estimate_message(&entry.message);
+        Some(Withheld { calls, at, was })
+    }
+
+    /// They were not what the provider refused.
+    pub fn give_back(&mut self, withheld: Withheld) {
+        if let Some(entry) = self.entries.get_mut(withheld.at) {
+            entry.tokens = estimate_message(&withheld.was);
+            entry.message = withheld.was;
+        }
+    }
+
+    /// The names of the tools behind these calls, each once.
+    pub fn tools_of(&self, calls: &[String]) -> Vec<String> {
+        let made = self.entries.iter().rev().flat_map(|entry| entry.message.tool_calls());
+        let names: BTreeSet<&str> =
+            made.filter(|call| calls.contains(&call.id)).map(|call| call.name.as_str()).collect();
+        names.into_iter().map(str::to_owned).collect()
+    }
+
     /// The number of the event of the first message from `place` on.
     pub fn number_from(&self, place: usize) -> Option<u64> {
         self.entries.get(place..)?.iter().find_map(|entry| entry.number)
@@ -231,6 +339,21 @@ impl History {
     pub fn messages(&self) -> Vec<Arc<Message>> {
         self.entries.iter().map(|entry| Arc::clone(&entry.message)).collect()
     }
+}
+
+/// The sizes of the pictures in a message, as they are sent.
+fn pictures(message: &Message) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    for part in &message.parts {
+        match part {
+            Part::Image { data, .. } => sizes.push(data.len()),
+            Part::ToolResult(result) => sizes.extend(result.content.iter().filter_map(|content| {
+                if let ToolContent::Image { data, .. } = content { Some(data.len()) } else { None }
+            })),
+            _ => {}
+        }
+    }
+    sizes
 }
 
 fn has_picture(message: &Message) -> bool {

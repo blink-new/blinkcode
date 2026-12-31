@@ -63,7 +63,7 @@ pub use ports::{
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
-pub use session::{Agents, Resume, Session, SessionOptions};
+pub use session::{Agents, EarlierAgent, Resume, Session, SessionOptions};
 
 /// Locks without caring whether another thread panicked: the data is still whole, because
 /// nothing here panics between two related changes.

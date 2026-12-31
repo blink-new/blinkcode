@@ -202,7 +202,16 @@ fn show(
         out::note("Something was still running and has been stopped.");
     }
     runtime.shutdown_background();
-    let Over { exit, again } = over.ok().and_then(Result::ok).unwrap_or_default();
+    let Over { exit, again, cut_off } = over.ok().and_then(Result::ok).unwrap_or_default();
+    match cut_off {
+        0 => {}
+        1 => out::note(
+            "One agent was still at work and has been stopped. What it did stays, and it can go on later.",
+        ),
+        many => out::note(&format!(
+            "{many} agents were still at work and have been stopped. What they did stays, and they can go on later."
+        )),
+    }
     if let Some(id) = again.filter(|_| matches!(ended, Ok(Ended::Left))) {
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
@@ -223,11 +232,13 @@ struct Over {
     exit: Exit,
     /// The session to come back to, when anything was said in it.
     again: Option<String>,
+    /// Agents that were at work and end with the session.
+    cut_off: usize,
 }
 
 impl Default for Over {
     fn default() -> Self {
-        Self { exit: Exit::Done, again: None }
+        Self { exit: Exit::Done, again: None, cut_off: 0 }
     }
 }
 
@@ -244,7 +255,7 @@ async fn relay(
             inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
             // The person reads it, and leaves when they want to.
             while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-            return Over { exit, again: None };
+            return Over { exit, again: None, cut_off: 0 };
         }
     };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
@@ -252,11 +263,12 @@ async fn relay(
     inbox.hold(held);
     let (tell, told) = watch::channel(facts.clone());
     tokio::spawn(own_line::keep(config, told, inbox.clone()));
-    let mut is_leaving = false;
+    let (mut is_leaving, mut cut_off) = (false, 0);
     loop {
         tokio::select! {
             event = session.next_event() => match event {
                 Some(event) => {
+                    cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     if facts.event(&event) {
                         tell.send_replace(facts.clone());
                     }
@@ -278,5 +290,5 @@ async fn relay(
         }
     }
     inbox.close();
-    Over { exit: Exit::Done, again: id.filter(|_| was_used) }
+    Over { exit: Exit::Done, again: id.filter(|_| was_used), cut_off }
 }

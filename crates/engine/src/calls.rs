@@ -181,6 +181,9 @@ impl AgentHost {
         };
         let mut before = self.before_call(&ready, &access, &cancel).await;
         if let Some(reason) = before.block {
+            if let Access::Write { paths } = &access {
+                lock(&self.touched).wrote(paths, false);
+            }
             let text = format!("A hook of the person refused this call, so it was not run. {reason}");
             return self.finish(&id, refused(text), Duration::ZERO, None);
         }
@@ -198,10 +201,14 @@ impl AgentHost {
                 }
             }
         }
+        let written = if let Access::Write { paths } = &access { paths.clone() } else { Vec::new() };
         contained::break_for_a_test("check", self.id.as_deref());
         match self.permit(&ready, &access, before.permission, &cancel).await {
             Ok(confinement) => context.confinement = confinement,
-            Err(refusal) => return self.finish(&id, refusal, Duration::ZERO, None),
+            Err(refusal) => {
+                lock(&self.touched).wrote(&written, false);
+                return self.finish(&id, refusal, Duration::ZERO, None);
+            }
         }
         // The question may have been open for an hour, and Esc may have come with the answer.
         if cancel.is_cancelled() {
@@ -219,8 +226,14 @@ impl AgentHost {
         let started = Instant::now();
         let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed();
+        if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
+            (&access, &outcome)
+        {
+            lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
+        }
         self.note_evidence(&access, &outcome, began, watch).await;
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
+        lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
         if !result.is_error {
             self.tell_instructions(&touched, &mut result).await;
@@ -286,6 +299,7 @@ impl AgentHost {
                     Some(watch) => blocking(move || watch.finish()).await,
                     None => 0,
                 };
+                lock(&self.touched).ran(changed);
                 match outcome {
                     // Whoever only looks works in a folder that can't be written, and tests can fail
                     // for that reason alone.
