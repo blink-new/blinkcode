@@ -2,15 +2,19 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "a test may stop at the first surprise")]
 
-use std::{path::Path, process::Stdio};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
 
 mod support;
+#[cfg(target_os = "linux")]
+use support::calls::GO;
 use support::{
     Ended, Stage,
-    calls::{GO, plan, results},
+    calls::{plan, results},
 };
 
 const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
