@@ -1364,7 +1364,9 @@ impl App {
         let [own, ours] = &self.kinds;
         let is_file = |name: &str| files.iter().any(|file| file.strip_suffix('/').unwrap_or(file) == name);
         let item = |(name, about): &(String, String)| {
+            // Its first sentence. The others are for the model, on when to use it.
             let about = text::prose(about.lines().next().unwrap_or_default());
+            let about = about.split_once(". ").map_or(&*about, |(first, _)| first).trim_end_matches('.');
             Item::new(text::exact(name), format!("agent   {about}")).that_wants_more(true)
         };
         let free = own.iter().filter(|(name, _)| !is_file(name));

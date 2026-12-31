@@ -150,7 +150,7 @@ fn an_agent_is_named_like_a_file() {
     let mut person = Person::with_agents(0);
     let kind = |name: &str, about: &str| (name.to_owned(), about.to_owned());
     let own = ["reviewer", "designer", "planner", "tester", "ui-critic", "docs"]
-        .map(|name| kind(name, "Does it well.\nWith care."));
+        .map(|name| kind(name, "Does it well. Use it often.\nWith care."));
     person.app.set_kinds([own.to_vec(), vec![kind("explore", "Finds things.")]]);
     let offers = |person: &mut Person, words: &str, files: &[&str]| {
         person.app.take_effects();
@@ -165,14 +165,14 @@ fn an_agent_is_named_like_a_file() {
     let list = offers(&mut person, "@", &["src/main.rs", "README.md"]);
     let at = |list: &str, words: &str| list.lines().position(|row| row.contains(words));
     assert!(at(&list, "reviewer") < at(&list, "src/main.rs") && at(&list, "reviewer").is_some(), "{list}");
-    assert!(list.contains("agent   Does it well.") && !list.contains("With care"), "{list}");
+    assert!(list.contains("agent   Does it well") && !list.contains("Use it often"), "{list}");
     assert!(!list.contains("tester") && !list.contains("explore"), "a few are enough: {list}");
 
     let list = offers(&mut person, "te", &["src/test.rs"]);
     assert!(list.contains("tester") && !list.contains("designer"), "{list}");
     person.press(Code::Tab);
     assert!(person.screen().contains("@tester") && !person.screen().contains("Does it well"));
-    assert!(offers(&mut person, "@exp", &["src/export.rs"]).contains("Finds things."));
+    assert!(offers(&mut person, "@exp", &["src/export.rs"]).contains("Finds things"));
     // `@` mostly means a file, so only a name that begins like that stands before them.
     person.press(Code::Escape);
     let list = offers(&mut person, " @cri", &["src/critical.rs"]);

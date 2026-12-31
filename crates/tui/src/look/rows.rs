@@ -120,15 +120,17 @@ impl Tool {
 
     /// Who works on it stands before what came of it, as far as what it is about keeps some room.
     fn with_worker(&self, width: usize) -> Cow<'_, Line> {
-        let room = width.saturating_sub(VERBS + self.result.width() + 2);
-        let about = text::width(&self.object).min(LEAST_ABOUT);
+        let result = if self.result.is_empty() { 0 } else { GAP.len() + self.result.width() };
+        let room = width.saturating_sub(VERBS + result);
+        // Two blank ones stand between them.
+        let about = text::width(&self.object).min(LEAST_ABOUT) + 2;
         let kind = self.worker.split(" · ").next().unwrap_or_default();
-        let fits = |worker: &&str| !worker.is_empty() && about + GAP.len() + text::width(worker) < room;
+        let fits = |worker: &&str| !worker.is_empty() && about + text::width(worker) <= room;
         let Some(worker) = [&*self.worker, kind].into_iter().find(fits) else {
             return Cow::Borrowed(&self.result);
         };
         let mut line = Line::new(worker, SOFT);
-        if !self.result.is_empty() {
+        if result > 0 {
             line.push(GAP, TEXT);
             line.push_line(&self.result);
         }
