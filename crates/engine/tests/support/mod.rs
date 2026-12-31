@@ -117,6 +117,12 @@ impl Script {
         self
     }
 
+    pub fn with_usage(mut self, usage: Usage, cost: Option<Cost>) -> Self {
+        self.events.retain(|event| !matches!(event, ModelEvent::Usage { .. }));
+        self.events.push(ModelEvent::Usage { usage, cost });
+        self
+    }
+
     pub fn then_hang(mut self) -> Self {
         self.then = Then::Hang;
         self
