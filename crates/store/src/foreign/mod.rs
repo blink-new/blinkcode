@@ -63,6 +63,9 @@ pub struct Homes {
     pub codex: Option<PathBuf>,
     /// `~/.local/share/opencode`, below `XDG_DATA_HOME` when that is set.
     pub opencode: Option<PathBuf>,
+    /// Where a copy of a database is put for a moment. No command may reach it, because the copy
+    /// holds what was said in other folders too. Absent, it is the folder for temporary files.
+    pub scratch: Option<PathBuf>,
 }
 
 /// A session of another agent, for a list beside ours.
@@ -183,6 +186,7 @@ impl Homes {
             opencode: folder("XDG_DATA_HOME")
                 .or_else(|| below(".local/share"))
                 .map(|data| data.join("opencode")),
+            scratch: None,
         }
     }
 
@@ -197,7 +201,7 @@ impl Homes {
             all.extend(codex::sessions(home, project, limit));
         }
         if let Some(home) = &self.opencode {
-            all.extend(opencode::sessions(home, project, limit));
+            all.extend(opencode::sessions(home, project, limit, self.scratch.as_deref()));
         }
         all.sort_by(|a, b| b.used_at.cmp(&a.used_at).then_with(|| a.id.cmp(&b.id)));
         all.truncate(limit);
@@ -209,7 +213,7 @@ impl Homes {
 
     /// What it was about and how it ended, without any call to a model.
     pub fn summary(&self, of: &ForeignSession) -> Result<ForeignSummary> {
-        let story = read(of)?;
+        let story = read(of, self.scratch.as_deref())?;
         let still_open = match of.agent {
             Agent::ClaudeCode => {
                 self.claude_code.as_ref().and_then(|home| claude_code::is_open(home, &of.id))
@@ -223,6 +227,11 @@ impl Homes {
 }
 
 impl Store {
+    /// A folder of ours that commands can't see.
+    pub(super) fn scratch(&self) -> PathBuf {
+        self.data().join("cache")
+    }
+
     /// Turn a session of another agent into one of ours that can go on where it stopped, in
     /// the folder of `new`. The original is not touched. Bringing in the same one twice goes
     /// on with the first, unless it has grown.
@@ -235,7 +244,7 @@ impl Store {
         new: NewSession,
         hide: &dyn Fn(&str) -> String,
     ) -> Result<(SessionWriter, ImportReport)> {
-        let mut story = read(from)?;
+        let mut story = read(from, Some(&self.scratch()))?;
         story.hide(hide);
         let mut report = story.report();
         let imported = Imported { agent: from.agent.id().into(), id: from.id.clone(), used_at: from.used_at };
@@ -254,11 +263,11 @@ impl Store {
     }
 }
 
-fn read(session: &ForeignSession) -> Result<Story> {
+fn read(session: &ForeignSession, scratch: Option<&Path>) -> Result<Story> {
     let story = match session.agent {
         Agent::ClaudeCode => claude_code::read(&session.path),
         Agent::Codex => codex::read(&session.path),
-        Agent::OpenCode => opencode::read(&session.path, &session.id),
+        Agent::OpenCode => opencode::read(&session.path, &session.id, scratch),
     }?;
     if story.is_empty() {
         let reason = "there is no conversation in it".into();

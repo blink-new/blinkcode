@@ -1,6 +1,7 @@
 //! All sessions of this person.
 
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -8,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 use crate::{
@@ -156,6 +157,57 @@ impl Store {
     pub fn latest(&self, project: &ProjectId) -> Result<Option<SessionSummary>> {
         let query = ListQuery { project: Some(project.clone()), limit: 1, ..ListQuery::default() };
         Ok(self.list(&query)?.sessions.pop())
+    }
+
+    /// The same by the files alone, for numbers that have to be right. The index may lack a session,
+    /// or know only its beginning, when a program was killed or another one was busy with it.
+    pub fn latest_file(&self, project: &ProjectId) -> Option<SessionSummary> {
+        let mut query = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+        loop {
+            let mut page = self.index.list_files(&query, 1);
+            let last = page.sessions.pop()?;
+            // A list names one that can't be read. Its numbers are not zero but unknown.
+            if !(last.damaged && last.events == 0) {
+                return Some(last);
+            }
+            query.after = Some(page.next?);
+        }
+    }
+
+    /// Every session whose file changed since then, the archived and deleted ones too. By the files
+    /// alone, like [`latest_file`](Self::latest_file). What can't be read is an error in its place:
+    /// a session, or a folder with who knows how many.
+    pub fn changed_since(
+        &self,
+        since: u64,
+    ) -> Result<impl Iterator<Item = Result<(ProjectId, SessionReader)>>> {
+        let sessions = self.sessions();
+        entries(&sessions)?;
+        // A disk may keep a time in steps of two seconds, and only whole files are left out here.
+        let since = UNIX_EPOCH + Duration::from_millis(since.saturating_sub(60_000));
+        let files = project::folders(&sessions).into_iter().flat_map(move |project| {
+            let folder = sessions.join(project.as_str());
+            let (names, unread) = match entries(&folder) {
+                Ok(names) => (names, None),
+                Err(error) => (Vec::new(), Some(Err(error))),
+            };
+            let ids = names.into_iter().filter_map(move |entry| {
+                let id: SessionId = entry.file_name().to_str()?.strip_suffix(".jsonl")?.parse().ok()?;
+                let changed = entry.metadata().and_then(|meta| meta.modified());
+                let wanted = changed.map_or(true, |changed| changed >= since);
+                wanted.then(|| Ok((project.clone(), Paths::new(folder.clone(), id))))
+            });
+            ids.chain(unread)
+        });
+        // Somebody may have copied a whole folder. That is still one session.
+        let mut seen = HashSet::new();
+        Ok(files.filter_map(move |file| {
+            let read = file.and_then(|(project, paths)| Ok((project, SessionReader::open(paths)?)));
+            match &read {
+                Ok((_, reader)) if !seen.insert(reader.id().clone()) => None,
+                _ => Some(read),
+            }
+        }))
     }
 
     /// Find a session by its id, the beginning of its id, its name, or the path of its file.
@@ -438,22 +490,24 @@ impl Store {
     /// The same, into a new file. Never overwrites one, and leaves no half file behind.
     pub fn export_to(&self, id: &SessionId, options: &ExportOptions, path: &Path) -> Result<()> {
         let failed = |e: io::Error| StoreError::io(path)(e);
-        // Taking the name first keeps it from everybody else, and a link in its place counts
-        // as a file that exists.
-        drop(fsio::private_file().write(true).create_new(true).open(path).map_err(failed)?);
-        let temporary = fsio::temporary_beside(path).map_err(failed)?;
+        // A link in its place counts as a file that exists.
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(failed(io::ErrorKind::AlreadyExists.into()));
+        }
+        // Written among our own files first, where no command can put another folder in its way.
+        let temporary =
+            self.sessions().join(format!(".export-{}", fsio::hex(&fsio::random::<8>().map_err(failed)?)));
         let write = || {
             let file = fsio::private_file().write(true).create_new(true).open(&temporary).map_err(failed)?;
             let mut file = io::BufWriter::new(file);
             self.export(id, options, &mut file)?;
-            file.flush().and_then(|()| file.get_ref().sync_all()).map_err(failed)?;
+            file.flush().map_err(failed)?;
             drop(file);
-            fs::rename(&temporary, path).map_err(failed)
+            crate::changes::put_new_file(path, &temporary).map_err(failed)
         };
-        write().inspect_err(|_| {
-            let _ = fs::remove_file(&temporary);
-            let _ = fs::remove_file(path);
-        })
+        let done = write();
+        let _ = fs::remove_file(&temporary);
+        done
     }
 
     /// Bring in a JSON export, made here or on another machine, as a new session.
@@ -485,6 +539,14 @@ impl Store {
     /// bytes that are free now. Run it in the background.
     pub fn clean_changes(&self, journal: &ChangeJournal) -> Result<u64> {
         journal.clean(&|id| id.parse().is_ok_and(|id| self.locate(&id).is_ok()))
+    }
+}
+
+/// What is in a folder. One that isn't there is empty.
+fn entries(folder: &Path) -> Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(folder).and_then(Iterator::collect) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        found => found.map_err(StoreError::io(folder)),
     }
 }
 

@@ -27,7 +27,7 @@ use ignore::{
 
 use super::{
     ChangeLimits, UncoveredReason,
-    place::{Kind, Stat, is_only_online, is_temporary, kind_of, stat_of},
+    place::{Kind, Stat, is_only_online, is_temporary, kind_of, read_some, stat_of},
 };
 
 #[derive(Debug, Clone)]
@@ -151,14 +151,23 @@ fn above(root: &Path) -> Option<Arc<Ignored>> {
     outside[..=top].iter().rev().fold(None, |above, folder| Some(ignore_files(folder, above)))
 }
 
+/// Longer lists of what to ignore are nobody's.
+const LONGEST_LIST: u64 = 1 << 20;
+
 fn ignore_files(folder: &Path, above: Option<Arc<Ignored>>) -> Arc<Ignored> {
     let mut builder = GitignoreBuilder::new(folder);
     let mut any = false;
     for name in [".gitignore", ".git/info/exclude"] {
         let path = folder.join(name);
         // Never wait for a pipe that somebody put there.
-        if fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() < 1 << 20) {
-            any |= builder.add(path).is_none();
+        let Some(text) =
+            read_some(&path, LONGEST_LIST).ok().filter(|text| (text.len() as u64) < LONGEST_LIST)
+        else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&text).trim_start_matches('\u{feff}').lines() {
+            // A line that makes no sense is passed over, as Git does.
+            any |= builder.add_line(Some(path.clone()), line).is_ok();
         }
     }
     match (any, above) {

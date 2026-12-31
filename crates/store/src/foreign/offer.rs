@@ -47,6 +47,7 @@ impl Store {
         homes: &Homes,
         folder: &Path,
     ) -> Option<(ForeignSession, ForeignSummary)> {
+        let homes = Homes { scratch: homes.scratch.clone().or(Some(self.scratch())), ..homes.clone() };
         let now = fsio::now_ms();
         let real = |path: &Path| project::real(path).unwrap_or_else(|_| path.to_owned());
         let here = real(folder);

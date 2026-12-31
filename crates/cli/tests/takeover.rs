@@ -429,6 +429,7 @@ fn offered(stage: &Stage) -> Option<String> {
         claude_code: home(".claude"),
         codex: home(".codex"),
         opencode: home(".local/share/opencode"),
+        ..Homes::default()
     };
     let store = Store::open(stage.home.path().join("blinkcode/data")).unwrap();
     store.unfinished_elsewhere(&homes, stage.project.path()).map(|(session, _)| session.key())

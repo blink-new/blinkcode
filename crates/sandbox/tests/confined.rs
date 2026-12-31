@@ -141,8 +141,9 @@ async fn the_shared_temporary_folder_is_open_but_not_what_is_private_in_it() {
     // only the other one is tried, since the tests that run now are using ours.
     let own = ground.inside("dirname $(cd $TMPDIR && pwd -P)").await.ok();
     let shared = std::path::PathBuf::from(own.trim());
-    let other = shared.with_extension(format!("other-{}", std::process::id()));
-    let moved = other.with_extension("moved");
+    // Names of this process alone: `mv` puts it into a folder that is there already.
+    let [other, moved] =
+        ["other", "moved"].map(|what| shared.with_extension(format!("{what}-{}", std::process::id())));
     let away = |from: &Path| format!("mv {} {}", from.display(), moved.display());
     std::fs::create_dir(&other).unwrap();
     ground.inside(&away(&other)).await.ok();

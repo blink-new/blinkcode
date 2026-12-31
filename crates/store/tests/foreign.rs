@@ -69,7 +69,12 @@ impl Case {
     fn new() -> Self {
         let place = Place::new();
         let home = |name: &str| Some(place.dir.path().join(name));
-        let homes = Homes { claude_code: home("claude"), codex: home("codex"), opencode: home("opencode") };
+        let homes = Homes {
+            claude_code: home("claude"),
+            codex: home("codex"),
+            opencode: home("opencode"),
+            scratch: None,
+        };
         for home in [&homes.claude_code, &homes.codex, &homes.opencode].into_iter().flatten() {
             fs::create_dir(home).unwrap();
         }
@@ -627,11 +632,17 @@ fn an_opencode_database_is_read_and_never_touched() {
         )
         .unwrap();
     }
-    let homes = Homes { opencode: Some(killed.clone()), ..Homes::default() };
+    // The copy that this takes is made where we say, and is gone afterwards.
+    let scratch = case.place.dir.path().join("scratch");
+    let homes = Homes { opencode: Some(killed.clone()), scratch: Some(scratch.clone()), ..Homes::default() };
     let before = picture(&killed);
     let found = homes.sessions(None, 5);
     assert_eq!(homes.summary(&found[0]).unwrap().prompts.len(), 1);
     assert!(picture(&killed) == before);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    fs::remove_dir(&scratch).unwrap();
+    fs::write(&scratch, "in the way").unwrap();
+    assert!(homes.summary(&found[0]).is_err(), "it was copied somewhere else");
 
     // Undone messages are not part of it, and closed it is one file.
     db.execute(

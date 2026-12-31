@@ -44,7 +44,8 @@ pub enum Message {
     },
     /// Earlier prompts have been read.
     History(Vec<String>),
-    Models(Vec<Choice>),
+    /// With true when better ones are on their way.
+    Models(Vec<Choice>, bool),
     Look(Look),
     StatusLine(String),
     /// The change that a question asks about.

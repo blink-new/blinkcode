@@ -645,11 +645,28 @@ impl App {
     }
 
     /// The models to choose from, best known first.
-    pub fn set_models(&mut self, models: Vec<commands::Choice>) {
-        self.models = models;
+    pub fn set_models(&mut self, models: Vec<commands::Choice>, more_come: bool) {
+        (self.models, self.more_models_come) = (models, more_come);
+        if !is("model", self.command_name()) {
+            return;
+        }
+        // In the first session of all they arrive a moment after the start, and somebody waits.
+        let open = self.menu.as_ref().filter(|menu| menu.kind == Kind::Argument);
+        match open.map(|menu| menu.query.clone()) {
+            Some(query) => self.look_for(query, false),
+            None if self.menu.is_none() && self.draft.text().ends_with(' ') => {
+                self.complete(Key::new(Code::Char(' ')));
+            }
+            None => {}
+        }
     }
 
     fn search(&mut self, query: String) {
+        self.look_for(query, true);
+    }
+
+    /// `is_new` is false when the same words are looked for in a new list.
+    fn look_for(&mut self, query: String, is_new: bool) {
         let Some(menu) = &mut self.menu else { return };
         menu.query.clone_from(&query);
         self.asked += 1;
@@ -686,10 +703,14 @@ impl App {
         // Enter right away changes nothing.
         let name = self.command_name();
         let in_use = is_choice.then(|| all.iter().position(|item| self.is_in_use(name, &item.label)));
+        let more_come = is("model", name) && self.more_models_come;
         if let Some(menu) = &mut self.menu {
             menu.holds(all.len());
-            menu.show(order.into_iter().map(|index| all[index].clone()).collect(), true);
-            menu.selected = in_use.flatten().unwrap_or(0);
+            menu.grows(more_come);
+            menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
+            if !menu.has_moved() {
+                menu.selected = in_use.flatten().unwrap_or(0);
+            }
         }
     }
 

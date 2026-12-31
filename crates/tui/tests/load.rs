@@ -267,7 +267,8 @@ mod live {
             let mut times: Vec<_> = (0..21)
                 .map(|_| {
                     let terminal = start(&format!("{SESSIONS}/first-start.jsonl"), answers.clone());
-                    terminal.wait_for("Ask for anything").unwrap()
+                    terminal.wait_for("Ask for anything").unwrap();
+                    terminal.elapsed()
                 })
                 .collect();
             times.sort();

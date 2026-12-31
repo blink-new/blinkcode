@@ -388,7 +388,8 @@ fn nothing_is_written_outside_what_was_allowed() {
         std::os::unix::fs::symlink(outside.join("secret"), work.root.join("link")).unwrap();
         std::os::unix::fs::symlink(outside.join("nothing"), work.root.join("dangling")).unwrap();
         std::os::unix::fs::symlink("loop", work.root.join("loop")).unwrap();
-        work.journal.read(&work.root.join("link")).unwrap();
+        // Whoever may read it names the file itself, as the tools do.
+        assert!(work.journal.read(&work.root.join("link")).is_err());
         assert!(refuse(work.root.join("link")).contains("outside"));
         refuse(work.root.join("way/secret"));
         refuse(work.root.join("way/new"));
@@ -405,6 +406,13 @@ fn nothing_is_written_outside_what_was_allowed() {
     work.journal.read(&real).unwrap();
     work.write(vec![(real.clone(), Some("changed"))]).unwrap();
     assert_eq!(fs::read_to_string(&real).unwrap(), "changed");
+    // It was for one call. The next one can have the same id, and so can one of another agent.
+    assert!(work.write(vec![(real.clone(), Some("again"))]).unwrap_err().contains("outside"));
+    work.journal.allow("call", vec![real.clone()]);
+    let other = work.journal.for_agent(Some("a1"));
+    other.read(&real).unwrap();
+    let change = FileChange { path: real.clone(), content: Some(b"theirs".to_vec()) };
+    assert!(other.apply("call", vec![change]).is_err());
     work.back(prompt);
     assert_eq!(fs::read_to_string(&real).unwrap(), "keep");
 }
@@ -1168,4 +1176,40 @@ fn a_folder_without_files_is_named_and_goes() {
     assert_eq!(names, ["empty", "empty/inside", "full/a.txt"]);
     work.back(prompt);
     assert!(!work.exists("empty") && !work.exists("full"));
+}
+
+/// A project in `Café`, asked for in another spelling. A Mac takes both for the same folder, in
+/// upper and lower case too, and names what is open as it is on the disk.
+#[test]
+fn a_project_with_an_accent_works_in_every_spelling() {
+    let place = Place::new();
+    let made = place.dir.path().join("Cafe\u{301}");
+    fs::create_dir_all(made.join("Sub")).unwrap();
+    fs::write(made.join("Sub/Note.txt"), "one").unwrap();
+    let spellings: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[("Cafe\u{301}", "Sub/Note.txt"), ("Caf\u{e9}", "Sub/Note.txt"), ("caf\u{e9}", "sub/note.TXT")]
+    } else {
+        &[("Cafe\u{301}", "Sub/Note.txt")]
+    };
+    for (folder, name) in spellings {
+        let root = place.dir.path().join(folder);
+        let session = place.store.create(new_in(&root)).unwrap();
+        add(&session, started(&root));
+        let journal = place.store.journal(&session, vec![root.clone()], ChangeLimits::default()).unwrap();
+        let prompt = add(&session, user("do it"));
+        let path = root.join(name);
+        assert_eq!(journal.read(&path).unwrap(), b"one", "{folder}");
+        let changes = [(path, "two"), (root.join("\u{c9}t\u{e9}/new.txt"), "new")];
+        let changes = changes.map(|(path, text)| FileChange { path, content: Some(text.into()) });
+        journal.apply("call", changes.into()).unwrap();
+        let watch = journal.watch_command("call2", "rm", LONG).unwrap();
+        watch.nobody_else().unwrap();
+        fs::remove_dir_all(root.join("Sub")).unwrap();
+        watch.finish().unwrap();
+        let plan = journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert!(plan.conflicts.is_empty(), "{folder}: {:?}", plan.conflicts);
+        journal.rewind(&plan, OnConflict::Stop).unwrap();
+        assert_eq!(fs::read(made.join("Sub/Note.txt")).unwrap(), b"one", "{folder}");
+        assert_eq!(fs::read_dir(&made).unwrap().count(), 1, "{folder}");
+    }
 }
