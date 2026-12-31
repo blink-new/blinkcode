@@ -117,7 +117,15 @@ impl App {
                 let rows = server.rows(*selected, *scroll, armed, place.width, height);
                 frame::card(screen, place, bottom, rows, (*selected, count))
             }
-            _ if self.agent_list.is_some() => self.draw_agent_filter(screen, place, bottom),
+            _ if self.agent_list.is_some() => {
+                let first = if self.is_inline || screen.rows() < HIGH { 0 } else { 4 };
+                if self.draw_side(screen, place, first, bottom) {
+                    self.draw_header(screen, place);
+                    self.places.spots.clear();
+                    return self.places.transcript = (first, 0);
+                }
+                self.draw_agent_filter(screen, place, bottom)
+            }
             _ if self.reading.is_some() => self.draw_reading(screen, place, bottom),
             _ => self.draw_prompt(screen, place, bottom, false),
         };

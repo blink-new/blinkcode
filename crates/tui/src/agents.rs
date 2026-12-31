@@ -117,7 +117,33 @@ impl Agents {
         self.all.is_empty()
     }
 
-    fn group(agent: &Agent, waiting: &[String]) -> Group {
+    /// All of them, by when they started, so that none moves when another ends.
+    pub fn in_order(&self) -> &[Agent] {
+        &self.all
+    }
+
+    /// The next one beside the marked one.
+    pub fn step_aside(&self, list: &mut AgentList, by: isize) {
+        let at = self.all.iter().position(|agent| Some(&agent.id) == list.marked.as_ref()).unwrap_or(0);
+        let at = at.saturating_add_signed(by).min(self.all.len().saturating_sub(1));
+        list.marked = self.all.get(at).map(|agent| agent.id.clone());
+    }
+
+    /// `3 agents   2 working   1 done`
+    pub fn totals(&self, waiting: &[String]) -> Line {
+        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
+        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
+            let count = self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
+            if count > 0 {
+                let name = group.name().to_lowercase();
+                let name = if count > 1 { name.replace("needs", "need") } else { name };
+                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
+            }
+        }
+        title
+    }
+
+    pub fn group(agent: &Agent, waiting: &[String]) -> Group {
         match &agent.ended {
             _ if waiting.contains(&agent.id) => Group::NeedsYou,
             None => Group::Working,
@@ -152,18 +178,7 @@ impl Agents {
         let listed = self.listed(list, waiting, now);
         let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
         let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
-        let count =
-            |group: Group| self.all.iter().filter(|agent| Self::group(agent, waiting) == group).count();
-        let mut title = Line::new(&format::plural(self.all.len(), "agent", "agents"), TEXT.bold());
-        for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
-            let count = count(group);
-            if count > 0 {
-                let name = group.name().to_lowercase();
-                let name = if count > 1 { name.replace("needs", "need") } else { name };
-                title.push(&format!("   {count} {name}"), if group == Group::NeedsYou { WARN } else { SOFT });
-            }
-        }
-        let mut rows = vec![title, Line::default()];
+        let mut rows = vec![self.totals(waiting), Line::default()];
         // A row, the agent on it, and its mark.
         type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
         let mut body: Vec<Row<'_>> = Vec::new();
@@ -232,17 +247,22 @@ impl Agent {
 
     /// `no answer for 4m 00s`, when the model that works for it says nothing. A command that runs
     /// for long, or a question that waits for the person, is something else.
-    fn silence(&self, waiting: &[String], now: u64) -> Option<String> {
+    pub fn silence(&self, waiting: &[String], now: u64) -> Option<String> {
         let silent = now.saturating_sub(self.heard);
         let waits_for_model =
             self.ended.is_none() && !waiting.contains(&self.id) && self.transcript.doing() != Doing::Working;
         (waits_for_model && silent >= SILENT_MS).then(|| format!("no answer for {}", format::elapsed(silent)))
     }
 
+    /// How long it has worked, or did.
+    pub fn took(&self, now: u64) -> u64 {
+        self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started)
+    }
+
     /// Name, what it does or did, how long, what it cost.
     /// `names` is as wide as the longest name on the list, as far as there is room.
     fn line(&self, waiting: &[String], names: usize, width: usize, now: u64) -> Line {
-        let took = self.ended.as_ref().map_or(now, |(at, ..)| *at).saturating_sub(self.started);
+        let took = self.took(now);
         let right = if width < 40 {
             format!(" {}", format::elapsed(took))
         } else {

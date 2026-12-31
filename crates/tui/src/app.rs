@@ -383,6 +383,8 @@ struct Places {
     areas: Vec<Area>,
     /// The page to choose a model on.
     has_models: bool,
+    /// Agents stand side by side.
+    has_columns: bool,
     left: usize,
     width: usize,
 }
