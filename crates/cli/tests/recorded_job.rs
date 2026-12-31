@@ -59,7 +59,7 @@ async fn the_wrong_discount_is_repaired_and_proved() {
     let stage = stage().await;
     let task = "test_prices.py fails. Please find out why and fix it.";
     // Only what the agent itself did is recorded. A review has tests of its own.
-    let settings = r#"{"review": {"auto": false}}"#;
+    let settings = r#"{"review": {"when": "never"}}"#;
     let args = ["-p", task, "--model", DEEPSEEK, "--permission-mode", "acceptEdits", "--settings", settings];
     let ended = stage.run(&[&args[..], &["--output-format", "stream-json"]].concat()).await;
     let result = ended.result();
