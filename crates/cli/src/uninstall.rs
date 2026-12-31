@@ -252,13 +252,14 @@ fn forget_secrets(secrets: &SecretPlace) -> Result<(), Failure> {
     })
 }
 
+/// What the sandbox keeps for all projects. There is none on Windows.
 #[cfg(unix)]
-fn cache_folder() -> Option<PathBuf> {
+pub fn cache_folder() -> Option<PathBuf> {
     Some(blinkcode_sandbox::cache_folder())
 }
 
 #[cfg(not(unix))]
-fn cache_folder() -> Option<PathBuf> {
+pub fn cache_folder() -> Option<PathBuf> {
     None
 }
 
