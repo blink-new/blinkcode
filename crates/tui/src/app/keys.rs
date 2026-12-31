@@ -33,6 +33,7 @@ impl App {
         if matches!(input, Input::Key(_) | Input::Paste(_) | Input::Burst(_)) {
             self.is_answering = false;
             self.said.take_if(|(_, until)| *until == UNTIL_A_KEY);
+            self.take_again();
         }
         match input {
             Input::Key(key) => self.key(key),
@@ -48,6 +49,7 @@ impl App {
             }
             Input::PasteKey => self.effects.push(Effect::TakeClipboard),
         }
+        self.second = None;
     }
 
     fn key(&mut self, key: Key) {
@@ -225,6 +227,10 @@ impl App {
 
     /// One thing at a time: stop the turn, then clear the draft, then leave.
     fn control_c(&mut self) {
+        // `/exit` asks for it while something works, and then this doesn't only stop the work.
+        if self.second == Some(Again::Leave) {
+            return self.leave("ctrl+c");
+        }
         if self.close_list() && self.questions.is_empty() {
             return;
         }
@@ -259,11 +265,10 @@ impl App {
     }
 
     fn leave(&mut self, key: &str) {
-        if self.now <= self.leaving_until {
+        if self.is_second(&Again::Leave) {
             self.commands.push(Command::Shutdown);
             self.effects.push(Effect::Quit);
         } else {
-            self.leaving_until = self.now + LEAVE_MS;
             let agents = self.agents.running();
             let what = match (self.turn.is_some(), agents) {
                 (true, 0) => "stops the work and leaves".to_owned(),
@@ -276,7 +281,7 @@ impl App {
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
-            self.say(&format!("{key} again {what}. The session can be opened again"));
+            self.ask_again(Again::Leave, &format!("{key} again {what}. The session can be opened again"));
         }
     }
 
@@ -521,10 +526,9 @@ impl App {
         if self.take_back_queue() {
             return;
         }
-        let is_second = self.now <= self.escaping_until;
-        self.escaping_until = if is_second { 0 } else { self.now + LEAVE_MS };
+        let is_second = self.is_second(&Again::Escape);
         match (self.draft.is_empty(), is_second) {
-            (false, false) => self.say("esc again clear prompt"),
+            (false, false) => self.ask_again(Again::Escape, "esc again clear prompt"),
             (false, true) => {
                 let is_own = self.draft.is_own();
                 // The same words may have been sent before.
@@ -536,10 +540,11 @@ impl App {
                 self.draft.set_own(is_own);
                 self.say("Cleared    ↑ restore");
             }
-            (true, false) if self.transcript.prompts().next().is_some() => {
-                self.say("esc again return to an earlier prompt");
+            (true, false) => {
+                let has_prompts = self.transcript.prompts().next().is_some();
+                let words = if has_prompts { "esc again return to an earlier prompt" } else { "" };
+                self.ask_again(Again::Escape, words);
             }
-            (true, false) => {}
             (true, true) => {
                 self.open_prompts();
             }
@@ -1549,7 +1554,8 @@ impl App {
     pub(super) fn asked_and_done(&mut self, done: Option<Done>) {
         let answers = match done {
             None => return,
-            Some(Done::Warn) => return self.say("esc again discard answers"),
+            Some(Done::Warn) if self.is_second(&Again::Discard) => Vec::new(),
+            Some(Done::Warn) => return self.ask_again(Again::Discard, "esc again discard answers"),
             Some(Done::Send(answers)) => answers,
             // No answer is an answer too: the model hears that, and the work goes on.
             Some(Done::Leave) => Vec::new(),

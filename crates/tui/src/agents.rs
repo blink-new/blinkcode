@@ -84,8 +84,6 @@ pub struct AgentList {
     pub filter: Composer,
     /// The mark is on an agent, not on a row: agents that come and go don't move it.
     pub marked: Option<String>,
-    /// The agent whose stop has to be confirmed.
-    pub stopping: Option<String>,
 }
 
 impl Agents {
