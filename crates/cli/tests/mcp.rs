@@ -186,7 +186,7 @@ async fn a_long_result_stays_in_its_session() {
         results
             .map(|result| {
                 let text = text_of(result);
-                text.contains(name) && !text.contains("needs") || text.contains("xxxx")
+                text.contains(name) && !text.contains("Not allowed") || text.contains("xxxx")
             })
             .collect::<Vec<_>>()
     };

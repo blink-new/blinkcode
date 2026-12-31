@@ -368,7 +368,7 @@ impl Git<'_> {
         }
         match text.strip_prefix('~') {
             Some(rest) => Some(self.places.home.as_ref()?.join(rest.strip_prefix('/')?)),
-            None => Some(paths::join(folder, text)),
+            None => paths::join(folder, text),
         }
     }
 
@@ -394,6 +394,86 @@ fn repository(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unclear> {
         }
     }
     Ok(None)
+}
+
+/// The addresses that `git push`, `git fetch` and the like talk to, from their arguments and the
+/// settings of the repository. `None` among them: it goes to one that isn't known here.
+pub(crate) fn addresses(arguments: &[String], cwd: Option<&Path>, places: &Places) -> Vec<Option<String>> {
+    let Some(command) = arguments.first() else { return Vec::new() };
+    let given = arguments.get(1).map(String::as_str);
+    let pushes = command == "push";
+    match command.as_str() {
+        "push" | "fetch" | "pull" | "ls-remote" => {}
+        "clone" => return vec![given.map(str::to_owned)],
+        "remote" if matches!(given, Some("update" | "prune")) => {}
+        "submodule" => return vec![None],
+        _ => return Vec::new(),
+    }
+    let given = given.filter(|_| command != "remote");
+    let known = cwd.and_then(|cwd| settings_with_remotes(cwd, places));
+    let Some(settings) = known else { return vec![None] };
+    let of = |section: &str, key: &str| {
+        let fits = |set: &&Setting| set.section == section && set.key == key;
+        settings
+            .iter()
+            .filter(fits)
+            .filter_map(|set| Some((set.of.clone()?, set.value.clone()?)))
+            .collect::<Vec<_>>()
+    };
+    let (addresses, for_push) = (of("remote", "url"), of("remote", "pushurl"));
+    let of_remote = |name: &str| {
+        let own = |all: &[(String, String)]| {
+            all.iter().filter(|(of, _)| of == name).map(|(_, url)| url.clone()).collect::<Vec<_>>()
+        };
+        let push = if pushes { own(&for_push) } else { Vec::new() };
+        if push.is_empty() { own(&addresses) } else { push }
+    };
+    let mut found = match given {
+        Some(name) => of_remote(name),
+        // Which one it is depends on the branch, so all of them are told.
+        None => addresses.iter().flat_map(|(name, _)| of_remote(name)).collect(),
+    };
+    if found.is_empty() {
+        // An address, or the name of nothing we see.
+        match given.filter(|given| given.contains(['/', ':'])) {
+            Some(address) => found.push(address.to_owned()),
+            None => return vec![None],
+        }
+    }
+    let (instead, instead_of_push) = (of("url", "insteadof"), of("url", "pushinsteadof"));
+    let rewritten = |address: String| {
+        let longest = |all: &[(String, String)]| {
+            let fits = all.iter().filter(|(_, before)| address.starts_with(before.as_str()));
+            fits.max_by_key(|(_, before)| before.len())
+                .map(|(after, before)| format!("{after}{}", &address[before.len()..]))
+        };
+        pushes.then(|| longest(&instead_of_push)).flatten().or_else(|| longest(&instead)).unwrap_or(address)
+    };
+    found.into_iter().map(|address| Some(rewritten(address))).collect()
+}
+
+/// The settings of this repository and of the person. `None`: some of them can't be read here.
+fn settings_with_remotes(cwd: &Path, places: &Places) -> Option<Vec<Setting>> {
+    let (_, git) = repository(cwd).ok().flatten()?;
+    let common = paths::common_folder(&git)?;
+    let home = places.home.iter().flat_map(|home| [home.join(".config/git/config"), home.join(".gitconfig")]);
+    let files = home.chain([common.join("config"), git.join("config.worktree")]);
+    let mut all = Vec::new();
+    for file in files {
+        match paths::small_text(&file) {
+            Text::Missing => {}
+            Text::Unreadable => return None,
+            Text::Is(text) => {
+                let set = read_settings(&text)?;
+                // Another file can have more of them. In the person's own settings that is seldom.
+                if file.starts_with(&common) && set.iter().any(|set| set.section.starts_with("include")) {
+                    return None;
+                }
+                all.extend(set);
+            }
+        }
+    }
+    Some(all)
 }
 
 /// The folders of submodules in Git's index, or `None` when there can be some that we don't see.
