@@ -36,7 +36,7 @@ mod windows;
 
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{
-    Action, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
+    Action, Busy, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
     Sandbox, Shell, open_hosts,
 };
 pub use facts::{CommandFacts, Place, Word};

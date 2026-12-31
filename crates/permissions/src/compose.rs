@@ -7,7 +7,7 @@
 
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::{
@@ -30,8 +30,35 @@ const OVERRIDE: [&str; 4] = [
 const VARIABLES: [&str; 4] =
     ["COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE", "COMPOSE_PATH_SEPARATOR"];
 
-/// The files with a sum of each, in order. `None`: nobody can name all of them.
-pub(crate) fn files(all: &[Judged], index: usize, places: &Places) -> Option<Vec<Unchanged>> {
+/// The files with a sum of each, in order. Without them nobody can name all of them, or a path in them leads
+/// elsewhere, and then that is told. `can_write`: whether commands in the sandbox can change what is there.
+pub(crate) fn files(
+    all: &[Judged],
+    index: usize,
+    places: &Places,
+    can_write: &dyn Fn(&Path) -> bool,
+) -> Result<Vec<Unchanged>, Option<String>> {
+    let found = named_by(all, index).ok_or(None)?;
+    if let Some((name, to)) = found.through_a_link(can_write) {
+        return Err(Some(format!("`{}` is a link that leads to {}", shown(&name, places), to.display())));
+    }
+    let one = |path: &PathBuf| {
+        let sum = deeds::sum(&deeds::content(path)?);
+        let name = shown(path, places);
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./@+~".contains(c);
+        // Half of the sum is more than anybody can hit.
+        name.chars().all(is_plain).then(|| Unchanged { name, sum: sum[..32].to_owned() })
+    };
+    found.files.iter().map(one).collect::<Option<_>>().ok_or(None)
+}
+
+/// From the project, or in full for one outside.
+fn shown(path: &Path, places: &Places) -> String {
+    let inside = places.roots.iter().find_map(|root| path.strip_prefix(root).ok());
+    inside.unwrap_or(path).display().to_string()
+}
+
+fn named_by(all: &[Judged], index: usize) -> Option<Found> {
     let part = &all[index];
     let is_alone = |(at, other): (usize, &Judged)| {
         // `export DATA=/ && docker compose up` starts something else.
@@ -45,15 +72,7 @@ pub(crate) fn files(all: &[Judged], index: usize, places: &Places) -> Option<Vec
     }
     let mut found = Found::default();
     found.look(part)?;
-    let one = |path: &PathBuf| {
-        let sum = deeds::sum(&deeds::content(path)?);
-        let shown = places.roots.iter().find_map(|root| path.strip_prefix(root).ok()).unwrap_or(path);
-        let name = shown.to_str()?.to_owned();
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./@+~".contains(c);
-        // Half of the sum is more than anybody can hit.
-        name.chars().all(is_plain).then(|| Unchanged { name, sum: sum[..32].to_owned() })
-    };
-    found.files.iter().map(one).collect()
+    Some(found)
 }
 
 fn sets_variables(part: &Judged) -> bool {
@@ -101,6 +120,8 @@ fn asked<'a>(words: &[&'a str]) -> Option<Asked<'a>> {
 #[derive(Default)]
 struct Found {
     files: BTreeSet<PathBuf>,
+    /// What they say, and the folders from which a path in them can start.
+    texts: Vec<(String, [PathBuf; 2])>,
 }
 
 impl Found {
@@ -127,20 +148,20 @@ impl Found {
             }
         };
         if asked.variables.is_empty() {
-            self.variables(&folder.join(".env"))?;
-            self.variables(&cwd.join(".env"))?;
+            self.variables(&folder.join(".env"), &folder)?;
+            self.variables(&cwd.join(".env"), &folder)?;
         }
         for file in asked.variables {
             let file = cwd.join(file);
             if !file.is_file() {
                 return None;
             }
-            self.variables(&file)?;
+            self.variables(&file, &folder)?;
         }
         files.iter().try_for_each(|file| self.compose(file, &folder))
     }
 
-    fn variables(&mut self, file: &Path) -> Option<()> {
+    fn variables(&mut self, file: &Path, folder: &Path) -> Option<()> {
         match paths::small_text(file) {
             Text::Missing => return Some(()),
             Text::Unreadable => return None,
@@ -152,10 +173,21 @@ impl Found {
                 if text.lines().map(name).any(|name| VARIABLES.contains(&name.as_str())) {
                     return None;
                 }
+                self.texts.push((text, [folder.to_owned(), file.parent()?.to_owned()]));
             }
         }
         self.files.insert(paths::real(file));
         Some(())
+    }
+
+    /// A path in them that commands in the sandbox have made a link, or can have, and where it leads. Docker
+    /// follows it, and the files are the same.
+    fn through_a_link(&self, can_write: &dyn Fn(&Path) -> bool) -> Option<(PathBuf, PathBuf)> {
+        self.texts.iter().find_map(|(text, folders)| {
+            let lines = text.lines().map(str::trim).filter(|line| !line.starts_with('#'));
+            let mut paths = lines.flat_map(paths_in);
+            paths.find_map(|path| folders.iter().find_map(|folder| link_on_the_way(folder, path, can_write)))
+        })
     }
 
     /// `folder`: what its paths start from.
@@ -164,15 +196,17 @@ impl Found {
         if !self.files.insert(paths::real(file)) {
             return Some(());
         }
-        if self.files.len() > MOST {
+        if self.files.len() > MOST || text.lines().any(goes_on_after_a_variable) {
             return None;
         }
-        for named in named_in(&text)? {
+        let named = named_in(&text)?;
+        self.texts.push((text, [folder.to_owned(), file.parent()?.to_owned()]));
+        for named in named {
             match named {
                 Named::Compose(path) => {
                     let file = folder.join(path);
                     let beside = file.parent()?.to_owned();
-                    self.variables(&beside.join(".env"))?;
+                    self.variables(&beside.join(".env"), &beside)?;
                     self.compose(&file, &beside)?;
                 }
                 Named::Build { context, file } => {
@@ -186,6 +220,57 @@ impl Found {
         }
         Some(())
     }
+}
+
+/// `${DATA}/x`: where that leads can't be seen from here. The name of an image is no path.
+fn goes_on_after_a_variable(line: &str) -> bool {
+    let line = line.trim().trim_start_matches("- ");
+    let is_path = !line.starts_with(['#']) && !line.starts_with("image:") && !line.contains("://");
+    is_path
+        && line.match_indices('$').any(|(at, _)| {
+            let rest = &line[at + 1..];
+            let after = match rest.strip_prefix('{') {
+                Some(rest) => rest.split_once('}').map_or("", |(_, after)| after),
+                None => rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_'),
+            };
+            after.starts_with('/')
+        })
+}
+
+/// Everything in a line that can be a path: with its spaces, and without.
+fn paths_in(line: &str) -> impl Iterator<Item = &str> {
+    let ends = |c: char| ":,;=\"'[]{}$".contains(c);
+    let whole = line.split(ends).map(str::trim);
+    let words = line.split(move |c: char| ends(c) || c.is_whitespace());
+    // `${DATA:-./data}`
+    let all = whole
+        .chain(words)
+        .map(|text| text.strip_prefix("- ").unwrap_or(text).trim_start_matches(['-', '?', '+']));
+    all.filter(|text| !text.is_empty() && !text.starts_with('~'))
+}
+
+/// The first link on the way to `path`, in a place that commands in the sandbox can change.
+fn link_on_the_way(
+    folder: &Path,
+    path: &str,
+    can_write: &dyn Fn(&Path) -> bool,
+) -> Option<(PathBuf, PathBuf)> {
+    let mut at = if path.starts_with('/') { PathBuf::from("/") } else { folder.to_owned() };
+    for part in Path::new(path).components() {
+        match part {
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::Normal(name) => at.push(name),
+            _ => continue,
+        }
+        let about = at.symlink_metadata().ok()?;
+        if about.is_symlink() && at.parent().is_some_and(can_write) {
+            let to = at.canonicalize().or_else(|_| at.read_link()).unwrap_or_default();
+            return Some((at, to));
+        }
+    }
+    None
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -418,7 +503,7 @@ mod tests {
             let judged = judge(&ShellParser.parse(line, &root, &places).unwrap(), &places);
             let at =
                 judged.iter().position(|part| part.path.last().is_some_and(|word| word == "up")).unwrap();
-            let files = files(&judged, at, &places)?;
+            let files = files(&judged, at, &places, &|_| true).ok()?;
             Some(files.into_iter().map(|file| file.name).collect::<Vec<_>>())
         };
         assert_eq!(of("docker compose up"), None, "there is no file");

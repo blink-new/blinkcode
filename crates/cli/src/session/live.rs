@@ -1,12 +1,15 @@
 //! The settings as they are now. A file that is saved in an editor counts at the next call.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use blinkcode_config::{Config, Sandbox, Severity};
 use blinkcode_permissions::RuleSet;
 
 /// Shared by all that ask what holds in a session.
-pub struct Live(Mutex<State>);
+pub struct Live(Mutex<State>, AtomicUsize);
 
 struct State {
     config: Arc<Config>,
@@ -16,9 +19,30 @@ struct State {
     broken: Option<String>,
 }
 
+/// Something that runs in the sandbox.
+pub struct Runs(Arc<Live>);
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        self.0.1.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Live {
     pub fn new(config: Config) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(State { config: Arc::new(config), news: Vec::new(), broken: None })))
+        let state = State { config: Arc::new(config), news: Vec::new(), broken: None };
+        Arc::new(Self(Mutex::new(state), AtomicUsize::new(0)))
+    }
+
+    /// Something begins to run in the sandbox. It counts until the answer is dropped.
+    pub fn begins(self: &Arc<Self>) -> Runs {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        Runs(Arc::clone(self))
+    }
+
+    /// Whether anything of this session runs in the sandbox.
+    pub fn is_busy(&self) -> bool {
+        self.1.load(Ordering::SeqCst) > 0
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
