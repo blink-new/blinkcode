@@ -51,6 +51,14 @@ pub enum PermissionMode {
     Bypass,
 }
 
+/// A file with code that a command runs, as it is now. A yes that lasts is for exactly that.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScriptSum {
+    /// Where it really is.
+    pub path: String,
+    pub sha256: String,
+}
+
 /// The least that a yes to a question needs. Each one covers those before it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -7,6 +7,7 @@ mod command;
 mod files;
 mod model;
 mod session;
+mod shell;
 mod tool;
 
 pub use command::{
@@ -15,4 +16,5 @@ pub use command::{
 pub use files::{FileChange, FileJournal};
 pub use model::{ModelClient, ModelError, ModelStream};
 pub use session::{AgentRequest, Isolation, SecretWish, SessionHost};
+pub use shell::shell_line;
 pub use tool::{CallSecrets, SecretWant, Tool, ToolContext, ToolError, ToolOutput};

@@ -6,12 +6,12 @@ use std::{
 };
 
 use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
-use blinkcode_protocol::{Access, AnsweredBy, PermissionMode};
+use blinkcode_protocol::{Access, AnsweredBy, PermissionMode, ScriptSum};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
-    Places, RuleSet, ShellParser,
+    Made, Places, RuleSet, ShellParser,
     deeds::{self, Deed, Facts, host},
     facts::Word,
     folders::{Folders, Most, Wanted},
@@ -19,8 +19,10 @@ use crate::{
     judge::{
         Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word, starts_anything,
     },
+    made::clock,
     paths::{self, Device, Guard, Spot},
     rules::{Applies, CommandRule, Covers, ReadyPath, Rule, name_in},
+    sums,
     syntax::Unreadable,
     table::table,
     windows,
@@ -170,6 +172,8 @@ pub struct PermissionEngine {
     shell: Shell,
     /// The folders that were looked through for refused files.
     folders: Arc<Mutex<Folders>>,
+    /// What commands of this session made for a while.
+    made: Arc<Made>,
 }
 
 /// A rule with the folders it speaks of.
@@ -274,14 +278,52 @@ impl PermissionEngine {
             excluded: Vec::new(),
             shell: Shell::default(),
             folders: Arc::default(),
+            made: Arc::default(),
+        }
+    }
+
+    /// The same one for each engine of a session, so that nothing is forgotten with new settings.
+    #[must_use]
+    pub fn with_made(self, made: Arc<Made>) -> Self {
+        Self { made, ..self }
+    }
+
+    /// A command that was allowed starts now. What it makes for a while it may delete again.
+    pub fn begins(&self, line: &str, cwd: &Path) {
+        let names_one = |temp: &PathBuf| line.contains(&*temp.to_string_lossy());
+        if !line.contains("tmp") && !self.places.temps().iter().any(names_one) {
+            return;
+        }
+        let Ok(facts) = ShellParser.parse(line, &paths::real(cwd), &self.places) else { return };
+        let judged = judge(&facts, &self.places);
+        let of_each = judged.iter().filter(|part| part.effect != Effect::Harmless);
+        let named =
+            of_each.flat_map(|part| &part.files).filter(|file| file.writes || file.via == Via::Perhaps);
+        let places = named.filter_map(|file| match &file.place {
+            Where::At(spots) => Some(spots.iter().map(|spot| spot.real.clone())),
+            _ => None,
+        });
+        // `mkdir -p` makes the folders above it too.
+        let in_temp = |place: &PathBuf| self.places.in_temp(place);
+        let places: Vec<PathBuf> = places
+            .flatten()
+            .flat_map(|place| {
+                place.ancestors().map(Path::to_path_buf).take_while(in_temp).collect::<Vec<_>>()
+            })
+            .collect();
+        if !places.is_empty() {
+            self.made.begins(places, clock());
         }
     }
 
     /// Rules and the wishes about the sandbox from the settings. `can_confine`: whether this
     /// computer can enforce one.
     pub fn from_config(config: &Config, places: Places, can_confine: bool) -> Self {
-        Self::new(RuleSet::from_config(config), places)
-            .with_sandbox(Sandbox::from_config(config, can_confine))
+        let engine = Self::new(RuleSet::from_config(config), places);
+        let sandbox = Sandbox::from_config(config, can_confine);
+        // A refusal that can't be read may be one that relies on it, so nothing switches it off then.
+        let works = sandbox.works || can_confine && engine.careful;
+        engine.with_sandbox(Sandbox { works, ..sandbox })
     }
 
     #[must_use]
@@ -325,6 +367,12 @@ impl PermissionEngine {
         }
         self.rules.extend(set.rules.into_iter().map(|rule| Ready::given_here(rule, &self.places)));
         Ok(())
+    }
+
+    /// The files with code that a command runs, with a sum of what is in each, and those that they
+    /// start in turn as far as that can be followed. `Err`: nobody can tell which ones it runs.
+    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<ScriptSum>, String> {
+        sums::of(line, cwd, &self.places)
     }
 
     /// Permissions that don't count in the mode `auto`, because they let anything run.
@@ -661,11 +709,15 @@ impl<'e> View<'e> {
                 partly: true,
                 finds_keys: false,
                 veiled: false,
+                is_renewed: false,
+                only_names: false,
             };
             let finding = self.file(call.mode, &file, self.tool_allowed(call));
-            if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
-                worst = Some(finding);
-            }
+            worst = Some(match worst {
+                Some(worst) if finding.level < worst.level => worst,
+                Some(worst) if finding.level == worst.level => worst.at_least(finding.answered_by),
+                _ => finding,
+            });
         }
         match worst {
             // The question shows the change itself.
@@ -682,13 +734,14 @@ impl<'e> View<'e> {
         if let Some(finding) = self.never(file).or_else(|| self.private(mode, file)) {
             return finding;
         }
-        let question = if self.engine.careful {
-            Some(Finding::careful())
-        } else {
-            self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
-                .map(|rule| asked(rule).about(file))
-        };
-        stricter(question, self.file_by_mode(mode, file, allowed_by))
+        let kept = self.kept(mode, file, false);
+        if let Some(finding) = kept.as_ref().filter(|finding| finding.level == Answer::Deny) {
+            return finding.clone();
+        }
+        let careful = self.engine.careful.then(Finding::careful);
+        let by_rule = self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false));
+        let questions = [careful, by_rule.map(|rule| asked(rule).about(file)), kept];
+        stricter(together(questions.into_iter().flatten()), self.file_by_mode(mode, file, allowed_by))
     }
 
     fn file_by_mode(self, mode: PermissionMode, file: &FileUse, allowed_by: Option<&Rule>) -> Finding {
@@ -762,11 +815,51 @@ impl<'e> View<'e> {
             let inside = spot.both().any(|path| self.engine.places.is_private(path));
             (inside && self.file_rule(Behavior::Allow, spot, file.writes, true).is_none()).then_some(())
         })?;
-        let why = format!(
-            "it uses {}, where keys and logins are kept, and no rule of yours names that file",
-            file.shown
-        );
+        let is_shut = |spot: &Spot| spot.both().any(|path| self.engine.places.is_shut(path)).then_some(());
+        let why = if self.any_spot(file, is_shut).is_some() {
+            format!("it uses {}, which your settings keep from being read (`sandbox.unreadable`)", file.shown)
+        } else {
+            format!(
+                "it uses {}, where keys and logins are kept, and no rule of yours names that file",
+                file.shown
+            )
+        };
         Some(Finding::new(Answer::Deny, why))
+    }
+
+    /// Places that the settings keep as they are. The sandbox holds commands to that, so one that
+    /// says it would change them can't work there. For everything else it takes a yes, in `bypass`
+    /// too where there are no walls.
+    fn kept(self, mode: PermissionMode, file: &FileUse, in_sandbox: bool) -> Option<Finding> {
+        let is_kept = |spot: &Spot| spot.both().any(|path| self.engine.places.is_kept(path)).then_some(());
+        let is_shut = |spot: &Spot| spot.both().any(|path| self.engine.places.is_shut(path)).then_some(());
+        // `private` refuses it everywhere else.
+        let is_open = mode == PermissionMode::Bypass && !in_sandbox && !file.names;
+        if is_open && self.any_spot(file, is_shut).is_some() {
+            let why = format!(
+                "it uses {}, which your settings keep from being read (`sandbox.unreadable`)",
+                file.shown
+            );
+            return Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person));
+        }
+        if !file.writes || self.any_spot(file, is_kept).is_none() {
+            return None;
+        }
+        let why =
+            format!("it changes {}, which your settings keep as it is (`sandbox.readOnly`)", file.shown);
+        if in_sandbox || mode == PermissionMode::Plan {
+            return Some(Finding::new(Answer::Deny, why));
+        }
+        if mode != PermissionMode::Bypass {
+            return Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook));
+        }
+        // A tool of ours is no way round the walls.
+        let holds = self.engine.sandbox.works && !self.leaves;
+        Some(if holds {
+            Finding::new(Answer::Deny, why)
+        } else {
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
+        })
     }
 
     /// Places where a question is asked whatever the rules allow.
@@ -810,6 +903,7 @@ impl<'e> View<'e> {
 
     fn by_mode(self, mode: PermissionMode, file: &FileUse) -> Finding {
         let places = &self.engine.places;
+        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
         let fine = |inside: fn(&Places, &Path) -> bool| match &file.place {
             Where::At(spots) => spots.iter().all(|spot| inside(places, &spot.real)),
             Where::Below(spots) => !file.writes && spots.iter().all(|spot| inside(places, &spot.real)),
@@ -817,6 +911,10 @@ impl<'e> View<'e> {
             Where::Unknown => false,
         };
         if !file.writes {
+            // The sandbox hides the folders with keys, and shows these names to any command.
+            if held && file.only_names && !self.leaves {
+                return Finding::new(Answer::Fine, "it only shows names");
+            }
             if !fine(Places::may_read) {
                 let why = match file.place {
                     Where::Unknown => {
@@ -839,7 +937,9 @@ impl<'e> View<'e> {
         if edits && fine(in_reach) {
             return Finding::new(Answer::Fine, "this mode allows changes in the project");
         }
-        let held = self.engine.sandbox.works && self.engine.sandbox.auto_allow;
+        if held && file.is_renewed {
+            return Finding::new(Answer::Fine, "a tool fills that folder again");
+        }
         // A project can lie in there too, and that is no temporary file.
         if (edits || held) && fine(|places, path| places.in_temp(path) && !places.in_project(path)) {
             return Finding::new(Answer::Fine, "it writes to the folder for temporary files");
@@ -1193,41 +1293,48 @@ impl<'e> View<'e> {
         {
             return finding;
         }
+        let in_sandbox = self.engine.sandbox.works && !self.leaves && !self.leaves(part);
+        let kept = part.files.iter().find_map(|file| self.kept(mode, file, in_sandbox));
+        if let Some(finding) = kept.as_ref().filter(|finding| finding.level == Answer::Deny) {
+            return finding.clone();
+        }
         let ask_about = |file: &FileUse| {
             self.any_spot(file, |spot| self.file_rule(Behavior::Ask, spot, file.writes, false))
                 .filter(|_| !file.names)
         };
-        // Questions that no permission and no mode lifts.
-        let question = if let Some(why) = &part.always {
+        // Questions that no permission and no mode lifts. The first one is told.
+        let always = part.always.as_ref().map(|why| {
             let finding = Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
-            Some(finding.at_least(AnsweredBy::Person))
-        } else if let Some(rule) = applying(Behavior::Deny, Applies::Perhaps) {
+            finding.at_least(AnsweredBy::Person)
+        });
+        let perhaps_refused = applying(Behavior::Deny, Applies::Perhaps).map(|rule| {
             let why = format!(
                 "it may be what your rule `{}` refuses, and nobody can know before it runs",
                 rule.text
             );
-            Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook))
-        } else if self.engine.careful {
-            Some(Finding::careful())
-        } else if let Some(file) = part.files.iter().find(|file| file.veiled)
-            && self.rules(Behavior::Deny).any(|ready| ready.path.is_some())
-        {
+            Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook)
+        });
+        let careful = self.engine.careful.then(Finding::careful);
+        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all)).then(|| {
+            let why = "it runs outside the sandbox, where nothing keeps the places that your settings close";
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
+        });
+        let veiled = part.files.iter().find(|file| file.veiled);
+        let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
+        let veiled = veiled.map(|file| {
             let why = format!(
                 "it names {}, and only it can follow that. One of your rules may refuse it",
                 file.shown
             );
-            Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook))
-        } else {
-            applying(Behavior::Ask, Applies::Perhaps)
-                .or_else(|| part.files.iter().find_map(ask_about))
-                .map(asked)
-                .or_else(|| {
-                    part.files
-                        .iter()
-                        .find_map(|file| self.guarded(file))
-                        .filter(|_| mode != PermissionMode::Bypass)
-                })
-        };
+            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Hook)
+        });
+        let by_rule = applying(Behavior::Ask, Applies::Perhaps)
+            .or_else(|| part.files.iter().find_map(ask_about))
+            .map(asked);
+        let guarded = part.files.iter().filter(|_| mode != PermissionMode::Bypass);
+        let guarded = guarded.filter_map(|file| self.guarded(file));
+        let questions = [always, perhaps_refused, careful, unkept, veiled, by_rule, kept];
+        let question = together(questions.into_iter().flatten().chain(guarded));
         let rest = if mode == PermissionMode::Bypass {
             self.in_bypass(part)
         } else {
@@ -1239,6 +1346,13 @@ impl<'e> View<'e> {
             destructive: finding.level != Answer::Fine && (finding.destructive || destructive),
             ..finding
         }
+    }
+
+    /// The settings close a place, and this line runs without the walls that keep it so.
+    fn nothing_keeps_closed_places(self, all: &[Judged]) -> bool {
+        let (kept, shut) = self.engine.places.closed();
+        let has_closed = !kept.is_empty() || !shut.is_empty();
+        has_closed && (!self.engine.sandbox.works || self.leaves || all.iter().any(|part| self.leaves(part)))
     }
 
     /// `bypass` takes away the questions. The settings about leaving the sandbox still hold.
@@ -1271,6 +1385,7 @@ impl<'e> View<'e> {
         if let Some(why) = &part.destroys
             && whole.is_none()
             && !rule.is_some_and(names_destruction)
+            && !self.takes_back(all, index)
         {
             if plan {
                 return Finding::new(Answer::Deny, format!("{why}, {WHILE_PLANNING}"));
@@ -1328,6 +1443,40 @@ impl<'e> View<'e> {
                 self.unless_held(mode, part, Finding::new(Answer::Ask, why))
             }
         }
+    }
+
+    /// `rm -rf /tmp/x`, when a command of this session made that, or when nothing is there and nothing
+    /// before it in the line can have put anything there that leads elsewhere.
+    fn takes_back(self, all: &[Judged], index: usize) -> bool {
+        const MAKE_PLAIN_ONES: [&str; 5] = ["mkdir", "touch", "tee", "rm", "rmdir"];
+        let (part, places) = (&all[index], &self.engine.places);
+        let is_one_of =
+            |part: &Judged, names: &[&str]| part.path.first().is_some_and(|name| names.contains(&&**name));
+        // A pattern can stand for more by the time it runs.
+        let is_rm = is_one_of(part, &["rm", "grm"]) && part.words.iter().all(|word| word.literal().is_some());
+        let is_held = self.engine.sandbox.works && !self.leaves && !all.iter().any(|part| self.leaves(part));
+        // What is moved there is older than the folder.
+        let before = if part.is_in_turn { &all[..index] } else { all };
+        if !is_rm || !is_held || before.iter().any(|part| is_one_of(part, &["mv", "gmv"])) {
+            return false;
+        }
+        let is_plain = before.iter().all(|part| {
+            matches!(part.effect, Effect::Harmless | Effect::Writes)
+                && !is_one_of(part, &["ln", "gln", "cp", "gcp"])
+                || is_one_of(part, &MAKE_PLAIN_ONES)
+        });
+        let is_ours = |spot: &Spot| {
+            places.in_temp(&spot.real)
+                && !places.in_project(&spot.real)
+                && !spot.written.is_symlink()
+                && (self.engine.made.has(&spot.real, places.temps()) || is_plain && !spot.real.exists())
+        };
+        let mut targets =
+            part.files.iter().filter(|file| file.writes && file.via == Via::Argument).peekable();
+        targets.peek().is_some()
+            && targets.all(|file| {
+                matches!(&file.place, Where::At(spots) if !spots.is_empty() && spots.iter().all(is_ours))
+            })
     }
 
     /// A command that only works outside the sandbox. Nothing leaves it without a yes.
@@ -1591,6 +1740,12 @@ fn names_destruction(rule: &Rule) -> bool {
                 .iter()
                 .any(|wanted| spelled.iter().skip(1).any(|word| wanted.matches(word, false)))
     })
+}
+
+/// Several reasons to ask at once. The first one is told, and whoever may answer has to be good enough
+/// for each of them.
+fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
+    questions.reduce(|first, next| first.at_least(next.answered_by))
 }
 
 /// A question that stands whatever comes after it, unless that is a refusal.

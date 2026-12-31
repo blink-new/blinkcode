@@ -20,7 +20,7 @@ pub mod swarm;
 pub mod usage;
 
 pub use access::{
-    Access, AnsweredBy, Decision, Keep, PermissionMode, PlanAnswer, Reach, RuleScope, SecretUse,
+    Access, AnsweredBy, Decision, Keep, PermissionMode, PlanAnswer, Reach, RuleScope, ScriptSum, SecretUse,
 };
 pub use command::{Command, OwnCommand};
 pub use event::{
