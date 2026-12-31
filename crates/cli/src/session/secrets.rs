@@ -10,7 +10,7 @@ use super::{Draft, Ground};
 
 /// The screen has no hidden field yet. Until it does, the agent doesn't get the tool there, so
 /// that nothing waits for a card that never comes.
-const SCREEN_ASKS: bool = false;
+pub const SCREEN_ASKS: bool = false;
 
 /// Takes the variables that `--secret-env` names out of our own environment, so that no hook, server or
 /// other command inherits them.
