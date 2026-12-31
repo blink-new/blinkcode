@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Limits, ModelInfo, Resume,
     answer::{Answer, Draft},
-    asides::Told,
+    asides::{Told, WITHIN},
     change::is_small,
     compaction::{Compaction, Room, Why},
     crew::{Order, PLAN},
@@ -318,6 +318,9 @@ impl Agent {
         });
         let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
         receipt.not_reviewed.clone_from(&self.not_reviewed);
+        if shared.review.is_none() && receipt.review.is_none() && shared.evidence.changed_after(from.now) {
+            receipt.not_reviewed = Some(review::NOBODY_LOOKED.into());
+        }
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -503,11 +506,6 @@ impl Agent {
         if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
             self.not_reviewed = Some("small, and its tests passed".into());
             return Ok(false);
-        }
-        if options.by_itself {
-            self.not_reviewed = Some("The agent looked at its own change again".into());
-            self.notes.push(review::look_again(&change, &shared.evidence.in_words()));
-            return Ok(true);
         }
         let task = self.words.last().cloned().unwrap_or_default();
         let reviewed = tokio::select! {
@@ -1145,7 +1143,7 @@ impl Agent {
             && let Some(note) = unfinished(text, &lock(&self.host.todos))
         {
             tries.pushed = true;
-            self.notes.push(note);
+            self.notes.push(format!("{note} {WITHIN}"));
             return Step::Again;
         }
         // With no call left it could not answer.
@@ -1153,7 +1151,7 @@ impl Agent {
             let can_run = self.host.tools.has("Bash");
             if let Some(note) = self.host.shared.evidence.doubt(text, can_run) {
                 tries.doubted = true;
-                self.notes.push(note);
+                self.notes.push(format!("{note} {WITHIN}"));
                 return Step::Again;
             }
         }

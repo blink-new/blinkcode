@@ -237,8 +237,7 @@ pub struct Receipt {
     pub unproved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
-    /// Why there is no review, when there would have been one: nobody else looked at the change,
-    /// or whoever did came to no end.
+    /// Why there is no review of a change: nobody was asked, or whoever looked came to no end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_reviewed: Option<String>,
     pub files: FileCount,

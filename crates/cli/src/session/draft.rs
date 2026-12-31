@@ -147,7 +147,7 @@ fn review(ground: &Ground<'_>) -> Option<ReviewOptions> {
         Chosen::Large => ReviewWhen::Large,
         Chosen::Never => return None,
     };
-    Some(ReviewOptions { when, model: settings.model.clone(), by_itself: measures("own-look") })
+    Some(ReviewOptions { when, model: settings.model.clone() })
 }
 
 /// Holds until the rules are in. A session that somehow starts without them may do nothing.

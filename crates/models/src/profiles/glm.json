@@ -16,7 +16,7 @@
   "output_tokens": 131072,
   "compact_at": 400000,
   "system_midway": false,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<tool_call>"],
   "think_tags": true,
   "variants": [
