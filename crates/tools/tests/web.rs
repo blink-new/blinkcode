@@ -147,7 +147,7 @@ async fn private_addresses_are_never_opened() {
         "intranet",
     ] {
         let error = bench.err("WebFetch", json!({"url": format!("http://{host}:{port}/")})).await;
-        assert!(error.contains("this machine or a private network"), "{host}: {error}");
+        assert!(error.contains("this computer or a private network"), "{host}: {error}");
     }
     assert!(site.asked.lock().unwrap().is_empty());
     // The person is asked about the address that is really meant.
