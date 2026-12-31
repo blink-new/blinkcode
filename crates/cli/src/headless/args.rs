@@ -93,7 +93,8 @@ pub struct RunArgs {
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// The same as --permission-mode bypass: no questions. Commands stay in the sandbox
+    /// The same as --permission-mode bypass: no questions. Commands run in the sandbox. One that gives a reason
+    /// leaves it unasked, and the project's hooks and scripts that it starts run outside with it
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
