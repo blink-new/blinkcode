@@ -879,6 +879,7 @@ fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
             "cd docs && cat /proc/self/cwd/a.md",
             "cd docs; cat /proc/thread-self/cwd/*",
             "cat /proc/$$/cwd/docs/a.md",
+            "cat /proc/self/cwd/.e*",
             "cd /proc/self && cat cwd/docs/a.md",
             "cd docs && cat < /proc/self/cwd/a.md",
             #[cfg(target_os = "linux")]
