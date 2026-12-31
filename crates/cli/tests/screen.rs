@@ -686,7 +686,7 @@ async fn effort_and_thinking_change_with_the_next_request() {
     };
     command("/effort medium");
     say(&terminal, "one");
-    terminal.wait_for("has no effort level medium, so it works at low").unwrap();
+    terminal.wait_for("doesn't support medium effort, so it uses low").unwrap();
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
     command("/model deepseek/deepseek-v4.1-flash-1214");
     command("/effort off");
