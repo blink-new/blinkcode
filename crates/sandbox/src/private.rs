@@ -42,6 +42,7 @@ const HOME: &[&str] = &[
     ".gem/credentials",
     ".git-credentials",
     ".gnupg",
+    ".gradle/gradle.properties",
     ".huggingface/token",
     ".cache/huggingface/token",
     ".kaggle",
@@ -49,6 +50,7 @@ const HOME: &[&str] = &[
     ".local/share/com.vercel.cli",
     ".local/share/keyrings",
     ".m2/settings-security.xml",
+    ".m2/settings.xml",
     ".my.cnf",
     ".mylogin.cnf",
     ".netrc",
@@ -154,6 +156,7 @@ pub fn private_places() -> Vec<PathBuf> {
     if let Some(cargo) = folder("CARGO_HOME") {
         all.extend(["credentials", "credentials.toml"].map(|file| cargo.join(file)));
     }
+    all.extend(folder("GRADLE_USER_HOME").map(|gradle| gradle.join("gradle.properties")));
     all.extend(folder("BLINKCODE_HOME").map(|own| own.join("data")));
     for folder in settings() {
         all.extend(BESIDE_SETTINGS.iter().map(|name| folder.join(name)));
@@ -170,6 +173,17 @@ pub fn private_places() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     all.extend(["/mnt/wsl", "/mnt/wslg"].map(PathBuf::from));
     all
+}
+
+/// Hidden, like all private places. A command gets a copy without the passwords.
+pub(crate) fn maven_settings() -> Vec<PathBuf> {
+    homes().into_iter().map(|home| home.join(".m2/settings.xml")).collect()
+}
+
+/// The same.
+pub(crate) fn gradle_settings() -> Vec<PathBuf> {
+    let folders = homes().into_iter().map(|home| home.join(".gradle")).chain(folder("GRADLE_USER_HOME"));
+    folders.map(|gradle| gradle.join("gradle.properties")).collect()
 }
 
 /// What can be read in the private places all the same.

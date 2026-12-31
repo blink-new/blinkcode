@@ -11,6 +11,12 @@ pub trait CommandRunner: Send + Sync {
     /// Whether this machine can enforce a confinement. When it can't, a command that needs
     /// one is asked about, and never run without it in silence.
     fn can_confine(&self) -> bool;
+
+    /// Why a command that failed got no further, where its own words don't say it and only the walls
+    /// can: part of a sentence, for the model and the person. Whoever wraps a runner passes it on.
+    fn explain(&self, _said: &str, _confinement: &Confinement) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

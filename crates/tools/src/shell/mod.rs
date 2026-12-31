@@ -315,7 +315,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
-            return Ok(finished(running, code, "", &context.confinement));
+            return Ok(finished(running, code, "", context));
         }
         running.take_fresh();
         let said = running.text();
@@ -341,7 +341,7 @@ impl Bash {
                 alone(&context.confinement)
             ));
         }
-        finished(running, code, &notes, &context.confinement)
+        finished(running, code, &notes, context)
     }
 
     fn goes_on(
@@ -411,14 +411,19 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Interrupted(format!("stopped after {} s. {said}", running.started.elapsed().as_secs()))
 }
 
-fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
+fn finished(running: &Running, code: i32, notes: &str, context: &ToolContext) -> ToolOutput {
     let said = running.text();
     if code == 0 {
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
         return output(join(said, notes), Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
-    if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
+    if let Some(why) = context.commands.explain(&said, &context.confinement) {
+        notes.push_str(&format!(
+            "\n[{why}. `sandbox.readable` in the person's settings opens it, or run this again with \
+             unconfined_reason.]"
+        ));
+    } else if matches!(context.confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
         let hosts = wanted::hosts(&said);
         let wanted = if hosts.is_empty() {
             String::new()

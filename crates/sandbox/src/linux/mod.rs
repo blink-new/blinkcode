@@ -29,7 +29,7 @@ use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
     guard::Ticket,
-    plan::{Filler, Lookup, Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -166,6 +166,13 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     give(&mut options, "--info-fd", status_theirs);
     give(&mut options, "--block-fd", hold_theirs);
     give(&mut options, "--seccomp", filter);
+    // Last, so that they lie over what hides the original. From memory, because a command could put
+    // a link to something else in the place of a file.
+    for stand_in in confined.stand_ins.iter().filter(|own| plan.rule(&own.place) == Some(Rule::Hidden)) {
+        options.add(["--perms", "0400"]);
+        give(&mut options, "--ro-bind-data", file("stand-in", &stand_in.text).map_err(system)?);
+        options.add([&stand_in.place]);
+    }
     if let Some(lock) = placeholders.lock().map_err(system)? {
         // Stays open as long as anything runs in there, also when we don't.
         give(&mut options, "--sync-fd", lock);

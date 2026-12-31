@@ -136,6 +136,30 @@ async fn gradle_builds_and_leaves_no_daemon() {
     assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 2);
 }
 
+/// Maven refuses to start when it can't read the settings.
+#[tokio::test]
+async fn maven_starts_though_its_passwords_are_hidden() {
+    if !has("mvn", &["--version"]) {
+        return;
+    }
+    let ground = Ground::new();
+    support::write(
+        &ground.home.join(".m2/settings.xml"),
+        "<settings><servers><server><id>x</id><password>SECRET</password></server></servers></settings>",
+    );
+    std::fs::create_dir(ground.home.join(".m2/repository")).unwrap();
+    ground.write(
+        "pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><groupId>a</groupId><artifactId>b</artifactId>\
+         <version>1</version><packaging>pom</packaging></project>",
+    );
+    // Java asks the system for the home folder, and not `HOME`.
+    let maven = "MAVEN_OPTS=-Duser.home=$HOME mvn -o -X validate";
+    let done = finish_within(4 * LONG, ground.start(maven, ground.sandbox()).await).await.ok();
+    assert!(done.contains("BUILD SUCCESS") && done.contains("settings.xml"), "{done}");
+    assert!(!done.contains("SECRET"), "{done}");
+}
+
 /// A server on localhost and a client that talks to it, as most tests of web programs do.
 #[tokio::test]
 async fn npm_test_with_a_server() {
