@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes of Blink Code, for the people who use it. The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version is published when it reaches `main`, and only with a section of its own here.
+All notable changes of Blink Code, for the people who use it. The form is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). A version is published when it reaches `main`, and only with a section of its own here. What comes next is in [changes](https://github.com/blink-new/blinkcode/tree/main/changes).
 
 ## [Unreleased]
 

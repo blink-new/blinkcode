@@ -190,6 +190,25 @@ async fn when_the_money_is_there_the_turn_goes_on() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// There is money, and one call wants more: nobody is told that all of it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_little_for_one_call_is_not_called_used_up() {
+    let stage = signed_in().await;
+    account(&stage, 0.5, "wsp_1");
+    stage.model.push(refusal(402, "insufficient_quota"));
+    let script = stage.run(&["-p", "hello"]).await;
+    let said = &script.stderr;
+    assert!(said.contains("What is left doesn't cover this call. Add money: "), "{said}");
+    stage.model.push(refusal(402, "insufficient_quota"));
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "hello");
+    terminal.wait_for("What is left doesn't cover this call.").unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    assert!(screen.contains("/ai/balance") && !screen.contains("used up"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
 /// Nobody on the Free plan is sent to a page that refuses them, or types in vain first. When there
 /// is a plan, this goes on.
 #[tokio::test(flavor = "multi_thread")]
