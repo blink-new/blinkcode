@@ -160,6 +160,12 @@ impl App {
         };
         let below = transcript.tail(place.width, if rows > 0 { rows + side::BEGAN } else { 0 });
         side::Side { totals, columns, marked, began, below }.draw(screen, place, first, height);
+        if let Some((said, _)) = self.said.as_ref().filter(|(_, until)| *until > self.now) {
+            // It covers the keys, and one of them may be what it speaks of.
+            let line = Line::new(&text::shorten(&text::prose(said).replace('\n', " "), place.width), SOFT);
+            screen.paint(place.mark, bottom - 1, place.right, TEXT);
+            screen.put_line(place.left, bottom - 1, place.right, &line);
+        }
         self.places.has_columns = true;
         true
     }

@@ -854,9 +854,18 @@ impl AgentHost {
     }
 
     fn tell_finished(&self, id: &str, report: &Report) {
-        let summary: String = report.text.chars().take(SUMMARY).collect();
-        let cut_off = !report.ok() && self.shared.crew.is_ending.load(Ordering::Relaxed);
-        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok: report.ok(), summary, cut_off });
+        self.tell_end(id, report.ok(), &report.text);
+    }
+
+    fn tell_end(&self, id: &str, ok: bool, words: &str) {
+        let crew = &self.shared.crew;
+        let summary: String = words.chars().take(SUMMARY).collect();
+        let cut_off = !ok && crew.is_ending.load(Ordering::Relaxed);
+        self.emit(EventBody::AgentFinished { id: id.to_owned(), ok, summary, cut_off });
+        if let Some(member) = lock(&crew.members).get_mut(id) {
+            member.owes_report = false;
+        }
+        crew.rested.notify_waiters();
     }
 
     /// The report of an agent nobody waited for. It is delivered before anybody hears that the
@@ -865,11 +874,6 @@ impl AgentHost {
         lock(&self.background).remove(id);
         self.deliver(Input::Note(report.text.clone()));
         self.tell_finished(id, &report);
-        let crew = &self.shared.crew;
-        if let Some(member) = lock(&crew.members).get_mut(id) {
-            member.owes_report = false;
-        }
-        crew.rested.notify_waiters();
     }
 
     async fn until_done(
