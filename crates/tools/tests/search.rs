@@ -143,6 +143,28 @@ async fn hidden_folders_are_not_searched() {
     );
 }
 
+/// The program says for each file whether a search may show its name, or what is in it.
+#[tokio::test]
+async fn a_search_passes_over_single_files() {
+    let bench = Bench::with(|options| {
+        options.passes_over = std::sync::Arc::new(|_, shows_text| {
+            Box::new(move |path| path.ends_with("deep/refused.rs") || shows_text && path.ends_with(".env"))
+        });
+    });
+    for file in ["src/main.rs", "src/deep/refused.rs", "src/deep/other.rs", "src/.env"] {
+        bench.write(file, "run\n");
+    }
+    let found = bench.ok("Grep", json!({"pattern": "run"})).await.replace('\\', "/");
+    let mut found: Vec<&str> = found.lines().collect();
+    found.sort_unstable();
+    assert_eq!(found, ["src/deep/other.rs", "src/main.rs"]);
+    let named =
+        bench.ok("Grep", json!({"pattern": "run", "path": "src/.env", "output_mode": "content"})).await;
+    assert!(named.contains("run"), "the call names it, so that was asked about: {named}");
+    let names = bench.ok("Glob", json!({"pattern": "**/*"})).await;
+    assert!(names.contains(".env") && !names.contains("refused.rs"), "{names}");
+}
+
 /// STATE-100, STATE-102, SAFE-115
 #[cfg(unix)]
 #[tokio::test]
