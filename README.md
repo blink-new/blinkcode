@@ -36,7 +36,8 @@ pnpm, Yarn and Bun work as well, and `npx @blinkdotnew/blinkcode` starts it with
 
 ## What doesn't work yet
 
-- **On Windows it runs no commands.** It reads and edits files there.
+- **On Windows it runs no commands yet.** It reads and edits files there, and says which command is left for you to run.
+- **Two gaps are known, and 0.1.1 is to close them.** A command in the background can swap a file for a link while the agent reads it, and the agent then reads a file from elsewhere. And a key that you press while the program stands still can answer a question that appears in that moment.
 - On Linux the sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) 0.5 or newer. Ubuntu also needs [three commands](scripts/dev/allow-sandbox.sh) that allow it. Without a sandbox, each command waits for your yes.
 - A session stays with the provider it began with.
 - There is no Homebrew formula and no installer. The programs for macOS are not signed with an Apple account. npm installs them without a question from the system.
