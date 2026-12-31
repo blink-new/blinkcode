@@ -1085,3 +1085,42 @@ fn a_link_to_the_same_files_is_not_the_folder_that_was_here() {
         assert_eq!(fs::read(other.path().join("src/deep/er/more/c.txt")).unwrap(), b"same");
     }
 }
+
+/// A command swaps a folder for a link, and the person leads that link somewhere else. The link is
+/// theirs and stays, so nothing can come back below it. That is said, and the rest comes back.
+#[test]
+#[cfg(unix)]
+fn what_lies_behind_a_link_that_stays_stays_too() {
+    use std::os::unix::fs::symlink;
+    let work = Work::new();
+    for name in ["src/a.txt", "src/deep/b.txt", "other.txt"] {
+        work.put(name, "before");
+    }
+    let (theirs, first) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(theirs.path().join("a.txt"), "theirs").unwrap();
+    let prompt = work.prompt();
+    work.command(|| {
+        fs::remove_dir_all(work.root.join("src")).unwrap();
+        symlink(first.path(), work.root.join("src")).unwrap();
+        work.put("other.txt", "after");
+    });
+    fs::remove_file(work.root.join("src")).unwrap();
+    symlink(theirs.path(), work.root.join("src")).unwrap();
+
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Both).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 9);
+    assert_eq!(shown.conflicts, ["src", "src/a.txt", "src/deep", "src/deep/b.txt"]);
+    assert_eq!((shown.file_count, shown.files[0].path.as_str()), (1, "other.txt"));
+    let report = work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    assert_eq!(report.kept.len(), 4);
+    assert_eq!(work.get("other.txt"), b"before");
+    assert_eq!(fs::read_link(work.root.join("src")).unwrap(), theirs.path());
+    assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+    assert!(!theirs.path().join("deep").exists());
+
+    // Whoever gives up the link gets the whole folder, and what the link led to is as it was.
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    work.journal.rewind(&plan, OnConflict::Overwrite(vec![work.root.join("src")])).unwrap();
+    assert_eq!((work.get("src/a.txt"), work.get("src/deep/b.txt")), (b"before".to_vec(), b"before".to_vec()));
+    assert_eq!(fs::read(theirs.path().join("a.txt")).unwrap(), b"theirs");
+}
