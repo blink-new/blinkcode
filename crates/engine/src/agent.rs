@@ -714,8 +714,7 @@ impl Agent {
     /// and can open the file with all of it.
     fn fit_prompt(&self, message: &mut Message) {
         let begins_with_ours = self.history.is_empty() && self.opening.is_some();
-        let log = &*self.host.shared.parts.log;
-        let lost = fit_message(message, usize::from(begins_with_ours), self.room_for_unread(), log);
+        let lost = self.fit(message, usize::from(begins_with_ours));
         if lost > 0 && self.host.id.is_none() {
             let text = format!(
                 "What you sent is larger than {} can read at once, so it gets the start and the end. Long texts are \
@@ -726,11 +725,21 @@ impl Agent {
         }
     }
 
-    pub fn add(&mut self, mut message: Message) {
-        // Files the person named, their own words and notes. Everything else was searched before.
+    /// What is too long is kept whole in a file, so secrets are taken out before that.
+    fn fit(&self, message: &mut Message, skip: usize) -> usize {
+        self.hide(message);
+        fit_message(message, skip, self.room_for_unread(), &*self.host.shared.parts.log)
+    }
+
+    /// Files the person named, their own words and notes. Everything else was searched before.
+    fn hide(&self, message: &mut Message) {
         if self.host.shared.masker.knows_of_commands() {
-            hide_in(&mut message, &self.host.shared.masker);
+            hide_in(message, &self.host.shared.masker);
         }
+    }
+
+    pub fn add(&mut self, mut message: Message) {
+        self.hide(&mut message);
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }
@@ -1008,7 +1017,7 @@ impl Agent {
         let parts = results.into_iter().map(Part::ToolResult).collect();
         let mut message = Message { role: Role::Tool, parts };
         // Each has a size of its own that fits; all of them together may not.
-        fit_message(&mut message, 0, self.room_for_unread(), &*self.host.shared.parts.log);
+        self.fit(&mut message, 0);
         self.add(message);
     }
 
