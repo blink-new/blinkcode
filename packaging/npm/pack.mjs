@@ -20,7 +20,9 @@ const { positionals, values } = parseArgs({
 const [programs, out] = positionals.map((folder) => path.resolve(folder))
 if (!out) throw new Error('Usage: pack.mjs <folder with programs> <folder for packages>')
 
-const MAIN = '@blinkdotnew/blinkcode'
+const MAIN = 'blinkcode'
+/** The same under the name that 0.1.0 had, for those who have it from there. */
+const ALSO = '@blinkdotnew/blinkcode'
 /** The limit of docs/performance.md for the download. */
 const LARGEST = 20 * 1024 * 1024
 const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
@@ -66,7 +68,7 @@ for (const [target, { name, os: system, cpu }] of Object.entries(systems)) {
       `The program of [\`${MAIN}\`](https://www.npmjs.com/package/${MAIN}) for ${name}. Install that one.\n`
     )
   }
-  pack(`${MAIN}-${name}`, fill, {
+  pack(`${ALSO}-${name}`, fill, {
     description: `The program of ${MAIN} for ${name}`,
     os: [system],
     cpu: [cpu],
@@ -74,29 +76,24 @@ for (const [target, { name, os: system, cpu }] of Object.entries(systems)) {
     // Yarn would keep it in an archive, where nothing can be started.
     preferUnplugged: true,
   })
-  optionalDependencies[`${MAIN}-${name}`] = version
+  optionalDependencies[`${ALSO}-${name}`] = version
 }
 
-pack(
-  MAIN,
-  (folder) => {
-    fs.cpSync(path.join(here, 'blinkcode/bin'), path.join(folder, 'bin'), { recursive: true })
-    fs.chmodSync(path.join(folder, 'bin/blinkcode'), 0o755)
-    for (const file of ['README.md', 'CHANGELOG.md']) fs.copyFileSync(path.join(root, file), path.join(folder, file))
-  },
-  {
+const fill = (folder) => {
+  fs.cpSync(path.join(here, 'blinkcode/bin'), path.join(folder, 'bin'), { recursive: true })
+  fs.chmodSync(path.join(folder, 'bin/blinkcode'), 0o755)
+  for (const file of ['README.md', 'CHANGELOG.md']) fs.copyFileSync(path.join(root, file), path.join(folder, file))
+}
+for (const name of [MAIN, ALSO]) {
+  pack(name, fill, {
     description: 'An open-source coding agent for your terminal. Early preview.',
     keywords: ['coding-agent', 'ai', 'cli', 'terminal', 'llm', 'mcp'],
     bin: { blinkcode: 'bin/blinkcode' },
     files: ['bin', 'CHANGELOG.md'],
     engines: { node: '>=16' },
     optionalDependencies,
-  }
-)
-
-pack('blinkcode', (folder) => fs.copyFileSync(path.join(here, 'name/README.md'), path.join(folder, 'README.md')), {
-  description: `The package is ${MAIN}. This one only holds the name.`,
-})
+  })
+}
 fs.rmSync(work, { recursive: true, force: true })
 
 let sums = ''
