@@ -267,7 +267,7 @@ async fn the_shell_sees_answers_and_stops_a_session_in_a_window() {
     assert_eq!(one["waits_for"][0]["title"], "Write note.txt");
     let asked = stage.run(&["agents", "answer", id]).await;
     assert_eq!(asked.code, Some(2));
-    assert!(asked.stderr.contains("Write note.txt"), "{}", asked.stderr);
+    assert!(asked.stderr.contains("Change note.txt?"), "{}", asked.stderr);
     assert!(!stage.project.path().join("note.txt").exists());
 
     // A yes has to name what it is for: by now the session could ask something else.
@@ -478,12 +478,18 @@ async fn what_the_sandbox_of_another_session_holds_is_no_change() {
     let mut second = program.current_dir(project).stdin(Stdio::piped()).spawn().unwrap();
     let mut talk = Talk::with(&mut second);
     talk.say(&said("go")).await;
+    let receipt = talk.until("turn_receipt").await["receipt"].clone();
+    // `started` was there before it, and is gone.
+    let files = json!({"changed": 0, "created": 0, "deleted": 1, "lines_added": 0, "lines_removed": 0});
+    assert_eq!(receipt["files"], files, "{receipt}");
     talk.until("turn_finished").await;
     talk.say(r#"{"type":"plan_rewind"}"#).await;
     let plan = talk.until("rewind_planned").await["plan"].clone();
-    let files = plan["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap());
-    let others: Vec<&str> = files.filter(|path| !["started", "go"].contains(path)).collect();
-    assert!(others.is_empty(), "{others:?}");
+    assert_eq!((&plan["file_count"], &plan["files"][0]["path"]), (&json!(1), &json!("started")), "{plan}");
+    let back = json!({"type": "rewind", "to_event": plan["to_event"], "files": true, "conversation": true});
+    talk.say(&back.to_string()).await;
+    talk.until("rewound").await;
+    assert!(!project.join(".claude").exists() && project.join("started").exists());
     talk.finish().await;
     assert_eq!(ended(second).await.code, Some(0));
     assert_eq!(ended(first).await.code, Some(0));

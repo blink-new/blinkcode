@@ -1151,3 +1151,21 @@ fn places_that_are_only_held_for_a_moment_are_no_change() {
     work.back(prompt);
     assert!(!work.exists(".claude"));
 }
+
+/// A folder is only named when nothing else speaks for it, and then it can be taken back.
+#[test]
+fn a_folder_without_files_is_named_and_goes() {
+    let work = Work::new();
+    let prompt = work.prompt();
+    work.command(|| {
+        work.put("full/a.txt", "a");
+        fs::create_dir_all(work.root.join("empty/inside")).unwrap();
+    });
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let shown = work.journal.describe(&plan, String::new(), 9);
+    let mut names: Vec<&str> = shown.files.iter().map(|file| file.path.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["empty", "empty/inside", "full/a.txt"]);
+    work.back(prompt);
+    assert!(!work.exists("empty") && !work.exists("full"));
+}
