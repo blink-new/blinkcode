@@ -4,23 +4,26 @@ use icu_properties::{CodePointSetData, props::DefaultIgnorableCodePoint};
 
 /// Whether a letter hides something where it stands, behind `previous`. Unicode says which letters have no shape
 /// (`Default_Ignorable_Code_Point`), so there is no list of ours to keep up. A few of them belong to scripts and
-/// emoji, and hide nothing there.
+/// emoji, and hide nothing there. Tags do, also in the flags of England, Scotland and Wales: a whole sentence can
+/// stand in them.
 pub fn hides(letter: char, previous: char) -> bool {
-    if letter.is_ascii() || !CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(letter) {
+    if !has_no_shape(letter) {
         return false;
     }
     match letter {
-        // Joiners stand inside words of some scripts, and between emoji.
-        '\u{200c}' | '\u{200d}' => previous.is_ascii(),
-        // They choose how the letter before them looks, also a digit on a key. A row of them hides bytes.
+        // Joiners stand inside words of some scripts and between emoji, one at a time. A row of them hides bytes.
+        '\u{200c}' | '\u{200d}' => previous.is_ascii() || has_no_shape(previous) && !is_variant(previous),
+        // They choose how the letter before them looks, also a digit on a key.
         _ if is_variant(letter) => {
             let is_on_a_key = matches!(previous, '0'..='9' | '#' | '*');
-            is_variant(previous) || previous.is_ascii() && !is_on_a_key
+            has_no_shape(previous) || previous.is_ascii() && !is_on_a_key
         }
-        // The flags of England, Scotland and Wales end in these.
-        '\u{e0020}'..='\u{e007f}' => !matches!(previous, '\u{1f3f4}' | '\u{e0020}'..='\u{e007f}'),
         _ => true,
     }
+}
+
+fn has_no_shape(letter: char) -> bool {
+    !letter.is_ascii() && CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(letter)
 }
 
 fn is_variant(letter: char) -> bool {
@@ -44,17 +47,28 @@ mod tests {
             assert!(hides(letter, 'a') && hides(letter, '葛'), "{:04X}", letter as u32);
         }
         assert_eq!(hidden("rm a\u{200d}b\u{200c}c\u{fe0f}d\u{e0068}"), 4);
-        assert_eq!(hidden("❤\u{fe0f}\u{fe01}\u{e0101}"), 2);
-        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        for (text, count) in [
+            ("❤\u{fe0f}\u{fe01}\u{e0101}", 2),
+            // One joiner joins. A row of them, alone or between other signs, only hides something.
+            ("👩\u{200d}\u{200d}💻", 1),
+            ("👩\u{200d}\u{200c}\u{200d}\u{200c}💻", 3),
+            ("👩\u{200d}\u{fe0f}\u{200d}\u{fe0f}💻", 2),
+            ("می\u{200c}\u{200c}خواهم", 1),
+            // Behind a flag a whole sentence could stand in tags, so a real one is written out as well.
+            ("\u{1f3f4}\u{e0072}\u{e006d}\u{e0020}\u{e002d}\u{e0072}\u{e0066}", 6),
+            ("\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}", 6),
+        ] {
+            assert_eq!(hidden(text), count, "{}", text.escape_unicode());
+        }
         for fine in [
             "a\tb\n",
             "👩\u{200d}💻",
+            "❤\u{fe0f}\u{200d}🔥",
             "می\u{200c}خواهم",
             "葛\u{e0100}",
             "❤\u{fe0f}",
             "1\u{fe0f}\u{20e3}",
-            england,
-            "naïve 银行 שלום",
+            "🇩🇪 \u{1f3f4} naïve 银行 שלום",
         ] {
             assert_eq!(hidden(fine), 0, "{fine}");
         }
