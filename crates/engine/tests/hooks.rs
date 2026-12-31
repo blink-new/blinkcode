@@ -33,6 +33,7 @@ fn hook(event: &str, matcher: &str, command: &str) -> Hook {
         status: None,
         env: Vec::new(),
         is_own: true,
+        may_allow: true,
     }
 }
 
@@ -184,6 +185,28 @@ async fn a_hook_can_not_say_yes_to_what_only_a_person_may_allow() {
     scene.stage.rules.asks.lock().unwrap().push("Delete".into());
     scene.stage.play("go").await;
     assert_eq!((scene.stage.tools[0].count(), scene.told("y").len()), (0, 1));
+}
+
+/// The yes of a hook that may not allow anything is no answer, and that is said once. Its no counts.
+#[tokio::test]
+async fn a_hook_whose_yes_does_not_count_leaves_the_question_open() {
+    let before = json!({"hookSpecificOutput": {"permissionDecision": "allow"}});
+    let asked = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    for event in ["PreToolUse", "PermissionRequest"] {
+        let answer = if event == "PreToolUse" { &before } else { &asked };
+        let mut scene = Scene::new([bash("ls"), bash("ls -a"), say("done")], |folder| {
+            vec![Hook { may_allow: false, ..saving(event, "*", &folder.join("x"), answer) }]
+        })
+        .with(FakeTool::echo("Bash"));
+        scene.stage.attended = false;
+        scene.stage.rules.asks.lock().unwrap().push("Bash".into());
+        let events = scene.stage.play("list").await;
+        assert_eq!((scene.stage.tools[0].count(), scene.told("x").len()), (0, 2), "{event}");
+        let told = events.iter().filter(
+            |event| matches!(&event.body, EventBody::Notice { text } if text.contains("doesn't count")),
+        );
+        assert_eq!(told.count(), 1, "{event}");
+    }
 }
 
 /// CC-633, CC-645

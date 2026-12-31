@@ -65,6 +65,9 @@ pub struct Hook {
     /// The person or the company wrote it. What another hook exports counts only for commands in
     /// the sandbox, because the agent can change what lies behind it.
     pub is_own: bool,
+    /// Its yes answers a question. Not where a company lets only its own rules allow anything, and
+    /// somebody else wrote the hook: that would be a rule by another name.
+    pub may_allow: bool,
 }
 
 /// Variables hooks wrote for later commands.
@@ -377,6 +380,16 @@ impl AgentHost {
         };
         let exit_code = done.exit_code;
         let mut said = read(done, hook);
+        if !hook.may_allow && said.permission == Some(Permission::Allow) {
+            said.permission = None;
+            // Once is enough. No event is called that.
+            if lock(&set.done_once).insert(format!("its yes\n{name}")) {
+                said.messages.push(format!(
+                    "The yes of the hook `{name}` doesn't count, because your company lets only its own rules \
+                     allow anything."
+                ));
+            }
+        }
         said.mask(&self.shared.masker);
         let outcome = match (&said.block, &said.trouble) {
             (Some(_), _) => HookOutcome::Blocked,

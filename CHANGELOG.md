@@ -4,6 +4,10 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+### Security
+
+- Where a company lets only its own rules allow anything (`companyRulesOnly`), a "don't ask again" and the yes of a person's, a project's or a plugin's hook no longer count. Until now they let such a call run without a question.
+
 ## [0.1.0] - 2026-12-31
 
 The first release, an early preview.
