@@ -42,6 +42,20 @@ The difference in solved tasks is −1.2 points. Drawing the tasks again and aga
 
 DeepSeek has no `medium`. Blink Code sends `high` in its place and says so.
 
+## Three ideas for fewer calls: none was worth it
+
+Each call to a model costs time before its first word. So we tried three changes of our own words that ask for fewer, larger steps, each against the program as it was. One real bug, 25 runs each, always side by side; all 100 runs solved it.
+
+| | Calls | Seconds |
+|---|---:|---:|
+| All edits together, in a list | −9% (−20 to +4) | −8% (−21 to +7) |
+| Larger parts of a file at once | −7% (−18 to +6) | −3% (−17 to +14) |
+| An edit and its check in one answer | −5% (−16 to +8) | +2% (−11 to +17) |
+
+In brackets is the range that holds 95% of the draws. Each of them holds zero, so all three stayed out.
+
+**This is why we don't decide on three runs.** The same program, unchanged, needed between 12 and 32 calls for the same job. After 10 runs "larger parts" looked 20% faster. After 25 it was 3%. For this job it takes about 25 runs a side to see a difference of 15% in seconds, and about 50 to see it in calls.
+
 ## How it was measured
 
 This is about the reviews; the numbers on effort are the leaderboard's.
