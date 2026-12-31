@@ -75,15 +75,78 @@ async fn a_very_long_output_says_how_much_there_is() {
     run(&terminal, "seq 1 20000");
     let screen = terminal.wait_for("19984 more lines").unwrap();
     assert!(screen.contains("19985") && !screen.contains("19984\n"), "{screen}");
-    terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("esc back").unwrap();
-    // To the end, and up again to where the middle is missing.
-    terminal.type_text("/left out").unwrap();
-    let file = |screen: &str| screen.contains("The whole output is in");
-    terminal.wait_until("the place of the middle, with the file", file).unwrap();
+    all_of_it_is_on_the_page(&terminal);
     drop(terminal);
     let terminal = open(&stage, &["--continue"], &[]);
     terminal.wait_for("19984 more lines").unwrap();
+    all_of_it_is_on_the_page(&terminal);
+
+    // The file is gone. The page says at the place how much is missing, and the row promises less from then on.
+    for file in saved_outputs(&stage) {
+        std::fs::remove_file(file).unwrap();
+    }
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("esc back").unwrap();
+    terminal.type_text("/missing here").unwrap();
+    let screen = terminal.wait_for("1 of 1").unwrap();
+    assert!(screen.contains("lines are missing here") && screen.contains("is gone"), "{screen}");
+    leave_the_search(&terminal);
+    close_the_page(&terminal);
+    let screen = terminal.wait_for("19984 more lines").unwrap();
+    assert!(!screen.contains("to read them") && screen.contains("ctrl+o"), "{screen}");
+}
+
+/// Line 10,000 of `seq 1 20000` is in the file only.
+fn all_of_it_is_on_the_page(terminal: &Terminal) {
+    let screen = terminal.screen();
+    assert!(screen.contains("ctrl+o to read them"), "{screen}");
+    terminal.press(Key::Ctrl('o')).unwrap();
+    terminal.wait_for("more ↓").unwrap();
+    terminal.type_text("/10000").unwrap();
+    let screen = terminal.wait_for("1 of 1").unwrap();
+    assert!(screen.contains("9999") && screen.contains("10001"), "{screen}");
+    leave_the_search(terminal);
+    close_the_page(terminal);
+}
+
+fn leave_the_search(terminal: &Terminal) {
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("esc back").unwrap();
+}
+
+fn saved_outputs(stage: &Stage) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![stage.home.path().to_owned()];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            match path.is_dir() {
+                true => folders.push(path),
+                false if path.parent().unwrap().ends_with("commands") => found.push(path),
+                false => {}
+            }
+        }
+    }
+    assert!(!found.is_empty());
+    found
+}
+
+/// What the person stopped is stopped, whoever began it, and nothing about it is red.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_stops_is_stopped_and_not_failed() {
+    let run = json!({"command": "echo early; sleep 60"});
+    let stage = Stage::new([Reply::tool_calls(&[("c", "Bash", run)])]).await;
+    let terminal = open(&stage, &["--permission-mode", "bypassPermissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    say(&terminal, "run it");
+    terminal.wait_for("Working").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    let row = |screen: &str| screen.lines().find(|row| row.contains("Run ")).unwrap_or_default().to_owned();
+    assert!(row(&screen).contains("stopped after") && !screen.contains("failed"), "{screen}");
+    drop(terminal);
+    let terminal = open(&stage, &["--continue"], &[]);
+    let screen = terminal.wait_for("Stopped after").unwrap();
+    assert!(row(&screen).contains("stopped after") && !screen.contains("failed"), "{screen}");
 }
 
 /// A session with nothing but a command is a session: the way out names it, `--continue` opens it, and

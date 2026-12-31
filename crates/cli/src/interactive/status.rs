@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level};
+use blinkcode_protocol::Masker;
 use serde_json::Value;
 
 use crate::{
@@ -20,6 +21,7 @@ pub struct About {
     pub kinds: [Vec<(String, String)>; 2],
     /// With `--bare` nothing of the project is read, so nothing waits.
     pub is_bare: bool,
+    pub masker: Masker,
 }
 
 /// Names and values, from the first line of the session and from the settings.

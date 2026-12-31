@@ -2,14 +2,26 @@
 
 use super::*;
 use crate::{
+    all_output::AllOutput,
     choices,
     find::Find,
     page::{Did, Sheet},
-    transcript::{Direction, State, Tool},
+    transcript::{Detail, Direction, State, Tool},
 };
 
 /// Cells for what is looked for. The keys make room for it.
 const LEAST_WORDS: usize = 12;
+
+/// What the conversation doesn't have of an output, and its file does.
+#[derive(Debug, Default)]
+pub enum Rest {
+    #[default]
+    NotAsked,
+    Asked,
+    Here(AllOutput),
+    /// The file `is gone`, or what else is wrong with it.
+    Gone(String),
+}
 
 /// The call that a page is about, and its rows for the width they were made for.
 #[derive(Debug)]
@@ -19,6 +31,9 @@ pub struct Call {
     id: String,
     rows: Vec<Line>,
     made_for: Option<Made>,
+    rest: Rest,
+    /// The row where something is missing.
+    gap: Option<usize>,
     pub find: Find,
 }
 
@@ -38,7 +53,7 @@ impl Call {
         let made = Some(Made { width, lines, bytes, is_running });
         if self.made_for != made {
             (self.made_for, self.rows) = (made, Vec::new());
-            tool.whole(width, &mut self.rows);
+            self.gap = tool.whole(width, &self.rest, &mut self.rows);
             self.find.look(&self.rows);
         }
     }
@@ -69,13 +84,61 @@ impl App {
         let is_running = matches!(tool.state, State::Running { .. });
         let mut page = Page::new(
             &title,
-            About::Call(Box::new(Call { item, id, rows: Vec::new(), made_for: None, find })),
+            About::Call(Box::new(Call {
+                item,
+                id,
+                rows: Vec::new(),
+                made_for: None,
+                rest: Rest::NotAsked,
+                gap: None,
+                find,
+            })),
         );
         // What is being printed is read at its end, and everything else from the beginning.
         page.scroll = if is_running { usize::MAX } else { 0 };
         // Two calls can have the same title.
         self.page = None;
         self.open_page(page);
+        self.ask_for_the_rest();
+    }
+
+    /// What the page lacks is read from the file of the command, once and as soon as it has ended.
+    pub(super) fn ask_for_the_rest(&mut self) {
+        let Some((call, tool)) = self.call_on_page() else { return };
+        let Detail::Output(printed) = &tool.detail else { return };
+        if !matches!(call.rest, Rest::NotAsked) || matches!(tool.state, State::Running { .. }) {
+            return;
+        }
+        let Some(file) = printed.to_read() else { return };
+        self.effects.push(Effect::ReadOutput { call: call.id.clone(), file: file.to_owned() });
+        if let Some(Page { about: About::Call(call), .. }) = &mut self.page {
+            call.rest = Rest::Asked;
+        }
+    }
+
+    /// The answer to [`Effect::ReadOutput`]. Whoever reads the page already stays where they are.
+    pub fn output_is_read(&mut self, call_id: &str, read: Result<AllOutput, String>) {
+        if read.is_err() {
+            self.transcript_of(None).output_is_gone(call_id);
+            self.transcript.output_is_gone(call_id);
+        }
+        let Some((Call { item, .. }, _)) = self.call_on_page().filter(|(call, _)| call.id == call_id) else {
+            return;
+        };
+        let item = *item;
+        let (Some(page), Some(tool)) = (&mut self.page, self.transcript.call(item)) else { return };
+        let About::Call(call) = &mut page.about else { return };
+        call.rest = read.map_or_else(Rest::Gone, Rest::Here);
+        let Some(made) = call.made_for.take() else { return };
+        let before = call.rows.len();
+        let is_at_end = page.scroll > 0 && page.scroll + page.room >= page.height;
+        let is_behind = is_at_end || call.gap.is_some_and(|gap| page.scroll > gap);
+        call.lay(tool, made.width);
+        if is_behind {
+            // What stands there is as far from the end as it was.
+            page.scroll = (page.scroll + call.rows.len()).saturating_sub(before);
+        }
+        call.find.start_at(page.scroll);
     }
 
     /// The call on the page, as long as the conversation has it.
@@ -102,10 +165,16 @@ impl App {
         let Some(Page { about: About::Call(call), .. }) = &mut self.page else { return };
         match did {
             Did::Key('/', _) => call.find.begin(),
-            Did::Key('c', _) => {
-                let item = call.item;
-                self.copy_item(item);
-            }
+            Did::Key('c', _) => match &call.rest {
+                Rest::Here(all) if all.missing.is_none() => {
+                    let (text, what) = (all.start.clone(), "the output".to_owned());
+                    self.effects.push(Effect::Copy { text, what });
+                }
+                _ => {
+                    let item = call.item;
+                    self.copy_item(item);
+                }
+            },
             Did::Beside(to) => {
                 let (from, words) = (call.item, call.find.query.full_text());
                 if let Some(item) = self.transcript.call_beside(from, to) {

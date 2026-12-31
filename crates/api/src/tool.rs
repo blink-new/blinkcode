@@ -86,4 +86,7 @@ pub enum ToolError {
     Failed(String),
     #[error("interrupted: {0}")]
     Interrupted(String),
+    /// The same, with what the call had done until then and what the screen shows of it.
+    #[error("interrupted")]
+    Stopped(Box<ToolOutput>),
 }

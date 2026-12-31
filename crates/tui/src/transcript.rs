@@ -678,7 +678,7 @@ impl Transcript {
         tool.state = State::Done;
         tool.result = match (how, code) {
             (OwnEnd::InBackground, _) => Line::new("in the background", SOFT),
-            (OwnEnd::Stopped, _) => Line::new(&format!("stopped after {}", format::took(ms)), WARN),
+            (OwnEnd::Stopped, _) => stopped(Some(ms)),
             (OwnEnd::Ended, Some(0)) => Line::new(&format::took(ms), SOFT),
             (OwnEnd::Ended, Some(code)) => {
                 let mut line = Line::new(&format!("exit {code}"), BAD);
@@ -688,6 +688,8 @@ impl Transcript {
             (OwnEnd::Ended, None) => Line::new("could not start", BAD),
         };
         // What the row says already isn't said again below it.
+        let words = display.and_then(|display| display.get("words")).and_then(Value::as_str);
+        let output = words.unwrap_or(output);
         let is_said = |line: &&str| !(line.starts_with("[exit code ") || *line == "(no output)");
         let before_that = output.lines().count();
         let output: Vec<&str> = output.lines().filter(is_said).collect();
@@ -738,6 +740,16 @@ impl Transcript {
             self.output.0 = (self.output.0 + after).saturating_sub(before);
         }
         self.forget_old_output();
+    }
+
+    /// The file of an output isn't there any more, so its row promises less.
+    pub fn output_is_gone(&mut self, call_id: &str) {
+        if let Some(Item { body: Body::Tool(tool), rows, .. }) = self.tool(call_id)
+            && let Detail::Output(printed) = &mut tool.detail
+        {
+            printed.file_is_gone();
+            *rows = None;
+        }
     }
 
     fn forget_old_output(&mut self) {
@@ -1727,6 +1739,7 @@ impl Tool {
     }
 
     fn finish(&mut self, result: &ToolResult, ms: u64, display: Option<&Value>) {
+        let has_begun = self.state != State::Waiting;
         self.state = if result.is_error { State::Failed } else { State::Done };
         let output: String = result
             .content
@@ -1741,7 +1754,6 @@ impl Tool {
         let shown = |key: &str| display.and_then(|display| display.get(key)).and_then(Value::as_str);
         // What the model reads there also says how it goes on, and that is nothing for a person.
         let words = shown("words").map(str::to_owned);
-        let about = display.filter(|_| words.is_none());
         let output = words.unwrap_or(output);
         self.result = match shown("summary") {
             Some(summary) => {
@@ -1755,7 +1767,7 @@ impl Tool {
             self.result = diff.summary();
             self.detail = Detail::Diff(diff);
         } else if !output.trim().is_empty() {
-            self.detail = Detail::output(&output, about);
+            self.detail = Detail::output(&output, display);
         }
         if self.is_declined && result.is_error {
             // What the model is told isn't for the person. Their own words are.
@@ -1766,6 +1778,9 @@ impl Tool {
         } else if let Some(reason) = &self.refused {
             self.result = Line::new("not allowed", BAD);
             self.detail = Detail::output(reason, None);
+        } else if display.and_then(|display| display.get("stopped")).is_some_and(|stopped| stopped == true) {
+            // Somebody wanted that, so nothing went wrong.
+            (self.state, self.result) = (State::Done, stopped(has_begun.then_some(ms)));
         } else if result.is_error {
             let what = shown("summary").map_or_else(|| "failed".to_owned(), one_line);
             self.result = Line::new(&what, BAD);
@@ -1795,6 +1810,13 @@ impl Detail {
             Self::None | Self::Diff(_) => 0,
         }
     }
+}
+
+/// What the person stopped, whoever had begun it. Without a time it hadn't begun.
+fn stopped(ms: Option<u64>) -> Line {
+    let words =
+        ms.map_or("stopped before it ran".to_owned(), |ms| format!("stopped after {}", format::took(ms)));
+    Line::new(&words, WARN)
 }
 
 /// The last `most` bytes, or a few less.
