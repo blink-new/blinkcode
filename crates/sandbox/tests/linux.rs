@@ -316,6 +316,93 @@ async fn the_home_folder_works_for_the_person_meanwhile() {
     assert!(!home.join(".git/info").exists());
 }
 
+/// A command can make a `.git` above a place that is kept, and let it lead anywhere. We look at it where nothing is
+/// hidden. So a repository that the command can't write to is left alone: nothing in it is shown or made.
+#[tokio::test]
+async fn a_repository_out_of_reach_is_left_alone() {
+    let mut ground = Ground::new();
+    let secret = ground.outside.join("secret");
+    let start = "git init -q ../outside/secret && cd ../outside/secret && git config user.name Ada \
+                 && git config user.email a@b.c && git commit -q --allow-empty -m first \
+                 && git worktree add -q ../../project/file && mkdir ../../project/link \
+                 && ln -s \"$PWD/.git\" ../../project/link/.git";
+    ground.without(start).await.ok();
+    let info = secret.join(".git/info");
+    let on_disk = || (info.exists(), std::fs::read_to_string(info.join("exclude")).ok());
+    for has_list in [true, false] {
+        std::fs::remove_dir_all(&info).unwrap();
+        if has_list {
+            write(&info.join("exclude"), "SECRET\n");
+        }
+        let before = on_disk();
+        for (way, is_hidden) in [("link", true), ("file", true), ("link", false), ("file", false)] {
+            let case = format!("{way}, hidden: {is_hidden}, a list: {has_list}");
+            ground.hidden = if is_hidden { vec![secret.clone()] } else { vec![] };
+            let zsh = ground.project.join(way).join("zsh");
+            std::fs::create_dir_all(&zsh).unwrap();
+            // SAFETY: no other thread of this test runs while no command does.
+            unsafe { std::env::set_var("ZDOTDIR", &zsh) };
+            // Whoever sees an empty folder in place of a hidden one can give themselves its rights.
+            let look =
+                "cd ../outside; chmod 700 secret; cat secret/.git/info/exclude; ls -A secret/.git/info";
+            let seen = ground.inside(look).await.out;
+            let wanted = if has_list && !is_hidden { "SECRET\nexclude\n" } else { "" };
+            assert_eq!(seen, wanted, "{case}");
+
+            let mut server = ground.start("echo up; read end", ground.sandbox()).await;
+            support::until(&mut server, "up").await;
+            assert!(blinkcode_sandbox::is_placeholder(&zsh.join(".zshrc")), "{case}");
+            assert_eq!(on_disk(), before, "meanwhile: {case}");
+            server.write(b"\n").await.unwrap();
+            support::finish(server).await.ok();
+            assert_eq!(on_disk(), before, "{case}");
+        }
+        if !has_list {
+            break;
+        }
+    }
+}
+
+/// Somebody keeps their home folder in Git, and has deleted two files of it. No list makes Git leave out what it
+/// knows, so what stands in for them has to be nothing to Git. In every form that its index can have.
+#[tokio::test]
+async fn a_file_that_was_deleted_at_home_stays_deleted() {
+    let mut ground = Ground::new();
+    let home = ground.home.clone();
+    (ground.project, ground.writable) = (home.clone(), vec![home.clone(), "/tmp".into()]);
+    for form in ["true", "git update-index --index-version 4", "git update-index --split-index"] {
+        let start = format!(
+            "rm -rf .git && git init -q . && git config user.name Ada && git config user.email a@b.c \
+             && for f in .bashrc .bash_profile .zshrc notes; do echo mine > $f; done \
+             && git add .bashrc .bash_profile .zshrc notes && git commit -qm one && {form} && rm .bashrc .bash_profile"
+        );
+        ground.without(&start).await.ok();
+        let status = ground.inside("git status --short").await.ok();
+        assert_eq!(status, " D .bash_profile\n D .bashrc\n", "{form}");
+        ground.inside("git add -A && git commit -qm two").await.ok();
+        assert_eq!(ground.without("git ls-tree --name-only HEAD").await.ok(), ".zshrc\nnotes\n", "{form}");
+        ground.without("rm .zshrc").await.ok();
+        ground.inside("git commit -qam three").await.ok();
+        assert_eq!(ground.without("git ls-tree --name-only HEAD").await.ok(), "notes\n", "{form}");
+    }
+
+    // While one command runs, the person adds a file or takes it out. The next one finds the other kind there.
+    let known = "echo mine > .bashrc && git add .bashrc && rm .bashrc";
+    for (start, is_folder, change) in
+        [("true", false, "git add -f .bashrc"), (known, true, "git rm -q --cached .bashrc")]
+    {
+        ground.without(&format!("rm -rf .git && git init -q . && git add notes && {start}")).await.ok();
+        let mut server = ground.start("echo up; read end", ground.sandbox()).await;
+        support::until(&mut server, "up").await;
+        assert_eq!(home.join(".bashrc").is_dir(), is_folder, "{change}");
+        ground.without(change).await.ok();
+        assert_eq!(ground.inside("git status > /dev/null && echo fine").await.ok(), "fine\n", "{change}");
+        server.write(b"\n").await.unwrap();
+        support::finish(server).await.ok();
+        assert!(!home.join(".bashrc").exists(), "{change}");
+    }
+}
+
 /// Many at once in one program: what stood in the project is gone as soon as a command is, or it
 /// counts as something the command has made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

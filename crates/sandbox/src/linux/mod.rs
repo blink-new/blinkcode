@@ -30,7 +30,7 @@ use tokio::{io::AsyncReadExt, net::unix::pipe};
 
 use crate::{
     guard::Ticket,
-    plan::{Filler, Lookup, Plan, Wanted},
+    plan::{Filler, Lookup, Plan, Rule, Wanted},
     runner::Confined,
     spawn::{Launch, STATUS},
 };
@@ -125,7 +125,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     // Nothing can be laid over what isn't there, and most of the list isn't.
     hidden.retain(|place| confined.cwd.join(place).symlink_metadata().is_ok());
     hidden.extend(sockets::other_ways(Path::new("/proc"), &hidden, &lookup)?);
-    let plan = Plan::new(&Wanted {
+    let mut plan = Plan::new(&Wanted {
         cwd: confined.cwd,
         writable: confined.writable,
         read_only: confined.read_only,
@@ -137,8 +137,12 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         is_placeholder: &|place| turn.as_ref().is_some_and(|turn| turn.is_placeholder(place)),
         lookup: &lookup,
     })?;
+    // Any `.git` can be made by a command, and lead to a repository that is hidden from it.
+    let is_open = |place: &Path| matches!(plan.rule(place), Some(Rule::Writable | Rule::Pinned));
+    let missing = left_out::settled(&plan.missing, confined.at_home, &is_open);
+    let left_out = left_out::left_out(&missing, &is_open);
+    plan.missing = missing;
     let around = plan.around.iter().map(|folder| (folder.clone(), Filler::Folder));
-    let left_out = left_out::left_out(&plan.missing);
     let is_missing = |place: &Path| {
         place.symlink_metadata().is_err() || turn.as_ref().is_some_and(|turn| turn.is_placeholder(place))
     };
