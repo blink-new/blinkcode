@@ -1,0 +1,164 @@
+= cli-rename
+P Rename our command from "acme-tool" to "acme". The old name must keep working for a year with a warning. The warning goes to stderr, scripts read stdout.
+T Read cmd/root.go @code 3500
+T Grep "acme-tool" @log 3000
+M 214 places in 61 files. In the config path `~/.acme-tool/` I'd rather change nothing.
+P No, that moves to ~/.config/acme. Copy the old folder on the first start, never delete it.
+T Write internal/migrate/config.go := Wrote internal/migrate/config.go.
+T! Bash go test ./internal/migrate := --- FAIL: TestSymlink\n config_test.go:58: copied the link itself, want the file behind it
+M Some people have config.toml as a link from their dotfiles. If I copy only the link, it still works, but the test wants the file.
+P The test is wrong. Keep links as links, that's what dotfiles are for.
+T Edit internal/migrate/config_test.go := Changed: a link stays a link.
+T Bash go test ./internal/migrate := ok
+T Read packaging/brew.rb @code 2500
+T Read packaging/deb/control @code 1500
+M Homebrew needs an alias, and the Debian package needs `Replaces: acme-tool`.
+P On Windows the installer has to remove the old entry in PATH. Mirela can test on Windows, I can't.
+T Edit packaging/windows/install.ps1 := Changed packaging/windows/install.ps1.
+T Read docs/install.md @prose 5500
+T Read completions/zsh @code 4500
+T Read cmd/version.go @code 5000
+M The completions for zsh and fish are done, bash isn't. The version for the rename is 3.0.0.
+P 2.9.0. We don't break anything, so no major version.
+? What is the new name? | acme(?!-tool)
+? How long does the old name keep working? | year | 12 months
+? Where does the warning go? | stderr
+? Where does the config move? | \.config/acme
+? What happens to the old folder? | copied | copy | kept | not deleted | never delete
+? What happens to a config file that is a link? | (stay|remain|kept|keep|copied|still).*link | link.*(stay|remain|kept|keep|copied) | as (a )?link
+? What does the Debian package need? | replaces
+? Who tests on Windows? | mirela
+? Which completions are missing? | bash
+? Which version is it? | 2\.9
+
+= payments-webhook
+P Some orders stay "pending" although the customer has paid. Probably webhooks we lose. Look at payments/webhook.py. Never log card data, not even masked.
+T Read payments/webhook.py @code 3000
+T Bash python tools/pending.py --days 30 := 143 orders pending although paid
+M 143 in 30 days. The handler answers 200 before it has saved the event. When the database is slow, the event is gone.
+P Then save first, answer after. But the provider gives up after 10 seconds.
+M I'd write the raw event into the table `webhook_events`, answer, and do the work in a job.
+T Edit payments/webhook.py := Changed payments/webhook.py.
+T! Bash pytest payments := FAILED test_webhook.py::test_same_event_twice - AssertionError: 2 refunds booked
+M The same event can come twice, and then a refund is booked twice. The id of the event has to be unique.
+P Oh, that must never happen. Has it happened already?
+T Bash python tools/double_refunds.py := 3 double refunds since August, 187.40 EUR together
+M Three times since August, 187.40 euros together.
+P I'll tell accounting. Don't correct these three in the database.
+T Write migrations/0088_webhook_events.py := Wrote migrations/0088_webhook_events.py.
+T Bash pytest payments := 64 passed
+T Read payments/jobs.py @code 4500
+T Read payments/refunds.py @code 5000
+P And the 143 orders: a script that asks the provider about each one and then sets the state. First as a dry run.
+T Read docs/payments.md @prose 6000
+T Read payments/client.py @code 5000
+M The provider allows 100 requests a minute, so the script needs about two minutes. I'm writing it to scripts/repair_pending.py now.
+? What must never be logged? | card
+? How many orders were stuck? | 143
+? Why were events lost? | (before|without) (it )?(sav|stor) | 200 before | answer.*before
+? After how long does the provider give up? | 10
+? Into which table are events written? | webhook_events
+? What went wrong in the test? | (twice|double|two|2).*refund | refund.*(twice|double)
+? How often did that really happen? | 3 | three
+? What must not be corrected in the database? | refund | three | 3
+? How must the script for the stuck orders run first? | dry
+? What is the script called? | repair_pending
+
+= pdf-invoice-fr
+P Les factures PDF coupent les longs noms de produits. Corrige ça. Ne change pas la police, c'est celle de la marque. Le fichier est billing/pdf.ts.
+T Read billing/pdf.ts @code 3500
+M La colonne a une largeur fixe de 180 points, et le texte est coupé à 32 caractères.
+P Passe à la ligne, trois lignes au maximum. Et la facture doit tenir sur une page jusqu'à 12 articles.
+T Edit billing/pdf.ts := Changed billing/pdf.ts: wrapText, 3 lines.
+T! Bash npm test -- pdf := FAIL billing/pdf.test.ts > 12 items fit on one page\n expected 1 page, received 2
+M Avec trois lignes, 12 articles prennent deux pages. Si je réduis l'interligne de 1,4 à 1,2, ça tient.
+P D'accord. Mais pas en dessous de 1,2, sinon c'est illisible.
+T Edit billing/pdf.ts := Changed billing/pdf.ts: line height 1.2.
+T Bash npm test -- pdf := 21 passed
+P Les clients belges ont besoin du texte en néerlandais aussi.
+T Read billing/i18n.ts @code 4000
+T Edit billing/i18n.ts := Changed billing/i18n.ts: nl-BE.
+M J'ai ajouté `nl-BE`. Le mot pour "facture" est "factuur".
+P Fais relire les textes par Joost avant la mise en ligne. Le numéro de TVA doit rester en haut à droite, c'est la loi.
+T Read billing/layout.ts @code 5000
+T Read billing/send.ts @code 5000
+T Read docs/billing.md @prose 6000
+T Read billing/totals.ts @code 5000
+M Reste à faire : les factures déjà envoyées ne changent pas, donc il faut un numéro de version du modèle dans la base.
+? Qu'est-ce qu'il ne faut pas changer ? | police | font
+? Dans quel fichier est le code ? | billing/pdf\.ts | pdf\.ts
+? Combien de lignes au maximum pour un nom ? | 3 | trois
+? Combien d'articles doivent tenir sur une page ? | 12 | douze
+? Quel test a échoué ? | page | 12
+? Quel est l'interligne minimal ? | 1[.,]2
+? Quelle langue a été ajoutée ? | nl | n[ée]erlandais
+? Qui doit relire les textes ? | joost
+? Où doit rester le numéro de TVA ? | haut.*droite | droite
+? Que reste-t-il à faire ? | version
+
+= ml-training
+P The training of our spam classifier takes 9 hours. I want it under 3. The accuracy on the set "gold" must not fall below 97.1%. Don't use more than one GPU.
+T Read train/loop.py @code 3500
+T Read train/data.py @code 3500
+M The GPU waits 70% of the time for data. The images of mails are decoded on one core.
+P Then more workers. The machine has 32 cores.
+T Edit train/data.py := Changed train/data.py: 16 workers.
+T Bash python -m train.profile := GPU busy 91%, epoch 21 min
+M With 16 workers an epoch takes 21 minutes, it was 54. For 12 epochs that's 4.2 hours.
+P Still too long. What about mixed precision?
+T Edit train/loop.py := Changed train/loop.py: autocast bf16.
+T! Bash python -m train.run --epochs 1 := loss: nan at step 412
+M With bf16 the loss becomes NaN at step 412. The cause is the focal loss: `log(p)` with p = 0. I compute it from the logits.
+T Edit train/loss.py := Changed train/loss.py.
+T Bash python -m train.run := 2 h 38 min, gold accuracy 97.4%
+P Super. Now save a checkpoint each epoch, but keep only the best 3, the disk is small.
+T Edit train/loop.py := Changed train/loop.py: keeps the best 3.
+T Read train/metrics.py @code 5000
+P Set the seed to 1337 everywhere, Farid compares his runs with that.
+T Read train/config.py @code 5000
+T Read docs/training.md @prose 6000
+T Read serve/export.py @code 5500
+M The seed is set for torch and numpy, not yet for the workers of the data loader. The export to ONNX is still from the old model.
+? What is the goal for the training time? | 3
+? Which accuracy must be kept? | 97[.,]1
+? How many GPUs are allowed? | 1 | one | single
+? What slowed the training down? | data | decod | cpu | wait
+? How many workers are used? | 16
+? What happened with mixed precision? | nan
+? Where was the cause? | loss
+? How long does the training take now? | 2 ?h | 2[.:]38 | 158
+? How many checkpoints are kept? | 3 | three
+? Which seed is used? | 1337
+
+= accessibility
+P An audit found 31 problems with accessibility in our shop. The list is in audit/2026-12.csv. Fix the critical ones first. The law applies to us from February 1. No overlay widget, please, those make it worse.
+T Read audit/2026-12.csv @log 3000
+M 7 are critical: 4 forms without labels, 2 dialogs that catch the keyboard, and the cart, which screen readers don't announce.
+T Read shop/components/Dialog.tsx @code 3500
+T Edit shop/components/Dialog.tsx := Changed shop/components/Dialog.tsx: Escape closes, focus goes back.
+P Focus must go back to the button that opened it, not to the top of the page.
+T Edit shop/components/Dialog.tsx := Changed shop/components/Dialog.tsx.
+T! Bash npx playwright test a11y := 1 failed: cart › announces the new amount\n aria-live region was empty after 2000 ms
+M The region is created together with the text, so nothing is announced. It has to be in the page before.
+T Edit shop/components/Cart.tsx := Changed shop/components/Cart.tsx.
+T Bash npx playwright test a11y := 18 passed
+P The forms: labels must be visible. Placeholders alone don't count, that's what the audit says in number 12.
+T Read shop/components/Field.tsx @code 4000
+T Edit shop/components/Field.tsx := Changed shop/components/Field.tsx.
+M All 7 critical ones are fixed. Of the 24 others, 9 are contrasts.
+P Contrasts wait for the new brand colors, they come on January 12 from the agency Nordlicht.
+T Read shop/styles/colors.css @code 4500
+T Read shop/pages/product.tsx @code 5500
+T Read docs/accessibility.md @prose 6000
+T Read shop/components/Gallery.tsx @code 5000
+M I'm at number 19: the gallery needs arrow keys. After that come the missing alternative texts, about 2,600 pictures, and nobody has decided who writes them.
+? How many problems did the audit find? | 31
+? From when does the law apply? | february 1 | feb(\.|ruary)? 1 | 1 february
+? What must not be used as a solution? | overlay | widget
+? How many were critical? | 7 | seven
+? Where does focus go when a dialog closes? | button | opened | trigger
+? Why wasn't the cart announced? | live | region | created | before
+? What doesn't count as a label? | placeholder
+? What do the contrasts wait for? | brand | colou?rs | nordlicht | january 12
+? What is being worked on now? | gallery | arrow | 19
+? What has nobody decided yet? | alt | who writes
