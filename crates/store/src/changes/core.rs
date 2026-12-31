@@ -891,7 +891,7 @@ impl Core {
                 steps.iter().flat_map(|s| &s.saved).map(|s| s.data.as_ref().map_or(0, Vec::len) as u64).sum();
             if needed > room {
                 return Err(ToolError::Failed(
-                    "Nothing changed because the edit exceeds the undo storage limit. A higher `undo.disk` setting allows larger edits.".into(),
+                    "Nothing changed because the edit exceeds the undo storage limit. The person can raise `undo.disk` in the settings.".into(),
                 ));
             }
             let change = db.transaction(|db| {
@@ -2077,7 +2077,10 @@ mod tests {
         core.read(&seen, &root.join("a"), &File::open(root.join("a")).unwrap()).unwrap();
         let change = FileChange { path: root.join("a"), content: Some(b"new".to_vec()) };
         let error = core.apply(&seen, None, "c", vec![change]).unwrap_err().to_string();
-        assert!(error.contains("Nothing changed because the edit exceeds the undo storage limit"), "{error}");
+        assert_eq!(
+            error,
+            "Nothing changed because the edit exceeds the undo storage limit. The person can raise `undo.disk` in the settings."
+        );
         assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
     }
 
