@@ -17,6 +17,7 @@ use std::{
         unix::ffi::OsStrExt,
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -47,6 +48,7 @@ pub struct Setup {
     /// Bubblewrap waits with the command until this is closed.
     hold: Option<OwnedFd>,
     placeholders: Option<Placeholders>,
+    net: Arc<net::Net>,
 }
 
 /// What stands around a command that runs.
@@ -54,6 +56,8 @@ pub struct Walls {
     space: Space,
     /// They are needed until the space is empty.
     placeholders: Option<Placeholders>,
+    /// The proxy of a command that has one for itself ends with it.
+    _net: Arc<net::Net>,
 }
 
 impl Drop for Walls {
@@ -96,8 +100,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     )?;
     let system = |error: io::Error| error.to_string();
     let net = confined.session.net(bwrap, confined.network).await?;
-    if let Some(port) = net.proxy() {
-        confined.reach_through(port);
+    if let Some(proxy) = net.proxy() {
+        confined.reach_through(&proxy.address());
     }
     let lookup = Lookup::default();
     let shared = crate::folders::shared().map_err(|error| error.to_string())?;
@@ -185,7 +189,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
     let (program, folder) = (PathBuf::from(bwrap), PathBuf::from("/"));
     let launch = Launch { program, args, folder, keep, namespaces, ..Launch::default() };
     let status = pipe::Receiver::from_owned_fd(status).map_err(system)?;
-    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders) }))
+    Ok((launch, Setup { status, hold: Some(hold), placeholders: Some(placeholders), net }))
 }
 
 impl Setup {
@@ -198,7 +202,7 @@ impl Setup {
             space => space?,
         };
         drop(self.hold.take());
-        Ok(Some(Walls { space, placeholders: self.placeholders.take() }))
+        Ok(Some(Walls { space, placeholders: self.placeholders.take(), _net: Arc::clone(&self.net) }))
     }
 }
 

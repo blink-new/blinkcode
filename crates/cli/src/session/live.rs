@@ -70,7 +70,7 @@ impl Live {
     /// Something that protects the person can't be honoured right now, so every call is asked about.
     pub fn is_careful(&self) -> bool {
         let config = self.now();
-        self.is_broken() || config.cautious() || !not_applied(&config).is_empty()
+        self.is_broken() || careful(&config)
     }
 
     /// Something the person should hear, as soon as there is something else to show.
@@ -94,8 +94,7 @@ pub fn said(config: &Config) -> impl Iterator<Item = String> + '_ {
     problems.map(|problem| format!("{}: {}", problem.origin, problem.message)).chain(of_rules)
 }
 
-/// Settings that protect something and can't be honoured yet. Until they can, every call is a
-/// question, and none is passed over in silence.
-pub fn not_applied(config: &Config) -> Vec<String> {
-    config.settings().sandbox.read_only.iter().map(|place| format!("sandbox.readOnly {place}")).collect()
+/// Whether one of the settings or rules that protect the person can't be read.
+pub fn careful(config: &Config) -> bool {
+    RuleSet::from_config(config).careful()
 }

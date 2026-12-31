@@ -29,6 +29,11 @@ pub const QUESTION: &[u8] = b"\x1b[6n";
 const PATIENCE_MS: u128 = 100;
 
 impl Inline {
+    /// The first row of the part that changes.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
     /// The terminal said where the cursor is.
     pub fn cursor(&mut self, row: usize, screen: &Screen) {
         self.top = Some(match self.asked.take() {

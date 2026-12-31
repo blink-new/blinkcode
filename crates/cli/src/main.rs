@@ -35,11 +35,14 @@ use clap::{CommandFactory, Parser, Subcommand};
 use exit::Exit;
 use headless::args::RunArgs;
 
+/// The first releases are an early preview, and say so.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (early preview)");
+
 /// An open-source coding agent for your terminal.
 #[derive(Parser)]
 #[command(
     name = "blinkcode",
-    version,
+    version = VERSION,
     disable_help_subcommand = true,
     args_conflicts_with_subcommands = true,
     after_help = headless::args::EXIT_CODES

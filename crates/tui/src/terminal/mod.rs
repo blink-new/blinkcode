@@ -15,6 +15,7 @@ mod unix;
 mod windows;
 
 use std::{
+    collections::VecDeque,
     io,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex, PoisonError},
@@ -38,8 +39,8 @@ use unix as system;
 use windows as system;
 
 use crate::{
-    Abilities, App, Depth, Ground, Rgb, Screen, Theme, app::Effect, attach, history, input::Input, shortcuts,
-    theme::Wish,
+    Abilities, App, Depth, Ground, Rgb, Screen, Sight, Theme, app::Effect, attach, history, input::Input,
+    shortcuts, theme::Wish,
 };
 
 /// The shortest time between two frames. While text streams in, a word waits half of it on
@@ -159,6 +160,9 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         title: String::new(),
         codes: Vec::new(),
         inline: (kind == Kind::Inline).then(Inline::default),
+        asked: VecDeque::new(),
+        questions: 0,
+        answers: false,
     };
     window.read_history(&app);
     window.read_shortcuts();
@@ -228,7 +232,37 @@ struct Window<'a> {
     /// beside it they could land in the middle of one.
     codes: Vec<u8>,
     inline: Option<Inline>,
+    /// What we asked the terminal and it hasn't answered yet, the oldest first.
+    asked: VecDeque<Asked>,
+    /// How often we asked for a proof.
+    questions: usize,
+    /// It says where its cursor is. One that doesn't leaves only the clock.
+    answers: bool,
 }
+
+/// What an answer of the terminal proves. It stands behind every key that was pressed before, also on a
+/// line that was dead for a while, where no clock of ours can tell when a key was pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// Whoever sits there can see it.
+    Seen(Sight),
+    /// Every key from before this time has been handled.
+    NoKeys(u64),
+}
+
+/// The cursor is put somewhere else for a moment, and the terminal says where it is. Another place each
+/// time says which question an answer belongs to, also after one that got lost.
+struct Asked {
+    proof: Proof,
+    /// Row and column, counted from 0.
+    place: (usize, usize),
+    at: Instant,
+}
+
+/// A program that had the terminal meanwhile may have taken the answer.
+const ASK_AGAIN: Duration = Duration::from_secs(2);
+/// More are only open when the answers get lost.
+const MOST_ASKED: usize = 16;
 
 impl Window<'_> {
     fn run(&mut self, app: &mut App, send: &mut dyn FnMut(Command)) -> io::Result<Ended> {
@@ -238,20 +272,30 @@ impl Window<'_> {
         }
         if self.kind.is_modern() {
             self.parser.expects_answers = true;
-            system::write_all(modes::QUESTIONS)?;
+            system::write_all(if self.inline.is_some() {
+                modes::QUESTIONS_INLINE
+            } else {
+                modes::QUESTIONS
+            })?;
         }
         loop {
             self.wakes_at = app.wakes_at();
+            let asks_in = self.asks_in(app);
+            // The question goes out with a frame, even with one in which nothing is new.
+            self.is_dirty |= asks_in == Some(Duration::ZERO);
+            let asks_in = asks_in.filter(|wait| !wait.is_zero());
             // With a frame to come anyway, what arrives until then is drawn with it.
             let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
-            let batch = self.inbox.take(self.wait(started), collects);
+            let wait = [self.wait(started), asks_in].into_iter().flatten().min();
+            let batch = self.inbox.take(wait, collects);
             let now = self.clock.now();
             // A question takes an answer only from somebody who had the time to read it. When the
             // program stood still for a while, a key from before that may still be on its way.
-            if app.is_about_to_settle(now) && self.has_keys(&batch) {
-                app.set_time_before_keys(now);
-            } else {
-                app.set_time(now);
+            let is_time = app.arms_at().is_some_and(|at| at <= now);
+            app.set_time_before_keys(now);
+            if is_time && !self.answers && !self.has_keys(&batch) {
+                app.settle(now);
+                self.is_dirty = true;
             }
             if let Some(ended) = self.handle(app, batch)? {
                 return Ok(ended);
@@ -384,7 +428,9 @@ impl Window<'_> {
         self.reports(app, late);
         for message in system {
             match message {
-                Message::Written => app.shown(),
+                // When the terminal answers, that says more than that we wrote it.
+                Message::Written if !self.answers => app.shown(),
+                Message::Written => {}
                 Message::Resized => self.is_dirty = true,
                 Message::Continued => {
                     self.screen.forget();
@@ -501,8 +547,75 @@ impl Window<'_> {
                     }
                     app.input(input);
                 }
+                Report::Answer(Answer::Cursor(row, col)) => self.cursor(app, (row, col)),
                 Report::Answer(answer) => self.answer(answer),
             }
+        }
+    }
+
+    /// What has to be proved before a question can take an answer.
+    fn unproved(&self, app: &App) -> Option<Proof> {
+        let is_time = |at: &u64| *at <= self.clock.now();
+        app.unseen().map(Proof::Seen).or_else(|| app.arms_at().filter(is_time).map(Proof::NoKeys))
+    }
+
+    /// When to look again whether a question can take an answer, apart from its time.
+    fn asks_in(&self, app: &App) -> Option<Duration> {
+        if !self.writer.is_free() {
+            return None;
+        }
+        match self.unproved(app)? {
+            // A window without a second row shows no question either.
+            _ if self.answers && self.screen.rows() < 2 => None,
+            proof if self.answers => {
+                let asked = self.asked.iter().find(|asked| asked.proof == proof);
+                Some(asked.map_or(Duration::ZERO, |asked| ASK_AGAIN.saturating_sub(asked.at.elapsed())))
+            }
+            // A key is on its way, and it is here in a moment.
+            Proof::NoKeys(_) => Some(Duration::from_millis(1)),
+            Proof::Seen(_) => None,
+        }
+    }
+
+    /// To go out behind the frame, or it would prove nothing about it.
+    fn ask(&mut self, app: &App, out: &mut Vec<u8>) {
+        let Some(proof) = self.unproved(app) else { return };
+        let place = if let Some(asked) = self.asked.iter_mut().find(|asked| asked.proof == proof) {
+            asked.at = Instant::now();
+            asked.place
+        } else {
+            // Never the first row: a key says the same about that one.
+            let (rows, cols) = ((self.screen.rows() - 1).min(9), self.screen.cols().clamp(1, 40));
+            let place = (1 + self.questions % rows, self.questions / rows % cols);
+            self.questions += 1;
+            if self.asked.len() == MOST_ASKED {
+                self.asked.pop_front();
+            }
+            self.asked.push_back(Asked { proof, place, at: Instant::now() });
+            place
+        };
+        self.parser.expects_answers = true;
+        out.extend_from_slice(format!("\x1b[{};{}H", place.0 + 1, place.1 + 1).as_bytes());
+        out.extend_from_slice(inline::QUESTION);
+        self.screen.return_cursor(self.inline.as_ref().map_or(0, Inline::first), out);
+    }
+
+    /// The terminal has said where the cursor is.
+    fn cursor(&mut self, app: &mut App, place: (usize, usize)) {
+        if let Some(at) = self.asked.iter().position(|asked| asked.place == place) {
+            let asked = self.asked.drain(..=at).next_back();
+            self.parser.expects_answers = !self.asked.is_empty();
+            match asked.map(|asked| asked.proof) {
+                Some(Proof::Seen(sight)) => app.seen(sight),
+                Some(Proof::NoKeys(at)) => app.settle(at),
+                None => {}
+            }
+        } else if let Some(inline) = &mut self.inline {
+            inline.cursor(place.0, &self.screen);
+            self.answers = true;
+        } else {
+            // Some answer the same whatever the place is.
+            self.answers |= place == modes::PLACE_ASKED;
         }
     }
 
@@ -513,13 +626,8 @@ impl Window<'_> {
             Answer::Keyboard => self.parser.has_keyboard_protocol = true,
             Answer::WholeFrames => self.abilities.whole_frames = true,
             Answer::SchemeChanged => self.codes.extend_from_slice(modes::COLOR_QUESTIONS),
-            Answer::Attributes => self.parser.expects_answers = false,
-            Answer::Cursor(row) => {
-                if let Some(inline) = &mut self.inline {
-                    inline.cursor(row, &self.screen);
-                }
-            }
-            Answer::Name(_) => {}
+            Answer::Attributes => self.parser.expects_answers = !self.asked.is_empty(),
+            Answer::Name(_) | Answer::Cursor(..) => {}
         }
         self.mix_colors();
     }
@@ -578,6 +686,7 @@ impl Window<'_> {
         let result = editor::edit(text);
         self.system.resume()?;
         self.parser.forget();
+        self.asked.clear();
         self.screen.forget();
         self.is_dirty = true;
         self.refresh();
@@ -618,6 +727,7 @@ impl Window<'_> {
         self.writer.wait_until_free(Duration::from_millis(200));
         if self.system.suspend()? {
             self.parser.forget();
+            self.asked.clear();
             self.screen.forget();
             self.is_dirty = true;
             self.refresh();
@@ -641,6 +751,10 @@ impl Window<'_> {
             // Asked, and drawn as soon as the answer is here.
             return self.write_codes();
         }
+        if (cols, rows) != (self.screen.cols(), self.screen.rows()) {
+            // The places may lie outside now.
+            self.asked.clear();
+        }
         self.screen.resize(cols, rows);
         if app.colors() != self.wish {
             self.wish = app.colors();
@@ -656,10 +770,13 @@ impl Window<'_> {
         }
         self.is_dirty = false;
         self.drawn_at = Some(Instant::now());
-        if frame.is_empty() {
-            app.shown();
-        } else {
+        if self.answers && self.asks_in(app) == Some(Duration::ZERO) {
+            self.ask(app, &mut frame);
+        }
+        if !frame.is_empty() {
             self.writer.write(frame);
+        } else if !self.answers {
+            app.shown();
         }
     }
 }
