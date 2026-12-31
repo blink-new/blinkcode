@@ -37,7 +37,9 @@ const ENTER_MODERN: &[u8] = b"\x1b[>4;2m\x1b[<99u\x1b[>7u\x1b[?2031h";
 /// Clicks, moves with a button and without one, in a form without a limit for wide windows.
 const MOUSE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 /// Another program, or attaching from another terminal, may have reset these.
-const REFRESH: &[u8] = b"\x1b[?2004h\x1b[?1004h\x1b[>4;2m\x1b[=7;1u";
+const REFRESH: &[u8] = b"\x1b[?2004h\x1b[>4;2m\x1b[=7;1u";
+/// Some terminals answer this at once with the focus as it is, so it never goes out because of a report.
+pub const FOCUS_REPORTS: &[u8] = b"\x1b[?1004h";
 
 /// Colors, keyboard, whole frames, name, and where the cursor is after it was put to [`PLACE_ASKED`].
 /// The last one is answered by every terminal, so it says that nothing before it is still to come.

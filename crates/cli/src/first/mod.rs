@@ -1,0 +1,466 @@
+//! Three ways to a model: with Blink, with a key of one's own, or on this computer. The first start
+//! asks for one of them, and so does a session that gets no answer any more.
+
+mod page;
+mod whose;
+mod window;
+
+use std::{
+    io::{IsTerminal, stderr, stdin},
+    time::Duration,
+};
+
+use blinkcode_account::{
+    ActiveProfile, Environment, KeyRequest, NoKey, Place, Profiles, ProviderKeyError, SignedIn, WaitFor,
+    choose_key, clean_pasted_key, open_browser,
+};
+use blinkcode_config::{Config, Edit, Level};
+use blinkcode_models::{
+    Client, ClientOptions, Endpoint, Key,
+    look::{Asked, Kind, look_at},
+};
+use blinkcode_net::Net;
+use blinkcode_protocol::Secret;
+use serde_json::json;
+
+use crate::{
+    account::{self, Failure, Here},
+    exit::Exit,
+    headless::args::RunArgs,
+    login, out, provider_key,
+    session::{DEFAULT_MODEL, other_provider},
+};
+use page::{Answer, Found, Local, Page, Variable};
+use whose::{Whose, whose};
+use window::{Did, Window};
+
+/// The model at each provider to begin with, by a part of its name, the best guess first. All of
+/// them are good at calling tools.
+const TO_BEGIN: [(&str, &[&str]); 9] = [
+    ("anthropic", &["claude-sonnet-5", "claude-sonnet", "claude-haiku", "claude"]),
+    ("openai", &["gpt-6.2-sol", "gpt-6-luna", "gpt-6", "gpt-5"]),
+    ("openrouter", &["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4", "z-ai/glm-5"]),
+    ("vercel", &["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4", "zai/glm-5"]),
+    ("deepseek", &["deepseek-v4.1-flash", "deepseek-v4", "deepseek-chat", "deepseek"]),
+    ("moonshot", &["kimi-k3.2-flash", "kimi-k3", "kimi"]),
+    ("zai", &["glm-5.4", "glm-5", "glm"]),
+    ("google", &["gemini-4", "gemini-3", "gemini"]),
+    ("minimax", &["minimax-m4", "minimax-m"]),
+];
+/// How often a page that waits looks again.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(600);
+
+/// What Blink's gateway answers with when nobody chose.
+pub fn blinks_own_model() -> String {
+    DEFAULT_MODEL.into()
+}
+
+/// Asks for one of the three ways when nobody is signed in and no other model is chosen. Gives the
+/// exit code when that came to nothing.
+pub fn at_the_start(args: &mut RunArgs, config: &Config) -> Option<Exit> {
+    let can_type = stdin().is_terminal() && stderr().is_terminal();
+    if !can_type || !needs_blink(args, config) || !is_signed_out(args, config) {
+        return None;
+    }
+    let mut chosen = None;
+    let exit = account::run(async |here| {
+        let mut asking = Asking::new(&here).await?;
+        chosen = asking.all_ways().await?;
+        Ok(if chosen.is_some() { Exit::Done } else { Exit::SignIn })
+    });
+    match chosen {
+        Some(Chosen::Blink) => None,
+        Some(Chosen::Model(model)) => {
+            args.model = Some(model);
+            None
+        }
+        None => {
+            out::note("Nothing was changed. `blinkcode` asks again.");
+            Some(exit)
+        }
+    }
+}
+
+/// The same from inside a session that gives its terminal back meanwhile. `None` when the person
+/// went back.
+pub fn other_model(is_local: bool) -> Result<Option<String>, String> {
+    let here = Here::find().map_err(|failure| failure.words)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+    let runtime = runtime.map_err(|error| error.to_string())?;
+    let result = runtime.block_on(async {
+        let mut asking = Asking::new(&here).await?;
+        if is_local { asking.local().await } else { asking.own_key().await }
+    });
+    runtime.shutdown_background();
+    result.map_err(|failure| failure.words)
+}
+
+/// The three ways in words, for a run that nobody can be asked in.
+pub async fn for_a_script(config: &Config) -> String {
+    page::for_a_script(&look_around(&Environment::of_this_process(), config).await)
+}
+
+/// `provider:model` brings a key of its own. Names at the Blink gateway have a slash before any
+/// colon.
+fn needs_blink(args: &RunArgs, config: &Config) -> bool {
+    let model = args.model.as_ref().or(config.settings().model.as_ref());
+    !model.and_then(|model| model.split_once(':')).is_some_and(|(provider, _)| !provider.contains('/'))
+}
+
+fn is_signed_out(args: &RunArgs, config: &Config) -> bool {
+    let active = ActiveProfile::at(config.paths().data.join("profile")).get().ok().flatten();
+    let request = KeyRequest { key: None, profile: args.profile.clone(), active };
+    // Anything else that is wrong is said with the session, in words that fit it.
+    Profiles::of_this_person().is_ok_and(|profiles| {
+        matches!(choose_key(&request, &Environment::of_this_process(), &profiles), Err(NoKey::SignedOut))
+    })
+}
+
+enum Chosen {
+    Blink,
+    /// `provider:model`
+    Model(String),
+}
+
+/// What is on this computer already. Asks nobody outside of it.
+async fn look_around(environment: &Environment, config: &Config) -> Found {
+    let may = |provider: &str| config.policy().provider(provider).is_ok();
+    let is_set = |name: &&String| environment.get(name).is_some_and(|key| !key.trim().is_empty());
+    let variables = whose::all().filter(|one| may(&one.id)).filter_map(|one| {
+        let Key::Env(names) = &one.key else { return None };
+        let name = names.iter().find(is_set)?.clone();
+        Some(Variable { name, provider: one.id.clone(), title: one.title().into() })
+    });
+    let path = environment.get("PATH").unwrap_or_default();
+    let ollama = if cfg!(windows) { "ollama.exe" } else { "ollama" };
+    Found {
+        variables: variables.collect(),
+        local: local_models(config).await,
+        has_ollama: std::env::split_paths(path).any(|folder| folder.join(ollama).is_file()),
+        free: None,
+    }
+}
+
+async fn local_models(config: &Config) -> Vec<Local> {
+    let net = Net::new(blinkcode_net::Settings::from_env());
+    let running = Client::find_local(&net, &ClientOptions::default()).await;
+    let named = running.iter().map(|client| Local {
+        provider: client.endpoint().id.clone(),
+        title: client.endpoint().title().into(),
+        models: client
+            .catalog()
+            .list()
+            .iter()
+            .filter(|model| model.tools != Some(false) && !model.id.contains("embed"))
+            .map(|model| model.id.clone())
+            .collect(),
+    });
+    named.filter(|one| !one.models.is_empty() && config.policy().provider(&one.provider).is_ok()).collect()
+}
+
+struct Asking<'a> {
+    here: &'a Here,
+    found: Found,
+    /// Closed while somebody else has the terminal.
+    window: Option<Window>,
+}
+
+impl<'a> Asking<'a> {
+    async fn new(here: &'a Here) -> Result<Self, Failure> {
+        let found = look_around(&here.environment, &here.config).await;
+        Ok(Self { here, found, window: None })
+    }
+
+    async fn ask(&mut self, page: &Page) -> Result<Did, Failure> {
+        Ok(self.window()?.ask(page).await)
+    }
+
+    fn window(&mut self) -> Result<&mut Window, Failure> {
+        if self.window.is_none() {
+            self.window = Some(Window::open()?);
+        }
+        self.window.as_mut().ok_or_else(|| Failure::new("The terminal can't be used.", Exit::Failed))
+    }
+
+    async fn all_ways(&mut self) -> Result<Option<Chosen>, Failure> {
+        let mut trouble = None;
+        let mut signed_in: Option<SignedIn> = None;
+        loop {
+            let page = page::ways(&self.found, trouble.take());
+            let model = match self.ask(&page).await? {
+                Did::WentBack => return Ok(None),
+                Did::Chose(Answer::SignIn) => {
+                    self.window = None;
+                    match login::at_the_start(self.here).await {
+                        Ok(Some(done)) if !is_free(&done) => return Ok(Some(Chosen::Blink)),
+                        Ok(Some(done)) => {
+                            let who = done.email.clone().unwrap_or_else(|| "Your account".into());
+                            self.found.free = Some(format!("{who} is signed in."));
+                            signed_in = Some(done);
+                        }
+                        Ok(None) => {}
+                        Err(failure) => trouble = Some(failure.words),
+                    }
+                    continue;
+                }
+                Did::Chose(Answer::SeePlans) => match &signed_in {
+                    Some(done) if self.plan(&done.key.clone()).await? => return Ok(Some(Chosen::Blink)),
+                    _ => continue,
+                },
+                Did::Chose(Answer::Local) => self.local().await,
+                Did::Chose(_) => self.own_key().await,
+                Did::Pasted(text) if whose(text.trim()) == Whose::Blink => {
+                    match self.blink_key(&text).await {
+                        Ok(()) => return Ok(Some(Chosen::Blink)),
+                        Err(failure) => trouble = Some(failure.words),
+                    }
+                    continue;
+                }
+                Did::Pasted(text) => self.pasted(&text).await,
+            };
+            match model {
+                Ok(Some(model)) => return Ok(Some(Chosen::Model(model))),
+                Ok(None) => {}
+                Err(failure) => trouble = Some(failure.words),
+            }
+        }
+    }
+
+    async fn blink_key(&mut self, text: &str) -> Result<(), Failure> {
+        let key = clean_pasted_key(text)?;
+        self.window()?.show(&page::waiting("Asking Blink whether this key works …", &[]));
+        let done = self.here.account.sign_in_with_key(&key).await?;
+        login::keep(self.here, &done)
+    }
+
+    /// Opens the page with the plans, and goes on when there is one.
+    async fn plan(&mut self, key: &Secret) -> Result<bool, Failure> {
+        let address = self.here.account.hosts().plans_page();
+        let is_here = Place::detect(&self.here.environment) == Place::Here;
+        let opened = is_here && open_browser(&address, &self.here.environment);
+        let words =
+            if opened { "Choose a plan on the page that opened." } else { "Choose a plan on this page:" };
+        let page = page::waiting(format!("{words} This goes on by itself after that."), &[address.as_str()]);
+        let account = &self.here.account;
+        let bought = account.wait_for(key, WaitFor::Plan, Duration::from_secs(3), PATIENCE);
+        if self.window.is_none() {
+            self.window = Some(Window::open()?);
+        }
+        let Some(window) = &mut self.window else { return Ok(false) };
+        tokio::select! {
+            bought = bought => Ok(bought.is_ok()),
+            _ = window.ask(&page) => Ok(false),
+        }
+    }
+
+    // ---- A key of one's own ----
+
+    async fn own_key(&mut self) -> Result<Option<String>, Failure> {
+        // One that is set is taken at once: whoever wants another pastes it on the first page.
+        if let [one] = &self.found.variables[..] {
+            let one = one.clone();
+            return self.variable(&one).await;
+        }
+        let mut trouble = None;
+        loop {
+            let page = Page { trouble: trouble.take(), ..page::own_key(&self.found) };
+            let model = match self.ask(&page).await? {
+                Did::WentBack => return Ok(None),
+                Did::Chose(Answer::Variable(one)) => self.variable(&one).await,
+                Did::Chose(_) => continue,
+                Did::Pasted(text) => self.pasted(&text).await,
+            };
+            match model {
+                Ok(Some(model)) => return Ok(Some(model)),
+                Ok(None) => {}
+                Err(failure) => trouble = Some(failure.words),
+            }
+        }
+    }
+
+    async fn variable(&mut self, one: &Variable) -> Result<Option<String>, Failure> {
+        let key = Secret::new(self.here.environment.get(&one.name).unwrap_or_default().trim());
+        let endpoint = self.endpoint(&one.provider)?;
+        let model = self.model_of(&endpoint, &key).await.map_err(|failure| {
+            Failure::new(format!("The key in {}: {}", one.name, failure.words), failure.exit)
+        })?;
+        model.map(|model| self.remember(&one.provider, &model)).transpose()
+    }
+
+    async fn pasted(&mut self, text: &str) -> Result<Option<String>, Failure> {
+        let key = provider_key::one_word(text)
+            .ok_or_else(|| Failure::new(provider_key::NOT_A_KEY, Exit::Failed))?;
+        let provider = match whose(key.expose()) {
+            Whose::Blink => {
+                return Err(Failure::new("That is a Blink key. Paste it on the first page.", Exit::Usage));
+            }
+            Whose::One(provider) => provider.to_owned(),
+            Whose::Several(likely) => match self.whose_is_it(likely, key.expose().len()).await? {
+                Some(provider) => provider,
+                None => return Ok(None),
+            },
+            Whose::Nobody => match self.whose_is_it(&[], key.expose().len()).await? {
+                Some(provider) => provider,
+                None => return Ok(None),
+            },
+        };
+        let endpoint = self.endpoint(&provider)?;
+        let Some(model) = self.model_of(&endpoint, &key).await? else { return Ok(None) };
+        match provider_key::keep(self.here, &provider, &key).await {
+            Ok(()) => self.remember(&provider, &model).map(Some),
+            Err(ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept) => {
+                // It never goes into a file by itself. Without the entry in the settings the next
+                // start asks again.
+                provider_key::use_in_this_run(&provider, key);
+                self.window = None;
+                out::note(&format!(
+                    "This computer has no keychain, so the key counts until you leave. To keep it, set {}.",
+                    blinkcode_account::usual_variable(&provider)
+                ));
+                Ok(Some(format!("{provider}:{model}")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn whose_is_it(&mut self, likely: &[&str], length: usize) -> Result<Option<String>, Failure> {
+        let mut likely = likely;
+        loop {
+            match self.ask(&page::whose_key(likely, length)).await? {
+                Did::Chose(Answer::Provider(provider)) => return Ok(Some(provider)),
+                Did::Chose(Answer::OtherProvider) => likely = &[],
+                Did::WentBack => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    fn endpoint(&self, provider: &str) -> Result<Endpoint, Failure> {
+        self.here.config.policy().provider(provider)?;
+        other_provider(&self.here.config, provider)
+            .ok_or_else(|| Failure::new(format!("{provider} has no address."), Exit::Usage))
+    }
+
+    /// Asks the provider whether the key works, which costs nothing, and takes a model to begin with.
+    async fn model_of(&mut self, endpoint: &Endpoint, key: &Secret) -> Result<Option<String>, Failure> {
+        let title = endpoint.title().to_owned();
+        let asking = page::waiting(format!("Asking {title} whether this key works …"), &[]);
+        self.window()?.show(&asking);
+        let asked = Asked {
+            base_url: endpoint.base_url.parse()?,
+            key: Some(key.clone()),
+            key_header: None,
+            headers: endpoint.headers.clone(),
+            query: endpoint.query.clone(),
+            format: endpoint.formats.first().copied(),
+        };
+        let seen = look_at(&asked, &Net::new(blinkcode_net::Settings::from_env())).await;
+        let models = match seen {
+            Ok(seen) => seen.models,
+            Err(trouble) if matches!(trouble.kind, Kind::NoList) => Vec::new(),
+            Err(trouble) => return Err(Failure::new(trouble.message, Exit::SignIn)),
+        };
+        let mut names: Vec<String> = models
+            .iter()
+            .filter(|model| model.tools != Some(false) && !model.decides)
+            .map(|model| model.id.clone())
+            .collect();
+        if let Some(model) = to_begin(&endpoint.id, &names) {
+            return Ok(Some(model));
+        }
+        names.truncate(9);
+        if names.is_empty() {
+            let words = format!(
+                "{title} doesn't say which models it has. Name one: blinkcode --model {}:MODEL",
+                endpoint.id
+            );
+            return Err(Failure::new(words, Exit::Usage));
+        }
+        match self.ask(&page::which_model(&title, &names)).await? {
+            Did::Chose(Answer::Model(model)) => Ok(Some(model)),
+            _ => Ok(None),
+        }
+    }
+
+    /// New sessions begin with it. Without this the next start would ask again.
+    fn remember(&self, provider: &str, model: &str) -> Result<String, Failure> {
+        let named = format!("{provider}:{model}");
+        self.here.config.write(Level::User, &[Edit::Set(vec!["model".into()], json!(named))])?;
+        Ok(named)
+    }
+
+    // ---- On this computer ----
+
+    async fn local(&mut self) -> Result<Option<String>, Failure> {
+        self.found.local = local_models(&self.here.config).await;
+        if self.found.local.is_empty() {
+            let how = if self.found.has_ollama {
+                format!("In another window: {}", page::START_OLLAMA)
+            } else {
+                "Ollama is at https://ollama.com and LM Studio at https://lmstudio.ai.".into()
+            };
+            let page =
+                page::waiting("Start Ollama or LM Studio. This goes on by itself after that.", &[&how]);
+            let config = &self.here.config;
+            let started = async {
+                loop {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                    let found = local_models(config).await;
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            };
+            if self.window.is_none() {
+                self.window = Some(Window::open()?);
+            }
+            let Some(window) = &mut self.window else { return Ok(None) };
+            tokio::select! {
+                found = started => self.found.local = found,
+                _ = window.ask(&page) => return Ok(None),
+            }
+        }
+        // The first one is the one that was used or loaded last. `/model` has the others.
+        let Some(one) = self.found.local.first() else { return Ok(None) };
+        let Some(model) = one.models.first() else { return Ok(None) };
+        self.remember(&one.provider, model).map(Some)
+    }
+}
+
+fn is_free(done: &SignedIn) -> bool {
+    done.standing.as_ref().is_ok_and(|standing| standing.key.is_free)
+}
+
+/// Of those that are there. Routes such as `:batch` answer much later, and are never meant.
+fn to_begin(provider: &str, names: &[String]) -> Option<String> {
+    let (_, wanted) = TO_BEGIN.iter().find(|(name, _)| *name == provider)?;
+    wanted.iter().find_map(|part| {
+        let fits = |name: &&String| {
+            let name = name.to_lowercase();
+            name.contains(part) && !name.contains(':') && !name.contains("vision") && !name.contains("embed")
+        };
+        // The shortest is the plain one, without a date or a variant behind it.
+        names.iter().filter(fits).min_by_key(|name| name.len()).cloned()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_model_is_the_plain_one_that_is_there() {
+        let names = |all: &[&str]| all.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let router = names(&[
+            "deepseek/deepseek-v4.1-flash-1214:batch",
+            "deepseek/deepseek-v4.1-flash-1214",
+            "deepseek/deepseek-v4.1-flash",
+            "z-ai/glm-5.4",
+        ]);
+        assert_eq!(to_begin("openrouter", &router).as_deref(), Some("deepseek/deepseek-v4.1-flash"));
+        assert_eq!(to_begin("openrouter", &names(&["z-ai/glm-5.4"])).as_deref(), Some("z-ai/glm-5.4"));
+        assert_eq!(to_begin("openrouter", &names(&["other/one"])), None);
+        assert_eq!(to_begin("bedrock", &names(&["claude"])), None, "nobody guesses there");
+    }
+}

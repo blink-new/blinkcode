@@ -10,6 +10,7 @@ mod dare;
 mod debug_log;
 mod doctor;
 mod exit;
+mod first;
 mod headless;
 mod host;
 mod interactive;
@@ -17,6 +18,7 @@ mod login;
 mod logout;
 mod models;
 mod out;
+mod plan_credits;
 mod plugin;
 mod presence;
 mod provider_key;
@@ -31,6 +33,7 @@ mod typos;
 mod uninstall;
 mod update;
 mod usage;
+mod whose_key;
 
 use std::path::PathBuf;
 
