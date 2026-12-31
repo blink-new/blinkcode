@@ -73,7 +73,7 @@ async fn port_closes(port: u16) {
             tokio::task::yield_now().await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), closed).await.expect("the port stays open");
+    tokio::time::timeout(blinkcode_testkit::HANGS, closed).await.expect("the port stays open");
 }
 
 fn exchanges(server: &FakeModel) -> Vec<Value> {

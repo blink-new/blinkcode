@@ -402,7 +402,7 @@ mod told_of_focus {
             if length != last.get().0 {
                 last.set((length, Instant::now()));
             }
-            assert!(begun.elapsed() < Duration::from_secs(15), "it writes without end");
+            assert!(begun.elapsed() < blinkcode_testkit::HANGS, "it writes without end");
             last.get().1.elapsed() >= for_so_long
         };
         terminal.wait_until("a terminal in which nothing happens", is_quiet).unwrap();

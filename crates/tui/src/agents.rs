@@ -103,6 +103,11 @@ impl Agents {
         self.all.iter().rev().find(|agent| agent.id == id)
     }
 
+    /// Those that are at work.
+    pub fn at_work(&self) -> impl Iterator<Item = &str> {
+        self.all.iter().filter(|agent| agent.ended.is_none()).map(|agent| agent.id.as_str())
+    }
+
     pub fn running(&self) -> usize {
         self.all.iter().filter(|agent| agent.ended.is_none()).count()
     }

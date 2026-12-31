@@ -65,3 +65,169 @@ async fn a_goal_goes_on_until_the_tests_pass() {
     assert!(second.contains("Round 2 of the goal.") && second.contains("run_tests.sh"), "{second}");
     assert_eq!(result["receipt"]["checks"][0]["exit_code"], 0, "{result}");
 }
+
+/// AGENT-269: a goal that gets nowhere ends after three rounds in a row, and not at its budget. A round that says
+/// "open" and does nothing gets nowhere. Neither does one that repeats a check, takes its change back, or goes back
+/// to what an earlier round had.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_that_gets_nowhere_ends_after_three_rounds() {
+    type Commands = fn(usize) -> &'static [&'static str];
+    let cases: [(&str, Commands, usize); 5] = [
+        ("says open and does nothing", |_| &[], 3),
+        ("repeats a check that is green", |_| &["sh ./run_tests.sh"], 4),
+        ("repeats a check that fails", |_| &["sh ./run_tests.sh fail"], 4),
+        ("takes its change back", |_| &["echo 11 > price.txt", "echo 12 > price.txt"], 3),
+        (
+            "goes back and forth",
+            |round| if round % 2 == 0 { &["echo 11 > price.txt"] } else { &["echo 12 > price.txt"] },
+            4,
+        ),
+    ];
+    for (what, commands, rounds) in cases {
+        let stage = Stage::new([]).await;
+        stage.write("price.txt", "12\n");
+        // As with real ones, each run takes another time.
+        let tests = "took=0.$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')s\n\
+                     if [ -z \"$1\" ]; then echo \"3 passed in $took\"\nelse echo \"1 failed, 2 passed in $took\"; exit 1; fi\n";
+        stage.write("run_tests.sh", tests);
+        let mut asked = 0;
+        for round in 0..8 {
+            for command in commands(round) {
+                stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({ "command": command }))]));
+                asked += usize::from(round < rounds);
+            }
+            stage.model.push(Reply::text("I am not sure yet.\nGOAL: open"));
+            asked += usize::from(round < rounds);
+        }
+        stage.model.push(Reply::text("Never sent.\nGOAL: impossible"));
+        let ended = stage.run(&["-p", "/goal max $1 the prices are right"]).await;
+        assert_eq!(stage.asked().len(), asked, "{what}: {}", ended.stderr);
+        if what.contains("check") {
+            let last = stage.asked().pop().unwrap()["messages"].to_string();
+            let times = last.split("passed in ").skip(1).filter_map(|text| text.split('s').next());
+            let times: std::collections::BTreeSet<_> = times.collect();
+            assert_eq!(times.len(), rounds, "each run printed a time of its own: {times:?}");
+        }
+        assert!(ended.stderr.contains("3 rounds in a row brought nothing new"), "{what}: {}", ended.stderr);
+        assert!(ended.stderr.contains("If it waits for something, `/loop` looks again"), "{}", ended.stderr);
+        assert_ne!(ended.code, Some(0), "{what}");
+    }
+}
+
+/// As long as each round brings something, it goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_that_gets_on_is_not_ended() {
+    let stage = Stage::new([]).await;
+    for round in 0..6 {
+        let command = format!("echo {round} >> done.txt");
+        stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({ "command": command }))]));
+        // Two rounds that only look are no reason to end it.
+        stage.model.push(Reply::text("GOAL: open"));
+        stage.model.push(Reply::text("I looked.\nGOAL: open"));
+        stage.model.push(Reply::text("I looked again.\nGOAL: open"));
+    }
+    stage.model.push(Reply::text("That is all.\nGOAL: impossible"));
+    let ended = stage.run(&["-p", "/goal max $1 six lines"]).await;
+    assert_eq!(stage.asked().len(), 25, "{}", ended.stderr);
+    assert!(ended.stderr.contains("That is all."), "{}", ended.stderr);
+}
+
+fn goal_words(words: &str) -> String {
+    json!({"type": "goal", "words": words}).to_string()
+}
+
+/// F-0269: a check that passed for an earlier goal proves nothing about the next one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_goal_is_proved_only_by_checks_of_its_own() {
+    let stage = Stage::new([]).await;
+    stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({"command": "sh ./run_tests.sh"}))]));
+    stage.model.push(Reply::text("They pass.\nGOAL: reached"));
+    stage.model.push(Reply::text("It is friendly.\nGOAL: reached"));
+    stage.model.push(Reply::text("I read it. Nothing can check that.\nGOAL: reached"));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&goal_words("all tests pass")).await;
+    let first = talk.until("goal_ended").await;
+    assert_eq!((&first["end"], &first["proved"]), (&json!("reached"), &json!(true)), "{first}");
+    talk.say(&goal_words("the text is friendly")).await;
+    let second = talk.until("goal_ended").await;
+    assert_eq!((&second["end"], &second["proved"]), (&json!("reached"), &json!(false)), "{second}");
+    talk.finish().await;
+    ended(child).await;
+    assert!(last_text(&stage.asked()[3]).contains("no command has shown it"), "it is asked once for a check");
+}
+
+/// The same for what was tested while the goal rested, here after a new start of the program.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_was_checked_while_a_goal_rested_proves_nothing_about_it() {
+    let stage = Stage::new([]).await;
+    stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
+    let ended_first =
+        stage.run(&["-p", "/goal max $0.001 the text is friendly", "--output-format", "json"]).await;
+    let id = ended_first.result()["session_id"].as_str().unwrap().to_owned();
+    assert!(stage.asked().is_empty(), "its budget ends it before the first request");
+    stage.model.push(Reply::tool_calls(&[("b", "Bash", json!({"command": "sh ./run_tests.sh"}))]));
+    stage.model.push(Reply::text("They pass."));
+    stage.model.push(Reply::text("It is friendly.\nGOAL: reached"));
+    stage.model.push(Reply::text("I read it. Nothing can check that.\nGOAL: reached"));
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--resume", &id];
+    let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("Run the tests")).await;
+    talk.until("result").await;
+    talk.say(&goal_words("go on")).await;
+    let over = talk.until("goal_ended").await;
+    assert_eq!((&over["end"], &over["proved"]), (&json!("reached"), &json!(false)), "{over}");
+    talk.finish().await;
+    ended(child).await;
+}
+
+/// A goal that waits for a turn at work rests when that turn is stopped or fails, and can go on.
+#[tokio::test]
+async fn a_goal_that_waits_rests_when_the_turn_before_it_does_not_end_well() {
+    let stage = Stage::new([]).await;
+    let long = || Reply::text("never whole ").with_pause(std::time::Duration::from_secs(600));
+    let refused = || Reply::error(400, json!({"error": {"message": "No."}}));
+    for (reply, stops, end) in [(long(), true, "stopped"), (refused(), false, "failed")] {
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let before = stage.asked().len();
+        stage.model.push(if stops { reply } else { reply.waits_at(&gate) });
+        let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
+        let mut child = stage.command(&args).stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let mut talk = Talk::with(&mut child);
+        talk.say(&said("Tell me a long story")).await;
+        stage.until_asked(before + 1).await;
+        talk.say(&goal_words("square the circle")).await;
+        talk.until("goal").await;
+        if stops {
+            talk.say(r#"{"type":"interrupt"}"#).await;
+        } else {
+            gate.wait().await;
+        }
+        let rests = talk.until("goal_ended").await;
+        assert_eq!(rests["end"], end, "{rests}");
+        stage.model.push(Reply::text("Nobody can.\nGOAL: impossible"));
+        talk.say(&goal_words("go on")).await;
+        let over = talk.until("goal_ended").await;
+        assert_eq!(over["end"], "impossible", "{over}");
+        talk.finish().await;
+        ended(child).await;
+    }
+}
+
+/// What other agents call stopping a goal, or going on with it, starts no work that costs money.
+#[tokio::test]
+async fn words_of_other_agents_set_no_goal() {
+    let stage = Stage::new([]).await;
+    for words in ["clear", "off", "cancel", "resume", "Continue"] {
+        let ended = stage.run(&["-p", &format!("/goal {words}")]).await;
+        assert!(ended.stderr.contains("There is no goal."), "{words}: {}", ended.stderr);
+    }
+    assert!(stage.asked().is_empty());
+}

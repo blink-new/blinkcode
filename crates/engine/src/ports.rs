@@ -158,6 +158,12 @@ pub trait Files: Send + Sync {
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
 
+    /// A number for what the files hold that this session has changed. The same again when they hold the same
+    /// again. `None` when nobody can tell.
+    fn state(&self) -> Option<u64> {
+        None
+    }
+
     /// The names of all files this session has changed.
     fn changed_files(&self) -> Vec<String> {
         Vec::new()
@@ -437,6 +443,12 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
 pub trait SessionLog: Send + Sync {
     /// Gives the event its number and its time, and saves it.
     fn append(&self, agent_id: Option<&str>, body: EventBody) -> Event;
+
+    /// What an agent of this session had read and said, also in an earlier program. `None` when
+    /// nothing was kept.
+    fn conversation_of(&self, _agent_id: &str) -> Option<Vec<blinkcode_protocol::Message>> {
+        None
+    }
 
     /// Keeps a text that is too long for the conversation, in a file the model can read. `None`
     /// when it can't be kept.

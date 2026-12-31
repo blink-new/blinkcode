@@ -166,7 +166,7 @@ impl SessionWriter {
 
     /// Go on with a session.
     pub(crate) fn resume(paths: Paths, index: Option<Arc<Index>>) -> Result<Self> {
-        let locked = match Lock::take(&paths.lock()) {
+        let locked = match Lock::take_after_a_moment(&paths.lock()) {
             Err(e) if !matches!(e, StoreError::Io { .. }) => return Err(e),
             other => other,
         };

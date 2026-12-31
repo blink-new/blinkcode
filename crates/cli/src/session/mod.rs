@@ -35,6 +35,7 @@ mod start;
 mod swarm;
 mod tools;
 mod trial;
+mod used_skills;
 mod walls;
 
 use std::{
