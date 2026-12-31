@@ -332,7 +332,9 @@ def describe(options: argparse.Namespace, chosen: Sequence[Arm], tasks: Sequence
 def main(arguments: Sequence[str] | None = None) -> None:
     options = parse(arguments)
     tasks = [task for task in swarm_tasks.tasks() if not options.tasks or task.name in options.tasks]
-    chosen = [arm for arm in arms(options.lead, options.worker) if not options.arms or arm.key in options.arms]
+    chosen = [
+        arm for arm in arms(options.lead, options.worker) if not options.arms or arm.key in options.arms
+    ]
     planned = trials.plan(chosen, tasks, options.repeats)
     waiting = still_to_run(options.out, planned)
     if not (options.spend or options.scripted):
