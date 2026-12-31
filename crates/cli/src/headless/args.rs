@@ -127,6 +127,9 @@ pub struct RunArgs {
     pub max_turns: Option<u32>,
 
     /// Stop this run before it costs more than this, including subagents
+    ///
+    /// No answer may be longer than the rest of the money pays for. Two things nobody can promise: what is read is
+    /// estimated until the provider has counted it, and a provider can ignore the longest answer it was given.
     #[arg(long, value_parser = dollars, value_name = "DOLLARS")]
     pub max_budget_usd: Option<f64>,
 

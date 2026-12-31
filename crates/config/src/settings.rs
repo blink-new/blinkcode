@@ -79,6 +79,8 @@ settings! {
         git_instructions "gitInstructions": Option<bool> = Replace, Anyone;
 
         /// Limits on what is spent. The smallest limit of all levels counts.
+        /// No answer may be longer than the rest of the money pays for. What is read is estimated until the
+        /// provider has counted it, and a provider can ignore the longest answer it was given.
         budget "budget": Budget = Join, Anyone;
         /// When a long conversation is summarised.
         compaction "compaction": Compaction = Join, Anyone;

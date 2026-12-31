@@ -115,6 +115,36 @@ async fn a_limit_for_a_day_holds_over_all_sessions() {
     assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Three."), "{}", ended.stderr);
 }
 
+/// F-0218: one long answer doesn't cross a limit for a day either, a person's own or the company's: no call may write
+/// more than the rest pays for. At $5 for a million tokens three cents are 6,000 of them.
+#[tokio::test]
+async fn no_answer_is_longer_than_the_day_allows() {
+    let most = |request: &RecordedRequest| request.body["max_tokens"].as_u64().unwrap();
+    for is_company in [false, true] {
+        let stage = Stage::new([says("One.", 0.07), says("Two.", 0.0), says("Three.", 0.03)]).await;
+        let company = stage.home.path().join("company");
+        std::fs::create_dir_all(&company).unwrap();
+        let run = async |usd: f64| {
+            if is_company {
+                let policy = json!({"policy": {"spending": {"dayUsd": usd}}});
+                std::fs::write(company.join("managed.json"), policy.to_string()).unwrap();
+            } else {
+                settings(&stage, &json!({"budget": {"dayUsd": usd}}));
+            }
+            let mut command = stage.command(&["-p", "go"]);
+            command.env("BLINKCODE_TEST_SYSTEM_FOLDER", &company);
+            stage.end(command, None).await.code
+        };
+        assert_eq!(run(100.0).await, Some(0));
+        assert_eq!(run(0.1).await, Some(0));
+        let requests = asked(&stage);
+        let (far, near) = (most(&requests[0]), most(&requests[1]));
+        assert!(near < far && near > 2_000 && near <= 6_000, "{far} and then {near}");
+        assert_eq!((run(0.1).await, run(0.1).await), (Some(0), Some(6)), "the company: {is_company}");
+        assert_eq!(asked(&stage).len(), 3);
+    }
+}
+
 /// F-0218: two sessions at the same moment. The one that asks while the other's call is on its way
 /// counts that call too.
 #[tokio::test]
