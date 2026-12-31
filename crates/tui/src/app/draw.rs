@@ -125,9 +125,12 @@ impl App {
         let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
         let model_width = left.width() - text::width(mode) - 3;
-        let (mut effort_name, mut agents_at) = (String::new(), None);
+        let (mut effort_name, mut agents_at, mut pull_at) = (String::new(), None, None);
         let walls = if self.has_no_sandbox { "no sandbox".to_owned() } else { String::new() };
-        let parts = [("", effort, SOFT, 0), ("   ", walls, SOFT, 1), ("   ", agents, TEXT, 2)];
+        let pull = self.pull_request.as_ref().filter(|_| agent.is_none());
+        let (pull, how) = pull.map(PullRequest::in_short).unwrap_or_default();
+        let parts =
+            [("", effort, SOFT, 0), ("   ", walls, SOFT, 1), ("   ", agents, TEXT, 2), ("   ", pull, how, 3)];
         for (gap, words, style, which) in parts {
             if words.is_empty() || left.width() + gap.len() + words.len() > most {
                 continue;
@@ -138,6 +141,7 @@ impl App {
             match which {
                 0 => effort_name = words,
                 2 => agents_at = Some(from..left.width()),
+                3 => pull_at = Some(from..left.width()),
                 _ => {}
             }
         }
@@ -152,6 +156,8 @@ impl App {
                 .then(|| (model.end + 1..model.end + effort_name.len(), Hit::List("/effort "))),
         );
         parts.extend(agents_at.map(|cols| (cols, Hit::Agents)));
+        let address = self.pull_request.as_ref().map(|pull| Hit::Address(pull.url.clone()));
+        parts.extend(pull_at.zip(address));
         // An agent has its own model, and nothing of it can be changed from here.
         for (cols, hit) in parts.into_iter().filter(|(_, hit)| agent.is_none() || *hit == Hit::Agents) {
             screen.areas.push(Area::new(row, place.left + cols.start..place.left + cols.end, hit));

@@ -261,6 +261,13 @@ async fn a_prompt_put_aside_is_there_after_a_restart() {
     terminal.wait_for("Nothing was put aside").unwrap();
 }
 
+/// The model was asked exactly this last, once it answered with `answer`.
+#[track_caller]
+fn assert_asked(stage: &Stage, terminal: &Terminal, answer: &str, words: &str) {
+    terminal.wait_for(answer).unwrap();
+    assert_said(stage.asked().last().unwrap(), words);
+}
+
 /// F-0590, F-0591: Tab completes what comes after a command, and a skill in the middle of a sentence. A
 /// path in it opens no list, and Enter sends the sentence as it is.
 #[tokio::test(flavor = "multi_thread")]
@@ -312,4 +319,50 @@ async fn tab_completes_a_word_after_a_command_and_a_skill_in_a_sentence() {
     terminal.wait_for("Brings it out.").unwrap();
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Two.", "what does /dep");
+}
+
+/// F-0641: the pull request of the branch with its checks, and a click opens it. After a turn it is looked
+/// at again, and it is gone after the merge. On the main branch nobody asks.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_pull_request_of_the_branch_is_shown_until_it_is_merged() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let put = |name: &str, script: &str| {
+        std::fs::write(tools.join(name), script).unwrap();
+        std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    put("gh", "#!/bin/sh\necho \"$*\" >> \"$HOME/asked\"\ncat \"$HOME/pull.json\"\n");
+    let say_of_it = |state: &str, conclusion: &str| {
+        let checks = json!([{"status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"status": "IN_PROGRESS", "conclusion": conclusion}]);
+        let pull = json!({"number": 1, "state": state, "url": "https://github.com/a/b/pull/1",
+            "statusCheckRollup": checks});
+        std::fs::write(stage.home.path().join("pull.json"), pull.to_string()).unwrap();
+    };
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let on_branch = |name: &str| stage.write(".git/HEAD", &format!("ref: refs/heads/{name}\n"));
+
+    on_branch("main");
+    say_of_it("OPEN", "");
+    let terminal = open(&stage, ASKS, &[("PATH", &path)]);
+    terminal.wait_for("Asks first").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("One.").unwrap();
+    drop(terminal);
+    assert!(!stage.home.path().join("asked").exists());
+
+    on_branch("days");
+    let terminal = open(&stage, ASKS, &[("PATH", &path)]);
+    terminal.wait_for("#1 1 running").unwrap();
+    say_of_it("OPEN", "FAILURE");
+    say(&terminal, "go on");
+    terminal.wait_for("#1 1 failed").unwrap();
+    say_of_it("MERGED", "SUCCESS");
+    stage.model.push(Reply::text("Three."));
+    say(&terminal, "and now?");
+    terminal.wait_for("Three.").unwrap();
+    terminal.wait_until("it to go", |screen| !screen.contains("#1")).unwrap();
 }

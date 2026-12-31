@@ -28,7 +28,7 @@ const PASTE_BYTES: usize = 1_200;
 const MAX_UNDO: usize = 400;
 
 /// Something in the text that is shown by a short name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chip {
     /// Made once: counting the lines of a long paste for every frame would be felt.
     label: String,
@@ -38,7 +38,7 @@ pub struct Chip {
     picture: Option<(u8, usize, usize)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Content {
     Paste(String),
     Image { path: String, media_type: String, data: String },
@@ -93,7 +93,7 @@ enum Last {
 }
 
 /// A draft as it stands in a file.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     text: String,
     /// Where it came from elsewhere, in bytes.

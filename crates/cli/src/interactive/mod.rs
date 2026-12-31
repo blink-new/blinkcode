@@ -12,6 +12,7 @@ mod folder;
 mod look;
 mod own_line;
 mod preview;
+mod pull_request;
 mod servers;
 mod status;
 mod trust;
@@ -344,6 +345,7 @@ async fn relay(
         });
     }
     let (tell, told) = watch::channel(facts.clone());
+    tokio::spawn(pull_request::keep(facts.folder().to_owned(), told.clone(), inbox.clone()));
     tokio::spawn(own_line::keep(Arc::clone(&live), saved, told, inbox.clone()));
     let mut is_leaving = false;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);

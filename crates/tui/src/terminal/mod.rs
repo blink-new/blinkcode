@@ -571,6 +571,10 @@ impl Window<'_> {
                     app.set_look(look);
                     self.is_dirty = true;
                 }
+                Message::PullRequest(pull) => {
+                    app.set_pull_request(pull);
+                    self.is_dirty = true;
+                }
                 Message::WithoutSandbox => {
                     app.without_sandbox();
                     self.is_dirty = true;

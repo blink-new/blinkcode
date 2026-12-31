@@ -42,7 +42,7 @@ use crate::{
     servers::{Server, ServerOrder},
     shortcuts::{self, Shortcuts, Taken},
     small::{self, Small},
-    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, FAINT, GOOD, Paper, SOFT, Style, TEXT, WARN},
     takeover,
     terminal::Copied,
     text::{self, Line, wrap},
@@ -113,6 +113,29 @@ pub struct Look {
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
     pub view: View,
+}
+
+/// The pull request of the branch, with its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
+}
+
+impl PullRequest {
+    /// What matters most comes first: one that failed doesn't get better by waiting.
+    fn in_short(&self) -> (String, Style) {
+        let (how, style) = match self {
+            Self { failed: 1.., .. } => (format!(" {} failed", self.failed), BAD),
+            Self { running: 1.., .. } => (format!(" {} running", self.running), SOFT),
+            Self { passed: 1.., .. } => (" passed".to_owned(), GOOD),
+            _ => (String::new(), SOFT),
+        };
+        (format!("#{}{how}", self.number), style)
+    }
 }
 
 #[derive(Debug)]
@@ -216,6 +239,7 @@ pub struct App {
     rekeying: Option<&'static str>,
     /// `u` was pressed for undo. When letters follow it was the beginning of a word.
     asked_with_u: bool,
+    pull_request: Option<PullRequest>,
     /// Drafts put aside for later with the names of their files, the newest last.
     aside: Vec<(String, Composer)>,
     /// A second Esc until then does more.
@@ -445,6 +469,7 @@ impl App {
             shortcuts: Shortcuts::default(),
             rekeying: None,
             asked_with_u: false,
+            pull_request: None,
             aside: Vec::new(),
             escaping_until: 0,
             wanted_mode: None,
@@ -937,6 +962,10 @@ impl App {
         self.options.still |= look.still;
         self.look = look;
         self.transcript.set_view(self.look.view);
+    }
+
+    pub fn set_pull_request(&mut self, pull: Option<PullRequest>) {
+        self.pull_request = pull;
     }
 
     /// What the person's own status command printed. Nothing takes its lines away.

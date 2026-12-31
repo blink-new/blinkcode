@@ -17,8 +17,8 @@ mod code;
 mod commands;
 mod composer;
 mod diff;
-#[allow(dead_code, reason = "the views for providers and secrets are its first users")]
 mod drafts;
+#[allow(dead_code, reason = "the views for providers and secrets are its first users")]
 mod field;
 mod foreign_keys;
 mod format;
@@ -54,7 +54,7 @@ mod undo;
 mod whole;
 mod words;
 
-pub use app::{App, Effect, Look, Options, Sight};
+pub use app::{App, Effect, Look, Options, PullRequest, Sight};
 pub use changes::Since;
 pub use commands::{Choice, CustomCommand};
 pub use format::{count, dollars, elapsed};

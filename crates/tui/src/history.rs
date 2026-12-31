@@ -33,7 +33,7 @@ struct Entry {
 }
 
 /// What was written in a folder, oldest first, each only once.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Earlier {
     pub prompts: Vec<Words>,
     /// Commands that were run after `!`.
@@ -176,7 +176,7 @@ mod tests {
         add(&path, "/elsewhere", &"other".into(), false).unwrap();
         add(&path, "/work", &"a7\nsecond line".into(), false).unwrap();
         add(&path, "/work", &"a7\nsecond line".into(), true).unwrap();
-        let Earlier { prompts: read, own } = read(&path, "/work");
+        let Earlier { prompts: read, own, .. } = read(&path, "/work");
         assert_eq!(
             texts(&own),
             ["a7\nsecond line"],

@@ -70,6 +70,6 @@ pub fn count(history: &Path, mut wanted: impl FnMut(&str) -> bool) -> usize {
 }
 
 pub fn forget(history: &Path, mut wanted: impl FnMut(&str) -> bool) -> io::Result<()> {
-    let ours = all(history).into_iter().filter(|(_, file)| wanted(&file.folder));
-    ours.map(|(name, _)| drop_one(history, &name)).collect()
+    let mut ours = all(history).into_iter().filter(|(_, file)| wanted(&file.folder));
+    ours.try_for_each(|(name, _)| drop_one(history, &name))
 }
