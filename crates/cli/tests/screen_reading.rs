@@ -692,7 +692,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),
         (b"/theme ", "auto"),
-        (b"/mode ", "Asks before it writes"),
+        (b"/mode ", "Asks before edits"),
         (b"/resume ", "/resume"),
         (b"/usage\r", "Last 7 days"),
         (b"/status\r", "This session"),

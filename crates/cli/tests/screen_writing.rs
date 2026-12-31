@@ -315,6 +315,22 @@ async fn shift_tab_changes_the_mode() {
     drop(stage);
 }
 
+/// F-0416: whoever started with full access gets back to it, with the key and in the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_started_with_full_access_finds_the_way_back() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    for mode in ["Ask first", "Accept edits", "Plan mode", "Auto mode", "Full access", "Ask first"] {
+        terminal.press(Key::ShiftTab).unwrap();
+        terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
+    }
+    terminal.type_text("/mode full").unwrap();
+    terminal.wait_for("Doesn't ask").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("▸▸ Full access on").unwrap();
+}
+
 /// F-0601: what was emptied is in the history, and with nothing written the prompts of the
 /// session are listed.
 #[tokio::test(flavor = "multi_thread")]

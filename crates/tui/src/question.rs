@@ -55,6 +55,8 @@ pub struct Permission {
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
     pub preview: Option<Diff>,
+    /// The file isn't there yet.
+    pub is_new: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +109,7 @@ pub struct Questions {
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
-    previews: Vec<(String, Diff)>,
+    previews: Vec<(String, Diff, bool)>,
     /// The page of a form with all its answers is in the last frame that was drawn. Each time it comes
     /// it has another number, because the answers on it may be others.
     last_page_in_frame: Option<u64>,
@@ -187,15 +189,15 @@ impl Questions {
     }
 
     /// The change that a waiting question is about. It may come before the question.
-    pub fn preview(&mut self, request_id: String, diff: Diff) {
+    pub fn preview(&mut self, request_id: String, diff: Diff, is_new: bool) {
         let is_first = self.permission().is_some_and(|first| first.request_id == request_id);
         let waiting = self.waiting.iter_mut().find_map(|question| match question {
             Pending::Permission(permission) if permission.request_id == request_id => Some(permission),
             _ => None,
         });
         match waiting {
-            Some(permission) => permission.preview = Some(diff),
-            None => self.previews.push((request_id, diff)),
+            Some(permission) => (permission.preview, permission.is_new) = (Some(diff), is_new),
+            None => self.previews.push((request_id, diff, is_new)),
         }
         if is_first {
             // It looks different now, so it has to be read again, and a frame that is still on its
@@ -205,8 +207,9 @@ impl Questions {
     }
 
     pub fn ask(&mut self, mut question: Permission) {
-        if let Some(at) = self.previews.iter().position(|(id, _)| *id == question.request_id) {
-            question.preview = Some(self.previews.swap_remove(at).1);
+        if let Some(at) = self.previews.iter().position(|(id, ..)| *id == question.request_id) {
+            let (_, diff, is_new) = self.previews.swap_remove(at);
+            (question.preview, question.is_new) = (Some(diff), is_new);
         }
         self.add(Pending::Permission(question));
     }
@@ -514,15 +517,12 @@ impl Questions {
         if gap > 0 {
             head.push(Line::default());
         }
-        // With room to spare the choices stand apart, so that none is hit by mistake.
-        let air = usize::from(head.len() + 2 * choices.len() + 2 <= height);
         let mut areas = Vec::new();
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
         let mut mark = 0;
         for (at, choice) in choices.into_iter().enumerate() {
-            head.extend((at > 0 && air > 0).then(Line::default));
             if at == self.selected {
                 mark = head.len();
             }
@@ -556,7 +556,8 @@ impl Questions {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    choices::Choice::new(format!("Yes, and don't ask again for {}", in_words(&rule)), "")
+                    let what = in_words(&rule);
+                    choices::Choice::new(format!("Yes, and don't ask again in this project for {what}"), "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
@@ -703,7 +704,10 @@ impl Permission {
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
-            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
+            Access::Write { paths } => {
+                let does = if self.is_new { "Create" } else { "Change" };
+                format!("{does} {}?", name_files(self.named(paths).0))
+            }
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -872,6 +876,7 @@ mod tests {
             destructive: false,
             may_free_edits: false,
             preview: None,
+            is_new: false,
         }
     }
 
@@ -1076,7 +1081,7 @@ mod tests {
     fn a_change_that_comes_later_has_to_be_read_again() {
         let mut questions = Questions::default();
         let diff = Diff::parse("a.rs", "@@ -7,3 +7,3 @@\n before\n-old\n+new\n after\n");
-        questions.preview("2".into(), diff.clone());
+        questions.preview("2".into(), diff.clone(), false);
         for id in ["1", "2"] {
             let access = Access::Write { paths: vec!["/work/a.rs".into()] };
             questions.ask(Permission { access, ..run(id, "") });
@@ -1085,7 +1090,7 @@ mod tests {
         assert!(questions.is_armed());
         // A frame with the old text is still on its way to the terminal.
         questions.draw();
-        questions.preview("1".into(), diff);
+        questions.preview("1".into(), diff, false);
         questions.drawn(1_000);
         questions.settle(9_000);
         assert!(!questions.is_armed());

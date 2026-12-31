@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, shortcuts, theme, transcript::View};
+use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +59,7 @@ pub const BUILTINS: &[Builtin] = &[
         "level",
         "How long the model thinks: off, minimal, low, medium, high, xhigh, max",
     ),
-    builtin(
-        "mode",
-        &["permissions"],
-        "mode",
-        "What it may do without asking: default, accept-edits, plan, auto",
-    ),
+    builtin("mode", &["permissions"], "mode", "What it may do without asking"),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
@@ -175,14 +170,28 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("max", "As long as it takes"),
         ],
         Some("mode") => &[
-            ("default", "Asks before it writes, runs or reaches the network"),
-            ("accept-edits", "Edits inside the project go through, the rest asks"),
-            ("plan", "Reads and thinks, and ends with a plan"),
-            ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
+            ("default", "Asks before edits, commands run sandboxed"),
+            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("plan", "Changes nothing, and ends with a plan"),
+            ("auto", "Works in the sandbox, asks to leave it"),
+            ("dont-ask", "Commands run sandboxed, edits need a rule"),
+            // Shown only to who started with it. For anybody else the engine refuses it.
+            ("bypass", "Doesn't ask, even to leave the sandbox"),
         ],
         _ => &[],
     }
+}
+
+/// The same about a mode where commands have no sandbox around them: then most of them ask as well.
+pub fn without_sandbox(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "default" => "Asks before edits and commands",
+        "accept-edits" | "auto" => "Edits the project, asks before commands",
+        "plan" => "Only reads, and ends with a plan",
+        "dont-ask" => "Only what your rules allow",
+        "bypass" => "Doesn't ask, and there is no sandbox",
+        _ => return None,
+    })
 }
 
 /// What a command line asks for.
@@ -298,13 +307,25 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => match read_word::<PermissionMode>(rest) {
-            // The mode that never asks isn't one word away.
-            Some(PermissionMode::Bypass) | None => wrong(builtin),
-            Some(mode) => Asked::Engine(Command::SetPermissionMode { mode }),
-        },
+        "mode" => mode_called(rest).map_or_else(
+            || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
+            |mode| Asked::Engine(Command::SetPermissionMode { mode }),
+        ),
         _ => Asked::Unknown,
     }
+}
+
+/// By the name on the screen, or by the word of the settings.
+fn mode_called(name: &str) -> Option<PermissionMode> {
+    let all = choices("mode").iter().filter_map(|(word, _)| read_word::<PermissionMode>(word));
+    let is_it = |mode: &PermissionMode| mode_name(*mode).eq_ignore_ascii_case(name);
+    all.into_iter().find(is_it).or_else(|| read_word(name))
+}
+
+/// Without the one that isn't there for everybody.
+fn mode_names() -> impl Iterator<Item = &'static str> {
+    let words = choices("mode").iter().filter_map(|(word, _)| read_word(word));
+    words.filter(|mode| *mode != PermissionMode::Bypass).map(mode_name)
 }
 
 fn wrong(builtin: &Builtin) -> Asked {
@@ -331,7 +352,11 @@ mod tests {
             read("/mode accept-edits"),
             Asked::Engine(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits })
         );
-        assert!(matches!(read("/mode bypass"), Asked::Wrong(_)), "TUI-275");
+        // By the name that stands on the screen too, and that is what is said when nobody knows it.
+        assert_eq!(read("/mode Ask first"), read("/mode default"));
+        assert_eq!(read("/mode full access"), read("/mode bypass"));
+        let names = "Which mode? Ask first, Accept edits, Plan mode, Auto mode, Allowed only";
+        assert_eq!(read("/mode yolo"), Asked::Wrong(names.into()));
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
     }
@@ -354,7 +379,6 @@ mod tests {
                 assert!(matches!(read(&format!("/{name} {value}")), Asked::Engine(_)), "/{name} {value}");
             }
         }
-        assert!(!choices("mode").iter().any(|(value, _)| *value == "bypass"), "TUI-275");
     }
 
     #[test]
