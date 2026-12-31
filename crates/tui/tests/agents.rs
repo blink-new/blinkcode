@@ -290,7 +290,7 @@ fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
     person.ctrl('t');
     person.app.input(Input::Paste("agent 4\n".into()));
     let screen = person.screen();
-    assert!(screen.marks("agent 4") && !screen.contains("agent 3 "), "{screen}");
+    assert!(screen.contains("Filter  agent 4") && !screen.contains("agent 3 "), "{screen}");
     assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
     assert!(person.press(Code::Escape).marks("my draft"));
 }

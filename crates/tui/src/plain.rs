@@ -408,6 +408,7 @@ impl Plain {
                 | Asked::Redo
                 | Asked::Plan
                 | Asked::Agents
+                | Asked::Kinds
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust

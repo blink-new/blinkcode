@@ -463,8 +463,7 @@ mod several_agents {
         for letter in "dq1/jx".chars() {
             press(&mut app, Code::Char(letter), false);
         }
-        assert!(draw(&mut app).marks("dq1/jx"));
-        press(&mut app, Code::Escape, false);
+        assert!(draw(&mut app).contains("Filter  dq1/jx"));
         press(&mut app, Code::Escape, false);
         for code in [Code::Left, Code::Left, Code::Right, Code::Up, Code::Down, Code::Delete, Code::Backspace]
         {

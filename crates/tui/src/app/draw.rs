@@ -336,23 +336,28 @@ impl App {
         }
     }
 
-    /// Typing narrows the list down.
+    /// The keys of the list, or what narrows it down. It isn't the prompt and doesn't look like it.
     fn draw_agent_filter(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let can_stop = self.can_stop_marked();
         let Some(list) = &mut self.agent_list else { return bottom };
-        let pad = usize::from(screen.rows() >= HIGH);
-        let top = frame::field(screen, place, bottom, (1, pad), signs::PROMPT);
-        let rows = list.filter.rows(place.width);
-        let (col, at) = list.filter.place(&rows);
-        if list.filter.is_empty() {
-            let keys = "Type to filter   ↑↓ move   enter open   ctrl+x stop   esc back";
-            let keys = Line::new(&text::shorten(keys, place.width.saturating_sub(1)), SOFT);
-            screen.put_line(place.left + 1, top + pad, place.right, &keys);
-            screen.highlight(place.left, top + pad, place.right, Paper::Field);
-        } else {
-            frame::put_in_field(screen, place, top + pad, &rows[at].line);
+        let row = bottom.saturating_sub(1);
+        let mut keys = vec![("↑↓", "move"), ("enter", "open"), ("type", "to filter"), ("esc", "back")];
+        if can_stop {
+            keys.insert(2, ("ctrl+x", "stop"));
         }
-        screen.cursor = Some(((place.left + col).min(screen.cols() - 1), top + pad));
-        top
+        if list.filter.is_empty() {
+            put_row(screen, place, row, &choices::keys_of(&keys, place.width));
+            return row;
+        }
+        let end = screen.put(place.left, row, place.right, "Filter  ", ACCENT.bold());
+        let back = choices::keys_of(&[("esc", "back")], place.width);
+        let right = place.right.saturating_sub(back.width());
+        let rows = list.filter.rows(right.saturating_sub(end + 2).max(1));
+        let (col, at) = list.filter.place(&rows);
+        screen.put_line(end, row, right, &rows[at].line);
+        screen.put_line(right, row, place.right, &back);
+        screen.cursor = Some(((end + col).min(screen.cols() - 1), row));
+        row
     }
 
     /// Prompts for after this turn, over the line, where they were typed.
@@ -694,7 +699,9 @@ impl App {
             Some(_) => Some(("ctrl+b", " to background", back)),
             None => self.waits_to_retry().then(|| ("enter", " to try now", Code::Enter.into())),
         };
-        for (name, does, key) in [("esc", escape, Code::Escape.into())].into_iter().chain(more) {
+        // Over the list of agents they do something else, and the last row says what.
+        let keys = [("esc", escape, Code::Escape.into())].into_iter().chain(more);
+        for (name, does, key) in keys.filter(|_| self.agent_list.is_none()) {
             if end + GAP.len() + 1 + name.len() + does.len() > place.right {
                 break;
             }

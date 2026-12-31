@@ -77,12 +77,17 @@ impl Waiting {
         self.ask(|held| held.about.hooks.clone())
     }
 
-    fn ask(&self, about: impl Fn(&Held) -> Vec<(String, String)>) -> Vec<(String, String)> {
+    /// The kinds of agents, those of the person and ours.
+    pub fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        self.ask(|held| held.about.kinds.clone())
+    }
+
+    fn ask<T: Default>(&self, about: impl Fn(&Held) -> T) -> T {
         let (held, started) = &*self.0;
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let held = started.wait_timeout_while(held, PATIENCE, |held| held.is_none());
         let (held, _) = held.unwrap_or_else(PoisonError::into_inner);
-        held.as_ref().map_or_else(Vec::new, about)
+        held.as_ref().map_or_else(T::default, about)
     }
 
     /// What waits right now. A hook or its script may have changed since the start. `None` before the
@@ -217,6 +222,7 @@ mod tests {
             start: serde_json::Value::Null,
             live: Arc::clone(&live),
             hooks: Vec::new(),
+            kinds: Default::default(),
             is_bare: false,
         };
         waiting.hold(config, Vec::new(), about, None, Arc::default());

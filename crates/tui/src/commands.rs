@@ -43,7 +43,7 @@ pub const BUILTINS: &[Builtin] = &[
         "What changed: since the last commit, on the branch, in a turn",
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
-    builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("agents", &["tasks"], "", "The kinds of agents there are, yours and ours. ctrl+t: those at work"),
     builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
     builtin("view", &["focus", "verbose"], "how much", "How much you see: normal, verbose, focus"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
@@ -84,7 +84,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
     builtin("copy", &[], "", "Copy the last answer"),
-    builtin("search", &["find"], "words", "Search this conversation, and copy from it"),
+    builtin("search", &["find"], "words", "Go through the whole conversation: search it, and copy from it"),
     builtin("resume", &["sessions", "continue"], "words", "Go on with an earlier session"),
     builtin("new", &["clear"], "", "Begin a new session. This one is kept"),
     builtin("exit", &["quit"], "", "Leave. The session can be opened again"),
@@ -210,6 +210,8 @@ pub enum Asked {
     Redo,
     Plan,
     Agents,
+    /// The kinds of agents that can be started.
+    Kinds,
     Steps,
     View(View),
     Engine(Command),
@@ -247,7 +249,8 @@ pub fn read(line: &str) -> Asked {
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),
-        "agents" => Asked::Agents,
+        "agents" if name == "tasks" => Asked::Agents,
+        "agents" => Asked::Kinds,
         "steps" => Asked::Steps,
         // Its other names are the views themselves.
         "view" => {

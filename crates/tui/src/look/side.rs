@@ -61,6 +61,8 @@ pub struct Side<'a> {
     pub began: Option<(String, String)>,
     /// The newest rows of the marked one, as many as it was asked for.
     pub below: Vec<Row<'a>>,
+    /// The marked one is at work.
+    pub can_stop: bool,
 }
 
 /// The rows for the newest of the marked one in this height, and whether the request stands above. That takes
@@ -89,13 +91,15 @@ impl Side<'_> {
         put_row(screen, place, top, &self.totals);
         let whole = place.right - place.mark;
         let each = width(whole, self.columns.len());
+        // What a single one says stands below the line, and once is enough.
+        let is_single = self.columns.len() == 1 && rows > 0;
         for (at, column) in self.columns.iter().enumerate() {
             let mark = place.mark + at * (each + BETWEEN);
             // The last one takes what is left over.
             let right = if at + 1 == self.columns.len() { place.right } else { mark + each };
             let left = mark + HANG;
             let place = Place { mark, left, right, width: right - left };
-            column.draw(screen, &place, top + 2, at, at == self.marked);
+            column.draw(screen, &place, top + 2, (at, at == self.marked), is_single);
         }
         if rows > 0
             && let Some(column) = self.columns.get(self.marked)
@@ -108,18 +112,35 @@ impl Side<'_> {
                 name.push(GAP, TEXT);
                 name.push(&text::shorten_middle(file, room), SOFT);
             }
-            put_row(screen, place, at + 2, &name.with_sign(signs::number(self.marked, true)));
+            // The rows without the name are two more.
+            let (first, rows) = if is_single { (at + 2, rows + 2) } else { (at + 4, rows) };
+            if !is_single {
+                put_row(screen, place, at + 2, &name.with_sign(signs::number(self.marked, true)));
+            }
             for (row, line) in self.below[self.below.len().saturating_sub(rows)..].iter().enumerate() {
-                put_row(screen, place, at + 4 + row, line.line);
+                put_row(screen, place, first + row, line.line);
             }
         }
-        let keys = [("← →", "select"), ("enter", "open"), ("ctrl+x", "stop this agent"), ("esc", "back")];
+        let mut keys = vec![("enter", "open"), ("esc", "back")];
+        if self.can_stop {
+            keys.insert(1, ("ctrl+x", "stop this agent"));
+        }
+        if self.columns.len() > 1 {
+            keys.insert(0, ("← →", "select"));
+        }
         put_row(screen, place, first + height - 1, &choices::keys_of(&keys, place.width));
     }
 }
 
 impl Column {
-    fn draw(&self, screen: &mut Screen, place: &Place, top: usize, at: usize, is_marked: bool) {
+    fn draw(
+        &self,
+        screen: &mut Screen,
+        place: &Place,
+        top: usize,
+        (at, is_marked): (usize, bool),
+        is_single: bool,
+    ) {
         let name = Line::new(&text::shorten(&self.name, place.width), TEXT.bold());
         put_row(screen, place, top, &name.with_sign(signs::number(at, is_marked)));
         if is_marked {
@@ -132,10 +153,13 @@ impl Column {
         line.push(&" ".repeat(place.width.saturating_sub(line.width() + self.took.len())), TEXT);
         line.push(&self.took, SOFT);
         put_row(screen, place, top + 3, &line);
-        put_rows(screen, place, top + 4, &wrapped(&self.says, TEXT, place.width, 2));
+        if !is_single {
+            put_rows(screen, place, top + 4, &wrapped(&self.says, TEXT, place.width, 2));
+        }
+        let files = top + if is_single { 5 } else { 7 };
         for (row, file) in self.files.iter().enumerate().take(2) {
             let file = Line::new(&text::shorten_middle(file, place.width), SOFT);
-            put_row(screen, place, top + 7 + row, &file);
+            put_row(screen, place, files + row, &file);
         }
         for row in top..top + 9 {
             screen.areas.push(Area::new(row, place.mark..place.right, Hit::Agent(self.id.clone())));

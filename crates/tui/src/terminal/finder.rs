@@ -71,6 +71,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// The kinds of agents with what they are for: those of the person, and those that are always there.
+    fn kinds(&self) -> [Vec<(String, String)>; 2] {
+        Default::default()
+    }
+
     /// What changed in the folder, as Git writes it. Never asked about a turn.
     fn changes(&self, _since: &Since) -> Result<String, String> {
         Err("There is no repository here".into())

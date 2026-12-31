@@ -747,6 +747,7 @@ impl App {
             Asked::Status => self.effects.push(Effect::Status),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
+            Asked::Kinds => self.effects.push(Effect::Kinds),
             Asked::Wrong(_) | Asked::Unknown => {}
         }
         true

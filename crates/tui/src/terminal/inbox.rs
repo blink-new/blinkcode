@@ -88,6 +88,8 @@ pub enum Message {
     },
     Status(Vec<(String, String)>),
     Hooks(Vec<(String, String)>),
+    /// The kinds of agents, those of the person and ours.
+    Kinds([Vec<(String, String)>; 2]),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
