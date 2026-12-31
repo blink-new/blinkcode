@@ -91,10 +91,17 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
         .map(|model| (*client.model(&model.id)).clone())
         .filter(|_| !refused)
         .collect();
+    for (name, own) in own.iter().flat_map(|own| &own.models).filter(|_| !refused) {
+        // It is there once, under the name the person gave it.
+        known.retain(|model| model.id != *name && model.id != client.name_there(name));
+        let mut model = (*client.model(name)).clone();
+        model.id.clone_from(name);
+        model.name.clone_from(own.name.as_ref().unwrap_or(name));
+        known.push(model);
+    }
     // Those the person names count as well, whether the provider lists them or not.
     let picked = config.settings().model_picker.iter().filter_map(|name| at(config, &provider, name));
-    let picked = picked.map(|id| client.full_name(id));
-    for id in own.iter().flat_map(|own| own.models.iter().cloned()).chain(picked) {
+    for id in picked.map(|id| client.full_name(id)) {
         if !refused && !known.iter().any(|model| model.id == id) {
             known.push((*client.model(&id)).clone());
         }
@@ -107,10 +114,6 @@ async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered>
             && client.retention_problem(&model.id).is_none()
             && config.policy().model(&provider, client.name_there(&model.id)).is_ok()
     });
-    for model in &mut known {
-        let own = config.settings().models.get(&model.id);
-        model.context_window = own.and_then(|own| own.context_window).or(model.context_window);
-    }
     let problem = problem.map(|error| error.to_string());
     let is_local = client.is_ones_own();
     if known.is_empty() && problem.is_none() {

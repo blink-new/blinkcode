@@ -17,6 +17,7 @@ mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
+mod own_providers;
 mod parts;
 mod plan_model;
 mod prompt;
@@ -46,7 +47,8 @@ use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
 use ground::Ground;
 pub use live::Live;
-use provider::{connect, other_provider};
+use own_providers::other_provider;
+use provider::connect;
 pub use switch::Switch;
 pub use walls::Held;
 

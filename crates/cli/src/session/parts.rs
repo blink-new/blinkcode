@@ -1,21 +1,19 @@
 //! Fits the crates of the program to what the engine asks for.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
-use blinkcode_config::ModelSettings;
 use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Client, EditForm, Providers};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
 
-use super::{BLINK, Live, other_provider};
+use super::{BLINK, Live, other_provider, own_models};
 use crate::debug_log;
 
 /// What the providers, the model's profile and the person say about each model. Its name is the one
 /// of [`Providers`].
 pub struct Models {
     pub providers: Providers,
-    pub settings: BTreeMap<String, ModelSettings>,
     /// Somebody said for all models how full the context gets, which counts more than a profile.
     pub has_own_share: bool,
     /// What the company allows.
@@ -51,9 +49,10 @@ impl ModelCatalog for Models {
     }
 
     fn info(&self, model: &str) -> ModelInfo {
-        let (_, client, model) = self.providers.of(model);
+        let (provider, client, model) = self.providers.of(model);
         let known = client.model(model);
-        let own = self.settings.get(model);
+        let settings = own_models::settings(&self.live.now(), &provider);
+        let own = settings.get(model);
         let profile = client.profile(model);
         let wanted = own.and_then(|own| own.max_output_tokens).or(profile.output_tokens.map(u64::from));
         let most = match (wanted, known.max_output) {

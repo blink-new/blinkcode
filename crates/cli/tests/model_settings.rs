@@ -276,8 +276,9 @@ async fn a_model_keeps_our_name_where_its_provider_has_another() {
         .route("/v1/models", Reply::json(json!({"data": [{"id": "glm-5.4-fp8", "context_length": 64_000}]})));
     settings(
         &stage,
-        &json!({"providers": {"zai": {"baseUrl": format!("{}/v1", server.url())}},
-            "models": {"ours": {"nameAtProvider": "glm-5.4-fp8"}}}),
+        &json!({"providers": {"zai": {
+            "baseUrl": format!("{}/v1", server.url()), "models": {"ours": {"id": "glm-5.4-fp8"}},
+        }}}),
     );
     let run = async |args: &[&str]| {
         let mut command = stage.command(args);
@@ -315,7 +316,7 @@ async fn the_company_decides_about_the_model_behind_a_name() {
     .unwrap();
     settings(
         &stage,
-        &json!({"models": {"good/one": {"nameAtProvider": "bad/one"}, "mine": {"nameAtProvider": "good/two"}}}),
+        &json!({"providers": {"blink": {"models": {"good/one": {"id": "bad/one"}, "mine": {"id": "good/two"}}}}}),
     );
     let run = async |args: &[&str]| {
         let mut command = stage.command(&[&["-p", "go"], args].concat());
@@ -492,11 +493,13 @@ async fn only_providers_that_keep_nothing() {
         &stage,
         &json!({
             "zeroRetention": true,
-            "models": {
-                MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}},
-                "nickname": {"nameAtProvider": OTHER}, "handed-on": {"nameAtProvider": "big:cloud"},
-            },
-            "providers": {"here": {"baseUrl": format!("{}/v1", far.url())}, "lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true}))},
+            "models": {MODEL: {"extraFields": {"provider": {"order": ["here"], "zdr": false}}}},
+            "providers": {
+                "blink": {"models": {"nickname": {"id": OTHER}}},
+                "here": {
+                    "baseUrl": format!("{}/v1", far.url()), "models": {"handed-on": {"id": "big:cloud"}},
+                },
+                "lab": provider(json!({})), "ours": provider(json!({"keepsNothing": true}))},
         }),
     );
     // The list is what says who keeps nothing.

@@ -12,7 +12,7 @@ use blinkcode_net::Net;
 use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
-use super::{BLINK, Failure, Notes, own_models, usage};
+use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, usage};
 use crate::{exit::Exit, headless::args::RunArgs, provider_key};
 
 pub struct Provider {
@@ -36,12 +36,20 @@ pub async fn connect(
 ) -> Result<Provider, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let environment = Environment::of_this_process();
+    if let Some((name, _)) = named.split_once(':')
+        && let Some(why) = own_providers::complaint(config, name)
+    {
+        return Err(usage(why));
+    }
     // Before any command runs, also when this session needs none of these keys.
     if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
         notes.add(trouble);
     }
-    let mut options = own_models::options(cli, config);
-    options.masker = notes.masker.clone();
+    let options = |provider: &str| {
+        let mut options = own_models::options(cli, config, provider);
+        options.masker = notes.masker.clone();
+        options
+    };
     let of_blink = named.strip_prefix("blink:");
     if of_blink.is_none()
         && let Some((name, model)) = named.split_once(':')
@@ -52,7 +60,7 @@ pub async fn connect(
         if let Some(key) = key {
             endpoint = endpoint.with_key(key);
         }
-        let client = Client::new(endpoint, net.clone(), options);
+        let client = Client::new(endpoint, net.clone(), options(name));
         let (name, model) = (name.into(), model.into());
         return Ok(Provider { name, model, client, key_source, net, search: Vec::new() });
     }
@@ -73,7 +81,7 @@ pub async fn connect(
     endpoint.account = chosen.workspace_id;
     let (origin, key) = (hosts.ai("").origin().ascii_serialization(), chosen.key.clone());
     let search = BlinkSearch::new(net.clone(), &origin, move || Some(key.clone()));
-    let client = Client::new(endpoint, net.clone(), options);
+    let client = Client::new(endpoint, net.clone(), options(BLINK));
     Ok(Provider {
         name: BLINK.into(),
         model: client.full_name(of_blink.unwrap_or(named)),
@@ -119,45 +127,4 @@ async fn key_of(
         notes.add(text.clone());
     }
     Ok((Some(key.secret().clone()), key.source))
-}
-
-/// A line of a person's settings, as their shell runs it.
-fn shell(line: &str) -> Vec<String> {
-    let start = if cfg!(windows) { ["cmd", "/C"] } else { ["sh", "-c"] };
-    start.into_iter().chain([line]).map(str::to_owned).collect()
-}
-
-pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
-    use blinkcode_config::Protocol;
-    use blinkcode_models::Format;
-    let own = config.settings().providers.get(name);
-    let mut endpoint = match (Endpoint::preset(name), own.and_then(|own| own.base_url.as_ref())) {
-        (Some(preset), None) => preset,
-        (Some(preset), Some(url)) => preset.moved_to(url),
-        (None, Some(url)) if own.is_some_and(|own| own.protocol == Some(Protocol::Messages)) => {
-            Endpoint::anthropic_compatible(name, url)
-        }
-        (None, Some(url)) => Endpoint::openai_compatible(name, url),
-        (None, None) => return None,
-    };
-    if let Some(own) = own {
-        if let Some(protocol) = own.protocol {
-            endpoint.formats = vec![match protocol {
-                Protocol::Chat => Format::Chat,
-                Protocol::Responses => Format::Responses,
-                Protocol::Messages => Format::Messages,
-            }];
-        }
-        if let Some(variable) = &own.api_key_env {
-            endpoint.key = Key::Env(vec![variable.clone()]);
-        }
-        endpoint.headers.extend(own.headers.clone());
-        if let Some(line) = &own.headers_helper {
-            endpoint.headers_command = shell(line);
-        }
-        endpoint.idle_seconds = own.idle_timeout_ms.map_or(endpoint.idle_seconds, |ms| ms.div_ceil(1_000));
-        endpoint.keeps_nothing = own.keeps_nothing == Some(true);
-        endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
-    }
-    Some(endpoint)
 }

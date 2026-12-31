@@ -80,7 +80,6 @@ impl Draft {
             Arc::new(providers.clone()),
             Arc::new(Models {
                 providers: providers.clone(),
-                settings: settings.models.clone(),
                 has_own_share: settings.compaction.at_percent.is_some(),
                 live: Arc::clone(&ground.live),
             }),

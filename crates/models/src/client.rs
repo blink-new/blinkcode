@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    net::IpAddr,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -21,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
-    endpoint::safe_address,
+    endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
@@ -261,7 +260,7 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
-        if known.prices.is_none() && self.0.is_ones_own {
+        if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
@@ -747,20 +746,6 @@ impl Client {
         self.0.options.zero_retention && self.0.endpoint.dialect.zero_retention
     }
 
-    /// Whether a request for this model never leaves this computer.
-    fn stays_here(&self, model: &str) -> bool {
-        let is_here = |url: &str| {
-            let url = self.resolve(url, model).ok().and_then(|url| Url::parse(&url).ok());
-            url.and_then(|url| url.host_str().map(str::to_owned)).is_some_and(|host| {
-                let host = host.trim_matches(['[', ']']);
-                host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-            })
-        };
-        // Ollama hands these on to a computer of its own.
-        let is_elsewhere = [":cloud", "-cloud"].iter().any(|end| model.ends_with(end));
-        !is_elsewhere && self.0.endpoint.addresses().all(is_here)
-    }
-
     /// Why nothing may be sent for this model while only providers count that keep nothing.
     pub fn retention_problem(&self, model: &str) -> Option<String> {
         let endpoint = &self.0.endpoint;
@@ -770,7 +755,8 @@ impl Client {
         // What counts is the model that gets the request, whatever the person calls it.
         let there = self.name_there(model);
         if !endpoint.dialect.zero_retention {
-            return (!self.stays_here(there)).then(|| {
+            // Ollama on this computer hands some models on to computers of its maker.
+            return (!endpoint.stays_here() || is_passed_on(there)).then(|| {
                 format!(
                     "{} can't be asked to keep nothing, and `zeroRetention` is on. Use Blink, OpenRouter or \
                      a model on this computer. If your contract with it says so, set `keepsNothing` for \
