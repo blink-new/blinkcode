@@ -40,6 +40,7 @@ use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 use saver::Saver;
+pub(crate) use system::columns;
 #[cfg(unix)]
 use unix as system;
 #[cfg(windows)]

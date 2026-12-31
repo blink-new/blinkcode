@@ -3,7 +3,7 @@
 
 use blinkcode_protocol::PermissionMode;
 
-use super::{Answer, BY_MODE, Finding, View, name_the_part, sentence, short};
+use super::{Answer, BY_MODE, Finding, View, named, sentence};
 use crate::{
     deeds::deletes,
     judge::{Effect, GOES_ONLINE, Judged, Via, shown_word},
@@ -37,14 +37,27 @@ impl View<'_> {
             let why = if part.why == GOES_ONLINE { "needs the network" } else { "can't work in the sandbox" };
             told.push(format!(
                 "`{}` {why}, so all of this runs {OUTSIDE} after approval",
-                short(&part.shown)
+                both_ends(&part.shown)
             ));
         }
-        told.extend(others.iter().take(REASONS).map(|(index, finding)| match judged {
-            [_] => finding.why.clone(),
-            _ => name_the_part(&judged[*index].shown, &finding.why),
-        }));
-        if let more @ 1.. = others.len().saturating_sub(REASONS) {
+        // Settings that can't be read are one reason for all parts, and the same part twice needs one.
+        let mut reasons: Vec<(String, &str)> = Vec::new();
+        for (index, finding) in &others {
+            let part = &judged[*index].shown;
+            let whole = if judged.len() == 1 { finding.why.clone() } else { named(part, &finding.why) };
+            if !reasons.iter().any(|(known, _)| *known == whole) {
+                reasons.push((whole, part));
+            }
+        }
+        let (count, parts) = (reasons.len(), judged.len());
+        let shown = |(whole, part): (String, &str)| match parts {
+            1 => whole,
+            _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
+        };
+        let reasons = without_twins(reasons.into_iter().map(shown).collect(), REASONS);
+        let more = count - reasons.len();
+        told.extend(reasons);
+        if more > 0 {
             let parts = if more == 1 { "part of it needs" } else { "parts of it need" };
             told.push(format!("{more} more {parts} approval"));
         }
@@ -78,9 +91,6 @@ impl View<'_> {
             return format!("this command {does}, {BY_MODE}");
         }
         told.extend((!does.is_empty()).then(|| format!("it also {does}")));
-        // Settings that can't be read are the reason for each part.
-        let mut known = std::collections::BTreeSet::new();
-        told.retain(|text| known.insert(text.clone()));
         match told.as_slice() {
             [only] => only.clone(),
             all => all.iter().map(|text| sentence(text)).collect::<Vec<_>>().join(" "),
@@ -91,7 +101,7 @@ impl View<'_> {
     fn runs_besides(self, judged: &[Judged], is_told: impl Fn(usize) -> bool) -> Vec<String> {
         let starts_another =
             |index: usize| judged.iter().any(|part| part.outer.is_some_and(|(outer, _)| outer == index));
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<Code> = Vec::new();
         for (index, part) in judged.iter().enumerate() {
             let runs_code =
                 part.effect == Effect::Unsure && part.why != GOES_ONLINE && !part.words.is_empty();
@@ -101,7 +111,11 @@ impl View<'_> {
                 names.push(name);
             }
         }
-        names
+        let shown = names.iter().map(|name| match name {
+            Code::In(language) => format!("{language} code"),
+            Code::Command(name) => format!("`{}`", both_ends(name)),
+        });
+        counted(names.len(), without_twins(shown.collect(), usize::MAX), "program")
     }
 
     /// The files about which the mode asks, as they are written.
@@ -111,29 +125,33 @@ impl View<'_> {
         parts: impl Iterator<Item = &'a Judged>,
         deleted: bool,
     ) -> Vec<String> {
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<&str> = Vec::new();
         for part in parts {
             for file in part.files.iter().filter(|file| file.writes && file.via != Via::Perhaps) {
                 let is_deleted = file.via == Via::Argument && deletes(part);
                 let is_asked = is_deleted == deleted && self.file(mode, file, None).level == Answer::Ask;
-                let name = as_a_name(&file.shown);
-                if is_asked && !names.contains(&name) {
-                    names.push(name);
+                if is_asked && !names.contains(&&*file.shown) {
+                    names.push(&file.shown);
                 }
             }
         }
-        if let more @ 2.. = names.len().saturating_sub(NAMES) {
-            names.truncate(NAMES);
-            names.push(format!("{more} more files"));
-        }
-        names
+        // One more can stand there itself.
+        let most = if names.len() == NAMES + 1 { NAMES + 1 } else { NAMES };
+        let shown = names.iter().map(|name| as_a_name(name)).collect();
+        counted(names.len(), without_twins(shown, most), "file")
     }
 }
 
 const OUTSIDE: &str = "outside the sandbox";
 
-/// `Python code`, or the command by its name: `make`, `npm test`.
-fn code_of(part: &Judged) -> String {
+/// What runs beside the parts that need a yes: `Python code`, or a command by its name: `make`, `npm test`.
+#[derive(PartialEq)]
+enum Code {
+    In(&'static str),
+    Command(String),
+}
+
+fn code_of(part: &Judged) -> Code {
     const LANGUAGES: [(&str, &str); 10] = [
         ("python", "Python"),
         ("pypy", "Python"),
@@ -150,17 +168,52 @@ fn code_of(part: &Judged) -> String {
     // `python3.12`
     let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     if let Some((_, language)) = LANGUAGES.iter().find(|(name, _)| *name == program) {
-        return format!("{language} code");
+        return Code::In(language);
     }
     let count = part.named_by.unwrap_or(1).clamp(1, 3).min(part.words.len());
-    let name = part.words[..count].iter().map(shown_word).collect::<Vec<_>>().join(" ");
-    format!("`{}`", short(&name))
+    Code::Command(part.words[..count].iter().map(shown_word).collect::<Vec<_>>().join(" "))
+}
+
+/// The first `most` of them. Two that were cut to the same letters look like one, so only one of them stays, and
+/// whoever calls this counts the others.
+fn without_twins(shown: Vec<String>, most: usize) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for text in shown {
+        if kept.len() < most && !kept.contains(&text) {
+            kept.push(text);
+        }
+    }
+    kept
+}
+
+/// With how many there are besides: `2 more files`.
+fn counted(all: usize, mut kept: Vec<String>, what: &str) -> Vec<String> {
+    match all - kept.len() {
+        0 => {}
+        1 => kept.push(format!("1 more {what}")),
+        more => kept.push(format!("{more} more {what}s")),
+    }
+    kept
+}
+
+/// The beginning and the end of what is too long for a sentence: names differ at their end.
+fn both_ends(text: &str) -> String {
+    const START: usize = 30;
+    const END: usize = 29;
+    let line = text.lines().next().unwrap_or_default();
+    let more = if line.len() == text.len() { "" } else { "…" };
+    let letters: Vec<char> = line.chars().collect();
+    if letters.len() <= START + END + 1 {
+        return format!("{line}{more}");
+    }
+    let (start, end) = (&letters[..START], &letters[letters.len() - END..]);
+    format!("{}…{}{more}", start.iter().collect::<String>(), end.iter().collect::<String>())
 }
 
 /// A name can hold words that read like ours. Then it stands in quotes.
 fn as_a_name(name: &str) -> String {
     let is_plain = |c: char| c.is_alphanumeric() || "/._-~@+=:%#*?[]{}()$…".contains(c);
-    let name = short(name);
+    let name = both_ends(name);
     if name.chars().all(is_plain) { name } else { format!("'{name}'") }
 }
 

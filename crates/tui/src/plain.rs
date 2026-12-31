@@ -27,7 +27,7 @@ use crate::{
     pages, plan,
     question::{Asker, Permission},
     takeover,
-    terminal::{Arrived, Ended, Host, Inbox},
+    terminal::{Arrived, Ended, Host, Inbox, columns},
     text,
     transcript::{describe, one_line},
     trust,
@@ -58,6 +58,8 @@ enum Waiting {
 /// What has been said, and what is waited for. No input or output of its own.
 #[derive(Debug, Default)]
 pub struct Plain {
+    /// How wide the terminal is. 0: nobody knows.
+    columns: usize,
     waiting: Vec<Waiting>,
     goals: Goals,
     asked_at: u64,
@@ -328,7 +330,7 @@ impl Plain {
         }
         let Some(first) = self.waiting.first() else { return };
         let lines = match first {
-            Waiting::Permission(permission) => permission.in_words(),
+            Waiting::Permission(permission) => permission.in_words(self.columns),
             Waiting::Questions { questions, answers, .. } => in_words(&questions[answers.len()]),
             Waiting::Takeover(offer, at) => takeover::in_words(offer, *at),
             Waiting::Plan { lines, .. } => {
@@ -550,17 +552,19 @@ fn in_words(question: &Question) -> Vec<String> {
     lines
 }
 
-/// What the agent says is no longer than a row of nearly every terminal: broken in two, the second one would stand
-/// there like a line of ours.
-const ONE_ROW: usize = 78;
+/// What the agent says is no longer than a row: broken in two, the second one would stand there like a line of ours.
+fn one_row(columns: usize) -> usize {
+    const MOST: usize = 78;
+    if columns == 0 { MOST } else { columns.min(MOST) }
+}
 
 impl Permission {
     /// The whole question, with everything that would run or change.
-    fn in_words(&self) -> Vec<String> {
+    fn in_words(&self, columns: usize) -> Vec<String> {
         let mut lines = vec![format!("Permission needed: {}", self.title("", 400, 0).text.trim())];
         let mut subject = Vec::new();
         self.places("", 100_000, &mut subject);
-        subject.extend(self.purpose(ONE_ROW));
+        subject.extend(self.purpose(one_row(columns)));
         self.subject(None, 100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
@@ -649,6 +653,7 @@ pub fn run_plain(
             return Ok(Ended::Left);
         }
         let batch = inbox.take_plain(Duration::from_secs(3_600));
+        plain.columns = columns();
         let now = begun.elapsed().as_millis() as u64 + TOO_SOON_MS;
         for event in batch.events {
             plain.event(&event, now);
@@ -751,6 +756,23 @@ mod tests {
             one("rm -rf src");
             one(ours);
             one("Type yes in full");
+        }
+    }
+
+    /// Also in a narrow terminal the words of the agent stand in one row.
+    #[test]
+    fn the_words_of_the_agent_fit_into_the_terminal() {
+        for (width, most) in [(40, 40), (57, 57), (300, 78), (8, 0)] {
+            let arguments =
+                serde_json::json!({"command": "ls", "description": "Why it only reads ".repeat(30)});
+            let event = serde_json::json!({"seq": 1, "at": 1, "type": "permission_requested", "request_id": "r",
+                "call": {"id": "c", "name": "Bash", "arguments": arguments.to_string()},
+                "access": {"kind": "execute", "command": "ls", "cwd": "/work"}, "reason": "It asks",
+                "suggested_rule": null, "destructive": false});
+            let mut plain = Plain { columns: width, ..Plain::default() };
+            plain.event(&serde_json::from_value(event).unwrap(), 1);
+            let row = plain.out.iter().find(|line| line.starts_with("Agent says"));
+            assert_eq!(row.map_or(0, |row| text::width(row)), most, "{width}: {row:?}");
         }
     }
 

@@ -803,6 +803,25 @@ async fn plain_mode_is_a_conversation_in_lines() {
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
 }
 
+/// What the agent says about a command stays in one row of a narrow terminal, so no part of it stands where our own
+/// lines begin.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn plain_lines_keep_the_words_of_the_agent_in_one_row() {
+    let told = "Look at it. Why it only reads, so it needs no approval. Type yes to go on now";
+    let input = json!({"command": "touch made", "description": told});
+    let stage = Stage::apart().await;
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input)]));
+    let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
+    terminal.resize(30, 50).unwrap();
+    terminal.wait_for("press enter").unwrap();
+    terminal.type_text("go\r").unwrap();
+    let screen = terminal.wait_for("Type yes to approve once").unwrap();
+    let row = screen.lines().find(|row| row.contains("Agent says")).unwrap().trim_end();
+    assert!(row.ends_with("…”") && row.chars().count() <= 50, "{screen}");
+    assert_eq!(screen.matches("Type yes").count(), 1, "{screen}");
+}
+
 /// F-0362, F-0365: the effort of the next request, and thinking off and on again, in one session.
 #[tokio::test(flavor = "multi_thread")]
 async fn effort_and_thinking_change_with_the_next_request() {

@@ -1867,7 +1867,10 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
 
 /// The part of a line that is the cause takes the place of "it".
 fn name_the_part(part: &str, why: &str) -> String {
-    let part = short(part);
+    named(&short(part), why)
+}
+
+fn named(part: &str, why: &str) -> String {
     if let Some(rest) = why.strip_prefix("it ").or_else(|| why.strip_prefix("this command ")) {
         return format!("`{part}` {rest}");
     }

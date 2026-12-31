@@ -69,6 +69,44 @@ fn the_part_that_is_told_first_changes_no_answer() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Names that are too long for a sentence stay two names: they keep the end that tells them apart, or are counted.
+#[test]
+fn no_two_things_become_one() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let same = "0".repeat(60);
+    let middle = |one: char| format!("{}{one}{}", "x".repeat(45), "y".repeat(45));
+    let (first, second) = (middle('1'), middle('2'));
+    for (line, told, count) in [
+        (format!("touch {same}-a {same}-b"), vec!["000-a and ", "000-b,"], 0),
+        (format!("touch {first} {second}"), vec!["yyy and 1 more file,"], 0),
+        (format!("touch {first} {second} a b c d"), vec!["yyy, a, b and 3 more files,"], 0),
+        (
+            format!("rm -rf {same}-a; rm -rf {same}-b"),
+            vec!["000-a` deletes a folder", "000-b` deletes a folder"],
+            2,
+        ),
+        (
+            format!("rm -rf {first}; rm -rf {second}"),
+            vec!["yyy` deletes a folder", "1 more part of it needs approval"],
+            1,
+        ),
+        (format!("./{same}-a; ./{same}-b; touch a"), vec!["000-a` and `", "000-b`, and changes a,"], 0),
+        (format!("./{first}; ./{second}; touch a"), vec!["yyy` and 1 more program, and changes a,"], 0),
+        // The same thing twice is still one.
+        (
+            "touch a; touch a; rm -rf src; rm -rf src".into(),
+            vec!["`rm -rf src` deletes", "It also changes a."],
+            1,
+        ),
+    ] {
+        let got = decide(&world, &engine, Default, &line, false);
+        assert!(told.iter().all(|part| got.reason.contains(part)), "{line}\n{told:?}\n{}", got.reason);
+        assert_eq!(got.reason.matches("deletes a folder").count(), count, "{}", got.reason);
+        assert!(got.reason.len() < 330, "{}", got.reason);
+    }
+}
+
 /// The person reads about all of it. The judge reads one sentence, about the first part that needs a yes, and finds
 /// the others in what they do.
 #[test]

@@ -267,14 +267,23 @@ impl System {
     }
 
     pub fn size(&self) -> (usize, usize) {
-        // SAFETY: the pointer is to a live value of the type this request fills.
-        let size = unsafe {
-            let mut size = std::mem::zeroed::<libc::winsize>();
-            let result = libc::ioctl(OUTPUT.load(Ordering::SeqCst), libc::TIOCGWINSZ, &raw mut size);
-            (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
-        };
-        super::or_default_size(size)
+        size_of(OUTPUT.load(Ordering::SeqCst))
     }
+}
+
+fn size_of(output: libc::c_int) -> (usize, usize) {
+    // SAFETY: the pointer is to a live value of the type this request fills.
+    let size = unsafe {
+        let mut size = std::mem::zeroed::<libc::winsize>();
+        let result = libc::ioctl(output, libc::TIOCGWINSZ, &raw mut size);
+        (result == 0).then_some((usize::from(size.ws_col), usize::from(size.ws_row)))
+    };
+    super::or_default_size(size)
+}
+
+/// How wide the terminal is that plain lines go to.
+pub fn columns() -> usize {
+    size_of(libc::STDOUT_FILENO).0
 }
 
 /// Whoever closed it has given it back already, and then this does nothing. An error on the way leaves without that.
