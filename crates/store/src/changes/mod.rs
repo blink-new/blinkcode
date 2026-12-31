@@ -72,7 +72,7 @@ pub struct ChangeJournal {
     seen: Arc<Mutex<HashMap<PathBuf, String>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ChangeLimits {
     /// Bytes kept for one project. The oldest changes go first.
     pub disk: u64,
@@ -91,6 +91,9 @@ pub struct ChangeLimits {
     pub include: Vec<String>,
     /// Never cover these files and folders. Patterns as in `.gitignore`.
     pub exclude: Vec<String>,
+    /// Whether something counts as not there: what the sandbox puts into the project while a command
+    /// runs, and nobody made. Asked only about empty folders and very small files.
+    pub stands_in: fn(&Path) -> bool,
     /// It has to outlive a power cut. Without that nobody waits for the disk, which can take many seconds
     /// while others write to it. For a project that goes away with its undo.
     pub lasts: bool,
@@ -107,6 +110,7 @@ impl Default for ChangeLimits {
             folder_bytes: 50 << 20,
             include: Vec::new(),
             exclude: Vec::new(),
+            stands_in: |_| false,
             lasts: true,
         }
     }

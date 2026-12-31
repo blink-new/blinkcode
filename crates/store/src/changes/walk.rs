@@ -41,12 +41,16 @@ pub(crate) struct Found {
 pub(crate) struct Walked {
     pub found: Vec<Found>,
     pub left_out: Vec<(PathBuf, UncoveredReason)>,
+    /// Folders among them that aren't there: gone since, or only standing in for something.
+    not_there: HashSet<PathBuf>,
 }
 
 const VERSION_CONTROL: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
 /// Folders that are made again from a list, also where no ignore file names them.
 const DEPENDENCIES: [&str; 6] = ["node_modules", ".venv", "__pycache__", ".gradle", ".tox", ".terraform"];
 const CACHE_MARK: &str = "CACHEDIR.TAG";
+/// No file that only stands in for something is larger.
+const SMALL: u64 = 64;
 
 /// The ignore files that apply to a folder, the nearest first.
 struct Ignored {
@@ -231,20 +235,30 @@ impl Walk<'_> {
                     let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
                     all.found.append(&mut mine.found);
                     all.left_out.append(&mut mine.left_out);
+                    all.not_there.extend(mine.not_there);
                 });
             }
         });
-        all.into_inner().unwrap_or_else(PoisonError::into_inner)
+        let mut all = all.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if !all.not_there.is_empty() {
+            all.found.retain(|found| !all.not_there.contains(&found.path));
+        }
+        all
     }
 
     fn folder(&self, job: &Job, out: &mut Walked, new: &mut Vec<Job>) {
         let entries = match fs::read_dir(&job.path) {
             Ok(entries) => entries,
             // Deleted meanwhile is not the same as closed to us.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                out.not_there.insert(job.path.clone());
+                return;
+            }
             Err(_) => return out.left_out.push((job.path.clone(), UncoveredReason::Unreadable)),
         };
+        let mut is_empty = true;
         for entry in entries.flatten() {
+            is_empty = false;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let Ok(meta) = entry.metadata() else { continue };
@@ -267,10 +281,15 @@ impl Walk<'_> {
                 continue;
             }
             if kind != Kind::Folder {
-                out.found.push(self.found(path, kind, &meta));
+                if !self.is_stand_in(&path, kind, &meta) {
+                    out.found.push(self.found(path, kind, &meta));
+                }
                 continue;
             }
             if VERSION_CONTROL.contains(&name.as_ref()) {
+                if self.is_stand_in(&path, kind, &meta) {
+                    continue;
+                }
                 out.left_out.push((path, UncoveredReason::VersionControl));
                 continue;
             }
@@ -286,6 +305,7 @@ impl Walk<'_> {
                 continue;
             }
             match (!self.known_large.contains(&path)).then(|| self.small(&path)).flatten() {
+                Some(inside) if inside.is_empty() && self.is_stand_in(&path, kind, &meta) => {}
                 Some(inside) => {
                     self.count.fetch_add(inside.len(), Ordering::Relaxed);
                     out.found.push(self.found(path, kind, &meta));
@@ -294,6 +314,16 @@ impl Walk<'_> {
                 None => out.left_out.push((path, UncoveredReason::Ignored)),
             }
         }
+        // Asked here, where it is known to be empty, and not of every folder.
+        if is_empty && (self.limits.stands_in)(&job.path) {
+            out.not_there.insert(job.path.clone());
+        }
+    }
+
+    /// Also for one that is gone already: it was there for a moment only.
+    fn is_stand_in(&self, path: &Path, kind: Kind, meta: &fs::Metadata) -> bool {
+        (kind == Kind::Folder || kind == Kind::File && meta.len() <= SMALL)
+            && ((self.limits.stands_in)(path) || path.symlink_metadata().is_err())
     }
 
     fn found(&self, path: PathBuf, kind: Kind, meta: &fs::Metadata) -> Found {
@@ -346,6 +376,37 @@ mod tests {
         found.sort();
         left_out.sort_by(|a, b| a.0.cmp(&b.0));
         (found, left_out)
+    }
+
+    /// What only stands in for something isn't there, wherever it lies. The same name with something in it is.
+    #[test]
+    fn what_only_stands_in_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, ".gitignore", 0);
+        fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
+        for folder in [".agents", "ignored", "sub/.agents", "sub/.git", "empty"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        write(root, "used/.agents/notes", 5);
+        write(root, ".mcp.json", 0);
+        write(root, "other.json", 0);
+        let stands_in = |path: &Path| {
+            let says_nothing = fs::read(path).map_or_else(
+                |_| fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none()),
+                |text| text.is_empty(),
+            );
+            says_nothing && !["empty", "other.json"].iter().any(|name| path.ends_with(name))
+        };
+        let limits = ChangeLimits { stands_in, ..ChangeLimits::default() };
+        let walked = walk(&[root.to_path_buf()], &limits, &HashSet::new());
+        assert!(walked.left_out.is_empty(), "{:?}", walked.left_out);
+        let found = walked.found.iter().map(|found| found.path.strip_prefix(root).unwrap().to_path_buf());
+        let mut found: Vec<PathBuf> = found.collect();
+        found.sort();
+        let wanted =
+            ["", ".gitignore", "empty", "other.json", "sub", "used", "used/.agents", "used/.agents/notes"];
+        assert_eq!(found, wanted.map(PathBuf::from));
     }
 
     /// STATE-073, STATE-074, STATE-087, STATE-093: the rule, piece by piece.
