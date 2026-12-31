@@ -172,7 +172,7 @@ async fn a_call_without_an_answer_ends_by_its_limits() {
     // This one has a limit of its own, and the same tool never answers.
     let bench = Bench::idle(|options| options.silence_timeout = Duration::from_secs(5));
     let mut limited = bench.server("limited");
-    limited["timeout"] = json!(300);
+    limited["timeout"] = json!(1000);
     bench.settings.set(Scope::User, "limited", Some(limited));
     bench.settings.set(Scope::User, "good", Some(bench.server("good")));
     bench.mcp.start();

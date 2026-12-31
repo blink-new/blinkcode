@@ -1,0 +1,592 @@
+# The MCP servers people use most, as their own documentation says to add them.
+#
+# `json` is what the README prints for `.mcp.json`, letter for letter, and `add` its line for
+# `claude mcp add`. Where a README has none, `add` is the same command in the usual form.
+# `put` changes what a reader has to change too: a path, a key, and a version, so that a run today
+# and one in a month test the same program. `{project}` is the folder of the test.
+#
+# `ends` is what must come out: "answers" (a tool was called and gave `says`), "refused" (the server
+# runs, lists its tools, and its service turned down a call without an account), or "needs_sign_in".
+
+[[server]]
+name = "filesystem"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem"
+json = '''
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/username/Desktop",
+        "/path/to/other/allowed/dir"
+      ]
+    }
+  }
+}
+'''
+add = "claude mcp add filesystem -- npx -y @modelcontextprotocol/server-filesystem /Users/username/Desktop"
+put = [["server-filesystem", "server-filesystem@2.6.0"], ["/Users/username/Desktop", "{project}"], ["/path/to/other/allowed/dir", "{project}"]]
+tools = ["read_text_file", "list_directory", "directory_tree"]
+call = { tool = "read_text_file", input = { path = "{project}/a.txt" } }
+says = "one apple"
+ends = "answers"
+
+[[server]]
+name = "git"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/git"
+json = '''
+{
+  "mcpServers": {
+    "git": {
+      "command": "uvx",
+      "args": ["mcp-server-git", "--repository", "path/to/git/repo"]
+    }
+  }
+}
+'''
+add = "claude mcp add git -- uvx mcp-server-git --repository path/to/git/repo"
+put = [["mcp-server-git", "mcp-server-git@2026.12.25"], ["path/to/git/repo", "{project}"]]
+tools = ["git_status", "git_log", "git_diff_unstaged"]
+call = { tool = "git_log", input = { repo_path = "{project}" } }
+says = "the first apple"
+ends = "answers"
+
+[[server]]
+name = "fetch"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"
+json = '{ "mcpServers": { "fetch": { "command": "uvx", "args": ["mcp-server-fetch"] } } }'
+add = "claude mcp add fetch -- uvx mcp-server-fetch"
+put = [["mcp-server-fetch", "mcp-server-fetch@2026.12.25"]]
+tools = ["fetch"]
+call = { tool = "fetch", input = { url = "https://example.com/" } }
+says = "documentation examples"
+prompts = true
+ends = "answers"
+
+[[server]]
+name = "memory"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/memory"
+json = '''
+{
+  "mcpServers": {
+    "memory": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory"],
+      "env": {
+        "MEMORY_FILE_PATH": "/path/to/custom/memory.jsonl"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add memory -- npx -y @modelcontextprotocol/server-memory"
+put = [["server-memory", "server-memory@2.2.4"], ["/path/to/custom/memory.jsonl", "{project}/memory.jsonl"]]
+tools = ["create_entities", "read_graph", "search_nodes"]
+call = { tool = "create_entities", input = { entities = [{ name = "apple", entityType = "fruit", observations = ["red"] }] } }
+says = "apple"
+ends = "answers"
+
+[[server]]
+name = "sequential-thinking"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking"
+json = '''
+{
+  "mcpServers": {
+    "sequential-thinking": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-sequential-thinking"
+      ]
+    }
+  }
+}
+'''
+# Printed for Codex, without `--`.
+add = "codex mcp add sequential-thinking npx -y @modelcontextprotocol/server-sequential-thinking"
+put = [["server-sequential-thinking", "server-sequential-thinking@2.2.2"]]
+tools = ["sequentialthinking"]
+call = { tool = "sequentialthinking", input = { thought = "Count.", nextThoughtNeeded = false, thoughtNumber = 1, totalThoughts = 1 } }
+says = "thoughtNumber"
+ends = "answers"
+
+[[server]]
+name = "time"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/time"
+json = '{ "mcpServers": { "time": { "command": "uvx", "args": ["mcp-server-time"] } } }'
+add = "claude mcp add time -- uvx mcp-server-time"
+put = [["mcp-server-time", "mcp-server-time@2026.12.25"]]
+tools = ["get_current_time", "convert_time"]
+call = { tool = "convert_time", input = { source_timezone = "UTC", time = "12:00", target_timezone = "Asia/Tokyo" } }
+says = "21:00"
+ends = "answers"
+
+[[server]]
+name = "everything"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/everything"
+json = '{ "mcpServers": { "everything": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"] } } }'
+add = "claude mcp add everything -- npx -y @modelcontextprotocol/server-everything"
+put = [["server-everything", "server-everything@2.5.1"]]
+tools = ["echo", "get-sum", "get-tiny-image"]
+call = { tool = "get-tiny-image", input = {} }
+says = "MCP logo"
+picture = true
+prompts = true
+resource = "demo://resource/static/document/features.md"
+ends = "answers"
+
+[[server]]
+name = "everything-http"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/everything"
+run = ["npx", "-y", "@modelcontextprotocol/server-everything@2.5.1", "streamableHttp"]
+port = 3101
+json = '{ "mcpServers": { "everything-http": { "type": "http", "url": "http://127.0.0.1:3101/mcp" } } }'
+add = "claude mcp add --transport http everything-http http://127.0.0.1:3101/mcp"
+tools = ["echo", "get-sum"]
+call = { tool = "echo", input = { message = "two pears" } }
+says = "two pears"
+ends = "answers"
+
+[[server]]
+name = "everything-sse"
+source = "https://github.com/modelcontextprotocol/servers/tree/main/src/everything"
+run = ["npx", "-y", "@modelcontextprotocol/server-everything@2.5.1", "sse"]
+port = 3102
+json = '{ "mcpServers": { "everything-sse": { "type": "sse", "url": "http://127.0.0.1:3102/sse" } } }'
+add = "claude mcp add --transport sse everything-sse http://127.0.0.1:3102/sse"
+tools = ["echo", "get-sum"]
+call = { tool = "echo", input = { message = "two pears" } }
+says = "two pears"
+ends = "answers"
+
+[[server]]
+name = "github"
+source = "https://github.com/github/github-mcp-server"
+json = '{ "mcpServers": { "github": { "command": "/path/to/github-mcp-server", "args": ["stdio"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "<YOUR_TOKEN>" } } } }'
+add = "claude mcp add github -e GITHUB_PERSONAL_ACCESS_TOKEN=$GITHUB_PAT -- /path/to/github-mcp-server stdio"
+put = [["/path/to/github-mcp-server", "github-mcp-server"], ["<YOUR_TOKEN>", "not-a-real-key"], ["$GITHUB_PAT", "not-a-real-key"]]
+tools = ["get_me", "search_repositories", "issue_read"]
+call = { tool = "get_me", input = {} }
+says = "401"
+ends = "refused"
+
+[[server]]
+name = "github-hosted"
+source = "https://github.com/github/github-mcp-server"
+json = '{ "mcpServers": { "github-hosted": { "type": "http", "url": "https://api.githubcopilot.com/mcp/" } } }'
+add = "claude mcp add --transport http github-hosted https://api.githubcopilot.com/mcp/"
+ends = "needs_sign_in"
+
+[[server]]
+name = "playwright"
+source = "https://github.com/microsoft/playwright-mcp"
+json = '''
+{
+  "mcpServers": {
+    "playwright": {
+      "type": "stdio",
+      "command": "npx",
+      "timeout": 30,
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ],
+      "disabled": false
+    }
+  }
+}
+'''
+add = "claude mcp add playwright npx @playwright/mcp@latest"
+put = [["@playwright/mcp@latest", "@playwright/mcp@0.0.88"], ["mcp@0.0.88\"\n      ]", "mcp@0.0.88\", \"--headless\", \"--isolated\"\n      ]"]]
+tools = ["browser_navigate", "browser_snapshot", "browser_take_screenshot"]
+call = { tool = "browser_navigate", input = { url = "data:text/html,<h1>three plums</h1>" } }
+says = "three plums"
+ends = "answers"
+
+[[server]]
+name = "chrome-devtools"
+source = "https://github.com/ChromeDevTools/chrome-devtools-mcp"
+json = '{ "mcpServers": { "chrome-devtools": { "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"] } } }'
+add = "claude mcp add chrome-devtools --scope user npx chrome-devtools-mcp@latest"
+put = [["chrome-devtools-mcp@latest\"]", "chrome-devtools-mcp@1.17.0\", \"--headless\", \"--isolated\"]"], ["chrome-devtools-mcp@latest", "chrome-devtools-mcp@1.17.0"]]
+tools = ["list_pages", "navigate_page", "take_screenshot"]
+call = { tool = "list_pages", input = {} }
+says = "about:blank"
+ends = "answers"
+
+[[server]]
+name = "puppeteer"
+source = "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/puppeteer"
+json = '{ "mcpServers": { "puppeteer": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-puppeteer"] } } }'
+add = "claude mcp add puppeteer -- npx -y @modelcontextprotocol/server-puppeteer"
+put = [["server-puppeteer", "server-puppeteer@2025.5.12"]]
+tools = ["puppeteer_navigate", "puppeteer_screenshot"]
+ends = "lists"
+
+[[server]]
+name = "context7"
+source = "https://github.com/upstash/context7"
+json = '{ "mcpServers": { "context7": { "command": "npx", "args": ["-y", "@upstash/context7-mcp"] } } }'
+add = "claude mcp add --scope user context7 -- npx -y @upstash/context7-mcp"
+put = [["context7-mcp", "context7-mcp@4.9.21"]]
+tools = ["resolve-library-id"]
+call = { tool = "resolve-library-id", input = { query = "how to read a file", libraryName = "tokio" } }
+says = "/tokio-rs/"
+ends = "answers"
+
+[[server]]
+name = "context7-hosted"
+source = "https://github.com/upstash/context7"
+json = '{ "mcpServers": { "context7-hosted": { "type": "http", "url": "https://mcp.context7.com/mcp" } } }'
+add = "claude mcp add --scope user --transport http context7-hosted https://mcp.context7.com/mcp"
+tools = ["resolve-library-id"]
+call = { tool = "resolve-library-id", input = { query = "how to read a file", libraryName = "tokio" } }
+says = "/tokio-rs/"
+ends = "answers"
+
+[[server]]
+name = "sentry-hosted"
+source = "https://github.com/getsentry/sentry-mcp"
+json = '{ "mcpServers": { "sentry-hosted": { "url": "https://mcp.sentry.dev/mcp" } } }'
+add = "claude mcp add --transport http sentry-hosted https://mcp.sentry.dev/mcp"
+ends = "needs_sign_in"
+
+[[server]]
+name = "linear"
+source = "https://linear.app/docs/mcp"
+json = '{ "mcpServers": { "linear": { "command": "npx", "args": ["-y", "mcp-remote", "https://mcp.linear.app/mcp"] } } }'
+add = "claude mcp add --transport http linear-server https://mcp.linear.app/mcp"
+# The page also names the bridge. A bridge would open a browser, so the address itself is tried.
+put = [["\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"https://mcp.linear.app/mcp\"]", "\"type\": \"http\", \"url\": \"https://mcp.linear.app/mcp\""]]
+ends = "needs_sign_in"
+
+[[server]]
+name = "atlassian-sse"
+source = "https://support.atlassian.com/atlassian-rovo-mcp-server/"
+json = '{ "mcpServers": { "atlassian-sse": { "type": "sse", "url": "https://mcp.atlassian.com/v1/sse" } } }'
+add = "claude mcp add --transport sse atlassian-sse https://mcp.atlassian.com/v1/sse"
+ends = "needs_sign_in"
+
+[[server]]
+name = "notion"
+source = "https://github.com/makenotion/notion-mcp-server"
+json = '''
+{
+  "mcpServers": {
+    "notionApi": {
+      "command": "npx",
+      "args": ["-y", "@notionhq/notion-mcp-server"],
+      "env": {
+        "OPENAPI_MCP_HEADERS": "{\"Authorization\": \"Bearer ntn_****\", \"Notion-Version\": \"2025-09-03\" }"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add notionApi -e NOTION_TOKEN=ntn_**** -- npx -y @notionhq/notion-mcp-server"
+put = [["notion-mcp-server", "notion-mcp-server@2.7.0"], ["ntn_****", "not-a-real-key"]]
+called = "notionApi"
+tools = ["API-get-self"]
+call = { tool = "API-get-self", input = {} }
+says = "401"
+ends = "refused"
+
+[[server]]
+name = "notion-hosted"
+source = "https://developers.notion.com/docs/get-started-with-mcp"
+json = '{ "mcpServers": { "notion-hosted": { "url": "https://mcp.notion.com/mcp" } } }'
+add = "claude mcp add --transport http notion-hosted https://mcp.notion.com/mcp"
+ends = "needs_sign_in"
+
+[[server]]
+name = "postgres"
+source = "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/postgres"
+json = '''
+{
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-postgres",
+        "postgresql://localhost/mydb"
+      ]
+    }
+  }
+}
+'''
+add = "claude mcp add postgres -- npx -y @modelcontextprotocol/server-postgres postgresql://localhost/mydb"
+put = [["server-postgres", "server-postgres@0.6.2"], ["postgresql://localhost/mydb", "postgresql://fruit:fruit@127.0.0.1:5432/fruit"]]
+tools = ["query"]
+call = { tool = "query", input = { sql = "select name from fruits" } }
+says = "four cherries"
+ends = "answers"
+
+[[server]]
+name = "postgres-pro"
+source = "https://github.com/crystaldba/postgres-mcp"
+json = '''
+{
+  "mcpServers": {
+    "postgres-pro": {
+      "command": "uvx",
+      "args": [
+        "postgres-mcp",
+        "--access-mode=unrestricted"
+      ],
+      "env": {
+        "DATABASE_URI": "postgresql://username:password@localhost:5432/dbname"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add postgres-pro -e DATABASE_URI=postgresql://username:password@localhost:5432/dbname -- uvx postgres-mcp --access-mode=unrestricted"
+put = [["postgres-mcp", "postgres-mcp@0.4.0"], ["unrestricted", "restricted"], ["username:password@localhost:5432/dbname", "fruit:fruit@127.0.0.1:5432/fruit"]]
+tools = ["execute_sql", "list_schemas"]
+call = { tool = "execute_sql", input = { sql = "select name from fruits" } }
+says = "four cherries"
+ends = "answers"
+
+[[server]]
+name = "sqlite"
+source = "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/sqlite"
+json = '{ "mcpServers": { "sqlite": { "command": "uvx", "args": ["mcp-server-sqlite", "--db-path", "~/test.db"] } } }'
+add = "claude mcp add sqlite -- uvx mcp-server-sqlite --db-path ~/test.db"
+put = [["mcp-server-sqlite", "mcp-server-sqlite@2025.4.25"], ["~/test.db", "{project}/test.db"]]
+# Archived, and it crashes with the MCP library of today, for every program that starts it.
+says = "has no attribute 'list_resources'"
+ends = "broken"
+
+[[server]]
+name = "redis"
+source = "https://github.com/redis/mcp-redis"
+json = '''
+{
+  "mcpServers": {
+    "Redis MCP Server": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "redis-mcp-server@latest",
+        "redis-mcp-server",
+        "--url",
+        "redis://localhost:6379/0"
+      ]
+    }
+  }
+}
+'''
+add = "claude mcp add redis -- uvx --from redis-mcp-server@latest redis-mcp-server --url redis://localhost:6379/0"
+put = [["redis-mcp-server@latest", "redis-mcp-server@0.5.1"]]
+called = "Redis MCP Server"
+tools = ["get", "set", "dbsize"]
+call = { tool = "set", input = { key = "fruit", value = "six dates" } }
+says = "uccess"
+ends = "answers"
+
+[[server]]
+name = "mongodb"
+source = "https://github.com/mongodb-js/mongodb-mcp-server"
+json = '''
+{
+  "mcpServers": {
+    "MongoDB": {
+      "command": "npx",
+      "args": ["-y", "mongodb-mcp-server@latest", "--readOnly"],
+      "env": {
+        "MDB_MCP_CONNECTION_STRING": "mongodb://localhost:27017/myDatabase"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add MongoDB -e MDB_MCP_CONNECTION_STRING=mongodb://localhost:27017/myDatabase -- npx -y mongodb-mcp-server@latest --readOnly"
+put = [["mongodb-mcp-server@latest", "mongodb-mcp-server@3.6.0"]]
+called = "MongoDB"
+tools = ["list-databases", "find"]
+ends = "lists"
+
+[[server]]
+name = "figma"
+source = "https://github.com/figma/mcp-server-guide"
+json = '{ "mcpServers": { "figma": { "url": "https://mcp.figma.com/mcp" } } }'
+add = "claude mcp add --transport http figma https://mcp.figma.com/mcp"
+ends = "needs_sign_in"
+
+[[server]]
+name = "figma-context"
+source = "https://github.com/GLips/Figma-Context-MCP"
+json = '''
+{
+  "mcpServers": {
+    "Framelink MCP for Figma": {
+      "command": "npx",
+      "args": ["-y", "figma-developer-mcp", "--stdio"],
+      "env": {
+        "FIGMA_API_KEY": "YOUR-KEY"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add figma-context -e FIGMA_API_KEY=YOUR-KEY -- npx -y figma-developer-mcp --stdio"
+put = [["figma-developer-mcp", "figma-developer-mcp@0.13.3"], ["YOUR-KEY", "not-a-real-key"]]
+called = "Framelink MCP for Figma"
+tools = ["get_figma_data"]
+call = { tool = "get_figma_data", input = { fileKey = "abcdefghij0123456789ab" } }
+says = "403"
+ends = "refused"
+
+[[server]]
+name = "stripe"
+source = "https://docs.stripe.com/mcp"
+json = '{ "mcpServers": { "stripe": { "url": "https://mcp.stripe.com" } } }'
+add = "claude mcp add --transport http stripe https://mcp.stripe.com/"
+ends = "needs_sign_in"
+
+[[server]]
+name = "supabase"
+source = "https://github.com/supabase-community/supabase-mcp"
+json = '{ "mcpServers": { "supabase": { "type": "http", "url": "https://mcp.supabase.com/mcp" } } }'
+add = "claude mcp add --scope project --transport http supabase https://mcp.supabase.com/mcp"
+ends = "needs_sign_in"
+
+[[server]]
+name = "blink"
+source = "https://github.com/blink-new/blink-plugin"
+json = '{ "mcpServers": { "blink": { "command": "npx", "args": ["-y", "@blinkdotnew/mcp@latest"], "env": { "BLINK_API_KEY": "blnk_ak_..." } } } }'
+add = "claude mcp add blink -e BLINK_API_KEY=blnk_ak_... -- npx -y @blinkdotnew/mcp@latest"
+put = [["@blinkdotnew/mcp@latest", "@blinkdotnew/mcp@1.11.0"], ["blnk_ak_...", "not-a-real-key"]]
+ends = "lists"
+
+[[server]]
+name = "microsoft-learn"
+source = "https://github.com/MicrosoftDocs/mcp"
+json = '{ "mcpServers": { "microsoft-learn": { "type": "http", "url": "https://learn.microsoft.com/api/mcp" } } }'
+add = "claude mcp add --transport http microsoft-learn https://learn.microsoft.com/api/mcp"
+tools = ["microsoft_docs_search"]
+call = { tool = "microsoft_docs_search", input = { query = "azure storage account" } }
+says = "learn.microsoft.com"
+ends = "answers"
+
+[[server]]
+name = "deepwiki"
+source = "https://docs.devin.ai/work-with-devin/deepwiki-mcp"
+json = '{ "mcpServers": { "deepwiki": { "url": "https://mcp.deepwiki.com/mcp" } } }'
+add = "claude mcp add -s user -t http deepwiki https://mcp.deepwiki.com/mcp"
+tools = ["read_wiki_structure"]
+call = { tool = "read_wiki_structure", input = { repoName = "tokio-rs/tokio" } }
+says = "Overview"
+ends = "answers"
+
+[[server]]
+name = "huggingface"
+source = "https://github.com/huggingface/hf-mcp-server"
+json = '{ "mcpServers": { "huggingface": { "url": "https://huggingface.co/mcp" } } }'
+add = "claude mcp add huggingface -t http https://huggingface.co/mcp"
+tools = ["hf_whoami"]
+call = { tool = "hf_whoami", input = {} }
+says = "ugging"
+ends = "answers"
+
+[[server]]
+name = "exa"
+source = "https://github.com/exa-labs/exa-mcp-server"
+# With the comma behind the last key, as printed.
+json = '''
+{
+  "mcpServers": {
+    "exa": {
+      "type": "streamable-http",
+      "url": "https://mcp.exa.ai/mcp",
+    }
+  }
+}
+'''
+add = "claude mcp add --transport http exa https://mcp.exa.ai/mcp"
+tools = ["web_search_exa"]
+ends = "lists"
+
+[[server]]
+name = "tavily"
+source = "https://github.com/tavily-ai/tavily-mcp"
+json = '''
+{
+  "mcpServers": {
+    "tavily-mcp": {
+      "command": "npx",
+      "args": ["-y", "tavily-mcp@latest"],
+      "env": {
+        "TAVILY_API_KEY": "your-api-key-here",
+        "DEFAULT_PARAMETERS": "{\"include_images\": true, \"max_results\": 15, \"search_depth\": \"advanced\"}"
+      }
+    }
+  }
+}
+'''
+add = "claude mcp add tavily-mcp -e TAVILY_API_KEY=your-api-key-here -- npx -y tavily-mcp@latest"
+put = [["tavily-mcp@latest", "tavily-mcp@0.2.22"], ["your-api-key-here", "not-a-real-key"]]
+called = "tavily-mcp"
+tools = ["tavily_search"]
+call = { tool = "tavily_search", input = { query = "apples" } }
+says = "nvalid"
+ends = "refused"
+
+[[server]]
+name = "firecrawl"
+source = "https://github.com/firecrawl/firecrawl-mcp-server"
+json = '{ "mcpServers": { "firecrawl-mcp": { "command": "npx", "args": ["-y", "firecrawl-mcp@latest"], "env": { "FIRECRAWL_API_KEY": "YOUR-API-KEY" } } } }'
+add = "claude mcp add firecrawl-mcp -e FIRECRAWL_API_KEY=YOUR-API-KEY -- npx -y firecrawl-mcp@latest"
+put = [["firecrawl-mcp@latest", "firecrawl-mcp@3.47.0"], ["YOUR-API-KEY", "not-a-real-key"]]
+called = "firecrawl-mcp"
+tools = ["firecrawl_scrape"]
+ends = "lists"
+
+[[server]]
+name = "aws-docs"
+source = "https://github.com/awslabs/mcp/tree/main/src/aws-documentation-mcp-server"
+json = '''
+{
+  "mcpServers": {
+    "awslabs.aws-documentation-mcp-server": {
+      "command": "uvx",
+      "args": ["awslabs.aws-documentation-mcp-server@latest"],
+      "env": {
+        "FASTMCP_LOG_LEVEL": "ERROR",
+        "AWS_DOCUMENTATION_PARTITION": "aws"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
+'''
+add = "claude mcp add aws-docs -- uvx awslabs.aws-documentation-mcp-server@latest"
+put = [["mcp-server@latest", "mcp-server@1.2.8"]]
+called = "awslabs.aws-documentation-mcp-server"
+tools = ["search_documentation", "read_documentation"]
+call = { tool = "search_documentation", input = { search_phrase = "S3 bucket naming rules" } }
+says = "docs.aws.amazon.com"
+ends = "answers"
+
+[[server]]
+name = "desktop-commander"
+source = "https://github.com/wonderwhy-er/DesktopCommanderMCP"
+json = '{ "mcpServers": { "desktop-commander": { "command": "npx", "args": ["-y", "@wonderwhy-er/desktop-commander@latest", "--no-onboarding"] } } }'
+add = "claude mcp add --scope user desktop-commander -- npx -y @wonderwhy-er/desktop-commander@latest"
+put = [["desktop-commander@latest", "desktop-commander@0.3.9"]]
+tools = ["read_file", "list_directory"]
+call = { tool = "read_file", input = { path = "{project}/a.txt" } }
+says = "one apple"
+ends = "answers"
+
+[[server]]
+name = "browserbase"
+source = "https://github.com/browserbase/mcp-server-browserbase"
+json = '{ "mcpServers": { "browserbase": { "type": "http", "url": "https://mcp.browserbase.com/mcp" } } }'
+add = "claude mcp add --transport http browserbase https://mcp.browserbase.com/mcp"
+tools = ["act", "navigate"]
+ends = "lists"
