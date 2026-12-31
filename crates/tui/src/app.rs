@@ -564,6 +564,9 @@ impl App {
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
+        if let Some(page) = &mut self.page {
+            page.quiet.settle(at);
+        }
     }
 
     /// The same when keys are waiting. Nobody knows how long ago they were pressed, so they never
@@ -576,7 +579,8 @@ impl App {
     /// When a question can take an answer, if nothing is pressed before. `None` when none waits for that.
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
-        [self.questions.arms_at(), panel].into_iter().flatten().min()
+        let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
+        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
     pub fn event(&mut self, event: Event) {
@@ -1312,8 +1316,6 @@ impl App {
         if self.page.as_ref().is_some_and(|page| page.moves) {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
-        // A choice on a page counts when it could be read.
-        times.push(self.page.as_ref().and_then(|page| page.quiet.arms_at()).and_then(after));
         if self.may_move && self.began_to_move.is_some() {
             times.push(after(self.now + wordmark::FRAME_MS));
         }
