@@ -117,9 +117,9 @@ fn settings_with_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Op
     let find = |question: &[&str]| {
         // For one file alone Git leaves out what it includes, unless it is told.
         match ask(&[&["config", "--includes"], question].concat()) {
-            Ok(found) => Some(found.lines().map(str::to_owned).collect::<Vec<_>>()),
+            Ok(found) if !found.is_empty() => Some(found.lines().map(str::to_owned).collect::<Vec<_>>()),
             Err(Failed { code: Some(1), is_silent: true, .. }) => Some(Vec::new()),
-            Err(_) => None,
+            _ => None,
         }
     };
     let names = ["--name-only", "--get-regexp", PROGRAMS];
@@ -263,6 +263,9 @@ mod tests {
     const TIME: Duration = Duration::from_secs(60);
 
     /// A repository with one commit and a changed file. What its settings start leaves `ran` behind.
+    ///
+    /// The change has as many letters as what was committed. Of a file with another size `git status`
+    /// knows without a look that it changed, and starts no filter.
     struct Repo(TempDir);
 
     impl Repo {
@@ -345,7 +348,7 @@ mod tests {
             set(&repo);
             assert!(needs_trust(repo.path(), TIME), "{name}");
             assert!(!repo.has_run(), "{name}: it was started while we looked for it");
-            repo.write("a.txt", "three\n");
+            repo.write("a.txt", "six\n");
             repo.plain(&["status"]);
             assert!(repo.has_run(), "{name}: Git doesn't start it, so this shows nothing");
         }
@@ -440,7 +443,7 @@ mod tests {
         let sub = |args: &[&str]| repo.git(&[&["-C", "sub"], args].concat());
         sub(&["checkout", "-q", "HEAD~1"]);
         repo.commit();
-        repo.write("sub/a.txt", "changed\n");
+        repo.write("sub/a.txt", "six\n");
         repo.write("a.txt", "changed\n");
         for (name, value) in [("filter.x.clean", repo.starts()), ("diff.external", repo.starts())] {
             sub(&["config", name, &value]);
