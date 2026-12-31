@@ -40,7 +40,7 @@ The strongest of these names it:
 }
 ```
 
-They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. A model whose price nobody knows is shown with "no price", never with $0. A server on your own computer that wants no key has none: its models are listed as "local" and add nothing to a total.
+They hold for this model and no other. An effort chosen with `--effort` or `/effort` counts more. A price set here takes the place of the list's, and of what the provider says a call cost. Where the company limits what is spent in a day or a month, only a price it wrote itself counts. A model whose price nobody knows is shown with "no price", never with $0. A server on your own computer that wants no key has none: its models are listed as "local" and add nothing to a total.
 
 ## Models of other providers
 
@@ -82,13 +82,13 @@ The first of these decides:
 
 ## Only providers that keep nothing
 
-With `"zeroRetention": true` no request to a model goes to somebody who keeps anything of it. A company can set it in `managed.json`, and nobody can switch it off below.
+With `"zeroRetention": true` no request to a model goes to somebody who keeps anything of it. A company sets `policy.zeroDataRetentionOnly` in `managed.json` for the same, and nobody can switch that off.
 
 - **Blink and OpenRouter** are asked for it with every request (`provider.zdr`). A model that no such provider has is refused before anything is sent, with three that do, and the list of `/model` leaves it out.
 - **A model on this computer** needs nothing. Ollama's `cloud` models run elsewhere and don't count as such.
-- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings.
+- **Every other provider** can't be asked for a single request. It is refused, unless your contract with it promises that and you say so: `"keepsNothing": true` at this provider in your settings. Under a company's rule only the company can say so, in its own file, and only for the address it knows.
 
-This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it.
+This is about models. What a tool sends, such as a web search or an MCP server, goes where that tool sends it. Under a company's rule there is no web search, because the services behind it may keep what is searched for.
 
 ## Where prices come from
 

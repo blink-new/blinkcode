@@ -382,6 +382,143 @@ async fn a_company_chooses_what_is_used() {
     }
 }
 
+/// F-0193: which rules of the company count, where they come from, and what they take away.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rules_of_the_company_are_named() {
+    let office = Office::new([]).await;
+    let first =
+        json!({"policy": {"deniedModels": ["a/old"], "deniedModes": ["bypass"], "sandboxRequired": true}});
+    let second = json!({"effort": "low", "permissions": {"deny": ["Bash(rm *)", "Edit"]}});
+    let first = office.put("company/managed.json", first.to_string());
+    let second = office.put("company/managed.d/50-more.json", second.to_string());
+    let said = [
+        (
+            first,
+            "none of these models: a/old; none of these modes: bypass; commands run in the sandbox or not at all",
+        ),
+        (second, "refuses Bash(rm *), Edit; sets effort"),
+    ];
+    let doctor = office.run(&["doctor"]).await;
+    for (file, words) in &said {
+        let line = format!("{}: {words}", file.display());
+        assert!(doctor.stdout.contains(&line), "{line} in {}", doctor.stdout);
+    }
+
+    let company = office.at("company");
+    let more = [("BLINKCODE_TEST_SYSTEM_FOLDER", company.to_str().unwrap()), ("BLINKCODE_MODEL", "")];
+    let terminal = person::open(&office.stage, &[], &more);
+    terminal.resize(60, 160).unwrap();
+    terminal.wait_for("Ask for anything").unwrap();
+    person::say(&terminal, "/status");
+    // A long path goes over several rows, in the middle of a word. The view may be there before the
+    // session is, and fills up then.
+    let letters = |text: &str| text.split_whitespace().collect::<String>();
+    let has_all = |screen: &str| said.iter().all(|(_, words)| letters(screen).contains(&letters(words)));
+    terminal.wait_until("the rules of both files", has_all).unwrap();
+}
+
+/// F-0097: a file the program begins names the schema, so that an editor completes and checks it.
+/// The schema refuses what the program refuses.
+#[tokio::test]
+async fn an_editor_checks_the_settings() {
+    let office = Office::new([]).await;
+    let ended = office.run(&["mcp", "add", "files", "--scope", "user", "--", "serve-files", "--all"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let file = office.at("blinkcode/settings.json");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let published = written["$schema"].as_str().unwrap();
+    assert!(published.ends_with("/main/docs/settings.schema.json"), "{published}");
+    let schema = serde_json::from_str(include_str!("../../../docs/settings.schema.json")).unwrap();
+    let schema = jsonschema::validator_for(&schema).unwrap();
+    assert!(schema.is_valid(&written), "{written}");
+
+    for (key, wrong) in
+        [("effort", json!("huge")), ("budget", json!({"sessionUsd": "much"})), ("modle", json!("a"))]
+    {
+        let mut settings = written.clone();
+        settings["model"] = "test/of-mine".into();
+        assert!(schema.is_valid(&settings));
+        settings[key] = wrong;
+        assert!(!schema.is_valid(&settings), "{settings}");
+        std::fs::write(&file, settings.to_string()).unwrap();
+        let ended = office.run(&["doctor"]).await;
+        assert!(ended.stdout.contains(&format!("`{key}")), "{key}: {}", ended.stdout);
+    }
+}
+
+/// F-0686: a version the company doesn't allow starts no session, and says how to get another.
+#[tokio::test]
+async fn only_versions_of_the_company_start() {
+    let office = Office::new([Reply::text("hello")]).await;
+    let this = env!("CARGO_PKG_VERSION");
+    for (versions, how) in [
+        (json!({"minimum": "99.0.0"}), Some("blinkcode update")),
+        (json!({"maximum": "0.0.1"}), Some("blinkcode update --to 0.0.1")),
+        (json!({"minimum": this, "maximum": this}), None),
+    ] {
+        office.put("company/managed.json", json!({"policy": {"versions": versions}}).to_string());
+        let ended = office.run(&["-p", "hi"]).await;
+        let Some(how) = how else {
+            assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "hello"), "{}", ended.stderr);
+            continue;
+        };
+        assert_eq!(ended.code, Some(2), "{versions}: {}", ended.stderr);
+        assert!(
+            ended.stderr.trim_end().ends_with(how) && ended.stderr.contains("managed.json"),
+            "{}",
+            ended.stderr
+        );
+    }
+    assert_eq!(office.stage.asked().len(), 1);
+}
+
+/// What can't be kept isn't passed over: nothing leaves this computer when the company wants only
+/// providers that keep nothing, and a limit nobody watches is named.
+#[tokio::test]
+async fn a_rule_that_cannot_be_kept_is_not_passed_over() {
+    let task = json!({"description": "Count", "prompt": "Count the cats.", "model": "nickname"});
+    let replies =
+        [Reply::text("from here"), Reply::tool_calls(&[("c1", "Task", task)]), Reply::text("alone")];
+    let office = Office::new(replies).await;
+    let models = json!({"nickname": {"id": "big:cloud"}});
+    let here = json!({"baseUrl": format!("{}/v1", office.stage.model.url()), "models": models});
+    let looks_like_it = json!({"baseUrl": "http://localhost.example.com/v1"});
+    let elsewhere = "http://lab.example.com/v1";
+    let claimed = json!({"baseUrl": elsewhere, "keepsNothing": true});
+    let own = json!({"providers": {
+        "here": here, "there": looks_like_it, "claimed": claimed, "contract": {"baseUrl": elsewhere}}});
+    office.put("blinkcode/settings.json", own.to_string());
+    let company = json!({"providers": {"contract": {"keepsNothing": true}},
+        "policy": {"zeroDataRetentionOnly": true, "offlineHours": 5}});
+    office.put("company/managed.json", company.to_string());
+    // Who the person says keeps nothing doesn't count, and neither does an address of their own for
+    // one the company named.
+    for model in ["claimed:m", "contract:m", "there:m", "here:big-cloud", "here:nickname"] {
+        let ended = office.run(&["-p", "hi", "--model", model]).await;
+        assert_eq!(ended.code, Some(2), "{model}: {}", ended.stderr);
+        assert!(ended.stderr.contains("only providers that keep nothing"), "{model}: {}", ended.stderr);
+    }
+    assert!(office.stage.asked().is_empty());
+    let ended = office.run(&["-p", "hi", "--model", "here:m"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "from here"), "{}", ended.stderr);
+    assert!(ended.stderr.contains("offlineHours` has no effect without"), "{}", ended.stderr);
+    let tools = office.stage.asked()[0]["tools"].to_string();
+    assert!(!tools.contains("WebSearch"), "a search would leave this computer");
+
+    // An agent isn't a way around it.
+    let ended = office.run(&["-p", "hi", "--model", "here:m"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "alone"), "{}", ended.stderr);
+    let asked = office.stage.asked();
+    assert_eq!(asked.len(), 3, "the agent asked nobody");
+    assert!(asked[2].to_string().contains("only providers that keep nothing"), "{}", asked[2]);
+
+    // Blink is asked for such a provider with each request, and refuses when the model has none.
+    office.stage.model.push(Reply::text("Kept by nobody."));
+    let ended = office.run(&["-p", "hi", "--model", "a/model"]).await;
+    assert_eq!((ended.code, ended.stdout.trim()), (Some(0), "Kept by nobody."), "{}", ended.stderr);
+    assert_eq!(office.stage.asked()[3]["provider"]["zdr"], true);
+}
+
 /// F-0109: one run without the question, and nothing of it is kept.
 #[cfg(unix)]
 #[tokio::test]

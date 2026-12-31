@@ -38,7 +38,10 @@ async fn find(
             let provider = connect(cli, config, named, notes).await?;
             let there = provider.client.name_there(&provider.model);
             config.policy().model(&provider.name, there).map_err(usage)?;
-            Ok::<_, Failure>(provider)
+            match provider.client.retention_problem(&provider.model) {
+                Some(problem) => Err(usage(problem)),
+                None => Ok::<_, Failure>(provider),
+            }
         };
         match usable.await {
             Ok(provider) => found.push((provider.client, provider.model)),

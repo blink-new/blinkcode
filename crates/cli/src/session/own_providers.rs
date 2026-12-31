@@ -1,6 +1,6 @@
 //! The places a person gets models from besides Blink, as their settings describe them.
 
-use blinkcode_config::{Config, Protocol, Provider};
+use blinkcode_config::{Config, Level, Protocol, Provider};
 use blinkcode_models::{Dialect, Endpoint, Format, Key, ReasoningStyle};
 
 /// The conversation itself, which no setting replaces.
@@ -19,8 +19,18 @@ pub fn other_provider(config: &Config, name: &str) -> Option<Endpoint> {
     };
     if let Some(own) = own {
         adjust(&mut endpoint, own);
+        endpoint.keeps_nothing = own.keeps_nothing == Some(true) && may_say_so(config, name);
     }
     Some(endpoint)
+}
+
+/// Where the company allows only providers that keep nothing, it alone says of which one that is true.
+/// It speaks of the address it knows, so nobody else may lead the provider to another one.
+fn may_say_so(config: &Config, name: &str) -> bool {
+    let level = |field| config.origin_at(&["providers", name, field]).map(|origin| origin.level);
+    !config.policy().zero_data_retention_only()
+        || level("keepsNothing") == Some(Level::Company)
+            && level("baseUrl").is_none_or(|level| level == Level::Company)
 }
 
 fn adjust(endpoint: &mut Endpoint, own: &Provider) {
@@ -63,7 +73,6 @@ fn adjust(endpoint: &mut Endpoint, own: &Provider) {
     if let Some(silence) = own.idle_timeout_ms {
         endpoint.idle_seconds = silence.div_ceil(1000).max(1);
     }
-    endpoint.keeps_nothing = own.keeps_nothing == Some(true);
     endpoint.parallel = own.parallel.and_then(|most| usize::try_from(most).ok());
 }
 

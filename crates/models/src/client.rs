@@ -69,7 +69,7 @@ pub struct ClientOptions {
     /// Nobody gets more than this, whatever they ask for.
     pub max_effort: Option<Effort>,
     /// Nothing goes to a provider that keeps anything of it.
-    pub zero_retention: bool,
+    pub zero_retention: ZeroRetention,
     /// Is told every key this client uses, whenever it comes, so that all are hidden in what the
     /// session shows and saves.
     pub masker: Masker,
@@ -85,11 +85,22 @@ impl Default for ClientOptions {
             variables: Arc::new(|name| std::env::var(name).ok()),
             effort: None,
             max_effort: None,
-            zero_retention: false,
+            zero_retention: ZeroRetention::Off,
             masker: Masker::default(),
             own: Arc::default(),
         }
     }
+}
+
+/// Whether requests may go to providers that keep something of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ZeroRetention {
+    #[default]
+    Off,
+    /// The person wants only those that keep nothing.
+    Wanted,
+    /// Their company does.
+    Required,
 }
 
 /// Talks to the models of one [`Endpoint`]. Cheap to clone; clones share connections, the
@@ -743,13 +754,21 @@ impl Client {
 
     /// Each request says that only providers count that keep nothing.
     pub(crate) fn wants_zero_retention(&self) -> bool {
-        self.0.options.zero_retention && self.0.endpoint.dialect.zero_retention
+        self.0.options.zero_retention != ZeroRetention::Off && self.0.endpoint.dialect.zero_retention
     }
 
     /// Why nothing may be sent for this model while only providers count that keep nothing.
     pub fn retention_problem(&self, model: &str) -> Option<String> {
         let endpoint = &self.0.endpoint;
-        if !self.0.options.zero_retention || endpoint.keeps_nothing {
+        let (reason, how) = match self.0.options.zero_retention {
+            ZeroRetention::Off => return None,
+            ZeroRetention::Wanted => (
+                "`zeroRetention` is on",
+                " If your contract with it says so, set `keepsNothing` for this provider.",
+            ),
+            ZeroRetention::Required => ("your company allows only providers that keep nothing", ""),
+        };
+        if endpoint.keeps_nothing {
             return None;
         }
         // What counts is the model that gets the request, whatever the person calls it.
@@ -758,9 +777,8 @@ impl Client {
             // Ollama on this computer hands some models on to computers of its maker.
             return (!endpoint.stays_here() || is_passed_on(there)).then(|| {
                 format!(
-                    "{} can't be asked to keep nothing, and `zeroRetention` is on. Use Blink, OpenRouter or \
-                     a model on this computer. If your contract with it says so, set `keepsNothing` for \
-                     this provider.",
+                    "{} can't be asked to keep nothing, and {reason}. Use Blink, OpenRouter or a model on \
+                     this computer.{how}",
                     endpoint.title()
                 )
             });
@@ -769,7 +787,7 @@ impl Client {
             let instead = self.others("These do", |other| {
                 other.zero_retention == Some(true) && other.tools == Some(true) && other.unavailable.is_none()
             });
-            format!("No provider of {model} keeps nothing, and `zeroRetention` is on. {instead}")
+            format!("No provider of {model} keeps nothing, and {reason}. {instead}")
         })
     }
 

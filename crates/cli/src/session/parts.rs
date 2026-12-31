@@ -46,6 +46,9 @@ impl ModelCatalog for Models {
             .policy()
             .model(&provider, client.name_there(&model))
             .map_err(|refused| format!("{refused}."))?;
+        if let Some(problem) = client.retention_problem(&model) {
+            return Err(problem);
+        }
         Ok(self.providers.name(&provider, &model))
     }
 
