@@ -147,6 +147,10 @@ pub enum WriteError {
         "This looks like it holds a key or password, and the file is shared with everyone who has the project. It was not saved."
     )]
     Secret,
+    #[error(
+        "This holds a key. Keep it in the keychain, or in a variable and write `${{NAME}}`. It was not saved."
+    )]
+    Key,
     #[error("could not save {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -337,6 +341,11 @@ impl Config {
         self.origin_at(&key.split('.').collect::<Vec<_>>())
     }
 
+    pub(crate) fn text_of(&self, origin: &Origin) -> Option<&str> {
+        let is_it = |source: &&Source| source.level == origin.level && source.file == origin.file;
+        self.sources.iter().find(is_it).map(|source| &*source.text)
+    }
+
     pub fn origin_at(&self, path: &[&str]) -> Option<Origin> {
         self.merged.at(path).map(|node| self.origin_of(node))
     }
@@ -487,14 +496,23 @@ impl Config {
     /// programs change the same file. What the person sets here for a project counts as
     /// approved.
     pub fn write(&self, level: Level, edits: &[Edit]) -> Result<Self, WriteError> {
+        if level == Level::Project && edits.iter().any(|edit| has_secret(&format!("{edit:?}"))) {
+            return Err(WriteError::Secret);
+        }
+        self.write_with(level, |_| edits.to_vec())
+    }
+
+    /// The same with changes that depend on what the file says at that moment.
+    pub(crate) fn write_with(
+        &self,
+        level: Level,
+        edits: impl Fn(&str) -> Vec<Edit>,
+    ) -> Result<Self, WriteError> {
         let Some(file) = self.file_of(level) else {
             let message = format!("the {} settings can't be changed from here", level.name());
             return Err(WriteError::Refused { file: PathBuf::new(), message });
         };
         let refuse = |message: String| WriteError::Refused { file: file.clone(), message };
-        if level == Level::Project && edits.iter().any(|edit| has_secret(&format!("{edit:?}"))) {
-            return Err(WriteError::Secret);
-        }
         let mut approved = BTreeSet::new();
         let mut refused = None;
         files::locked(&self.options.paths.data, &file, || {
@@ -509,8 +527,8 @@ impl Config {
             // With this line in a new file, editors complete and check what a person adds.
             let start = if old.trim().is_empty() { with_schema(&old) } else { old.clone() };
             let mut new = start.clone();
-            for edit in edits {
-                match jsonc::edit(&new, edit) {
+            for edit in edits(&start) {
+                match jsonc::edit(&new, &edit) {
                     Ok(text) => new = text,
                     Err(why) => {
                         refused = Some(format!("{why} Correct the file first."));
@@ -1113,6 +1131,16 @@ impl<'a> Loader<'a> {
                     let origin = Origin { level: source.level, file: source.file.clone(), line: member.line };
                     self.problems.push(Problem { severity: Severity::Warning, origin, message });
                 }
+            }
+        }
+        for member in merged.get("providers").map(Node::members).unwrap_or_default().to_vec() {
+            if let Some(why) = crate::providers::unusable(&member.key) {
+                let source = self.sources.get(member.value.source);
+                let (level, file) =
+                    source.map(|source| (source.level, source.file.clone())).unwrap_or_default();
+                let origin = Origin { level, file, line: member.line };
+                self.problems.push(Problem { severity: Severity::Warning, origin, message: why });
+                remove_at(&mut merged, &["providers".to_owned(), member.key]);
             }
         }
         let mut cautious = self.problems.iter().any(|problem| problem.severity == Severity::Unsafe);

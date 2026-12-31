@@ -20,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
-    endpoint::safe_address,
+    endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
     full_name,
@@ -247,7 +247,7 @@ impl Client {
             model.efforts = own.efforts.clone().or_else(|| model.efforts.take());
             model.prices = own.prices.clone().or_else(|| model.prices.take());
         }
-        if known.prices.is_none() && self.0.is_ones_own {
+        if known.prices.is_none() && self.0.is_ones_own && !is_passed_on(self.name_there(id)) {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known

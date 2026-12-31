@@ -19,6 +19,7 @@ mod notes;
 pub mod offered;
 mod outputs;
 mod own_models;
+mod own_providers;
 mod parts;
 mod prompt;
 mod provider;
@@ -46,7 +47,8 @@ pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 use ground::Ground;
 pub use live::Live;
-use provider::{connect, other_provider};
+use own_providers::other_provider;
+use provider::connect;
 pub use walls::Held;
 
 /// Why a session can't start, in words for the person.

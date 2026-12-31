@@ -39,6 +39,7 @@ mod paths;
 mod plugins;
 mod policy;
 mod project;
+mod providers;
 mod pull_request;
 mod runs;
 mod secrets;
