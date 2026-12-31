@@ -66,6 +66,7 @@ fn request(model: &str, messages: Vec<Message>) -> ModelRequest {
         temperature: None,
         max_output_tokens: None,
         output_schema: None,
+        needs_price: false,
     }
 }
 

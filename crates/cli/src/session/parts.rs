@@ -1,7 +1,7 @@
 //! Fits the crates of the program to what the engine asks for.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -11,7 +11,7 @@ use blinkcode_engine::{ModelCatalog, ModelInfo, Price, SessionLog};
 use blinkcode_models::{Catalog, Client, EditForm, Providers};
 use blinkcode_protocol::{Event, EventBody, model::Effort};
 use blinkcode_store::SessionWriter;
-use tokio::{sync::OnceCell, time::timeout};
+use tokio::time::timeout;
 
 use super::{BLINK, Live, other_provider, own_models};
 use crate::debug_log;
@@ -26,8 +26,8 @@ pub struct Models {
     pub has_own_share: bool,
     /// What the company allows.
     pub live: Arc<Live>,
-    /// Prices were looked for because a limit needed them. Once is enough for a session.
-    pub looked: OnceCell<()>,
+    /// The providers whose prices were looked for because a limit needed them. Once is enough for a session.
+    pub looked: tokio::sync::Mutex<BTreeSet<String>>,
 }
 
 /// The gateway has said which models there are, and this is none of them.
@@ -76,13 +76,15 @@ const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
 #[async_trait::async_trait]
 impl ModelCatalog for Models {
-    async fn look_for_prices(&self) {
-        let look = || async {
+    async fn look_for_price(&self, model: &str) {
+        let (provider, client, _) = self.providers.of(model);
+        // Whoever comes meanwhile waits for the same answer.
+        let mut looked = self.looked.lock().await;
+        if !looked.contains(&provider) {
             // Without an answer the budget is refused, with the reason.
-            let (_, client, _) = self.providers.of("");
             timeout(LONGEST_LOOK, client.refresh_models()).await.ok();
-        };
-        self.looked.get_or_init(look).await;
+            looked.insert(provider);
+        }
     }
 
     fn learn_window(&self, model: &str, window: u64) {

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use blinkcode_models::Providers;
+use blinkcode_models::{Client, Providers};
 use blinkcode_protocol::{Effort, Event, EventBody};
 use serde_json::Value;
 
@@ -28,9 +28,14 @@ impl RealEffort {
         Self { providers, model, chosen, said, looks: 0 }
     }
 
+    /// The provider that has the model of this session now.
+    pub fn who_answers(&self) -> Client {
+        self.providers.of(&self.model).1
+    }
+
     /// The next prompt finds a connection that is open.
     pub fn open_early(&self) {
-        self.providers.of(&self.model).1.open_early();
+        self.who_answers().open_early();
     }
 
     /// Whether to ask [`Self::look_again`].

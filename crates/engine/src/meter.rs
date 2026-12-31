@@ -231,6 +231,11 @@ impl Purses {
 }
 
 impl SetAside {
+    /// A limit of a day, a month or a company holds for this call.
+    pub fn is_limited(&self) -> bool {
+        self.from_till.as_ref().is_some_and(|money| money.usd().is_some())
+    }
+
     /// The cost, and lines the person should read now.
     pub fn settle(
         self,

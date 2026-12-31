@@ -967,7 +967,7 @@ impl Agent {
                 tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(Stop::Interrupted),
-                    () = shared.parts.catalog.look_for_prices() => info = self.info(),
+                    () = shared.parts.catalog.look_for_price(&self.using.model) => info = self.info(),
                 }
             }
             let wish = Wish {
@@ -1142,6 +1142,7 @@ impl Agent {
             temperature: None,
             max_output_tokens: info.max_output_tokens.map(|_| longest_answer(info, input)),
             output_schema: None,
+            needs_price: false,
         }
     }
 
