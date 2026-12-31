@@ -19,6 +19,7 @@ use crate::{
     changes::Since,
     commands::{Choice, CustomCommand, SessionReply},
     history::Earlier,
+    own_theme::ThemeFile,
     servers::Server,
     trust::{HeldBack, Trusted},
 };
@@ -45,6 +46,13 @@ pub enum Message {
     /// The name of the session in the files.
     Named(String),
     Stored(Vec<Beside>),
+    Themes(Vec<ThemeFile>),
+    /// For the model, from the person.
+    Words(String),
+    Output {
+        title: String,
+        output: Result<String, String>,
+    },
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,

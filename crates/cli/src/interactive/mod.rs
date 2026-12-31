@@ -33,7 +33,7 @@ use servers::Desk;
 use takeover::Takeover;
 use tempfile::TempDir;
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     task::JoinHandle,
 };
 use trust::Waiting;
@@ -427,9 +427,10 @@ impl Current {
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));
-        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone(), desk));
+        let saved = Arc::new(Notify::new());
         let (tell, told) = watch::channel(started.facts.clone());
-        tokio::spawn(own_line::keep(started.config.clone(), told, inbox.clone()));
+        tokio::spawn(own_line::keep(Arc::clone(&started.live), Arc::clone(&saved), told, inbox.clone()));
+        inbox.hold(waiting.hold(started.config.clone(), held, started.start.clone(), desk, saved));
         Self { started, was_used, tell }
     }
 }

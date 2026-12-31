@@ -242,3 +242,44 @@ async fn ctrl_b_lets_the_turn_go_on_without_a_command() {
     terminal.wait_until("nothing to stop", |screen| !screen.contains("esc to stop")).unwrap();
     std::fs::write(stage.project.path().join("go"), "").unwrap();
 }
+
+/// F-0631: `/tasks` lists what the agent left running, shows what it printed, and stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_runs_is_listed_and_stopped() {
+    let serve = "echo listening on 3000; while :; do date +%s%N > beat; sleep 0.05; done";
+    let start = json!({"command": serve, "run_in_background": true});
+    let stage = Stage::new([Reply::tool_calls(&[("b", "Bash", start)]), Reply::text("It serves.")]).await;
+    let args = ["--permission-mode", "default", "--allowed-tools", "Bash"];
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_for("Model    model").unwrap();
+    say(&terminal, "serve it");
+    terminal.wait_for("It serves.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_for("1 command").unwrap();
+    let beat = || std::fs::read_to_string(stage.project.path().join("beat")).unwrap_or_default();
+    let goes_on = || {
+        let before = beat();
+        std::thread::sleep(Duration::from_millis(400));
+        beat() != before
+    };
+    assert!(goes_on());
+
+    say(&terminal, "/tasks");
+    terminal.wait_for("Working").unwrap();
+    terminal.wait_until("the server", |screen| screen.contains("▸ echo listening on 3000; while")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal
+        .wait_until("its output", |screen| screen.lines().any(|row| row.trim() == "listening on 3000"))
+        .unwrap();
+    assert!(goes_on(), "a look stops nothing");
+
+    say(&terminal, "/tasks");
+    terminal.wait_for("▸ echo listening").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("ctrl+x again stops").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_until("it to be done", |screen| screen.contains("✓ echo listening")).unwrap();
+    assert!(!goes_on(), "it is gone");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("nothing runs", |screen| !screen.contains("1 command")).unwrap();
+}

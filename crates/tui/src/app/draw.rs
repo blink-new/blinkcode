@@ -114,7 +114,10 @@ impl App {
         left.push("   ", TEXT);
         left.push(&text::shorten(&model, most.saturating_sub(left.width())), TEXT);
         let agents = self.agents.running();
-        let agents = if agents > 0 { format::plural(agents, "agent", "agents") } else { String::new() };
+        let parts = [(agents, "agent", "agents"), (self.tasks.running(), "command", "commands")];
+        let parts = parts.iter().filter(|(count, ..)| *count > 0);
+        let agents: Vec<_> = parts.map(|(count, one, many)| format::plural(*count, one, many)).collect();
+        let agents = agents.join(", ");
         let effort = effort.map(|effort| format!(" {}", effort_name(effort))).unwrap_or_default();
         let model_width = left.width() - text::width(mode) - 3;
         let (mut effort_name, mut agents_at) = (String::new(), None);

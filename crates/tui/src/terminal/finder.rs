@@ -16,6 +16,7 @@ use crate::{
     changes::Since,
     commands::{Choice, SessionReply, SessionWish},
     fuzzy,
+    own_theme::ThemeFile,
     servers::ServerOrder,
     trust::Trusted,
 };
@@ -48,6 +49,21 @@ pub trait Host: Send + Sync {
     /// Something about the session on the screen as a whole. The error is for the person.
     fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
         Err("There are no sessions here".into())
+    }
+
+    /// Show these parts in the line under the prompt, from now on.
+    fn save_line(&self, _parts: &[String]) -> Result<(), String> {
+        Err("There are no settings here".into())
+    }
+
+    /// What to tell the model, so that it writes a line like this.
+    fn write_line(&self, _wish: &str) -> Result<String, String> {
+        Err("There are no settings here".into())
+    }
+
+    /// The themes that lie in files, the person's before those of the project.
+    fn themes(&self) -> Vec<ThemeFile> {
+        Vec::new()
     }
 
     /// Names and values for `/status` that the screen doesn't know itself. Must not wait for

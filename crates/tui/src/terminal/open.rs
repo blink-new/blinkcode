@@ -1,6 +1,8 @@
 //! Opening an address or a file with the program the person uses for it.
 
 use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
     path::Path,
     process::{Command, Stdio},
 };
@@ -51,6 +53,20 @@ fn may_open(address: &str) -> bool {
     }
     let Ok(here) = std::env::current_dir().and_then(|here| here.canonicalize()) else { return false };
     Path::new(address).canonicalize().is_ok_and(|path| path.is_file() && path.starts_with(here))
+}
+
+/// The last part of a file that something may still write to.
+pub fn end_of_file(path: &Path) -> Result<String, String> {
+    const MOST: u64 = 64 * 1024;
+    let read = || {
+        let mut file = File::open(path)?;
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(MOST)))?;
+        let mut bytes = Vec::new();
+        file.take(MOST).read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    read().map_err(|error| format!("What it printed can't be read: {error}"))
 }
 
 #[cfg(test)]

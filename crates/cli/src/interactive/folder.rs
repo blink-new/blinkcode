@@ -11,7 +11,7 @@ use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
 use blinkcode_store::{ListQuery, LiveList, LiveSession, SearchQuery, SessionState, SessionSummary, Store};
 use blinkcode_tui::{
-    Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, Trusted, Who,
+    Beside, Choice, Group, Host, ServerOrder, SessionReply, SessionWish, Since, ThemeFile, Trusted, Who,
 };
 use ignore::WalkBuilder;
 
@@ -154,6 +154,20 @@ impl Host for Folder {
 
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
+    }
+
+    fn save_line(&self, parts: &[String]) -> Result<(), String> {
+        look::save_line(&self.path, parts)?;
+        self.waiting.saved();
+        Ok(())
+    }
+
+    fn write_line(&self, wish: &str) -> Result<String, String> {
+        look::line_prompt(&self.path, wish)
+    }
+
+    fn themes(&self) -> Vec<ThemeFile> {
+        look::load(&self.path).map(|config| look::themes(&config)).unwrap_or_default()
     }
 
     fn save(&self, key: &str, value: &str) -> Result<(), String> {

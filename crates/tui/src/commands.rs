@@ -43,7 +43,12 @@ pub const BUILTINS: &[Builtin] = &[
         "What changed: since the last commit, on the branch, in a turn",
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
-    builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin(
+        "tasks",
+        &["agents", "bashes", "jobs"],
+        "",
+        "Agents, commands and sessions that run: open one, stop it",
+    ),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -67,6 +72,12 @@ pub const BUILTINS: &[Builtin] = &[
         "The servers that bring more tools: their state, on and off, sign in",
     ),
     builtin("theme", &["themes", "colors"], "name", "The colors of the screen"),
+    builtin(
+        "statusline",
+        &["status-line"],
+        "part, or words",
+        "Build the line under the prompt, or have one written",
+    ),
     builtin("keys", &["keybindings", "shortcuts"], "action", "Give something another key"),
     builtin("plan", &[], "", "The plan of the agent, as you approved it"),
     builtin("compact", &[], "what to keep", "Summarise the conversation to make room"),
@@ -90,10 +101,27 @@ pub struct Choice {
     pub is_blind: bool,
 }
 
+/// The ready parts of the line under the prompt.
+pub const LINE_PARTS: &[(&str, &str)] = &[
+    ("folder", "The folder, short"),
+    ("branch", "The Git branch"),
+    ("model", "The model"),
+    ("effort", "How long it thinks"),
+    ("mode", "What it may do without asking"),
+    ("context", "How full the conversation is"),
+    ("left", "How much of it is left"),
+    ("cost", "What this session has cost"),
+    ("tokens", "Tokens read and written"),
+    ("time", "How long it has worked"),
+    ("turns", "How many turns there were"),
+    ("session", "The id that `--resume` takes"),
+];
+
 /// What may follow, where that is known here. Models come from outside.
 pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
     match find(name).map(|builtin| builtin.name) {
         Some("theme") => theme::THEMES,
+        Some("statusline") => LINE_PARTS,
         Some("diff") => &[
             ("commit", "Since the last commit, with new files"),
             ("branch", "Since the branch began, with what isn't committed"),
@@ -150,6 +178,8 @@ pub enum Asked {
     Changes(Since),
     /// Look at this server.
     Server(String),
+    /// Show this part in the line under the prompt, or take it away; or have a line like this written.
+    Line(String),
     /// The next key is for this action.
     Keys(&'static str),
     /// Leave this session for a new one.
@@ -191,7 +221,8 @@ pub fn read(line: &str) -> Asked {
         "copy" => Asked::Copy,
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
-        "agents" => Asked::Agents,
+        "statusline" => Asked::Line(rest.to_owned()),
+        "tasks" => Asked::Agents,
         "trust" => Asked::Trust,
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {
@@ -202,7 +233,8 @@ pub fn read(line: &str) -> Asked {
             || Asked::Wrong("Changed since when? /diff commit, branch, turn, or turn 3".into()),
             Asked::Changes,
         ),
-        "theme" if theme::Wish::named(rest).is_some() && !rest.is_empty() => Asked::Theme(rest.to_owned()),
+        // Whether there is one of this name only the files can say.
+        "theme" if !rest.is_empty() => Asked::Theme(rest.to_owned()),
         "theme" => {
             let names: Vec<_> = theme::THEMES.iter().map(|(name, _)| *name).collect();
             Asked::Wrong(format!("Which theme? {}", names.join(", ")))

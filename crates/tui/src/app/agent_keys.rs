@@ -13,7 +13,8 @@ impl App {
     fn move_in_list(&mut self, by: isize) {
         let (waiting, beside) = (self.questions.agents(), self.others());
         let Some(list) = &mut self.agent_list else { return };
-        self.agents.step(list, &Others { waiting: &waiting, beside: &beside }, by, self.now);
+        let others = Others { waiting: &waiting, beside: &beside, tasks: self.tasks.all() };
+        self.agents.step(list, &others, by, self.now);
     }
 
     pub(super) fn agents_key(&mut self, key: Key) {
@@ -52,6 +53,10 @@ impl App {
         self.agent_list = None;
         match who {
             Who::Agent(id) => self.show_agent(Some(id)),
+            Who::Task(id) => match self.tasks.find(&id).map(|task| (task.title.clone(), task.file.clone())) {
+                Some((title, Some(file))) => self.effects.push(Effect::ReadOutput { title, file }),
+                _ => self.say("What it printed was not kept"),
+            },
             Who::Here(place) => self.effects.push(Effect::Go(place)),
             Who::Stored(id) => {
                 let is_elsewhere = self
@@ -78,6 +83,10 @@ impl App {
                 let Some(beside) = self.beside.iter().find(|beside| beside.who == *who) else { return };
                 (beside.title.clone(), matches!(beside.state, Group::Working | Group::NeedsYou))
             }
+            Who::Task(id) => {
+                let Some(task) = self.tasks.find(id) else { return };
+                (text::shorten(&task.title, 40).into_owned(), task.ended.is_none())
+            }
             Who::Stored(_) | Who::New => return self.say("Nothing of it runs here"),
         };
         if !is_at_work {
@@ -92,6 +101,7 @@ impl App {
         }
         match who {
             Who::Agent(id) => self.commands.push(Command::AgentStop { agent_id: id.clone() }),
+            Who::Task(id) => self.commands.push(Command::Stop { id: id.clone() }),
             Who::Here(place) => self.effects.push(Effect::StopOther(*place)),
             Who::Stored(_) | Who::New => {}
         }
@@ -123,7 +133,7 @@ impl App {
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, height: usize) {
         let (waiting, beside) = (self.questions.agents(), self.others());
         let Some(list) = &self.agent_list else { return };
-        let others = Others { waiting: &waiting, beside: &beside };
+        let others = Others { waiting: &waiting, beside: &beside, tasks: self.tasks.all() };
         let rows = self.agents.rows(list, &others, place.width, height.saturating_sub(1), self.now);
         for (at, line) in rows.rows.iter().enumerate() {
             screen.put_line(place.left, 1 + at, place.right, line);

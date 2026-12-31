@@ -473,6 +473,21 @@ impl Transcript {
         }
     }
 
+    /// What a command in the background has printed until now, open as it is.
+    pub fn output_page(&mut self, title: &str, output: &str) {
+        self.add(Body::Tool(Box::new(Tool {
+            call_id: String::new(),
+            verb: "Output".to_owned(),
+            object: one_line(title),
+            state: State::Done,
+            result: Line::new(if output.trim().is_empty() { "nothing yet" } else { "until now" }, SOFT),
+            detail: if output.trim().is_empty() { Detail::None } else { Detail::output(output) },
+            refused: None,
+            open: Some(true),
+            is_own: false,
+        })));
+    }
+
     /// The person runs something. It stands before an answer that is being written.
     pub fn own_started(&mut self, id: &str, command: &str, now: u64) {
         self.add(Body::Tool(Box::new(Tool {

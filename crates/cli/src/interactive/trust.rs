@@ -9,6 +9,7 @@ use blinkcode_config::{Config, HeldBack, RunFile};
 use blinkcode_tui::{self as tui, ServerOrder, Trusted};
 use serde_json::Value;
 use similar::TextDiff;
+use tokio::sync::Notify;
 
 use super::{servers::Desk, status};
 
@@ -22,6 +23,8 @@ struct Held {
     /// The first line of the session.
     start: Value,
     servers: Option<Desk>,
+    /// Rings when the settings were written from the screen.
+    saved: Arc<Notify>,
 }
 
 impl Waiting {
@@ -32,9 +35,10 @@ impl Waiting {
         things: Vec<HeldBack>,
         start: Value,
         servers: Option<Desk>,
+        saved: Arc<Notify>,
     ) -> tui::HeldBack {
         let shown = shown(&config, &things);
-        let held = Held { config, things, start, servers };
+        let held = Held { config, things, start, servers, saved };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         shown
     }
@@ -52,6 +56,13 @@ impl Waiting {
         let desk = waiting.as_ref().and_then(|held| held.servers.clone());
         drop(waiting);
         desk.ok_or("There are no servers in this session")?.do_this(name, order)
+    }
+
+    /// The settings were written, and count at once.
+    pub fn saved(&self) {
+        if let Some(held) = self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            held.saved.notify_one();
+        }
     }
 
     /// What `/status` says. Nothing before the session has started.

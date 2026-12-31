@@ -11,6 +11,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Who {
     Agent(String),
+    /// A command that runs, by its id.
+    Task(String),
     /// A session that is open in this window, by its place.
     Here(usize),
     /// One from the files, by its id.

@@ -1,7 +1,7 @@
 //! The state of the screen. Events and keys go in; frames and commands come out. Nothing
 //! here touches a terminal or a clock, so all of it can be tested as plain values.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
@@ -37,6 +37,7 @@ use crate::{
     input::{Code, Input, Key},
     menu::{self, Menu},
     meter::Meter,
+    own_theme::{OwnTheme, ThemeFile},
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
     screen::Screen,
@@ -44,6 +45,7 @@ use crate::{
     shortcuts::{self, Shortcuts, Taken},
     style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     takeover,
+    tasks::Tasks,
     terminal::Copied,
     text::{self, Line, wrap},
     theme,
@@ -99,8 +101,12 @@ pub struct Options {
 /// How the person wants the screen to be. It comes from the settings, a moment after the start.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Look {
-    /// One of [`crate::theme::THEMES`]. Empty is `auto`.
+    /// One of [`crate::theme::THEMES`], or one of the person's own. Empty is `auto`.
     pub theme: String,
+    /// The ready parts of the line under the prompt.
+    pub line_parts: Vec<String>,
+    /// The file of that theme, when it is one of the person's own.
+    pub theme_file: Option<ThemeFile>,
     /// No motion at all.
     pub still: bool,
     /// The widest a line of an answer gets.
@@ -173,6 +179,8 @@ pub struct App {
     /// What the project would run, and may not yet.
     held: HeldBack,
     look: Look,
+    /// Themes from files, and what was read in each.
+    themes: Vec<(ThemeFile, Result<Arc<OwnTheme>, String>)>,
     servers: Vec<Server>,
     /// What the person's own command says, under everything else.
     own_lines: Vec<Line>,
@@ -216,6 +224,8 @@ pub struct App {
     own: Vec<own_keys::Running>,
     own_count: u64,
     completing: Option<own_keys::Completing>,
+    /// What runs in the background.
+    tasks: Tasks,
     /// The folder of the session, and where its commands run now, once one of them went elsewhere.
     folder: String,
     command_folder: Option<PathBuf>,
@@ -303,6 +313,17 @@ pub enum Effect {
         name: String,
         order: ServerOrder,
     },
+    /// Show these parts under the prompt from now on.
+    SaveLine(Vec<String>),
+    /// Have a line like this written; answer with [`App::send_words`].
+    WriteLine(String),
+    /// Read the end of what a command printed; answer with [`App::show_output`].
+    ReadOutput {
+        title: String,
+        file: String,
+    },
+    /// Read the themes from files; answer with [`App::set_themes`].
+    FindThemes,
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -399,6 +420,7 @@ impl App {
             models: Vec::new(),
             held: HeldBack::default(),
             look: Look::default(),
+            themes: Vec::new(),
             servers: Vec::new(),
             own_lines: Vec::new(),
             menu: None,
@@ -426,6 +448,7 @@ impl App {
             own: Vec::new(),
             own_count: 0,
             completing: None,
+            tasks: Tasks::default(),
             folder: String::new(),
             command_folder: None,
             beside: Vec::new(),
@@ -659,6 +682,10 @@ impl App {
                 self.own_finished(&id, how, exit_code, &output, duration_ms);
             }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
+                let known = |name: &str| display.as_ref()?.get(name)?.as_str();
+                if let (Some(id), Some(file)) = (known("shell_id"), known("file")) {
+                    self.tasks.writes_to(id, file);
+                }
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
@@ -687,7 +714,11 @@ impl App {
             EventBody::PermissionDenied { call, reason, .. } => {
                 self.transcript_of(None).refused(&call, &reason)
             }
-            EventBody::BackgroundFinished { note, .. } => self.transcript_of(None).note(&note, SOFT),
+            EventBody::BackgroundStarted { id, title } => self.tasks.started(&id, &title, now),
+            EventBody::BackgroundFinished { id, note } => {
+                self.tasks.ended(&id, &note, now);
+                self.transcript_of(None).note(&note, SOFT);
+            }
             EventBody::Error { message, url, .. } => {
                 self.transcript_of(None).end_live(now);
                 self.transcript_of(None).note(&message, BAD);
@@ -852,8 +883,11 @@ impl App {
     }
 
     pub fn set_look(&mut self, look: Look) {
-        if theme::Wish::named(&look.theme).is_none() && !look.theme.is_empty() {
-            self.say(&format!("There is no theme {}. /theme lists them", text::exact(&look.theme)));
+        if let Some(file) = &look.theme_file {
+            self.add_theme(file);
+        }
+        if let Err(why) = self.theme_named(&look.theme) {
+            self.say(&why);
         }
         self.options.still |= look.still;
         self.look = look;
@@ -894,7 +928,34 @@ impl App {
     pub fn colors(&self) -> theme::Wish {
         let marked = self.menu.as_ref().filter(|_| self.is_choosing_theme()).and_then(Menu::marked);
         let name = marked.map_or(&self.look.theme, |item| &item.label);
-        if name.is_empty() { theme::Wish::default() } else { theme::Wish::named(name).unwrap_or_default() }
+        self.theme_named(name).unwrap_or_default()
+    }
+
+    /// The colors with this name, or why there are none.
+    pub(super) fn theme_named(&self, name: &str) -> Result<theme::Wish, String> {
+        if name.is_empty() {
+            return Ok(theme::Wish::default());
+        }
+        if let Some(wish) = theme::Wish::named(name) {
+            return Ok(wish);
+        }
+        match self.themes.iter().find(|(file, _)| file.name == name) {
+            Some((_, read)) => read.clone().map(theme::Wish::own),
+            None => Err(format!("There is no theme {}. /theme lists them", text::exact(name))),
+        }
+    }
+
+    fn add_theme(&mut self, file: &ThemeFile) {
+        self.themes.retain(|(known, _)| known.name != file.name);
+        self.themes.push((file.clone(), OwnTheme::read(file).map(Arc::new)));
+    }
+
+    /// The answer to [`Effect::FindThemes`]: all files with themes, each name only once.
+    pub fn set_themes(&mut self, files: &[ThemeFile]) {
+        files.iter().for_each(|file| self.add_theme(file));
+        if self.is_choosing_theme() {
+            self.list_again();
+        }
     }
 
     /// The answer to [`Effect::Changes`]: a unified diff, or why there is none.

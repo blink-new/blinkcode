@@ -7,6 +7,7 @@ use crate::{
     meter::Meter,
     search,
     style::{ACCENT, BAD, GOOD, SOFT, Style, TEXT, WARN},
+    tasks::Task,
     text::{self, Line},
     transcript::{Doing, Transcript},
 };
@@ -137,9 +138,11 @@ impl Agents {
             fits(&[&agent.name, &agent.task, &agent.model, &silence])
         };
         let sessions = others.beside.iter().filter(|beside| fits(&beside.texts()));
+        let tasks = others.tasks.iter().filter(|task| fits(&[&task.title]));
         let agents = self.all.iter().filter(agent_fits);
         let mut listed: Vec<_> = sessions
             .map(|beside| (beside.state, Listed::Session(beside)))
+            .chain(tasks.map(|task| (task.group(), Listed::Task(task))))
             .chain(agents.map(|agent| (Self::group(agent, others.waiting), Listed::Agent(agent))))
             .collect();
         listed.sort_by_key(|(group, _)| *group);
@@ -159,22 +162,21 @@ impl Agents {
         let listed = self.listed(list, others, now);
         let groups = || {
             let agents = self.all.iter().map(|agent| Self::group(agent, others.waiting));
-            agents.chain(others.beside.iter().map(|beside| beside.state))
+            let tasks = others.tasks.iter().map(Task::group);
+            agents.chain(tasks).chain(others.beside.iter().map(|beside| beside.state))
         };
         let sessions = others.beside.iter().filter(|beside| beside.state != Group::Earlier).count();
-        let agents = format::plural(self.all.len(), "agent", "agents");
-        let mut title = match (self.all.len(), sessions) {
-            (0, 0) => Line::new("No other agents or sessions are at work", TEXT.bold()),
-            (0, _) => Line::default(),
-            _ => Line::new(&agents, TEXT.bold()),
-        };
-        if sessions > 0 {
-            let gap = if title.is_empty() { "" } else { "   " };
-            title.push(
-                &format!("{gap}{}", format::plural(sessions, "other session", "other sessions")),
-                TEXT.bold(),
-            );
-        }
+        let running = others.tasks.iter().filter(|task| task.ended.is_none()).count();
+        let counts = [
+            (self.all.len(), "agent", "agents"),
+            (running, "command", "commands"),
+            (sessions, "other session", "other sessions"),
+        ];
+        let words = counts.iter().filter(|(count, ..)| *count > 0);
+        let words: Vec<_> = words.map(|(count, one, many)| format::plural(*count, one, many)).collect();
+        let words =
+            if words.is_empty() { "Nothing runs, and no agents were here".into() } else { words.join("   ") };
+        let mut title = Line::new(&text::shorten(&words, width), TEXT.bold());
         for group in [Group::NeedsYou, Group::Working, Group::Failed, Group::Done] {
             let count = groups().filter(|other| *other == group).count();
             if count > 0 {
@@ -204,6 +206,7 @@ impl Agents {
             let line = match row {
                 Listed::Agent(agent) => agent.line(others.waiting, name, width, now),
                 Listed::Session(beside) => beside.row(name, width, now),
+                Listed::Task(task) => task.row(width, now),
             };
             body.push((line, Some(row.who()), Some(group.mark())));
         }
@@ -244,11 +247,13 @@ pub struct Others<'a> {
     /// The agents that wait for an answer.
     pub waiting: &'a [String],
     pub beside: &'a [Beside],
+    pub tasks: &'a [Task],
 }
 
 enum Listed<'a> {
     Agent(&'a Agent),
     Session(&'a Beside),
+    Task(&'a Task),
 }
 
 impl Listed<'_> {
@@ -256,6 +261,7 @@ impl Listed<'_> {
         match self {
             Self::Agent(agent) => Who::Agent(agent.id.clone()),
             Self::Session(beside) => beside.who.clone(),
+            Self::Task(task) => Who::Task(task.id.clone()),
         }
     }
 }
@@ -349,7 +355,7 @@ mod tests {
     }
 
     fn waits(waiting: &[String]) -> Others<'_> {
-        Others { waiting, beside: &[] }
+        Others { waiting, beside: &[], tasks: &[] }
     }
 
     fn nobody() -> Others<'static> {

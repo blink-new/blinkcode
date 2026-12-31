@@ -126,7 +126,7 @@ fn nothing_in_a_command_is_hidden() {
 #[test]
 fn the_folder_it_runs_in_is_shown_when_it_is_another_one() {
     let mut person = Person::new();
-    let start = json!({"type": "session_started", "cwd": "/work/shop", "model": "a/big",
+    let start = json!({"type": "session_started", "session_id": "s", "cwd": "/work/shop", "model": "a/big",
         "permission_mode": "default", "version": "0.1.0"});
     person.sees(None, start);
     assert!(!typed(&mut person, "!rm -rf build").contains("Runs in"));

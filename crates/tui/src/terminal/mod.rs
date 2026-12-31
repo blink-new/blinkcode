@@ -423,6 +423,31 @@ impl Window<'_> {
                     inbox.system(Message::Said(said));
                 });
             }
+            Effect::ReadOutput { title, file } => {
+                let inbox = session.inbox.clone();
+                thread::spawn(move || {
+                    let output = open::end_of_file(Path::new(&file));
+                    inbox.system(Message::Output { title, output });
+                });
+            }
+            Effect::SaveLine(parts) => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    if let Err(why) = host.save_line(&parts) {
+                        inbox.system(Message::Said(format!("Not kept: {why}")));
+                    }
+                });
+            }
+            Effect::WriteLine(wish) => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || {
+                    inbox.system(host.write_line(&wish).map_or_else(Message::Said, Message::Words));
+                });
+            }
+            Effect::FindThemes => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || inbox.system(Message::Themes(host.themes())));
+            }
             Effect::Session(wish) => {
                 let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
                 thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
@@ -578,7 +603,7 @@ impl Window<'_> {
 
     fn mix_colors(&mut self) {
         let ground = self.ground.0.zip(self.ground.1).map(|(text, paper)| Ground { text, paper });
-        let theme = Theme::wanted(self.wish, self.depth, ground);
+        let theme = Theme::wanted(&self.wish, self.depth, ground);
         if theme != self.theme {
             self.theme = theme;
             self.screen.forget();
@@ -689,6 +714,9 @@ fn tell(session: &mut Session, message: Message) {
     match message {
         Message::Named(id) => session.id = Some(id),
         Message::Stored(stored) => app.set_stored(stored),
+        Message::Themes(files) => app.set_themes(&files),
+        Message::Words(words) => app.send_words(words),
+        Message::Output { title, output } => app.show_output(&title, output),
         Message::Found { asked, files, is_first } => {
             app.found(asked, files, is_first);
         }

@@ -86,6 +86,14 @@ impl App {
         self.stored = stored;
     }
 
+    /// The end of what a command printed, or why it can't be shown.
+    pub fn show_output(&mut self, title: &str, output: Result<String, String>) {
+        match output {
+            Ok(output) => self.transcript.output_page(title, &output),
+            Err(why) => self.say(&why),
+        }
+    }
+
     /// Everybody but this session, those of this window first.
     pub(super) fn others(&self) -> Vec<Beside> {
         let is_here =
