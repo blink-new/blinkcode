@@ -25,7 +25,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 - `readable`: places that we hide, or some in them, which may be read all the same. A folder around a hidden place doesn't name it. What the caller hides beats this for the same path.
 - `unix_sockets`: sockets of programs outside. On Linux each has to exist when the command starts. Whoever listens there acts without a sandbox, so the socket of Docker or of the desktop's bus takes most of the sandbox away.
 
-**`/tmp`** is shared with every program, so what a command writes there is there for all. Closed in it are the sockets of other programs and the temporary folders of other sessions.
+**`/tmp`** is shared with every program, so what a command writes there is there for all. Closed in it are the sockets of other programs, the temporary folders of other sessions, and what a session that is not kept (`--no-session-persistence`) has there until it ends.
 
 **Caches:** Go, npm, pip and uv get a cache of their own for each project, in our cache folder. They need one that is writable, and one shared with the world outside would let a command leave something there for the person to run.
 
@@ -43,7 +43,7 @@ The agent's commands run in a sandbox that the operating system enforces: bubble
 
 - **Linux** needs bubblewrap 0.5 or newer, Linux 5.3 or newer, user namespaces and a whole `/proc`. Ubuntu forbids those to programs without a profile; [allow-sandbox.sh](../scripts/dev/allow-sandbox.sh) has the three commands that allow them to bubblewrap.
 - **macOS** has everything. Inside another sandbox there can be no second one.
-- **Windows** has no sandbox yet, and this version runs no commands there.
+- **Windows** has no sandbox. Commands run there in the Bash of Git for Windows, after a question for each, and a job object ends everything they started. A command can't have a terminal there yet, and stopping gives it no time to clean up, because Windows has no way to ask.
 
 ## How it is built
 
