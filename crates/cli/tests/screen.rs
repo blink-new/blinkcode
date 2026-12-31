@@ -10,7 +10,7 @@ use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::{
     Answers, Key, Reply, Terminal, TerminalOptions,
-    look::{has_begun, is_chosen, is_idle, is_over},
+    look::{has_begun, has_choice, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -144,7 +144,8 @@ async fn a_question_about_a_line_names_the_code_in_it() {
     stage.model.push(Reply::text("First done."));
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     say(&terminal, "make me a page for my bakery");
-    let screen = terminal.wait_for("enter").unwrap();
+    let takes_a_key = |screen: &str| is_chosen(screen, "1 Yes, run it once");
+    let screen = terminal.wait_until("a question that takes a key", takes_a_key).unwrap();
     for told in [
         "“Check for an image library”",
         "This command runs Python code and changes assets, so this mode asks",
@@ -154,8 +155,9 @@ async fn a_question_about_a_line_names_the_code_in_it() {
     }
     assert!(screen.find("Agent says") < screen.rfind("mkdir -p assets && python3 -"), "{screen}");
     terminal.type_text("2").unwrap();
-    terminal.wait_for("Yes, always allow Edit(").unwrap();
-    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    let screen = terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    // The rule has the whole path of the project, and a long one goes on in the next row.
+    assert!(has_choice(&screen, "1 Yes, always allow") && screen.contains("Edit("), "{screen}");
     terminal.type_text("1").unwrap();
     terminal.wait_for("First done.").unwrap();
 
