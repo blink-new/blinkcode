@@ -486,7 +486,8 @@ impl Plain {
                 | Asked::Steps
                 | Asked::View(_)
                 | Asked::Trust
-                | Asked::Switch(_)
+                | Asked::New
+                | Asked::Session(_)
                 | Asked::Config(_)
                 | Asked::Theme(_)
                 | Asked::Changelog

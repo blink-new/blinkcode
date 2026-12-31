@@ -50,6 +50,12 @@ impl Waiting {
         shown
     }
 
+    /// The session on the screen. Nothing before it has started.
+    pub fn session_id(&self) -> Option<String> {
+        let waiting = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.as_ref()?.about.start["session_id"].as_str().map(str::to_owned)
+    }
+
     /// What the person wants with a server. A sign-in takes as long as it takes, and nothing else
     /// waits for it.
     pub fn server(&self, name: &str, order: ServerOrder) -> Result<String, String> {

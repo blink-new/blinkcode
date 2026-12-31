@@ -61,6 +61,8 @@ pub const BEYOND_UNDO: [&str; 4] = [
 /// * files larger than [`ChangeLimits::command_file`], on a disk that can't share space;
 /// * what the person excludes.
 ///
+/// The program's own folders are no part of the project, wherever they lie: see [`ChangeLimits::own`].
+///
 /// [`CommandWatch::uncovered`] names them before the command runs, and
 /// [`CommandChanges::uncovered`] says which of them it changed. Edits by the agent's own
 /// tools are always covered. See also [`BEYOND_UNDO`].
@@ -94,6 +96,9 @@ pub struct ChangeLimits {
     /// Whether something counts as not there: what the sandbox puts into the project while a command
     /// runs, and nobody made. Asked only about empty folders and very small files.
     pub stands_in: fn(&Path) -> bool,
+    /// Folders of the program itself. What commands change there is its own work: never saved, counted or
+    /// told, also where they lie in the project. The store adds its own.
+    pub own: Vec<PathBuf>,
     /// It has to outlive a power cut. Without that nobody waits for the disk, which can take many seconds
     /// while others write to it. For a project that goes away with its undo.
     pub lasts: bool,
@@ -111,6 +116,7 @@ impl Default for ChangeLimits {
             include: Vec::new(),
             exclude: Vec::new(),
             stands_in: |_| false,
+            own: Vec::new(),
             lasts: true,
         }
     }
@@ -255,20 +261,28 @@ impl ChangeJournal {
                 !matches!(file.after, FileState::Folder { .. })
                     || matches!(file.before, FileState::Folder { .. })
             })
-            .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path))
-            .collect::<Vec<_>>();
+            .filter(|file| !plan.conflicts.iter().any(|conflict| conflict.path == file.path));
+        let root = self.core.path("");
+        let mut ignores = walk::Ignores::new(&root);
+        let mut files: Vec<(bool, &ChangedFile)> = files
+            .map(|file| (ignores.name(&file.path) || walk::can_be_made_again(&root, &file.path), file))
+            .collect();
+        // What a person knows comes first, also when the list is cut.
+        files.sort_by_key(|(is_ignored, _)| *is_ignored);
         let repository = plan.repository.iter().map(|path| report::FileRewind {
             path: shown(path),
             action: Restore,
             lines: None,
             not_in_git: false,
+            is_ignored: false,
         });
         report::RewindPlan {
             to_event: plan.to_event,
             prompt,
             file_count: (files.len() + repository.len()) as u64,
+            ignored: files.iter().filter(|(is_ignored, _)| *is_ignored).count() as u64,
             files: repository
-                .chain(files.iter().map(|file| {
+                .chain(files.iter().map(|&(is_ignored, file)| {
                     report::FileRewind {
                         path: shown(&file.path),
                         action: match (&file.before, &file.after) {
@@ -281,6 +295,7 @@ impl ChangeJournal {
                             .and_then(|(old, new)| git::lines(&old, &new)),
                         not_in_git: file.after != FileState::Absent
                             && tracked.as_ref().is_none_or(|tracked| !tracked.contains(&file.path)),
+                        is_ignored,
                     }
                 }))
                 .take(most)

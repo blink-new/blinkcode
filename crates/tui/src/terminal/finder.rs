@@ -15,7 +15,7 @@ use super::inbox::{Inbox, Message};
 use crate::{
     app::RESULTS,
     changes::Since,
-    commands::Choice,
+    commands::{Choice, SessionReply, SessionWish},
     fuzzy,
     own_theme::ThemeFile,
     payer::{Help, SignedIn},
@@ -42,6 +42,11 @@ pub trait Host: Send + Sync {
     /// Earlier sessions with these words in them, the last used first. Its value names a session.
     fn sessions(&self, _query: &str) -> Vec<Choice> {
         Vec::new()
+    }
+
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
     }
 
     /// Show these parts in the line under the prompt, from now on.

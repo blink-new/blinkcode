@@ -12,11 +12,9 @@ use std::{
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
-    thread,
-    time::{Duration, Instant},
 };
 
-use blinkcode_api::{FileChange, ToolError, holds_a_home};
+use blinkcode_api::{FileChange, ToolError};
 use blinkcode_protocol::EventBody;
 use rusqlite::params;
 
@@ -57,8 +55,6 @@ pub(crate) struct Core {
     /// The project as it was when we last looked. Locked for as long as a look takes.
     catalog: Mutex<Option<Catalog>>,
     ready: AtomicBool,
-    /// Looks that go on beside whoever began them.
-    pending: AtomicUsize,
     looked_at: AtomicUsize,
     /// One change of files at a time in this program. Between programs, a file lock.
     changing: Mutex<()>,
@@ -126,7 +122,6 @@ impl Core {
             db: Mutex::new(db),
             catalog: Mutex::new(None),
             looked_at: AtomicUsize::new(0),
-            pending: AtomicUsize::new(0),
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
             repository: Mutex::new(repository),
@@ -143,6 +138,12 @@ impl Core {
 
     fn roots(&self) -> Vec<PathBuf> {
         self.roots.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The folders of the program itself, which may have been made only now.
+    fn own(&self) -> Own {
+        let real = |folder: &PathBuf| project::real(folder).unwrap_or_else(|_| folder.clone());
+        Own { folders: self.limits.own.iter().map(real).collect(), roots: self.roots() }
     }
 
     pub fn allow(&self, agent: Option<&str>, call: &str, paths: Vec<PathBuf>) {
@@ -202,14 +203,6 @@ impl Core {
         }
     }
 
-    /// Once at the beginning, so that the first command finds the project saved.
-    pub fn get_ready(&self) -> Result<()> {
-        self.end_old_watches()?;
-        self.look(None, None)?;
-        self.save_repository();
-        Ok(())
-    }
-
     /// Bring the catalog up to date and save what is new. What changed belongs to `origin`,
     /// or else to a command that is still running, or else to nobody here.
     pub fn look(&self, origin: Option<&Origin>, watch: Option<i64>) -> Result<CommandChanges> {
@@ -217,75 +210,19 @@ impl Core {
         self.look_with(&mut catalog, origin, watch)
     }
 
-    /// The state before a command, for whoever waits no longer than this. `None`: it goes on beside them.
-    pub fn look_within(self: &Arc<Self>, wait: Duration) -> Result<Option<CommandChanges>> {
-        let until = Instant::now() + wait;
-        if !self.is_at_rest(wait) {
-            return Ok(None);
-        }
-        self.aside(until.saturating_duration_since(Instant::now()), |core| {
-            let looked = core.look(None, None)?;
-            core.save_repository();
-            Ok(looked)
-        })
-    }
-
-    /// Whether no look goes on beside, at the latest after `wait`.
-    pub fn is_at_rest(&self, wait: Duration) -> bool {
-        let until = Instant::now() + wait;
-        while self.pending.load(Relaxed) > 0 {
-            if Instant::now() >= until {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        true
-    }
-
-    /// Does this beside the caller, who waits for it no longer than `wait`. It goes on all the same.
-    pub fn aside<T: Send + 'static>(
-        self: &Arc<Self>,
-        wait: Duration,
-        run: impl FnOnce(&Self) -> Result<T> + Send + 'static,
-    ) -> Result<Option<T>> {
-        let pending = Pending::new(self);
-        let (send, receive) = mpsc::sync_channel(1);
-        let run = move || {
-            let done = run(&pending.0);
-            drop(pending);
-            // Nobody may be waiting any more.
-            let _ = send.send(done);
-        };
-        thread::Builder::new().name("undo".into()).spawn(run).map_err(StoreError::io(&self.dir))?;
-        match receive.recv_timeout(wait) {
-            Ok(done) => done.map(Some),
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(StoreError::Changes("the look at the project broke off".into()))
+    /// The same, but give up when the first look of somebody else takes longer than this.
+    pub fn look_within(&self, wait: std::time::Duration) -> Result<Option<CommandChanges>> {
+        let start = std::time::Instant::now();
+        loop {
+            match self.catalog.try_lock() {
+                Ok(mut catalog) => return self.look_with(&mut catalog, None, None).map(Some),
+                Err(std::sync::TryLockError::Poisoned(e)) => {
+                    return self.look_with(&mut e.into_inner(), None, None).map(Some);
+                }
+                Err(_) if start.elapsed() >= wait => return Ok(None),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
             }
         }
-    }
-
-    /// The folders that are never gone through, because they hold a home.
-    fn too_wide(&self) -> Vec<PathBuf> {
-        self.roots().into_iter().filter(|root| holds_a_home(root)).collect()
-    }
-
-    /// What isn't covered in a session that has no other folders than those.
-    pub fn nowhere_to_look(&self) -> Option<Vec<Uncovered>> {
-        let wide = self.too_wide();
-        let of = |path| Uncovered { path, reason: UncoveredReason::TooWide, changed: false };
-        (wide.len() == self.roots().len()).then(|| wide.into_iter().map(of).collect())
-    }
-
-    /// Undo says about this command that it doesn't cover it, or not all of it.
-    pub fn note_uncovered(&self, origin: &Origin, uncovered: &[Uncovered]) -> Result<()> {
-        locked(&self.db).transaction(|db| {
-            let change = db::put_change(db, origin, ChangeSource::Command, &[], true)?;
-            let changed: Vec<Uncovered> =
-                uncovered.iter().map(|one| Uncovered { changed: true, ..one.clone() }).collect();
-            db::put_uncovered(db, change, &changed, |path| self.name(path))
-        })
     }
 
     fn look_with(
@@ -294,10 +231,6 @@ impl Core {
         origin: Option<&Origin>,
         watch: Option<i64>,
     ) -> Result<CommandChanges> {
-        if let Some(uncovered) = self.nowhere_to_look() {
-            return Ok(CommandChanges { files: Vec::new(), uncovered });
-        }
-        let wide = self.too_wide();
         let _alone = Lock::wait(&self.dir.join("look.lock"))?;
         let first = {
             let mut db = locked(&self.db);
@@ -363,13 +296,10 @@ impl Core {
         let mut gone = Vec::new();
         let mut dropped = Vec::new();
         let links = Links::below(self.roots());
-        let narrow: Vec<PathBuf> = self.roots().into_iter().filter(|root| !wide.contains(root)).collect();
+        let own = self.own();
         for name in catalog.files.keys().filter(|name| !seen.contains(*name)) {
             let path = self.path(name);
-            // From before homes were left alone. Asking about each would take as long as going through.
-            if wide.iter().any(|root| path.starts_with(root))
-                && !narrow.iter().any(|root| path.starts_with(root))
-            {
+            if own.has(&path) {
                 dropped.push(name.clone());
                 continue;
             }
@@ -482,7 +412,7 @@ impl Core {
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
         {
             let path = self.path(name);
-            if fs::symlink_metadata(&path).is_err() || links.lead_away(&path) {
+            if !own.has(&path) && (fs::symlink_metadata(&path).is_err() || links.lead_away(&path)) {
                 uncovered.push(Uncovered { path, reason: *reason, changed: true });
             }
         }
@@ -562,9 +492,8 @@ impl Core {
     /// Walk the project. A command may have closed folders of ours even to us; they are
     /// opened for the look and closed again.
     fn walk_all(&self, known_large: &HashSet<PathBuf>, opened: &mut Opened) -> walk::Walked {
-        let (wide, narrow): (Vec<_>, Vec<_>) = self.roots().into_iter().partition(|root| holds_a_home(root));
-        let mut walked = walk::walk(&narrow, &self.limits, known_large);
-        walked.left_out.extend(wide.into_iter().map(|root| (root, UncoveredReason::TooWide)));
+        let limits = ChangeLimits { own: self.own().folders, ..self.limits.clone() };
+        let mut walked = walk::walk(&self.roots(), &limits, known_large);
         loop {
             let closed: Vec<PathBuf> = walked
                 .left_out
@@ -574,7 +503,7 @@ impl Core {
             if closed.is_empty() {
                 return walked;
             }
-            let inside = walk::walk(&closed, &self.limits, known_large);
+            let inside = walk::walk(&closed, &limits, known_large);
             // The folders themselves were found before, with the mode they have when closed.
             walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
             walked.left_out.extend(inside.left_out);
@@ -1116,36 +1045,23 @@ impl Core {
             // A command that still runs has changed more by now.
             self.look(None, None)?;
         }
-        let known = self.known_since(&locked(&self.db), to_event)?;
-        Ok(self.plan_files(known, to_event, scope)?.0)
+        Ok(self.plan_files(to_event, scope)?.0)
     }
 
-    /// The same for the files, by what is known already: for whoever only counts and can't wait. A look that
-    /// goes on beside it holds up nobody here, so this reads with a connection of its own.
-    pub fn plan_known(&self, to_event: u64) -> Result<RewindPlan> {
-        let known = self.known_since(&Db::open(&self.dir)?, to_event)?;
-        Ok(self.plan_files(known, to_event, RewindScope::Files)?.0)
-    }
-
-    fn known_since(&self, db: &Db, to_event: u64) -> Result<KnownSince> {
-        let session = self.session.id().as_str();
-        Ok(KnownSince {
-            rows: db.rows_since(session, to_event)?,
-            uncovered: db.uncovered_since(session, to_event)?,
-            forgotten: db.forgotten(session)?,
-        })
-    }
-
-    fn plan_files(
-        &self,
-        known: KnownSince,
-        to_event: u64,
-        scope: RewindScope,
-    ) -> Result<(RewindPlan, Vec<Restore>)> {
-        let KnownSince { rows, uncovered, forgotten } = known;
+    fn plan_files(&self, to_event: u64, scope: RewindScope) -> Result<(RewindPlan, Vec<Restore>)> {
+        let session = self.session.id().to_string();
+        let (rows, uncovered, forgotten) = {
+            let db = locked(&self.db);
+            (
+                db.rows_since(&session, to_event)?,
+                db.uncovered_since(&session, to_event)?,
+                db.forgotten(&session)?,
+            )
+        };
         let contents = self.contents()?;
         let mut by_path: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
-        for row in rows.iter().filter(|row| row.ours) {
+        let own = self.own();
+        for row in rows.iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
             by_path.entry(&row.path).or_default().push(row);
         }
         let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
@@ -1313,8 +1229,7 @@ impl Core {
 
         let alone = self.alone()?;
         // The world may have moved since the plan was shown.
-        let known = self.known_since(&locked(&self.db), plan.to_event)?;
-        let (now, restores) = self.plan_files(known, plan.to_event, plan.scope)?;
+        let (now, restores) = self.plan_files(plan.to_event, plan.scope)?;
         let conflicts: HashSet<&PathBuf> = now.conflicts.iter().map(|c| &c.path).collect();
         let keep = |path: &PathBuf| match &on_conflict {
             // Whoever gives up a link gets the folder with all that was in it.
@@ -1595,11 +1510,17 @@ impl Core {
 
     // ---- Answers ----
 
+    /// Recorded for a command, and it was the program itself, which wrote its own files meanwhile.
+    fn is_own_work(&self, row: &Row, own: &Own) -> bool {
+        row.source == ChangeSource::Command && own.has(&self.path(&row.path))
+    }
+
     pub fn changed_since(&self, event: u64) -> Result<Vec<ChangedFile>> {
         let rows = locked(&self.db).rows_since(self.session.id().as_str(), event)?;
         let contents = self.contents()?;
         let mut all: BTreeMap<String, (Kept, Kept, ChangeSource)> = BTreeMap::new();
-        for row in rows.into_iter().filter(|row| row.ours) {
+        let own = self.own();
+        for row in rows.into_iter().filter(|row| row.ours && !self.is_own_work(row, &own)) {
             let after = row.after.clone();
             let entry = all.entry(row.path).or_insert((row.before, row.after, row.source));
             (entry.1, entry.2) = (after, row.source);
@@ -1668,30 +1589,6 @@ impl Core {
     }
 }
 
-/// A look that goes on, until it is dropped.
-struct Pending(Arc<Core>);
-
-impl Pending {
-    fn new(core: &Arc<Core>) -> Self {
-        core.pending.fetch_add(1, Relaxed);
-        Self(Arc::clone(core))
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.0.pending.fetch_sub(1, Relaxed);
-    }
-}
-
-/// What the history says about the time since an event.
-struct KnownSince {
-    rows: Vec<Row>,
-    uncovered: Vec<(String, UncoveredReason)>,
-    /// The last event whose changes were cleaned up.
-    forgotten: u64,
-}
-
 /// One path of a rewind.
 struct Restore {
     path: PathBuf,
@@ -1708,6 +1605,22 @@ struct Step {
     /// The file as it was checked.
     stat: Option<Stat>,
     saved: Vec<Saved>,
+}
+
+struct Own {
+    folders: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
+}
+
+impl Own {
+    /// A copy of a project may lie in such a folder, and what is in the copy is the project's.
+    fn has(&self, path: &Path) -> bool {
+        let is_in = |folder: &PathBuf| {
+            path.starts_with(folder)
+                && !self.roots.iter().any(|root| root.starts_with(folder) && path.starts_with(root))
+        };
+        self.folders.iter().any(is_in)
+    }
 }
 
 fn real_roots(roots: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
@@ -2081,19 +1994,18 @@ mod tests {
         }
     }
 
-    /// While a look runs, a command that doesn't wait is told that it isn't covered. It begins no second one.
+    /// While the first look runs, a command that doesn't wait is told that it isn't covered.
     #[test]
-    fn a_command_during_a_look_is_told() {
+    fn a_command_during_the_first_look_is_told() {
         let dir = tempfile::tempdir().unwrap();
         let (store, session, root) = start(dir.path());
         let core = journal(&store, &session, &root);
         let busy = locked(&core.catalog);
-        for _ in 0..3 {
-            assert!(core.look_within(Duration::from_millis(20)).unwrap().is_none());
-            assert_eq!(core.pending.load(Relaxed), 1);
-        }
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| core.look_within(std::time::Duration::from_millis(20)).unwrap());
+            assert!(other.join().unwrap().is_none());
+        });
         drop(busy);
-        assert!(core.is_at_rest(Duration::from_secs(60)));
-        assert!(core.look_within(Duration::from_secs(60)).unwrap().is_some());
+        assert!(core.look_within(std::time::Duration::ZERO).unwrap().is_some());
     }
 }
