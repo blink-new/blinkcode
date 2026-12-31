@@ -490,12 +490,18 @@ impl Desk {
             Command::Answer { request_id, answers } => shared.answer_question(&request_id, answers),
             Command::AnswerPlan { request_id, answer } => shared.answer_plan(&request_id, answer),
             Command::SetPermissionMode { mode } => shared.set_mode(mode),
-            Command::SetModel { model } => {
-                lock(&self.host.wanted).model = model;
-                self.take_over_settings();
-                // A call that waits to be sent again goes to the new model now.
-                self.host.shared.try_now();
-            }
+            Command::SetModel { model } => match shared.parts.catalog.find(&model) {
+                Ok(model) => {
+                    lock(&self.host.wanted).model = model;
+                    self.take_over_settings();
+                    // A call that waits to be sent again goes to the new model now.
+                    self.host.shared.try_now();
+                }
+                Err(reason) => {
+                    let text = format!("The model stays as it was. {reason}");
+                    self.host.emit(EventBody::Notice { text });
+                }
+            },
             Command::SetEffort { effort } => {
                 lock(&self.host.wanted).effort = Some(effort);
                 self.take_over_settings();
@@ -597,7 +603,7 @@ impl Desk {
     /// Commands the person ran while nobody works belong to the conversation at once, so they are
     /// also there after a resume. Before the first prompt there is none yet, and they go with it.
     fn take_in_own(&mut self) {
-        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.history.is_empty()) {
+        if let Some(agent) = self.resting.as_mut().filter(|agent| !agent.opening_due) {
             for text in self.host.take_own() {
                 agent.add(Message::user(text));
             }

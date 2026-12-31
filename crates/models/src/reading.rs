@@ -27,6 +27,8 @@ pub(crate) struct Reading {
     pub ready: VecDeque<Item>,
     /// Nothing more comes out of it.
     pub over: bool,
+    /// See the field of [`crate::Dialect`].
+    pub ends_without_reason: bool,
 }
 
 impl Reading {
@@ -38,6 +40,7 @@ impl Reading {
             place,
             ready: VecDeque::new(),
             over: false,
+            ends_without_reason: false,
         }
     }
 
@@ -154,6 +157,10 @@ impl Reading {
     /// Without that reason the answer was cut off, also when nothing reported an error.
     fn stop(&mut self, error: Option<ModelError>) {
         self.over = true;
+        if error.is_none() && self.ends_without_reason && !self.to.is_empty() {
+            // The word can't be wrong, and a finish that is there already stays.
+            self.to.finish("stop").ok();
+        }
         let finished = self.to.close();
         self.ready.extend(self.to.take().into_iter().map(Ok));
         if !finished {

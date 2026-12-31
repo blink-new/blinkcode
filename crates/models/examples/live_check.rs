@@ -77,8 +77,11 @@ async fn answer(client: &Client, request: ModelRequest) -> Result<Answer, ModelE
     let mut answer = Answer::default();
     while let Some(event) = stream.next().await {
         let event = event?;
-        if let ModelEvent::Notice { text } = &event {
-            say(&format!("  notice: {text}"));
+        match &event {
+            ModelEvent::Notice { text } => say(&format!("  notice: {text}")),
+            // With it the gateway names the host that answered.
+            ModelEvent::Start { id: Some(id), .. } => say(&format!("  id: {id}")),
+            _ => {}
         }
         answer.push(&event);
     }

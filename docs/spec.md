@@ -71,7 +71,7 @@ Settings are JSON with comments. A wrong key or value is reported with its line 
 | `protocol` | Shared types | nothing |
 | `api` | Traits | `protocol` |
 | `net` | The one HTTP client: proxy, certificates, redirects, and what to say when the network fails | nothing |
-| `models` | Chat Completions, Responses and Messages clients; model list; a profile for each model | `api`, `net` |
+| `models` | Chat Completions, Responses and Messages clients; model list; [a profile for each model](models.md) | `api`, `net` |
 | `account` | Sign-in, keys, plan, balance, usage of the Blink account | `protocol` |
 | `update` | New versions: telling about one, installing it when asked, going back | `net` |
 | `config` | Settings, policy, trust, instruction files, memory, skills, agents, commands, plugins | `protocol` |
@@ -108,9 +108,9 @@ Everything that talks to the network does it through `net`, so a proxy or a comp
 
 **Plan mode** denies every change, also for agents. The agent shows its plan with `ExitPlanMode`. Yes carries it out in the mode the person picks, and the plan outlives a summary of the conversation. No goes back with the person's words. Without a person nobody can say yes, so a run with `-p` ends with the plan.
 
-**Retries** belong to the engine: up to 10, with jitter, honouring `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
+**Retries** belong to the engine: at least 10 and for at least two minutes, ten without a person, with growing waits and jitter, never shorter than `Retry-After`, shown on screen, and only when no tool of that answer has run. **An interrupted call** still gets a result in the history ("interrupted by the user; may have partly run"), because every model API needs one.
 
-**Answers that aren't one.** An empty answer is asked for twice more. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
+**Answers that aren't one.** An empty answer is asked for four times more, with growing waits, and twice when the model only thought. An answer cut by the output limit is continued up to five times, and a call it cut is never repaired or run. A call written as text is never run; the model is told, twice at most. Announced work or an open to-do list is pushed once, and never after a question. Ten answers in a row without a readable call end the turn.
 
 **Hooks** use the public format of Claude Code: the same events, JSON on standard input, exit codes and JSON answers. They run as commands or web requests, get the person's environment without our keys, and at most 10 minutes, or 30 seconds where the person waits. A hook that says no wins over every rule that says yes; its yes answers a question, and never beats a rule that says no. Hooks at `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PostToolBatch`, `PermissionRequest`, `PermissionDenied`, `Notification`, `Stop`, `StopFailure`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` and `Interrupt` run. A hook that is added or changed while a session runs counts from the next call on; one that came with the project waits for the person's yes first.
 

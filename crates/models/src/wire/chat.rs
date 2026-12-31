@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Call, Decoder, Emitter, Trouble, data_url, is_closed, object, string, tool_schema};
 use crate::{
-    ChosenEffort, ReasoningStyle, Replay,
+    ChosenEffort, Marks, ReasoningStyle, Replay,
     history::{Outcome, Piece, Shown, Turn},
     json::Read,
 };
@@ -52,7 +52,17 @@ pub(super) fn body(call: &Call) -> Map<String, Value> {
             body.insert("parallel_tool_calls".into(), json!(true));
         }
     }
-    body.insert("messages".into(), Value::Array(messages(call)));
+    let mut messages = messages(call);
+    if dialect.chat_cache_marks != Marks::None {
+        if dialect.chat_cache_marks == Marks::Everywhere
+            && let Some(last) =
+                body.get_mut("tools").and_then(Value::as_array_mut).and_then(|all| all.last_mut())
+        {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
+        mark_messages(&mut messages);
+    }
+    body.insert("messages".into(), Value::Array(messages));
     if let Some(limit) = call.output_tokens() {
         body.insert(dialect.max_tokens_field.clone(), json!(limit));
     }
@@ -93,7 +103,13 @@ fn messages(call: &Call) -> Vec<Value> {
     if !call.request.system.trim().is_empty() {
         messages.push(json!({"role": "system", "content": call.request.system}));
     }
+    let mut follows_results = false;
     for turn in call.turns() {
+        let is_user = matches!(turn, Turn::User(_));
+        if is_user && follows_results && call.endpoint.dialect.assistant_after_results {
+            messages.push(json!({"role": "assistant", "content": "Done."}));
+        }
+        follows_results = matches!(turn, Turn::Results(_));
         match turn {
             Turn::System(text) => messages.push(json!({"role": "system", "content": text})),
             Turn::User(shown) => {
@@ -104,6 +120,25 @@ fn messages(call: &Call) -> Vec<Value> {
         }
     }
     messages
+}
+
+/// Marks the system prompt and the end of the last two messages that aren't the model's, which is
+/// where the last request wrote the cache and where this one does.
+fn mark_messages(messages: &mut [Value]) {
+    let is_from =
+        |message: &Value, roles: &[&str]| message.text("role").is_some_and(|role| roles.contains(&role));
+    let first = messages.iter().position(|message| is_from(message, &["system"]));
+    let others = messages.iter().enumerate().rev().filter(|(_, message)| is_from(message, &["user", "tool"]));
+    let places: Vec<usize> = first.into_iter().chain(others.map(|(at, _)| at).take(2)).collect();
+    for at in places {
+        let content = &mut messages[at]["content"];
+        if let Value::String(text) = content {
+            *content = json!([{"type": "text", "text": std::mem::take(text)}]);
+        }
+        if let Some(last) = content.as_array_mut().and_then(|parts| parts.last_mut()) {
+            last["cache_control"] = json!({"type": "ephemeral"});
+        }
+    }
 }
 
 fn content(shown: &[Shown]) -> Value {
@@ -248,10 +283,10 @@ impl<'a> Reasoning<'a> {
         }
         let field = self.field.unwrap_or(default);
         // Some makers refuse a message without the field, even when there was no reasoning.
-        let needed = !self.text.is_empty() || call.profile.replay == Replay::Required;
-        if needed && call.may_send(field) && call.endpoint.dialect.reasoning != ReasoningStyle::None
-            || !self.text.is_empty() && call.may_send(field)
-        {
+        let dialect = &call.endpoint.dialect;
+        let by_profile = call.profile.replay == Replay::Required && dialect.reasoning != ReasoningStyle::None;
+        let required = dialect.reasoning_required.unwrap_or(by_profile);
+        if (required || !self.text.is_empty()) && call.may_send(field) {
             message[field] = Value::String(self.text);
         }
     }

@@ -17,6 +17,7 @@ mod live;
 mod notes;
 pub mod offered;
 mod outputs;
+mod own_models;
 mod parts;
 mod prompt;
 mod provider;
@@ -35,7 +36,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use blinkcode_config::{Config, HeldBack};
 use blinkcode_engine::Session;
-use blinkcode_models::Client;
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -109,7 +109,6 @@ pub struct Assembled {
     pub scratch: Option<TempDir>,
     pub config: Config,
     /// Who answers, for what is worked out before a session goes on.
-    pub client: Client,
     pub model: String,
     /// The same settings, as they are at any moment of the session.
     pub live: Arc<Live>,
@@ -134,7 +133,6 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         notes: notes.into_kept(),
         scratch: saved.scratch,
         config,
-        client: provider.client,
         model: provider.model,
         live,
         held: waits,

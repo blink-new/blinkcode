@@ -4,6 +4,7 @@
 //! before it is ready waits for it.
 
 mod earlier;
+mod effort;
 mod first_start;
 mod folder;
 mod look;
@@ -21,6 +22,7 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_tui::{App, Ended, Inbox, Input, Look, Options, Setup, end_by, run_plain};
 use clap::Args;
+use effort::RealEffort;
 use folder::Folder;
 use serde_json::Value;
 use takeover::Takeover;
@@ -142,11 +144,12 @@ struct Started {
     /// How to come back to it. `None` when it leaves no file.
     id: Option<String>,
     before: Vec<Event>,
-    held_by: Option<Box<dyn FnOnce() -> Held + Send>>,
+    held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     /// What the project would run, and may not yet.
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -157,13 +160,15 @@ struct Started {
 }
 
 async fn start(args: &RunArgs) -> Result<Started, Failure> {
-    let Assembled { session, session_id, start, notes, scratch, config, client, model, live, held, handles } =
+    let Assembled { session, session_id, start, notes, scratch, config, model, live, held, handles } =
         assemble(Request { args, attended: true, has_screen: true }).await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
+    let effort =
+        RealEffort::new(handles.client.clone(), start["model"].as_str().unwrap_or_default(), handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -186,10 +191,11 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         before,
         held_by: handles.held_by,
         held,
+        effort,
         start,
         facts,
         config,
-        client,
+        client: handles.client,
         model,
         _scratch: scratch,
     })
@@ -293,13 +299,15 @@ async fn relay(
         tokio::select! {
             event = now.started.session.next_event() => match event {
                 Some(event) => {
-                    if now.started.facts.event(&event) {
-                        now.tell.send_replace(now.started.facts.clone());
+                    for event in now.started.effort.of(event).into_iter().flatten() {
+                        if now.started.facts.event(&event) {
+                            now.tell.send_replace(now.started.facts.clone());
+                        }
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change);
+                        }
+                        inbox.send(event);
                     }
-                    if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                        inbox.preview(request_id, path, change);
-                    }
-                    inbox.send(event);
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,
