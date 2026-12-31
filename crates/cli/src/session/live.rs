@@ -331,7 +331,7 @@ mod tests {
             let headline = Headline::new(settings, servers.as_ref());
             let count = headline.as_ref().map_or(0, |headline| headline.stands_for) + others;
             headline.into_iter().for_each(|headline| live.begin_with(headline));
-            (0..count).for_each(|number| assert!(live.keeps(&number.to_string())));
+            (0..count).for_each(|number| assert!(live.keeps(&number.to_string(), false)));
             live.news().concat()
         };
         assert_eq!(first(&[], None, 1), "1 note about your set-up · /doctor");
