@@ -18,7 +18,7 @@ mod paying;
 mod preview;
 mod pull_request;
 mod rules_page;
-mod servers;
+pub mod servers;
 mod settings;
 mod status;
 mod takeover;

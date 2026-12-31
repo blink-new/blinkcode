@@ -229,10 +229,14 @@ impl ServerPage {
 }
 
 /// Why a server doesn't work, in a few words. The whole reason stands in its own view.
-fn in_short(why: &str) -> String {
+pub fn in_short(why: &str) -> String {
     const LONGEST: usize = 48;
-    const KNOWN: [(&str, &str); 14] = [
-        ("Check that it's installed and on PATH.", "program not found"),
+    // `Couldn't find "/home/me/bin/uvx". Check that it's installed and on PATH.`
+    if let Some((before, _)) = why.split_once("\". Check that it's installed") {
+        let program = before.rsplit(['"', '/', '\\']).next().unwrap_or_default();
+        return format!("{} isn't installed", text::shorten(program, LONGEST / 2));
+    }
+    const KNOWN: [(&str, &str); 13] = [
         ("Check your connection or verify ", "address not found"),
         ("This computer is offline", "offline"),
         ("Nothing is responding at ", "no response"),
@@ -326,10 +330,15 @@ impl Columns {
         // What a suggested one does says more than its address.
         let is_suggested = other.from.is_empty();
         let about = plain(&other.about);
+        // Beside ticked ones it has to say why it isn't.
+        let explained = match &*other.why_not {
+            "" => target.clone(),
+            why => format!("{}: {target}", plain(why)),
+        };
         let middle = match &problem {
             Some(why) => Line::with_code(why, WARN),
             None if is_suggested => Line::new(&about, SOFT),
-            None => Line::new(&target, if tick { TEXT } else { SOFT }),
+            None => Line::new(&explained, if tick { TEXT } else { SOFT }),
         };
         let (sign, color) = if problem.is_some() {
             ("  ".to_owned(), SOFT)
@@ -460,7 +469,7 @@ mod tests {
         for (why, short) in [
             (
                 "Couldn't find \"/home/me/bin/figma\". Check that it's installed and on PATH.",
-                "program not found",
+                "figma isn't installed",
             ),
             ("api.example.com rejected the request (HTTP 400)", "request rejected (HTTP 400)"),
             (

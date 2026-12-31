@@ -17,7 +17,7 @@ use crate::{
     menu::Item,
     page::{About, Did, Page, Sheet},
     server_page::{Enter, Row, ServerPage},
-    servers::{MoreServers, ServerState},
+    servers::{self, MoreServers, ServerState},
     settings::{Configured, Kept, Settings},
     transcript::Direction,
     usage::{News, Status},
@@ -105,12 +105,7 @@ impl App {
             ("Mode", foot::mode_name(self.mode)),
             ("Sandbox", &sandbox),
         ];
-        let servers = match (self.servers.iter().filter(|server| server.works()).count(), self.servers.len())
-        {
-            (_, 0) => String::new(),
-            (works, all) => format!("{works} of {all} connected"),
-        };
-        usage_look::status(status, &own, &servers, &self.meter, width)
+        usage_look::status(status, &own, &servers::in_words(&self.servers), &self.meter, width)
     }
 
     /// The agent has to look what fills the conversation, and until then the bar is there.

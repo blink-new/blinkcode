@@ -50,6 +50,7 @@ impl Desk {
                 ServerOrder::Restart => self.servers.restart(name).await?,
                 ServerOrder::SignOut => self.servers.sign_out(name).await?,
                 ServerOrder::ApproveTools => self.servers.approve_tools(name).await?,
+                ServerOrder::Remove => self.servers.remove(name).await?,
                 ServerOrder::Approve => return self.approve(name).await,
                 ServerOrder::SignIn => return self.sign_in(name).await,
             }
@@ -58,6 +59,7 @@ impl Desk {
                 ServerOrder::Switch(false) => format!("Disabled {name}"),
                 ServerOrder::Restart => format!("Restarted {name}"),
                 ServerOrder::SignOut => format!("Signed out of {name}"),
+                ServerOrder::Remove => format!("Removed {name}"),
                 _ => format!("Updated tool descriptions for {name}"),
             })
         });
@@ -182,7 +184,7 @@ fn suggested() -> Vec<OtherServer> {
 }
 
 fn other(found: &Elsewhere) -> OtherServer {
-    let Elsewhere { server, tools, is_program, is_plain, has_key, about } = found;
+    let Elsewhere { server, tools, is_program, is_plain, why_not, has_key, about } = found;
     let mut about = about.clone();
     if server.target.contains('…') {
         about.insert(0, "Hidden text may contain a key".into());
@@ -196,12 +198,13 @@ fn other(found: &Elsewhere) -> OtherServer {
         target: server.target.clone(),
         is_program: *is_program,
         is_ticked: *is_plain,
+        why_not: (*why_not).into(),
         about: sentences(&about),
         problem: server.problem.clone(),
     }
 }
 
-fn view(status: ServerStatus, root: &Path) -> Server {
+pub fn view(status: ServerStatus, root: &Path) -> Server {
     let scope = match status.scope {
         Scope::Managed => "company-managed",
         Scope::Session => "for this session",
@@ -247,6 +250,7 @@ fn view(status: ServerStatus, root: &Path) -> Server {
         skipped_tools: status.skipped_tools,
         last_output: status.last_output,
         folder: String::new(),
+        is_leaving: false,
     }
 }
 

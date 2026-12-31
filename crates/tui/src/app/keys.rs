@@ -1847,7 +1847,16 @@ impl App {
                 trust::Outcome::LeaveOff => {}
             },
             (What::Payer(question), choice) => self.answer_payer(&question, choice),
-            (What::Server(server, _), choice) => {
+            (What::Server(mut server, _), choice) => {
+                let page = self.page.take();
+                let is_new = server.order(choice) == Some(ServerOrder::Remove) && !server.is_leaving;
+                if is_new || server.is_leaving && choice == 0 {
+                    server.is_leaving = is_new;
+                    self.open(What::Server(server, 0));
+                    self.page = page;
+                    return;
+                }
+                self.page = page;
                 if let Some(order) = server.order(choice) {
                     self.effects.push(Effect::Server { name: server.name, order });
                 }

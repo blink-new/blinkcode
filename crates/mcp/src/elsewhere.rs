@@ -26,6 +26,8 @@ pub struct Elsewhere {
     /// Taking it needs no thought: it runs nothing here, the person set it up themselves, and its
     /// address can't be listened to.
     pub is_plain: bool,
+    /// Why it isn't, in a few words. Empty when it is.
+    pub why_not: &'static str,
     /// Somebody wrote a key into its entry, which is copied.
     pub has_key: bool,
     /// What else to know, in sentences without an end.
@@ -148,15 +150,18 @@ fn target(definition: &Value) -> Option<String> {
 fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> Elsewhere {
     let config = ServerConfig::parse(&name, &found.definition).ok();
     let mut about = Vec::new();
-    let mut is_plain = false;
+    let mut why_not = "";
     let is_program = match config.as_ref().map(|config| &config.transport) {
         Some(Transport::Http(remote) | Transport::Sse(remote)) => {
-            is_plain = is_safe(&remote.url);
-            if !is_plain && remote.url.starts_with("http://") {
-                about.push("Not encrypted (HTTP)".to_owned());
+            if !is_safe(&remote.url) {
+                why_not = "check its address";
+                if remote.url.starts_with("http://") {
+                    why_not = "not encrypted";
+                    about.push("Not encrypted (HTTP)".to_owned());
+                }
             }
             if let Some(command) = &remote.headers_helper {
-                is_plain = false;
+                why_not = "runs a command here";
                 let command = blinkcode_config::hide_secrets(command);
                 about.push(format!("Runs a local command to get request headers: {command}"));
             }
@@ -167,9 +172,13 @@ fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> 
                 let names: Vec<&str> = launch.env.keys().map(String::as_str).collect();
                 about.push(format!("This server receives these environment variables: {}", names.join(", ")));
             }
+            why_not = "runs on this computer";
             true
         }
-        None => false,
+        None => {
+            why_not = "can't be read";
+            false
+        }
     };
     let mut missing = Vec::new();
     change_texts(&found.definition, &mut |text| {
@@ -177,27 +186,28 @@ fn offer(found: Found, name: String, places: &Places, variables: &Variables) -> 
         String::new()
     });
     if let Some(why) = missing.first() {
-        is_plain = false;
+        why_not = "can't start yet";
         about.push(format!("Can't start yet: {why}"));
     }
     if found.scope == Scope::Local {
         // In the home folder the person's own files lie in the project, too.
         let is_of_project = found.file != places.home.join(".claude.json");
         if is_of_project {
-            is_plain = false;
+            why_not = "from this project's files";
             about.push("Defined in this project's files".to_owned());
         } else {
             about.push("Only for this project".to_owned());
         }
     }
     if !is_name(&name, &found.name) {
-        is_plain = false;
+        why_not = "renamed";
         about.push(format!("Renamed because another server is named {}", found.name));
     }
     Elsewhere {
         tools: vec![found.tool],
         is_program,
-        is_plain,
+        is_plain: why_not.is_empty(),
+        why_not,
         has_key: has_keys(&found.definition),
         about,
         server: Found { name, ..found },
@@ -215,6 +225,7 @@ fn without_use(mut found: Found) -> Elsewhere {
         tools: vec![found.tool],
         is_program: false,
         is_plain: false,
+        why_not: "",
         has_key: false,
         about: Vec::new(),
         server: found,
