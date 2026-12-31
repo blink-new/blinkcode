@@ -307,6 +307,21 @@ mod tests {
         assert!(meter.reserve(&info(3.0, 15.0), 190_000, 180_000).await.is_ok(), "cached tokens are cheaper");
     }
 
+    /// Whoever broke while counting may have left something out, so nothing more is spent.
+    #[tokio::test]
+    async fn nothing_is_spent_after_a_break_in_the_counting() {
+        let meter = Meter::new(dollars_limit(1.0), Spent::default());
+        let broken = Arc::clone(&meter);
+        std::thread::spawn(move || {
+            let _state = broken.state.lock().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        let error = meter.reserve(&info(3.0, 15.0), 100, 0).await.err().unwrap();
+        assert!(error.starts_with("Nobody knows any more what was spent"), "{error}");
+    }
+
     /// MODEL-258, AGENT-182
     #[tokio::test]
     async fn parallel_agents_never_pass_the_limit_together() {

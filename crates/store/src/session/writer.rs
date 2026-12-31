@@ -777,6 +777,29 @@ mod tests {
         reader.records(0..reader.len()).unwrap().iter().map(|r| r.seq).collect()
     }
 
+    /// Half an event may be there after a break, so nothing is written behind it, and the person
+    /// hears why. What was saved can be read, and the next program goes on.
+    #[test]
+    fn nothing_is_written_after_a_break_in_the_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let writer = SessionWriter::create(paths.clone(), Header::unknown(paths.id()), None).unwrap();
+        assert_eq!(writer.append(None, note("before")).unwrap().unsaved, None);
+        let shared = Arc::clone(&writer.inner.shared);
+        std::thread::spawn(move || {
+            let _state = shared.state.lock().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        assert!(writer.append(None, note("after")).is_err());
+        assert!(writer.unsaved().unwrap().reason.contains("a mistake in Blink Code"));
+        drop(writer);
+        assert_eq!(numbers(&paths), [1]);
+        let next = SessionWriter::resume(paths.clone(), None).unwrap();
+        assert_eq!(next.append(None, note("later")).unwrap().event.seq, 2);
+    }
+
     /// STATE-017, STATE-139, STATE-140, STATE-141, STATE-142, STATE-163, STATE-192, AGENT-278: full at any byte, then free again.
     #[test]
     fn a_full_disk_loses_nothing() {

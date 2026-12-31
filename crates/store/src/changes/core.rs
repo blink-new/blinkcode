@@ -1639,6 +1639,27 @@ mod tests {
         Kept { state, extra: Extra::default() }
     }
 
+    /// After a break in the middle of a change no other is made. The next program opens the journal
+    /// anew and goes on.
+    #[test]
+    fn no_file_is_changed_after_a_break_in_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        fs::write(root.join("a"), "old").unwrap();
+        let core = journal(&store, &session, &root);
+        let broken = Arc::clone(&core);
+        std::thread::spawn(move || {
+            let _alone = broken.alone().unwrap();
+            panic!("on purpose");
+        })
+        .join()
+        .unwrap_err();
+        let error = core.alone().err().unwrap().to_string();
+        assert!(error.contains("a mistake in Blink Code broke off a change of files"), "{error}");
+        drop(core);
+        assert!(journal(&store, &session, &root).alone().is_ok());
+    }
+
     /// STATE-011, STATE-059, STATE-113: stopped at any point, a change is whole or not there.
     #[test]
     fn a_change_that_a_crash_cut_off_is_taken_back_or_finished() {
