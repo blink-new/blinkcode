@@ -39,7 +39,9 @@ async fn a_turn_ends_when_the_work_does() {
         let ended = stage.run(&["-p", "go"]).await;
         assert_eq!((ended.code, stage.asked().len()), (Some(0), requests), "{name}: {}", ended.stderr);
         if name == "open list" {
-            assert!(last_text(&stage.asked()[2]).contains("open items: Test it"));
+            let pushed = last_text(&stage.asked()[2]);
+            assert!(pushed.contains("open items: Test it"));
+            assert!(pushed.contains("Do nothing that the person didn't ask for"), "{pushed}");
         }
     }
 }

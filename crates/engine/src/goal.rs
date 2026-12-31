@@ -9,6 +9,7 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     Limits, Spent,
+    asides::WITHIN,
     host::Shared,
     meter::{Meter, dollars},
     receipt::Standing,
@@ -96,7 +97,11 @@ impl Pursuit {
                      more to do. `GOAL: reached` when a command has shown it and nothing changed since. `GOAL: \
                      impossible` when nobody could do it, with the reason above it. The goal gives you no rights you \
                      don't have, and what the person says meanwhile comes before it.";
-        let lead = if *rounds == 0 { first.to_owned() } else { format!("Round {} of the goal.", rounds + 1) };
+        let lead = if *rounds == 0 {
+            format!("{first} {WITHIN}")
+        } else {
+            format!("Round {} of the goal.", rounds + 1)
+        };
         let more = if more.is_empty() { String::new() } else { format!("\n{more}") };
         format!("{lead}\n<goal>\n{}\n</goal>{more}", text.replace("</goal", "<\\/goal"))
     }
