@@ -10,7 +10,14 @@ use std::{
 };
 
 use super::inbox::{Inbox, Message};
-use crate::{app::RESULTS, beside::Beside, changes::Since, commands::Choice, fuzzy, trust::Trusted};
+use crate::{
+    app::RESULTS,
+    beside::Beside,
+    changes::Since,
+    commands::{Choice, SessionReply, SessionWish},
+    fuzzy,
+    trust::Trusted,
+};
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
 pub trait Host: Send + Sync {
@@ -37,6 +44,11 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
+    /// Something about the session on the screen as a whole. The error is for the person.
+    fn session(&self, _wish: &SessionWish) -> Result<SessionReply, String> {
+        Err("There are no sessions here".into())
+    }
+
     /// Names and values for `/status` that the screen doesn't know itself. Must not wait for
     /// the network.
     fn status(&self) -> Vec<(String, String)> {
@@ -57,6 +69,8 @@ pub trait Host: Send + Sync {
     fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
         Err("there is no place for them here".into())
     }
+    /// The terminal came to the front, or went behind another window. Not every terminal says so.
+    fn in_front(&self, _is_front: bool) {}
 
     /// Keep a setting of the screen, such as `screen.theme`, for every session from now on.
     fn save(&self, _key: &str, _value: &str) -> Result<(), String> {

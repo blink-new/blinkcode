@@ -196,6 +196,23 @@ impl App {
         let count = rows.len().min(limit);
         let skipped = (row + 1).saturating_sub(count).min(rows.len() - count);
         let top = bottom.saturating_sub(count + 1);
+        if self.draft.is_own() {
+            // Where it runs and what can't be seen of it are known before Enter.
+            let folder = self.command_folder.as_ref().map(|folder| {
+                let folder = text::exact(&folder.display().to_string()).into_owned();
+                format!("Runs in {}", text::shorten_middle(&folder, place.width.saturating_sub(10)))
+            });
+            let away = rows.len() - count;
+            let away = (away > 0).then(|| format!("{away} more rows of it are above or below"));
+            let facts = folder.into_iter().chain(away).collect::<Vec<_>>().join("   ");
+            screen.put(
+                place.left,
+                bottom.saturating_sub(1),
+                place.right,
+                &text::shorten(&facts, place.width),
+                WARN,
+            );
+        }
         for (at, row) in rows.iter().skip(skipped).take(count).enumerate() {
             screen.put_line(place.left, top + at, place.right, &row.line);
         }
@@ -411,8 +428,14 @@ impl App {
         if self.agent_list.is_some() {
             return self.draw_agents(screen, place, height);
         }
-        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
-            let armed = self.panel_is_armed() && self.draft.is_empty();
+        let armed = self.panel_is_armed() && self.draft.is_empty();
+        if let Some(Panel { what: What::Takeover(_, Some(shown)), .. }) = &mut self.panel {
+            for (at, line) in shown.rows(place.width, height).iter().enumerate() {
+                screen.put_line(place.left, at, place.right, line);
+            }
+            return;
+        }
+        if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
             screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);

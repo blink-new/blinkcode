@@ -56,9 +56,13 @@ struct Ignored {
 
 impl Ignored {
     fn folder(&self, path: &Path) -> bool {
+        self.matches(path, true)
+    }
+
+    fn matches(&self, path: &Path, is_folder: bool) -> bool {
         let mut at = Some(self);
         while let Some(level) = at {
-            match level.here.matched(path, true) {
+            match level.here.matched(path, is_folder) {
                 Match::Ignore(_) => return true,
                 Match::Whitelist(_) => return false,
                 Match::None => at = level.above.as_deref(),
@@ -120,6 +124,21 @@ pub(crate) fn walk(roots: &[PathBuf], limits: &ChangeLimits, known_large: &HashS
     let mut walked = walk.run(jobs);
     walked.found.extend(top);
     walked
+}
+
+/// Whether an ignore file of the project names this file or a folder it is in.
+pub(super) fn is_ignored(root: &Path, path: &Path) -> bool {
+    let Ok(inside) = path.strip_prefix(root) else { return false };
+    let mut folder = root.to_path_buf();
+    let mut ignored = ignore_files(root, above(root));
+    for part in inside.parent().into_iter().flat_map(Path::iter) {
+        folder.push(part);
+        if ignored.folder(&folder) {
+            return true;
+        }
+        ignored = ignore_files(&folder, Some(ignored));
+    }
+    ignored.matches(path, false)
 }
 
 /// The ignore files of the repository around a folder that is only a part of it.

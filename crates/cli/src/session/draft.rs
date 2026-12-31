@@ -7,13 +7,12 @@ use blinkcode_engine::{
     Compaction, Limits, Parts, PermissionCheck, Permissions, ReviewOptions, SessionOptions, Verdict,
 };
 use blinkcode_protocol::{Masker, RuleScope};
-use blinkcode_store::ChangeLimits;
 use blinkcode_tools::ToolOptions;
 use serde_json::{Value, json};
 
 use super::{
     Failure, Ground, around, extensions, facts, failed,
-    files::ProjectFiles,
+    files::{ProjectFiles, change_limits, clean_in_background},
     parts::{Log, Models},
     prompt, rules, servers, stand_ins, start, tools,
 };
@@ -59,8 +58,9 @@ impl Draft {
         let client = provider.client.clone();
         let journal = saved
             .store
-            .journal(&saved.writer, ground.roots.clone(), ChangeLimits::default())
+            .journal(&saved.writer, ground.roots.clone(), change_limits(&settings.sessions))
             .map_err(failed)?;
+        clean_in_background(&saved.store, &settings.sessions);
         let parts = Parts::new(
             Arc::new(client.clone()),
             Arc::new(Models { client, settings: settings.models.clone() }),

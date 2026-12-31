@@ -5,10 +5,9 @@ use std::path::PathBuf;
 
 use blinkcode_protocol::{
     Command, Decision, Effort, Event, EventBody, Part, PermissionMode, Receipt, RewindPlan, Takeover,
-    ToolContent, event::TurnOutcome,
+    event::TurnOutcome,
 };
 use serde::Deserialize;
-use serde_json::Value;
 
 mod agent_keys;
 mod clicking;
@@ -31,7 +30,7 @@ use crate::{
     attach::{self, Dropped},
     beside::{Beside, Who},
     changes::{self, Since},
-    commands::{self, CustomCommand},
+    commands::{self, CustomCommand, SessionReply, SessionWish},
     composer::Composer,
     diff::Diff,
     format, fuzzy,
@@ -294,6 +293,8 @@ pub enum Effect {
     },
     /// Find out what changed in the folder; answer with [`App::show_changes`].
     Changes(Since),
+    /// Do this with the session as a whole; answer with [`App::session_replied`].
+    Session(SessionWish),
     /// Collect what is known about this session; answer with [`App::show_status`].
     Status,
     /// Give an action this key from now on; answer with [`App::set_shortcuts`].
@@ -333,7 +334,8 @@ struct Panel {
 }
 
 enum What {
-    Takeover(Takeover),
+    /// The card, and over it what would be sent when the person asked for that.
+    Takeover(Box<Takeover>, Option<takeover::Shown>),
     Undo(RewindPlan),
     Trust(trust::Question),
 }
@@ -342,7 +344,7 @@ impl What {
     /// How many answers it has.
     fn count(&self) -> usize {
         match self {
-            Self::Takeover(_) => 3,
+            Self::Takeover(..) => 3,
             Self::Undo(plan) => undo::choices(plan).len(),
             Self::Trust(question) => question.choices().len(),
         }
@@ -478,9 +480,20 @@ impl App {
                     preview: None,
                 });
             }
-            EventBody::TakeoverFound { takeover } => self.open(What::Takeover(takeover)),
             // Whoever went on writing after `u` never meant undo.
             EventBody::RewindPlanned { .. } if self.asked_with_u && !self.draft.is_empty() => {}
+            // Whoever has begun something else isn't asked any more.
+            EventBody::TakeoverFound { takeover } if self.turn.is_none() && self.panel.is_none() => {
+                self.open(What::Takeover(Box::new(takeover), None));
+            }
+            EventBody::TakeoverFound { .. } => {}
+            EventBody::TakeoverShown { shown: text } => {
+                if let Some(Panel { what: What::Takeover(offer, shown), .. }) = &mut self.panel
+                    && offer.id == text.id
+                {
+                    *shown = Some(takeover::Shown::new(text));
+                }
+            }
             EventBody::RewindPlanned { plan } => self.open(What::Undo(plan)),
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
                 let agent = self.asker(event.agent_id);
@@ -585,6 +598,9 @@ impl App {
                 (self.mode, self.mode_is_known) = (permission_mode, true);
             }
             EventBody::TurnStarted { .. } => {
+                if matches!(self.panel, Some(Panel { what: What::Takeover(..), .. })) {
+                    self.panel = None;
+                }
                 self.turn = Some(Turn { since: now, heard: now, is_stopping: false, retry: None });
                 self.tokens_this_turn = 0;
             }
@@ -626,12 +642,6 @@ impl App {
                 self.own_finished(&id, how, exit_code, &output, duration_ms);
             }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
-                let kind = display.as_ref().and_then(|display| display.get("kind")).and_then(Value::as_str);
-                for content in result.content.iter().filter(|_| kind == Some("command")) {
-                    if let ToolContent::Text { text } = content {
-                        self.went_to(text);
-                    }
-                }
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
             }
             EventBody::Retrying { attempt, max_attempts, delay_ms, reason, .. } => {
@@ -897,6 +907,21 @@ impl App {
                 self.say(&said);
             }
             Err(why) => self.say(&format!("Still off: {why}")),
+        }
+    }
+
+    /// Go on with another session, or with a new one. This one stays open while it isn't finished.
+    pub(crate) fn go(&mut self, session: Option<String>) {
+        self.effects.push(Effect::Switch(session));
+    }
+
+    /// What came of something about the session as a whole.
+    pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
+        match reply {
+            Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Said(words)) => self.say(&words),
+            Err(why) if why.contains('\n') => self.transcript.page(&why),
+            Err(why) => self.say(&why),
         }
     }
 

@@ -84,8 +84,17 @@ fn a_command_stays_one_wherever_the_draft_goes() {
 #[test]
 fn a_paste_is_text_and_never_hides_what_will_run() {
     let mut person = Person::new();
-    person.app.input(Input::Paste("!rm -rf x".into()));
-    assert!(person.screen().contains("› !rm -rf x"));
+    // Into the command line, visibly, and nothing more: only Enter runs it.
+    person.app.input(Input::Paste("!rm -rf x\nrm -rf y\n".into()));
+    let screen = person.screen();
+    assert!(screen.contains("! rm -rf x") && screen.contains("rm -rf y"), "{screen}");
+    assert!(started(&mut person).is_empty());
+    person.press(Code::Enter);
+    assert_eq!(started(&mut person)[0].1, "rm -rf x\nrm -rf y");
+    // In the middle of a prompt it is a letter like any other.
+    typed(&mut person, "look at ");
+    person.app.input(Input::Paste("!important".into()));
+    assert!(person.screen().contains("› look at !important"));
     person.press(ctrl('u'));
     typed(&mut person, "!");
     let long: Vec<String> = (0..12).map(|n| format!("echo {n}")).collect();
@@ -95,6 +104,22 @@ fn a_paste_is_text_and_never_hides_what_will_run() {
     assert!(screen.contains("echo 0") && screen.contains("echo 11"), "{screen}");
     person.app.input(Input::Paste("x".repeat(20_000)));
     assert!(person.screen().contains("too long for a command"));
+}
+
+/// What runs is what was on the screen: nothing invisible, and nothing beyond its edge unsaid.
+#[test]
+fn nothing_in_a_command_is_hidden() {
+    let mut person = Person::new();
+    person.app.input(Input::Paste("!echo safe\u{200b}\u{202e}; rm x".into()));
+    person.press(Code::Enter);
+    assert!(person.screen().contains("can't be seen"), "{}", person.screen());
+    assert!(started(&mut person).is_empty());
+    person.press(Code::Enter);
+    assert_eq!(started(&mut person)[0].1, "echo safe; rm x");
+    let long: Vec<String> = (0..40).map(|n| format!("echo {n}")).collect();
+    person.app.input(Input::Paste(format!("!{}", long.join("\n"))));
+    let screen = person.screen();
+    assert!(screen.contains("32 more rows of it are above or below"), "{screen}");
 }
 
 /// Keys the terminal sends at once are how some terminals paste. Enter among them runs nothing.

@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, Command, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -106,7 +106,7 @@ pub trait Files: Send + Sync {
     fn for_agent(&self, agent_id: Option<&str>) -> Arc<dyn FileJournal>;
 
     /// Called before a command runs that may write. `None` when it can't be watched.
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>>;
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>>;
 
     /// What this session changed since just before an event.
     fn changed_since(&self, event: u64) -> FileCount;
@@ -309,6 +309,12 @@ pub trait SessionLog: Send + Sync {
     /// Why some events are only in memory at the moment, after trying once more to save them.
     /// No paid call is made while there is a reason.
     fn unsaved(&self) -> Option<String>;
+
+    /// What the person said to this session from another window since the last time. Asked about
+    /// once a second.
+    fn messages(&self) -> Vec<Command> {
+        Vec::new()
+    }
 }
 
 /// Numbers events and keeps nothing, for a run that leaves no session behind.

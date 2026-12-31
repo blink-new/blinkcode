@@ -61,6 +61,8 @@ pub struct ListQuery {
     pub archived: bool,
     /// List what can still be brought back instead.
     pub deleted: bool,
+    /// Only copies of this session.
+    pub forked_from: Option<SessionId>,
     /// 0 means 50.
     pub limit: usize,
     /// [`Page::next`] of the page before.
@@ -375,6 +377,14 @@ impl Index {
         Ok(())
     }
 
+    /// One session, from here or else from its file.
+    pub fn summary(&self, paths: &Paths) -> Option<SessionSummary> {
+        let known = self.known(paths.id()).ok().flatten();
+        // Only what was added since the index was written is read.
+        let now = read_session(paths, known.as_ref()).map(|read| read.summary);
+        now.or(known.map(|known| known.summary))
+    }
+
     pub fn remove(&self, id: &SessionId) -> Result<()> {
         self.with(|db| {
             let transaction = db.transaction()?;
@@ -496,6 +506,9 @@ impl Index {
                 add("used <= ?", Box::new(number(used)));
                 add(&format!("(used < {} OR key < ?)", number(used)), Box::new(number(key)));
             }
+            if let Some(id) = &query.forked_from {
+                add("forked_from = ?", Box::new(id.to_string()));
+            }
             wanted.push(if query.deleted { "deleted IS NOT NULL" } else { "deleted IS NULL" }.into());
             if !query.deleted {
                 wanted.push(format!("archived = {}", i64::from(query.archived)));
@@ -542,6 +555,7 @@ impl Index {
                 && summary.deleted_at.is_some() == query.deleted
                 && (query.deleted || summary.archived == query.archived)
                 && query.tag.as_ref().is_none_or(|tag| summary.tags.contains(tag))
+                && query.forked_from.as_ref().is_none_or(|id| summary.forked_from.as_ref() == Some(id))
                 && query.title.as_ref().is_none_or(|part| title.contains(&part.to_lowercase()));
             if wanted {
                 page.sessions.push(summary.shown());

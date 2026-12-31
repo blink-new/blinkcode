@@ -43,7 +43,7 @@ impl Store {
         &self.data
     }
 
-    fn sessions(&self) -> PathBuf {
+    pub(crate) fn sessions(&self) -> PathBuf {
         self.data.join("sessions")
     }
 
@@ -81,6 +81,21 @@ impl Store {
             .chain(project::folders(&self.sessions()).iter().map(place))
             .find(|paths| fs::symlink_metadata(paths.log()).is_ok_and(|meta| meta.is_file()))
             .ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
+    }
+
+    /// The copies that were made of a session, the last used first.
+    pub fn forks(&self, id: &SessionId) -> Result<Vec<Fork>> {
+        let query = ListQuery { forked_from: Some(id.clone()), limit: 200, ..ListQuery::default() };
+        let forks = self.list(&query)?.sessions.into_iter().map(|session| {
+            let origin = self.read(&session.id).ok().and_then(|reader| reader.header().forked_from.clone());
+            Fork { at: origin.map_or(0, |origin| origin.seq), session }
+        });
+        Ok(forks.collect())
+    }
+
+    /// One session as lists show it.
+    pub fn summary(&self, id: &SessionId) -> Result<SessionSummary> {
+        self.index.summary(&self.locate(id)?).ok_or_else(|| StoreError::NoSuchSession(id.to_string()))
     }
 
     fn change(&self, id: &SessionId, change: impl FnOnce(&mut meta::Meta)) -> Result<()> {
@@ -474,6 +489,14 @@ fn copy_events(
     })?;
     fsio::sync_dir(&path);
     Ok(())
+}
+
+/// A copy of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fork {
+    pub session: SessionSummary,
+    /// The last event of the original that it has.
+    pub at: u64,
 }
 
 #[derive(Debug, Clone)]

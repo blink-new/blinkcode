@@ -370,7 +370,7 @@ async fn shortcuts_of_ones_own() {
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
     terminal.press(Key::Ctrl('b')).unwrap();
-    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.wait_for("No other agents or sessions are at work").unwrap();
 }
 
 /// One black point, as any program would save it.

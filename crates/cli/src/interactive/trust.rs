@@ -31,6 +31,12 @@ impl Waiting {
         shown
     }
 
+    /// The session on the screen. Nothing before it has started.
+    pub fn session_id(&self) -> Option<String> {
+        let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.as_ref()?.start["session_id"].as_str().map(str::to_owned)
+    }
+
     /// What `/status` says. Nothing before the session has started.
     pub fn status(&self) -> Vec<(String, String)> {
         let waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);

@@ -3,29 +3,35 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
 use blinkcode_config::Paths;
 use blinkcode_models::{Catalog, Endpoint, ModelInfo};
-use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
-use blinkcode_tui::{Choice, Host, Since, Trusted};
+use blinkcode_store::{ListQuery, LiveList, LiveSession, SearchQuery, SessionState, SessionSummary, Store};
+use blinkcode_tui::{Beside, Choice, Group, Host, SessionReply, SessionWish, Since, Trusted, Who};
 use ignore::WalkBuilder;
 
 use super::{changes, look, trust::Waiting};
-use crate::models;
+use crate::{models, presence, sessions};
 
 /// Files are handed over in pieces of this size, so that the first ones can be shown early.
 const PIECE: usize = 2_000;
 
+/// So many sessions the list shows, those of other windows included.
+const LISTED: usize = 30;
+
 pub struct Folder {
     path: PathBuf,
     waiting: Waiting,
+    /// What was read of the other sessions, so that each look reads only what is new.
+    live: Mutex<Option<LiveList>>,
 }
 
 impl Folder {
     pub fn new(path: PathBuf, waiting: Waiting) -> Self {
-        Self { path, waiting }
+        Self { path, waiting, live: Mutex::default() }
     }
 
     /// `~/code/orders`
@@ -40,6 +46,12 @@ impl Folder {
 
     pub fn branch(&self) -> Option<String> {
         branch(&self.path)
+    }
+
+    fn open_live(&self) -> Option<LiveList> {
+        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
+        let project = store.project(&self.path).ok()?.id;
+        Some(store.live(Some(project)))
     }
 }
 
@@ -57,6 +69,10 @@ pub fn branch(path: &Path) -> Option<String> {
 }
 
 impl Host for Folder {
+    fn in_front(&self, is_front: bool) {
+        presence::TERMINAL.set(is_front);
+    }
+
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();
@@ -116,6 +132,20 @@ impl Host for Folder {
         look::replace(&file, text).map_err(|error| error.to_string())
     }
 
+    fn stored(&self) -> Vec<Beside> {
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.is_none() {
+            *live = self.open_live();
+        }
+        // A list that can't be read is an empty one, and the session goes on.
+        let sessions = live.as_mut().and_then(|live| live.look(LISTED).ok()).unwrap_or_default();
+        sessions.into_iter().filter(|session| !session.summary.title.is_empty()).map(beside).collect()
+    }
+
+    fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
+        sessions::fulfil(wish, self.waiting.session_id().as_deref(), &self.path)
+    }
+
     fn status(&self) -> Vec<(String, String)> {
         self.waiting.status()
     }
@@ -153,6 +183,26 @@ const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
+fn beside(session: LiveSession) -> Beside {
+    let LiveSession { summary, state, line, since, is_open, .. } = session;
+    Beside {
+        who: Who::Stored(summary.id.to_string()),
+        title: summary.title,
+        state: match state {
+            SessionState::NeedsYou if is_open => Group::NeedsYou,
+            SessionState::Works if is_open => Group::Working,
+            SessionState::Stopped if is_open => Group::Failed,
+            _ if is_open => Group::Done,
+            _ => Group::Earlier,
+        },
+        line,
+        since: since.filter(|_| is_open).unwrap_or(summary.used_at),
+        dollars: summary.usd,
+        is_new: false,
+        is_elsewhere: is_open,
+    }
+}
+
 fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     let mut detail = ago(now.saturating_sub(session.used_at));
@@ -164,7 +214,7 @@ fn earlier(session: &SessionSummary, said: Option<&str>) -> Choice {
     Choice { value: session.id.to_string(), label: Some(session.title.clone()), detail, is_blind: false }
 }
 
-fn ago(ms: u64) -> String {
+pub fn ago(ms: u64) -> String {
     let minutes = ms / 60_000;
     let (count, what) = match minutes {
         0 => return "just now".into(),

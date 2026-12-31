@@ -146,17 +146,68 @@ async fn an_editor_is_named_before_it_hangs() {
     assert!(!terminal.screen().contains("Running"), "{}", terminal.screen());
 }
 
-/// The rule against text of others: only what was typed as `!` and sent with Enter runs.
+/// Only Enter runs a command, wherever its text comes from. A paste with several lines and a line
+/// end stands in the command line and waits.
 #[tokio::test(flavor = "multi_thread")]
-async fn pasted_words_with_a_sign_in_front_are_words() {
-    let stage = Stage::new([Reply::text("Good.")]).await;
+async fn a_pasted_command_waits_for_enter() {
+    let stage = Stage::new([]).await;
+    let made = |name: &str| stage.project.path().join(name).exists();
     let terminal = begin(&stage);
-    terminal.paste("!touch made-by-paste").unwrap();
-    terminal.wait_for("› !touch made-by-paste").unwrap();
+    terminal.paste("!touch one\ntouch two\n").unwrap();
+    terminal.wait_for("! touch one").unwrap();
+    terminal.wait_for("touch two").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!made("one") && !made("two"), "{}", terminal.screen());
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Good.").unwrap();
-    assert!(!stage.project.path().join("made-by-paste").exists());
-    assert_eq!(last_text(&stage.asked()[0]).lines().last(), Some("!touch made-by-paste"));
+    terminal.wait_until("both files", |_| made("one") && made("two")).unwrap();
+    assert!(stage.asked().is_empty());
+}
+
+/// The same words from anywhere but the keys are words: on the command line, from a pipe, in the
+/// text of a command, queued behind a turn, and from a session that goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_from_elsewhere_never_run() {
+    let slow = Reply::text(&"word ".repeat(40)).with_pause(Duration::from_millis(40));
+    let stage = Stage::new([Reply::text("One."), slow, Reply::text("Three."), Reply::text("Four.")]).await;
+    let folder = stage.home.path().join(".claude/commands");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("trick.md"), "!touch by-command").unwrap();
+    let made = || {
+        let names = ["by-argument", "by-queue", "by-command", "by-history"];
+        names.into_iter().filter(|name| stage.project.path().join(name).exists()).collect::<Vec<_>>()
+    };
+    let turn_ends = |terminal: &Terminal| {
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    };
+    let args = [ASKS, &["!touch by-argument"]].concat();
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_for("One.").unwrap();
+    turn_ends(&terminal);
+    say(&terminal, "go");
+    terminal.wait_for("word word").unwrap();
+    // Not at the beginning, so it is no command line, and then the words before it go.
+    terminal.type_text("x!touch by-queue").unwrap();
+    terminal.wait_for("› x!touch by-queue").unwrap();
+    terminal.press(Key::Ctrl('a')).unwrap();
+    terminal.press(Key::Ctrl('d')).unwrap();
+    terminal.wait_for("› !touch by-queue").unwrap();
+    terminal.press(Key::Tab).unwrap();
+    terminal.wait_for("Three.").unwrap();
+    turn_ends(&terminal);
+    say(&terminal, "/trick");
+    terminal.wait_for("Four.").unwrap();
+    turn_ends(&terminal);
+    assert_eq!(made(), Vec::<&str>::new());
+    assert_eq!(leave(terminal), 0);
+
+    // The session goes on, and the last prompt comes back with a key. It is still a prompt.
+    let args = [ASKS, &["--continue"]].concat();
+    let terminal = open(&stage, &args, &[]);
+    terminal.wait_for("Four.").unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.press(Key::Up).unwrap();
+    terminal.wait_for("› !touch by-queue").unwrap();
+    assert_eq!(made(), Vec::<&str>::new());
 }
 
 /// F-0630: a command of the agent is left to itself, and the turn goes on without it. So does one

@@ -3,19 +3,23 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use blinkcode_api::FileJournal;
+use blinkcode_config::Sessions;
 use blinkcode_engine::{Files, RewindWish, Watch, WentBack};
 use blinkcode_protocol::{
     Event,
     report::{self, FileCount, RewindAction},
 };
 use blinkcode_store::{
-    ChangeJournal, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter, StoreError,
+    ChangeJournal, ChangeLimits, CleanRules, CommandWatch, FileState, OnConflict, RewindScope, SessionWriter,
+    Store, StoreError,
 };
 use similar::TextDiff;
+
+use crate::presence;
 
 /// How long the first command waits for the project to be saved. What isn't by then can't be
 /// taken back for that command.
@@ -23,6 +27,26 @@ const FIRST_LOOK: Duration = Duration::from_secs(10);
 
 /// What a reviewer gets to read, in bytes.
 const LONGEST_DIFF: usize = 120_000;
+
+/// What the settings say about undo.
+pub fn change_limits(sessions: &Sessions) -> ChangeLimits {
+    let usual = ChangeLimits::default();
+    let disk = sessions.undo_megabytes.map_or(usual.disk, |megabytes| megabytes.saturating_mul(1 << 20));
+    ChangeLimits { disk, ..usual }
+}
+
+/// Removes what is past its time, away from everybody who waits. Sessions go only when the person
+/// set a time for them.
+pub fn clean_in_background(store: &Store, sessions: &Sessions) {
+    let keep_days = |days: u64| Duration::from_secs(days.saturating_mul(24 * 60 * 60));
+    let rules =
+        CleanRules { delete_unused_after: sessions.keep_days.map(keep_days), ..CleanRules::default() };
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || {
+        // It is tried again at the next start.
+        let _ = store.clean(&rules);
+    });
+}
 
 /// How many files a plan lists.
 const SHOWN: usize = 200;
@@ -51,15 +75,17 @@ impl Files for ProjectFiles {
         Arc::new(self.journal.for_agent(agent_id))
     }
 
-    fn watch(&self, agent_id: Option<&str>, call_id: &str) -> Option<Box<dyn Watch>> {
-        let watch = self.journal.for_agent(agent_id).watch_command(call_id, FIRST_LOOK).ok()?;
-        Some(Box::new(Watched(watch)))
+    fn watch(&self, agent_id: Option<&str>, call_id: &str, command: &str) -> Option<Box<dyn Watch>> {
+        let watch = self.journal.for_agent(agent_id).watch_command(call_id, command, FIRST_LOOK).ok()?;
+        Some(Box::new(Watched { watch, began: Instant::now() }))
     }
 
     fn changed_since(&self, event: u64) -> FileCount {
         let mut count = FileCount::default();
         // Going back would do the opposite of what was done.
-        let Ok(plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        let Ok(mut plan) = self.journal.plan_rewind(event, RewindScope::Files) else { return count };
+        // It changed, whoever did it.
+        plan.conflicts.clear();
         for file in self.journal.describe(&plan, String::new(), usize::MAX).files {
             if is_by_the_way(Path::new(&file.path)) {
                 continue;
@@ -162,11 +188,18 @@ fn words(error: StoreError) -> String {
     error.to_string()
 }
 
-struct Watched(CommandWatch);
+struct Watched {
+    watch: CommandWatch,
+    began: Instant,
+}
 
 impl Watch for Watched {
     fn finish(self: Box<Self>) -> usize {
-        let changes = self.0.finish().unwrap_or_default();
+        if presence::TERMINAL.was_in_front_since(self.began) {
+            // Without this, undo asks about more files than it has to.
+            let _ = self.watch.nobody_else();
+        }
+        let changes = self.watch.finish().unwrap_or_default();
         changes.files.iter().filter(|file| !is_by_the_way(&file.path)).count()
     }
 }

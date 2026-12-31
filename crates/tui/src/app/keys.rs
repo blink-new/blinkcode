@@ -5,7 +5,7 @@ use blinkcode_protocol::report::FileCount;
 
 use crate::{
     ask::Done,
-    commands::{Asked, BUILTINS},
+    commands::{Asked, BUILTINS, SessionWish},
     history::Earlier,
     input::{Mouse, MouseKind},
     menu::{Item, Kind, Menu},
@@ -119,6 +119,14 @@ impl App {
             self.is_command = false;
         }
         self.menu = None;
+        // It is a command line then, for everybody to see, and only Enter runs it.
+        let text = match text.trim_start().strip_prefix('!') {
+            Some(command) if self.draft.is_empty() && !self.draft.is_own() && self.shown_agent.is_none() => {
+                self.draft.set_own(true);
+                command.trim()
+            }
+            _ => text,
+        };
         if self.draft.is_own() {
             // Every letter of what will run is on the screen, and none of it behind a short name.
             if text.len() > LONGEST_COMMAND {
@@ -222,6 +230,9 @@ impl App {
             return true;
         }
         let is_reading_question = !self.questions.is_empty() && !key.shift;
+        if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
+            return false;
+        }
         match key.code {
             Code::PageUp if !is_reading_question => self.transcript.scroll(-page),
             Code::PageDown if !is_reading_question => self.transcript.scroll(page),
@@ -582,7 +593,12 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::Switch(session) => self.effects.push(Effect::Switch(session)),
+            // A copy of what is being written would end in the middle of a sentence.
+            Asked::Session(SessionWish::Fork) if self.turn.is_some() => {
+                self.say("It is still working. Esc stops it, and then you can go on in a copy");
+            }
+            Asked::New => self.go(None),
+            Asked::Session(wish) => self.effects.push(Effect::Session(wish)),
             Asked::Theme(name) => {
                 self.look.theme.clone_from(&name);
                 self.effects.push(Effect::Save { key: "screen.theme", value: name });
@@ -1092,7 +1108,7 @@ impl App {
 
     /// Undo and trust stand where the prompt is.
     fn panel_covers_prompt(&self) -> bool {
-        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(_)))
+        self.panel.as_ref().is_some_and(|panel| !matches!(panel.what, What::Takeover(..)))
     }
 
     /// Whoever goes on typing wants the prompt, so what stands in its place goes away.
@@ -1116,9 +1132,26 @@ impl App {
         let is_empty = self.draft.is_empty();
         let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
+        if let What::Takeover(_, shown @ Some(_)) = &mut panel.what {
+            match key.code {
+                Code::Up => shown.iter_mut().for_each(|shown| shown.scroll(-1)),
+                Code::Down | Code::Enter => shown.iter_mut().for_each(|shown| shown.scroll(1)),
+                Code::PageUp => shown.iter_mut().for_each(|shown| shown.scroll(-20)),
+                Code::PageDown | Code::Char(' ') => shown.iter_mut().for_each(|shown| shown.scroll(20)),
+                Code::Home => shown.iter_mut().for_each(|shown| shown.scroll(isize::MIN)),
+                Code::End => shown.iter_mut().for_each(|shown| shown.scroll(isize::MAX)),
+                Code::Escape | Code::Char('v' | 'q') => {
+                    *shown = None;
+                    // What was read a moment ago can be answered again only after a quiet moment.
+                    panel.quiet_since = Some(self.now);
+                }
+                _ => {}
+            }
+            return;
+        }
         let count = panel.what.count();
         let (leaves, trusts) = match &panel.what {
-            What::Takeover(_) | What::Undo(_) => (count - 1, false),
+            What::Takeover(..) | What::Undo(_) => (count - 1, false),
             // What runs something never stands where Esc goes.
             What::Trust(_) => (0, true),
         };
@@ -1128,6 +1161,7 @@ impl App {
             Code::Enter => Some(panel.selected),
             Code::Escape => Some(leaves),
             Code::Char('y') if trusts => Some(1),
+            Code::Char('v') if matches!(panel.what, What::Takeover(..)) => Some(1),
             Code::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize).filter(|at| *at < count),
             _ => None,
         };
@@ -1152,10 +1186,13 @@ impl App {
         self.asked_with_u = false;
         let Some(Panel { what, .. }) = self.panel.take() else { return };
         match (what, choice) {
-            (What::Takeover(offer), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
-            // The full view of what would be sent comes with the transcript of the other agent.
-            (What::Takeover(offer), 1) => self.open(What::Takeover(offer)),
-            (What::Takeover(_), _) => {}
+            (What::Takeover(offer, _), 0) => self.commands.push(Command::TakeOver { id: offer.id }),
+            // The card stays until the answer covers it.
+            (What::Takeover(offer, _), 1) => {
+                self.commands.push(Command::ShowTakeover { id: offer.id.clone() });
+                self.open(What::Takeover(offer, None));
+            }
+            (What::Takeover(offer, _), _) => self.commands.push(Command::DeclineTakeover { id: offer.id }),
             (What::Trust(question), choice) => match question.choose(choice) {
                 trust::Outcome::Next(question) => self.open(What::Trust(question)),
                 trust::Outcome::Trust(which) => self.effects.push(Effect::Trust(which)),

@@ -244,3 +244,147 @@ impl Sessions {
         (said, is_changed)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that can't read its events should fail")]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use blinkcode_protocol::Event;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{app::Options, input::Code, input::Input, input::Key, screen::Screen};
+
+    struct Nothing;
+
+    impl Host for Nothing {}
+
+    type Sent = Rc<RefCell<Vec<(usize, Command)>>>;
+
+    struct Desk {
+        sessions: Sessions,
+        window: Inbox,
+        sent: Sent,
+    }
+
+    fn session(inbox: Inbox, id: &str, sent: &Sent) -> Session {
+        let (number, sent) = (inbox.number(), Rc::clone(sent));
+        let send = Box::new(move |command| sent.borrow_mut().push((number, command)));
+        let app = App::new(Options { still: true, ..Options::default() });
+        Session::new(Opened { app, host: Arc::new(Nothing), send }, Some(id.to_owned()), inbox)
+    }
+
+    fn sees(session: &mut Session, body: Value) {
+        let mut event = json!({"seq": 1, "at": 5_000});
+        event.as_object_mut().unwrap().extend(body.as_object().unwrap().clone());
+        session.app.event(serde_json::from_value::<Event>(event).unwrap());
+    }
+
+    fn works(session: &mut Session, words: &str) {
+        sees(session, json!({"type": "turn_started", "turn": 1}));
+        let message = json!({"role": "user", "parts": [{"type": "text", "text": words}]});
+        sees(session, json!({"type": "message_added", "message": message}));
+    }
+
+    fn ends(session: &mut Session) {
+        sees(session, json!({"type": "turn_finished", "turn": 1, "outcome": "done", "duration_ms": 9}));
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let (window, sent) = (Inbox::new(), Sent::default());
+            Self { sessions: Sessions::new(session(window.clone(), "first", &sent)), window, sent }
+        }
+
+        /// Opens one more, which begins to work, and gives its number.
+        fn opens(&mut self, id: &str, way: Way) -> usize {
+            self.sessions.add(session(self.window.beside(), id, &self.sent), way);
+            works(self.sessions.front(), id);
+            self.sessions.front().number()
+        }
+
+        fn closed(&self) -> Vec<usize> {
+            let sent = self.sent.borrow();
+            sent.iter().filter(|(_, sent)| *sent == Command::Shutdown).map(|(number, _)| *number).collect()
+        }
+
+        fn on_screen(&mut self) -> usize {
+            self.sessions.front().number()
+        }
+    }
+
+    #[test]
+    fn what_works_goes_on_and_what_is_finished_closes() {
+        let mut desk = Desk::new();
+        works(desk.sessions.front(), "first");
+        let second = desk.opens("second", Way::Settle);
+        assert!(desk.closed().is_empty(), "the first one works");
+        ends(desk.sessions.front());
+        let third = desk.opens("third", Way::Settle);
+        assert_eq!(desk.closed(), [second], "nothing is left to do in it");
+        assert_eq!(desk.sessions.with_id("third"), Some(third));
+        // Words that weren't sent are something to come back to.
+        ends(desk.sessions.front());
+        desk.sessions.front().app.input(Input::Key(Key::new(Code::Char('a'))));
+        desk.opens("fourth", Way::Settle);
+        assert_eq!(desk.closed(), [second]);
+        assert_eq!(desk.sessions.close_all(), ["fourth", "first", "third"], "the one on the screen first");
+    }
+
+    #[test]
+    fn a_look_leads_back_to_where_it_began() {
+        let mut desk = Desk::new();
+        works(desk.sessions.front(), "first");
+        let second = desk.opens("second", Way::Settle);
+        let third = desk.opens("third", Way::Settle);
+        for number in [0, second] {
+            let ask = json!({"type": "question_asked", "request_id": "q",
+                "questions": [{"question": "Which?", "header": "h", "options": []}]});
+            sees(desk.sessions.get(number).unwrap(), ask);
+        }
+        desk.sessions.look_around();
+        desk.sessions.go_to_next();
+        assert_eq!(desk.on_screen(), 0);
+        desk.sessions.go_to_next();
+        assert_eq!(desk.on_screen(), second);
+        desk.sessions.go_back();
+        assert_eq!(desk.on_screen(), third, "not to the one in between");
+        desk.sessions.go_back();
+        assert_eq!(desk.on_screen(), third, "it is where somebody works");
+        assert!(desk.closed().is_empty());
+    }
+
+    #[test]
+    fn a_session_opened_for_a_look_is_closed_after_it() {
+        let mut desk = Desk::new();
+        let guest = desk.opens("guest", Way::Visit);
+        ends(desk.sessions.front());
+        desk.sessions.go_back();
+        assert_eq!((desk.on_screen(), desk.closed()), (0, vec![guest]));
+        // One that was given work is no guest any more.
+        let other = desk.opens("other", Way::Visit);
+        desk.sessions.go_back();
+        assert_eq!(desk.closed(), [guest]);
+        assert!(desk.sessions.get(other).is_some());
+    }
+
+    #[test]
+    fn each_change_of_another_one_is_said_once() {
+        let mut desk = Desk::new();
+        works(desk.sessions.front(), "first");
+        desk.opens("second", Way::Settle);
+        assert!(desk.sessions.look_around().0.is_empty());
+        ends(desk.sessions.get(0).unwrap());
+        assert_eq!(desk.sessions.look_around().0, ["first is done. ctrl+n goes there"]);
+        assert!(desk.sessions.look_around().0.is_empty());
+        let mut screen = Screen::new(100, 30);
+        desk.sessions.front().app.draw(&mut screen);
+        assert!(screen.text().contains("1 done, ctrl+n"), "{}", screen.text());
+        desk.sessions.go_to_next();
+        desk.sessions.go_back();
+        desk.sessions.look_around();
+        desk.sessions.front().app.draw(&mut screen);
+        assert!(!screen.text().contains("1 done"), "somebody has looked\n{}", screen.text());
+    }
+}

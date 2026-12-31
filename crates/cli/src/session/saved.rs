@@ -2,12 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_engine::{Resume, Spent};
+use blinkcode_engine::{Opening, Resume, Spent};
 use blinkcode_store::{ForkPoint, NewSession, Replay, SessionId, SessionWriter, Store, StoreError};
 use tempfile::TempDir;
 
 use super::{Failure, failed, usage};
-use crate::headless::args::RunArgs;
+use crate::{headless::args::RunArgs, sessions};
 
 pub struct Saved {
     pub store: Store,
@@ -30,9 +30,7 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     let store = Store::open(data).map_err(failed)?;
     let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
-        // A whole id needs no search.
-        let exact = text.parse::<SessionId>().ok().filter(|id| store.read(id).is_ok());
-        Some(exact.map_or_else(|| store.find(text, Some(&project.id)), Ok).map_err(failed)?)
+        Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
     } else if cli.continue_last {
         let last = store.latest(&project.id).map_err(failed)?;
         Some(last.ok_or_else(|| usage("There is no session in this folder to continue."))?.id)
@@ -60,6 +58,7 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         spent.usage += of_model.usage;
         spent.usd += of_model.usd;
     }
+    let needs_opening = !Opening::is_in(&messages);
     Ok(Resume {
         messages,
         todos: replay.todos,
@@ -70,5 +69,6 @@ pub fn replay(writer: &SessionWriter) -> Result<Resume, StoreError> {
         agents: replay.agents,
         schedules: replay.schedules,
         goal: replay.goal,
+        needs_opening,
     })
 }

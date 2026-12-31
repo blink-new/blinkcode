@@ -14,12 +14,13 @@ use std::{
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
 use blinkcode_models::estimate_request;
 use blinkcode_protocol::{
-    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, Part, PermissionMode, Role, Schedule,
-    Todo, TurnOutcome, report::UsageReport,
+    Command, Effort, Event, EventBody, Goal, GoalEnd, Masker, Message, ModelRequest, Part, PermissionMode,
+    Role, Schedule, Todo, TurnOutcome, report::UsageReport,
 };
 use tokio::{
     sync::{Notify, mpsc, oneshot},
     task::{JoinHandle, JoinSet, spawn_blocking},
+    time::MissedTickBehavior,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -44,6 +45,8 @@ use crate::{
 const COMMAND_QUEUE: usize = 64;
 /// Counting changes and writing the receipt takes less, unless something is wrong with the disk.
 const ENDING: Duration = Duration::from_secs(3);
+/// How often the session looks for words from another window.
+const OTHER_WINDOWS: Duration = Duration::from_secs(1);
 /// How long a session may take to end its running tools.
 const SHUTDOWN: Duration = Duration::from_secs(5);
 
@@ -146,6 +149,9 @@ pub struct Resume {
     pub usage: UsageReport,
     /// How many agents it had started.
     pub agents: u64,
+    /// It was held in another program, so its model has not read `opening`. It goes in front of
+    /// the next prompt.
+    pub needs_opening: bool,
     /// Prompts that were still to come by themselves.
     pub schedules: Vec<Schedule>,
     /// A goal that was not reached yet. It goes on when the person says so.
@@ -231,7 +237,6 @@ impl Session {
         });
         let source = if resume.is_some() { "resume" } else { "startup" };
         let mut agent = Agent::new(Arc::clone(&host), options.system_prompt, opening, options.limits);
-        agent.opening_rest = options.opening_rest.filter(|_| resume.is_none()).map(tokio::spawn);
         agent.start_hooks = Some(Agent::session_start(&host, source));
         agent.conversation = options.conversation;
         agent.compaction = options.compaction;
@@ -242,7 +247,9 @@ impl Session {
             *lock(&host.todos) = resume.todos;
             *lock(&host.shared.plan) = resume.plan;
             agent.resume(resume.messages, resume.turn);
+            agent.opening_due |= resume.needs_opening;
         }
+        agent.opening_rest = options.opening_rest.filter(|_| agent.opening_due).map(tokio::spawn);
         if let Some(look) = options.second_look {
             let (shared, first) = (Arc::downgrade(&shared), options.permission_mode);
             tokio::spawn(async move {
@@ -274,6 +281,14 @@ impl Session {
     /// False when the session has ended.
     pub async fn send(&self, command: Command) -> bool {
         self.orders.send(Order::Command(command)).await.is_ok()
+    }
+
+    /// The first request that this prompt would make, for the person to read before anything
+    /// is sent. `None` while the session works, and when a hook at its start doesn't let it.
+    pub async fn would_send(&self, prompt: Vec<Part>) -> Option<ModelRequest> {
+        let (tell, told) = oneshot::channel();
+        self.orders.send(Order::WouldSend(prompt, tell)).await.ok()?;
+        told.await.ok().flatten()
     }
 
     /// Returns when no turn runs and nothing is left that would start one, or when the
@@ -338,6 +353,7 @@ enum Order {
     Command(Command),
     /// Answer when nothing runs and nothing waits to be read.
     TellWhenIdle(oneshot::Sender<()>),
+    WouldSend(Vec<Part>, oneshot::Sender<Option<ModelRequest>>),
 }
 
 /// Takes the commands of the front end while an agent works.
@@ -371,6 +387,8 @@ impl Drop for Running {
 
 impl Desk {
     async fn run(mut self) {
+        let mut other_windows = tokio::time::interval(OTHER_WINDOWS);
+        other_windows.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             if self.running.is_none() && self.beside.is_empty() && (self.held || !self.host.has_work()) {
                 for waiting in self.idle.drain(..) {
@@ -386,8 +404,21 @@ impl Desk {
                     }
                     Some(Order::Command(command)) => self.handle(command),
                     Some(Order::TellWhenIdle(waiting)) => self.idle.push(waiting),
+                    Some(Order::WouldSend(prompt, tell)) => {
+                        let request = match &mut self.resting {
+                            Some(agent) => agent.would_send(prompt).await,
+                            None => None,
+                        };
+                        // Whoever asked may have stopped waiting.
+                        tell.send(request).ok();
+                    }
                 },
                 done = finished(&mut self.running) => self.rest(done),
+                _ = other_windows.tick() => {
+                    let log = Arc::clone(&self.host.shared.parts.log);
+                    let said = spawn_blocking(move || log.messages()).await.unwrap_or_default();
+                    said.into_iter().for_each(|command| self.handle(command));
+                }
                 Some(_) = self.beside.join_next() => {}
                 () = Schedules::wait(self.schedules.next()), if self.running.is_none() => self.start_due(),
                 Some(_) = self.own.join_next() => {}
@@ -483,7 +514,12 @@ impl Desk {
                 }
             }
             Command::Rewind { .. } | Command::PlanRewind { .. } => {}
-            Command::TakeOver { .. } | Command::Swarm(_) => {
+            // The program that starts sessions takes these before they come here.
+            Command::TakeOver { .. } | Command::ShowTakeover { .. } | Command::DeclineTakeover { .. } => {
+                let text = "Only the start screen can take over a session of another agent.".into();
+                self.host.emit(EventBody::Notice { text });
+            }
+            Command::Swarm(_) => {
                 let text = "This is not part of this version yet.".into();
                 self.host.emit(EventBody::Notice { text });
             }

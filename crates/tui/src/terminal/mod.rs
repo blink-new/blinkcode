@@ -416,6 +416,10 @@ impl Window<'_> {
                     });
                 });
             }
+            Effect::Session(wish) => {
+                let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
+                thread::spawn(move || inbox.system(Message::Session(host.session(&wish))));
+            }
             Effect::Status => {
                 let (host, inbox) = (Arc::clone(&session.host), session.inbox.clone());
                 thread::spawn(move || inbox.system(Message::Status(host.status())));
@@ -531,6 +535,9 @@ impl Window<'_> {
             self.is_dirty = true;
             match report {
                 Report::Input(input) => {
+                    if let Input::Focus(is_front) = input {
+                        session.host.in_front(is_front);
+                    }
                     if input == Input::Focus(true) {
                         // While we were in the back the theme may have changed, or another
                         // terminal been attached.
@@ -714,6 +721,7 @@ fn tell(session: &mut Session, message: Message) {
         Message::StatusLine(text) => {
             app.set_status_line(&text);
         }
+        Message::Session(reply) => app.session_replied(reply),
         Message::Status(more) => {
             app.show_status(&more);
         }

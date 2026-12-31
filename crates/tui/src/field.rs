@@ -1,11 +1,11 @@
 //! One line to write in, of any length: an address, a name, a whole `curl` command from a page. A
-//! hidden one is for keys and passwords. It says how much is in it and never what.
+//! hidden one is for keys and passwords. It shows that something is in it, and nothing else.
 
 use blinkcode_protocol::Secret;
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroize;
 
 use crate::{
-    format,
     input::{Code, Key},
     style::{SOFT, TEXT},
     text::{self, Line},
@@ -13,7 +13,13 @@ use crate::{
 
 /// More than any key or address, and less than a file that was pasted by mistake.
 const LONGEST: usize = 64 * 1024;
+/// The same for a hidden one. It has all of this from the beginning: text that grows is copied to
+/// a new place, and the old one would keep the beginning of a key.
+const LONGEST_HIDDEN: usize = 16 * 1024;
+/// More dots than this say nothing more, and how long a password is is nobody's business.
 const DOTS: usize = 24;
+/// Something this short can't be found again in what a command prints.
+const SHORTEST_SAFE: usize = 8;
 
 #[derive(Default)]
 pub struct Field {
@@ -31,14 +37,21 @@ impl std::fmt::Debug for Field {
     }
 }
 
+/// What was typed is gone with the field that held it.
+impl Drop for Field {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
+}
+
 impl Field {
     /// For a key or a password.
     pub fn hidden() -> Self {
-        Self { is_hidden: true, ..Self::default() }
+        Self { text: String::with_capacity(LONGEST_HIDDEN), is_hidden: true, cursor: 0 }
     }
 
     pub fn with(text: &str) -> Self {
-        Self { text: text.to_owned(), cursor: text.len(), ..Self::default() }
+        Self { text: text.to_owned(), cursor: text.len(), is_hidden: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -50,17 +63,27 @@ impl Field {
         if self.is_hidden { "" } else { &self.text }
     }
 
+    /// So short that it could show up in what a command prints without anybody noticing.
+    pub fn is_short(&self) -> bool {
+        !self.is_empty() && self.text.trim().chars().count() < SHORTEST_SAFE
+    }
+
     /// Give it away, and be empty again.
     pub fn take(&mut self) -> Secret {
         self.cursor = 0;
-        let text = std::mem::take(&mut self.text);
         // Nobody writes a space around a key, and copying one from a page often brings some.
-        Secret::new(if self.is_hidden { text.trim() } else { &text })
+        let secret = Secret::new(if self.is_hidden { self.text.trim() } else { &self.text });
+        self.text.zeroize();
+        secret
+    }
+
+    fn longest(&self) -> usize {
+        if self.is_hidden { LONGEST_HIDDEN } else { LONGEST }
     }
 
     /// Lines of a paste stay as they are. False when it is too much to be meant.
     pub fn paste(&mut self, pasted: &str) -> bool {
-        let fits = self.text.len() + pasted.len() <= LONGEST;
+        let fits = self.text.len() + pasted.len() <= self.longest();
         if fits {
             let pasted = pasted.trim_end_matches(['\r', '\n']);
             self.text.insert_str(self.cursor, pasted);
@@ -72,6 +95,8 @@ impl Field {
     /// False for a key that means something else here.
     pub fn key(&mut self, key: Key) -> bool {
         match (key.code, key.ctrl, key.alt) {
+            // Taken, and too much to be meant.
+            (Code::Char(_), false, false) if self.text.len() + 4 > self.longest() => {}
             (Code::Char(letter), false, false) if !letter.is_control() => {
                 self.text.insert(self.cursor, letter);
                 self.cursor += letter.len_utf8();
@@ -117,11 +142,10 @@ impl Field {
             return (Line::new(&text::shorten(hint, width), SOFT), 0);
         }
         if self.is_hidden {
-            let count = self.text.trim().graphemes(true).count();
-            let mut line = Line::new(&"•".repeat(count.min(DOTS).min(width.saturating_sub(16))), TEXT);
+            let count = self.text.trim().graphemes(true).take(DOTS).count();
+            let line = Line::new(&"•".repeat(count.min(width.saturating_sub(1))), TEXT);
             let cursor = line.width();
-            line.push(&format!("  {}", format::plural(count, "character", "characters")), SOFT);
-            return (line, cursor.min(width.saturating_sub(1)));
+            return (line, cursor);
         }
         let lines = self.text.lines().count();
         if lines > 1 {
@@ -160,16 +184,40 @@ mod tests {
 
     /// Not on the screen, not in a log, and not in the message of an error.
     #[test]
-    fn a_hidden_field_shows_only_how_much_it_holds() {
+    fn a_hidden_field_shows_only_that_it_holds_something() {
         let mut field = Field::hidden();
         typed(&mut field, "sk-live-4eC39HqLyjWDarjtT1zdp7dc");
         assert!(field.paste(" \n"));
         let (line, _) = field.row(60, "Paste your key");
-        assert_eq!(line.text, format!("{}  32 characters", "•".repeat(24)));
+        assert_eq!(line.text, "•".repeat(24), "not even how long it is");
         assert_eq!(field.text(), "");
         assert!(!format!("{field:?}").contains("4eC39"));
         assert_eq!(field.take().expose(), "sk-live-4eC39HqLyjWDarjtT1zdp7dc");
         assert!(field.is_empty() && field.row(60, "Paste your key").0.text == "Paste your key");
+    }
+
+    #[test]
+    fn a_short_secret_is_told_apart() {
+        let mut field = Field::hidden();
+        assert!(!field.is_short(), "nothing is no secret");
+        typed(&mut field, "hunter2");
+        assert!(field.is_short());
+        typed(&mut field, "2");
+        assert!(!field.is_short());
+    }
+
+    /// The text stays where it was put first, so there is only one place to wipe.
+    #[test]
+    fn a_hidden_field_leaves_no_copies_behind() {
+        let mut field = Field::hidden();
+        let place = field.text.as_ptr();
+        assert!(field.paste(&"k".repeat(LONGEST_HIDDEN - 8)) && !field.paste("123456789"));
+        typed(&mut field, "0123456789");
+        assert_eq!(field.text.len(), LONGEST_HIDDEN - 3, "more than fits is not taken");
+        field.key(Key::new(Code::Backspace));
+        assert_eq!((field.text.as_ptr(), field.text.capacity() >= LONGEST_HIDDEN), (place, true));
+        let taken = field.take();
+        assert!(taken.expose().starts_with("kkk") && field.text.as_ptr() == place);
     }
 
     #[test]

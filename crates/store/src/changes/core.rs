@@ -21,7 +21,9 @@ use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
+    hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
+    repository::Repository,
     text::keep_format,
     walk::{self, Found, threads},
 };
@@ -52,6 +54,7 @@ pub(crate) struct Core {
     /// One change of files at a time in this program. Between programs, a file lock.
     changing: Mutex<()>,
     no_clones: AtomicBool,
+    repository: Mutex<Repository>,
     /// Forces the files of the last undo to the disk.
     syncing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -99,6 +102,7 @@ impl Core {
         let project =
             roots.first().cloned().ok_or_else(|| StoreError::Changes("no project folder".into()))?;
         let db = Db::open(&dir)?;
+        let repository = Repository::new(&project, dir.join("git"));
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
             dir,
@@ -112,6 +116,7 @@ impl Core {
             looked_at: AtomicUsize::new(0),
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
+            repository: Mutex::new(repository),
             syncing: Mutex::new(None),
         };
         core.recover()?;
@@ -173,6 +178,14 @@ impl Core {
     }
 
     // ---- Looking at the project ----
+
+    /// Git's folder as it is now, before a command that could destroy it. Without the copy a
+    /// loss of it is one of the things that undo names as lost.
+    pub fn save_repository(&self) {
+        if let Ok(_alone) = Lock::wait(&self.dir.join("git.lock")) {
+            let _ = locked(&self.repository).save();
+        }
+    }
 
     /// Bring the catalog up to date and save what is new. What changed belongs to `origin`,
     /// or else to a command that is still running, or else to nobody here.
@@ -353,16 +366,23 @@ impl Core {
             }
             dropped.push(name);
         }
+        let repository = {
+            let repository = locked(&self.repository);
+            repository.can_come_back().then(|| repository.folder().to_owned())
+        };
         let told: HashSet<PathBuf> = uncovered.iter().map(|u| u.path.clone()).collect();
         for (name, (reason, at)) in &now_left_out {
             if told.contains(&self.path(name)) {
                 continue;
             }
+            let path = self.path(name);
             // Git changes its own folder all the time. Only losing it matters here.
-            let changed = !first
-                && *reason != UncoveredReason::VersionControl
-                && catalog.left_out.get(name).is_none_or(|(_, before)| before != at);
-            uncovered.push(Uncovered { path: self.path(name), reason: *reason, changed });
+            let changed = if *reason == UncoveredReason::VersionControl {
+                repository.as_ref() == Some(&path)
+            } else {
+                catalog.left_out.get(name).is_none_or(|(_, before)| before != at)
+            };
+            uncovered.push(Uncovered { path, reason: *reason, changed: changed && !first });
         }
         for (name, (reason, _)) in
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
@@ -386,6 +406,10 @@ impl Core {
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
+                for name in self.maybe_theirs(db, watch, &differences)? {
+                    db.prepare_cached("UPDATE files SET maybe_theirs = 1 WHERE change = ?1 AND path = ?2")?
+                        .execute(params![absorbed, name])?;
+                }
                 db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
             }
             for name in &dropped {
@@ -434,6 +458,10 @@ impl Core {
                 source: ChangeSource::Command,
             })
             .collect();
+        // It is written down as lost, and comes back all the same.
+        for one in uncovered.iter_mut().filter(|one| repository.as_ref() == Some(&one.path)) {
+            one.changed = false;
+        }
         Ok(CommandChanges { files, uncovered })
     }
 
@@ -455,6 +483,35 @@ impl Core {
             walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
             walked.left_out.extend(inside.left_out);
         }
+    }
+
+    /// Which of these files the person may have written while the command ran.
+    fn maybe_theirs<'a>(
+        &self,
+        db: &rusqlite::Connection,
+        watch: Option<i64>,
+        differences: &'a [Difference],
+    ) -> Result<Vec<&'a str>> {
+        use rusqlite::OptionalExtension;
+        let query = "SELECT command, began FROM watches WHERE id = ?1 OR ?1 IS NULL ORDER BY id DESC LIMIT 1";
+        let found = db
+            .query_row(query, [watch], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .optional()?;
+        // Without a time nobody else can have written anything.
+        let Some((text, began)) = found.filter(|(_, began)| *began > 0) else { return Ok(Vec::new()) };
+        let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(began as u64);
+        let written: Vec<(&str, PathBuf, bool)> = differences
+            .iter()
+            .filter(|(_, before, after)| {
+                matches!(after.state, FileState::File { .. })
+                    && db::content_of(&before.state) != db::content_of(&after.state)
+            })
+            .map(|(name, before, _)| (name.as_str(), self.path(name), before.state == FileState::Absent))
+            .collect();
+        let files: Vec<hand::Written> =
+            written.iter().map(|(_, path, is_new)| hand::Written { path, is_new: *is_new }).collect();
+        let theirs = hand::may_be_theirs(&hand::Command { text, began }, &self.project, &files);
+        Ok(written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect())
     }
 
     /// The command that runs now, for changes that show up while it does.
@@ -958,7 +1015,7 @@ impl Core {
             return Err(StoreError::NoSuchEvent { event: to_event, last: self.session.last_seq() });
         }
         if scope == RewindScope::Conversation {
-            return Ok(RewindPlan { to_event, scope, files: vec![], conflicts: vec![], uncovered: vec![] });
+            return Ok(RewindPlan { to_event, scope, ..RewindPlan::default() });
         }
         if self.ready.load(Relaxed) {
             // A command that still runs has changed more by now.
@@ -988,8 +1045,7 @@ impl Core {
             let contents = self.contents()?;
             chunk.iter().map(|(name, rows)| self.plan_one(name, rows, &contents)).collect::<Result<Vec<_>>>()
         })?;
-        let mut plan =
-            RewindPlan { to_event, scope, files: Vec::new(), conflicts: Vec::new(), uncovered: Vec::new() };
+        let mut plan = RewindPlan { to_event, scope, ..RewindPlan::default() };
         let mut restores = Vec::new();
         for (restore, conflict) in plans.into_iter().flatten() {
             plan.files.push(ChangedFile {
@@ -1020,6 +1076,13 @@ impl Core {
             reason,
             changed: true,
         }));
+        let repository = locked(&self.repository);
+        let is_repository = |one: &Uncovered| one.path == repository.folder();
+        if plan.uncovered.iter().any(is_repository) && repository.can_come_back() {
+            plan.uncovered.retain(|one| !is_repository(one));
+            plan.repository = Some(repository.folder().to_owned());
+        }
+        drop(repository);
         if forgotten >= to_event {
             let path = self.project.clone();
             plan.uncovered.push(Uncovered { path, reason: UncoveredReason::Forgotten, changed: true });
@@ -1051,7 +1114,17 @@ impl Core {
         if now.state != last.after.state {
             conflict = Some((last.after.state.clone(), now.state.clone()));
         }
-        let conflict = conflict.map(|(expected, found)| Conflict { path: path.clone(), expected, found });
+        let during_command = conflict.is_none().then(|| rows.iter().find(|row| row.maybe_theirs)).flatten();
+        if let Some(row) = during_command {
+            conflict = Some((row.before.state.clone(), row.after.state.clone()));
+        }
+        let during_command = during_command.is_some();
+        let conflict = conflict.map(|(expected, found)| Conflict {
+            path: path.clone(),
+            expected,
+            found,
+            during_command,
+        });
         Ok(Some((Restore { path, now, to }, conflict)))
     }
 
@@ -1146,6 +1219,16 @@ impl Core {
             })?
         };
         let targets: Vec<(PathBuf, Kept)> = restores.iter().map(|r| (r.path.clone(), r.to.clone())).collect();
+        let repository = now.repository.clone();
+        if repository.is_some() {
+            // It only adds what is missing, so nothing has to be taken back when it fails.
+            locked(&self.repository).bring_back().map_err(|e| {
+                let _ = self.forget(change);
+                StoreError::Changes(format!(
+                    "Git's own folder can't be put back: {e}. Nothing else was changed"
+                ))
+            })?;
+        }
         if let Err(e) = self.restore(&targets) {
             let back: Vec<(PathBuf, Kept)> = restores.into_iter().map(|r| (r.path, r.now)).collect();
             self.restore(&back)?;
@@ -1168,7 +1251,8 @@ impl Core {
         };
         let thread = std::thread::Builder::new().name("undo-sync".into()).spawn(sync);
         *locked(&self.syncing) = thread.ok();
-        Ok(RewindReport { restored: targets.into_iter().map(|t| t.0).collect(), kept, event: Some(event) })
+        let restored = repository.into_iter().chain(targets.into_iter().map(|t| t.0)).collect();
+        Ok(RewindReport { restored, kept, event: Some(event) })
     }
 
     fn append_rewound(&self, change: i64, body: EventBody) -> Result<u64> {
@@ -1388,13 +1472,20 @@ impl Core {
         Ok(out)
     }
 
-    pub fn start_watch(&self, origin: &Origin) -> Result<i64> {
+    pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
         let db = locked(&self.db);
+        let began = fsio::now_ms() as i64;
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent) VALUES (?1, ?2, ?3, ?4)",
-            params![origin.session, origin.event as i64, origin.call, origin.agent],
+            "INSERT INTO watches(session, event, call, agent, command, began) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![origin.session, origin.event as i64, origin.call, origin.agent, command, began],
         )?;
         Ok(db.db.last_insert_rowid())
+    }
+
+    /// The person was looking on all the time, so whatever changes is the work of the command.
+    pub fn nobody_else(&self, watch: i64) -> Result<()> {
+        locked(&self.db).db.execute("UPDATE watches SET began = 0 WHERE id = ?1", [watch])?;
+        Ok(())
     }
 
     /// The commands of a program that is gone. Its session is ours now, so none can run.
@@ -1421,7 +1512,13 @@ impl Core {
         let mut db = locked(&self.db);
         db.drop_stray_clones()?;
         let before = fsio::now_ms().saturating_sub(self.limits.age.as_millis() as u64);
-        db.clean(self.limits.disk, before, session_exists)
+        let freed = db.clean(self.limits.disk, before, session_exists)?;
+        let left: i64 = db.db.query_row("SELECT COUNT(*) FROM changes", [], |row| row.get(0))?;
+        if left == 0 {
+            let _alone = Lock::wait(&self.dir.join("git.lock"))?;
+            locked(&self.repository).forget(self.limits.age);
+        }
+        Ok(freed)
     }
 }
 
