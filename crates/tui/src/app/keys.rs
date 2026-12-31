@@ -23,7 +23,7 @@ const BY_HAND_MS: u64 = 15;
 const CLICK_MS: u64 = 300;
 /// More than this is a file, and not a command.
 const LONGEST_COMMAND: usize = 16 * 1024;
-/// How many results a list asks for.
+/// How many files a list asks for.
 pub const RESULTS: usize = 50;
 
 impl App {
@@ -47,6 +47,13 @@ impl App {
     fn key(&mut self, key: Key) {
         self.may_move = false;
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
+        if key.code != Code::Enter {
+            // Only the very next Enter is the second one.
+            self.confirmed_message = None;
+        }
+        if key.code != Code::Char('/') {
+            self.answered = None;
+        }
         (self.pointer, self.clicked) = (None, None);
         if let Some(action) = self.rekeying.take() {
             return self.new_key(action, key);
@@ -164,6 +171,7 @@ impl App {
         self.stop_reading();
         self.page = None;
         self.shortcuts.forget_waiting();
+        self.confirmed_message = None;
         self.uncover_prompt();
         self.questions.key_pressed(self.now);
         if self.draft.cursor() == 0 {
@@ -289,6 +297,10 @@ impl App {
         if matches!(self.panel, Some(Panel { what: What::Takeover(_, Some(_)), .. })) {
             return false;
         }
+        if self.menu.is_some() && self.questions.is_empty() && self.agent_list.is_none() && !key.shift {
+            // The list over the prompt has them.
+            return false;
+        }
         match key.code {
             Code::PageUp if !is_reading_question => self.transcript.scroll(-page),
             Code::PageDown if !is_reading_question => self.transcript.scroll(page),
@@ -357,6 +369,8 @@ impl App {
                 self.commands.push(Command::RetryNow);
             }
             Code::Enter if is_plain => self.send(),
+            // The field says that Esc brings it back, so it must not stop the work.
+            Code::Escape if self.has_covered_draft() => self.uncover_draft(),
             // Its place is kept for the next look.
             Code::Escape if self.shown_agent.is_some() => self.show_agent(None),
             Code::Escape if self.transcript.is_scrolled() => self.transcript.go_to_end(),
@@ -432,6 +446,11 @@ impl App {
         if self.begins_own(key) {
             return;
         }
+        if key.code == Code::Char('/') && self.answered.take().as_deref() == Some(self.draft.text()) {
+            // The line had its answer, so this begins the next one. Up brings the old one back.
+            self.remember();
+            self.draft.take();
+        }
         let was_empty = self.draft.is_empty();
         self.draft.key(key);
         match key.code {
@@ -456,6 +475,11 @@ impl App {
         }
         self.draft.take();
         start.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+    }
+
+    /// Something was being written before a key began a command.
+    pub(super) fn has_covered_draft(&self) -> bool {
+        self.covered.as_ref().is_some_and(|draft| !draft.is_empty())
     }
 
     pub(super) fn uncover_draft(&mut self) {
@@ -681,6 +705,7 @@ impl App {
             _ if self.custom.iter().any(|custom| custom.name == name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
+                self.answered = Some(text.to_owned());
                 // Not a paid message by accident.
                 let nearest = self.nearest_command(&name);
                 let nearest = nearest.map(|name| format!("The nearest is {name}. ")).unwrap_or_default();
@@ -691,7 +716,13 @@ impl App {
                 return true;
             }
             Asked::Wrong(why) => {
+                self.answered = Some(text.to_owned());
                 self.say(&why);
+                return true;
+            }
+            Asked::Elsewhere(why) => {
+                self.answered = Some(text.to_owned());
+                self.say(why);
                 return true;
             }
             _ => {}
@@ -786,6 +817,7 @@ impl App {
             }
             Asked::Trust => self.effects.push(Effect::Held),
             Asked::Help => self.show_help(),
+            Asked::Skills => self.show_skills(),
             Asked::Usage => self.show_usage(),
             Asked::Login => self.effects.push(Effect::SignIn),
             Asked::Logout => {
@@ -797,7 +829,7 @@ impl App {
             Asked::Status => self.open_status(),
             Asked::Changelog => self.effects.push(Effect::Changelog),
             Asked::Hooks => self.effects.push(Effect::Hooks),
-            Asked::Wrong(_) | Asked::Unknown => {}
+            Asked::Wrong(_) | Asked::Elsewhere(_) | Asked::Unknown => {}
         }
         true
     }
@@ -819,6 +851,19 @@ impl App {
             help.push_str(&format!("| /{} {} | {} |\n", builtin.name, builtin.argument, builtin.description));
         }
         self.open_words("Help", &help);
+    }
+
+    fn show_skills(&mut self) {
+        let mut page = String::from("| | |\n|---|---|\n");
+        for custom in &self.custom {
+            let [name, what] = [&custom.name, &custom.description].map(|text| crate::pages::cell(text));
+            page.push_str(&format!("| /{name} | {what} |\n"));
+        }
+        if self.custom.is_empty() {
+            page =
+                "None yet. A skill is a folder with a SKILL.md in ~/.claude/skills or .claude/skills.".into();
+        }
+        self.open_words("Skills", &page);
     }
 
     /// The steps of the work stand above the prompt, or go again.
@@ -1149,8 +1194,11 @@ impl App {
             return;
         }
         if kind == Kind::Argument && is("resume", self.command_name()) {
+            let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.is_searching = true;
+                menu.nothing =
+                    Some(if is_all { "No earlier sessions in this folder" } else { "No session matches" });
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query });
             return;
@@ -1174,12 +1222,12 @@ impl App {
         let found = if matches!(kind, Kind::Command | Kind::Skill) {
             Some(nearest_first(&query, &all))
         } else {
-            fuzzy::best(&query, all.iter().map(Item::sought), RESULTS, || false)
+            fuzzy::best(&query, all.iter().map(Item::sought), all.len(), || false)
         };
         let is_choice = kind == Kind::Argument && query.is_empty();
         let order = match found {
             Some(found) if !query.is_empty() => found,
-            _ => (0..all.len().min(if is_choice { usize::MAX } else { RESULTS })).collect(),
+            _ => (0..all.len()).collect(),
         };
         // Enter right away changes nothing.
         let name = self.command_name();
@@ -1187,8 +1235,13 @@ impl App {
             all.iter().position(|item| self.is_in_use(name, item.value.as_ref().unwrap_or(&item.label)))
         });
         let more_come = is("model", name) && self.more_models_come;
+        let nothing = match name {
+            _ if kind != Kind::Argument || is("model", name) => None,
+            _ if is("statusline", name) => Some("No such part. Enter has the agent write a line like this"),
+            _ => Some("Nothing matches"),
+        };
         if let Some(menu) = &mut self.menu {
-            menu.holds(all.len());
+            menu.nothing = nothing;
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
@@ -1212,7 +1265,11 @@ impl App {
                 !builtin.argument.is_empty() && (builtin.name != "mcp" || !self.servers.is_empty());
             Item::new(format!("/{name}"), builtin.description).that_wants_more(takes_words)
         });
-        builtin.chain(self.custom_commands()).collect()
+        // One that is none here, for whoever typed the whole of it: else Enter took what begins like it.
+        let is_own = self.custom.iter().any(|custom| custom.name.eq_ignore_ascii_case(query));
+        let elsewhere = commands::elsewhere(query).filter(|_| !is_own);
+        let elsewhere = elsewhere.map(|why| Item::new(format!("/{query}"), why));
+        builtin.chain(elsewhere).chain(self.custom_commands()).collect()
     }
 
     /// The command somebody may have meant with this name that is none, with its slash.
@@ -1271,6 +1328,7 @@ impl App {
             Code::Down => menu.go(true),
             Code::Char('p') if key.ctrl => menu.go(false),
             Code::Char('n' | 'r') if key.ctrl => menu.go(true),
+            Code::PageUp | Code::PageDown => menu.page(key.code == Code::PageDown),
             Code::Escape => {
                 self.menu = None;
                 if is_history {
@@ -1279,6 +1337,8 @@ impl App {
                 self.uncover_draft();
             }
             Code::Tab => self.take_item(false),
+            // There is nothing to choose from at all, and the list says so.
+            Code::Enter if menu.kind == Kind::Argument && menu.query.is_empty() && menu.count() == 0 => {}
             Code::Enter if !(key.shift || key.alt || key.ctrl) => {
                 // In a sentence Enter sends, unless somebody has chosen in the list. A command whose letters
                 // only happen to be in what was typed isn't taken either.
@@ -1650,7 +1710,7 @@ fn nearest_first(query: &str, all: &[Item]) -> Vec<usize> {
     };
     let mut found: Vec<_> = all.iter().enumerate().filter_map(near).collect();
     found.sort_unstable();
-    found.into_iter().take(RESULTS).map(|(_, index)| index).collect()
+    found.into_iter().map(|(_, index)| index).collect()
 }
 
 /// Is `name` this command, or another word for it?
@@ -1745,6 +1805,18 @@ mod tests {
                 assert!(commands::find(name).is_some_and(|found| found.name == builtin.name), "{typed}");
             }
         }
+        // Those that are none here say what to use. A skill that begins like it isn't taken for it.
+        for name in ["voice", "vim", "config", "debug", "Memory"] {
+            let typed = format!("/{name}");
+            let longer = CustomCommand {
+                name: format!("{}-maker", name.to_lowercase()),
+                argument: String::new(),
+                description: String::new(),
+            };
+            let got = after(&typed, [skills(), vec![longer]].concat(), true);
+            let why = commands::elsewhere(name).unwrap();
+            assert_eq!(got, [typed, why.to_owned(), NOTHING.to_owned()]);
+        }
         let own = after("/kstack-kstack-kstack-171", skills(), true);
         assert!(own[2].contains("Prompt"), "typed whole, it runs: {own:?}");
     }
@@ -1763,6 +1835,129 @@ mod tests {
         assert!(!of("/bcd")[1].contains("nearest"), "{:?}", of("/bcd"));
         assert!(of("/doc")[2].contains("Status"), "the beginning is enough: {:?}", of("/doc"));
         assert!(of("/skill-cr")[0].contains("skill-creator"), "{:?}", of("/skill-cr"));
+    }
+
+    fn typed(app: &mut App, keys: &[Code]) {
+        for code in keys {
+            app.set_time(app.now + 100);
+            app.input(Input::Key((*code).into()));
+        }
+    }
+
+    fn letters(text: &str) -> Vec<Code> {
+        text.chars().map(Code::Char).collect()
+    }
+
+    /// Only the Enter right after the warning is the second one. Later the same words are asked about again.
+    #[test]
+    fn any_other_key_ends_the_second_enter() {
+        let mut app = App::new(Options::default());
+        let line = [letters("/nonsense"), vec![Code::Enter]].concat();
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty());
+        typed(&mut app, &[Code::Escape, Code::Escape]);
+        assert!(app.draft.is_empty(), "{}", app.draft.text());
+        typed(&mut app, &line);
+        assert!(app.take_commands().is_empty(), "it was sent at the first Enter");
+        typed(&mut app, &[Code::Enter]);
+        assert!(matches!(&app.take_commands()[..], [Command::Prompt { .. }]));
+    }
+
+    /// The next slash begins a new line, and nothing of two commands goes to the model.
+    #[test]
+    fn a_slash_after_an_answer_begins_a_new_line() {
+        for first in ["/nonsense now", "/vim", "/effort 7"] {
+            let mut app = App::new(Options::default());
+            typed(&mut app, &[letters(first), vec![Code::Enter]].concat());
+            assert_eq!(app.draft.text(), first, "it stays, to be put right");
+            typed(&mut app, &letters("/und"));
+            assert_eq!(app.draft.text(), "/und");
+            assert!(app.menu.is_some(), "with its list");
+            assert!(app.take_commands().is_empty());
+        }
+        let mut app = App::new(Options::default());
+        typed(&mut app, &[letters("/etc"), vec![Code::Enter], letters(" x/y")].concat());
+        assert_eq!(app.draft.text(), "/etc x/y", "after any other key it belongs to the line");
+    }
+
+    /// Page by page through a long list, and not beyond its ends.
+    #[test]
+    fn a_list_has_pages() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        typed(&mut app, &letters("/"));
+        let at = |app: &App| app.menu.as_ref().unwrap().selected;
+        typed(&mut app, &[Code::PageUp]);
+        assert_eq!(at(&app), 0);
+        typed(&mut app, &[Code::PageDown, Code::PageDown, Code::PageUp]);
+        assert_eq!(at(&app), 8);
+        typed(&mut app, &[Code::PageDown; 60]);
+        assert_eq!(at(&app), BUILTINS.len() + 300 - 1);
+    }
+
+    #[test]
+    fn the_skills_are_listed_with_what_they_are_for() {
+        let mut app = App::new(Options::default());
+        let what = "Tidies up a|b".to_owned();
+        app.set_commands(vec![CustomCommand {
+            name: "tidy".into(),
+            argument: String::new(),
+            description: what,
+        }]);
+        typed(&mut app, &[letters("/skills"), vec![Code::Enter]].concat());
+        let page = app.page.as_ref().expect("a page");
+        assert_eq!(page.title, "Skills");
+    }
+
+    /// The list is as high as what is in it, and says how many more there are.
+    #[test]
+    fn the_list_has_no_empty_rows_and_counts_all() {
+        let mut app = App::new(Options::default());
+        app.set_commands(skills());
+        let mut rows = |text: &str| {
+            app.draft.clear();
+            typed(&mut app, &letters(text));
+            let menu = app.menu.take().unwrap();
+            menu.rows(80).0.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(rows("/undo").len(), 1, "{:?}", rows("/undo"));
+        assert_eq!(rows("/qqqq").len(), 1);
+        let all = rows("/");
+        assert_eq!(all[8], format!("{} more ↓", BUILTINS.len() + 300 - 8), "{all:?}");
+        assert!(all.iter().all(|row| !row.is_empty()), "{all:?}");
+    }
+
+    /// Whoever has no earlier session hears that, and Enter has nothing to choose.
+    #[test]
+    fn a_list_without_sessions_says_so() {
+        let mut app = App::new(Options::default());
+        typed(&mut app, &letters("/resume "));
+        let said = |app: &App| app.menu.as_ref().unwrap().rows(80).0[0].text.clone();
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No earlier sessions in this folder");
+        typed(&mut app, &[Code::Enter]);
+        assert_eq!(
+            (said(&app).as_str(), app.take_commands().len()),
+            ("No earlier sessions in this folder", 0)
+        );
+        typed(&mut app, &letters("zebra"));
+        app.found_sessions(app.asked, Vec::new());
+        assert_eq!(said(&app), "No session matches");
+    }
+
+    /// What was being written waits while a key opens the commands, and one Esc brings it back.
+    #[test]
+    fn a_draft_waits_for_a_command_and_comes_back() {
+        let mut app = App::new(Options::default());
+        app.event(Event { seq: 1, at: 0, agent_id: None, body: EventBody::TurnStarted { turn: 1 } });
+        typed(&mut app, &letters("fix the loader"));
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('p')) }));
+        assert!(app.has_covered_draft() && app.menu.is_some());
+        typed(&mut app, &letters("effort "));
+        app.menu = None;
+        typed(&mut app, &[Code::Escape]);
+        assert_eq!((app.draft.text(), app.has_covered_draft()), ("fix the loader", false));
+        assert!(app.take_commands().is_empty(), "the work goes on");
     }
 
     #[test]

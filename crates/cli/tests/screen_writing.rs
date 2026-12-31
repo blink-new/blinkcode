@@ -249,6 +249,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
     terminal.wait_for_marked("/help").unwrap();
+    terminal.wait_for("Your draft waits, esc brings it back").unwrap();
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -482,8 +483,7 @@ async fn a_picture_from_the_clipboard() {
     let tools = stage.home.path().join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     // A stand-in for the clipboard of Wayland, which a machine without a screen doesn't have.
-    let clipboard =
-        "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) printf 'copied text' ;; esac\n";
+    let clipboard = "#!/bin/sh\ncase \"$*\" in *image/png*) cat \"$HOME/picture\" ;; *) [ -e \"$HOME/picture\" ] || printf 'copied text' ;; esac\n";
     std::fs::write(tools.join("wl-paste"), clipboard).unwrap();
     std::fs::set_permissions(tools.join("wl-paste"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let png = POINT;
@@ -519,6 +519,27 @@ async fn a_picture_from_the_clipboard() {
     paste("copied text");
     terminal.press(Key::Enter).unwrap();
     assert_asked(&stage, &terminal, "Three.", "copied text");
+}
+
+/// TUI-202: a clipboard that `xclip` holds answers every question with the text in it, also the one for a
+/// picture. The text is put in, all of its lines.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(target_os = "linux")]
+async fn text_from_a_clipboard_that_answers_everything_with_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let tools = stage.home.path().join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::write(tools.join("xclip"), "#!/bin/sh\nprintf 'first line\\nsecond line\\n'\n").unwrap();
+    std::fs::set_permissions(tools.join("xclip"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let terminal = open(&stage, &[], &[("DISPLAY", ":0"), ("PATH", &path)]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::Ctrl('v')).unwrap();
+    terminal.wait_for("second line").unwrap();
+    assert!(!terminal.screen().contains("picture"), "{}", terminal.screen());
+    terminal.press(Key::Enter).unwrap();
+    assert_asked(&stage, &terminal, "One.", &person::pasted("first line\nsecond line"));
 }
 
 /// F-0589: the list after `/` has our commands and the person's own, a word that is nearly right
@@ -559,6 +580,22 @@ async fn a_slash_lists_the_commands_that_fit_and_what_they_do() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     say(&terminal, "/nosuchthing");
     terminal.wait_for("There is no command /nosuchthing").unwrap();
+    // The next slash begins a new line. A name from another agent says what to use.
+    say(&terminal, "/vim");
+    let answer = "There are no vim keys yet. ctrl+g opens";
+    // It stands in the list, beside the name, before there is an answer.
+    let has_answered = |screen: &str| screen.lines().any(|row| row.contains(answer) && !row.contains("/vim"));
+    terminal.wait_until("the answer", has_answered).unwrap();
+    assert!(!terminal.screen().contains("/nosuchthing/"), "{}", terminal.screen());
+    // The list is as high as what is in it, and stands right above the prompt.
+    terminal.type_text("/undo").unwrap();
+    let is_near = |screen: &str| {
+        let row =
+            |words: &str| screen.lines().collect::<Vec<_>>().iter().rposition(|line| line.contains(words));
+        let (list, prompt) = (row("Take back the last turn"), row("/undo"));
+        list.zip(prompt).is_some_and(|(list, prompt)| prompt > list && prompt - list <= 3)
+    };
+    terminal.wait_until("the list right above the prompt", is_near).unwrap();
     terminal.press(Key::Ctrl('u')).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     assert_eq!(stage.asked().len(), 1, "it cost nothing");
