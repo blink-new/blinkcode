@@ -114,15 +114,19 @@ pub fn click(terminal: &Terminal, words: &str) {
 
 /// What the program put into the clipboard last, through the terminal, as it does over SSH.
 pub fn copied(terminal: &Terminal) -> String {
-    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let raw = || String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     let last = |raw: &str| {
         let (_, code) = raw.rsplit_once("\x1b]52;c;")?;
         Some(code[..code.find(['\x07', '\x1b'])?].to_owned())
     };
     terminal.wait_until("the clipboard", |_| last(&raw()).is_some()).unwrap();
-    let code = last(&raw()).unwrap();
-    let values = code.chars().filter_map(|letter| LETTERS.find(letter));
+    decoded(&last(&raw()).unwrap())
+}
+
+/// Text from Base64.
+pub fn decoded(base64: &str) -> String {
+    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let values = base64.chars().filter_map(|letter| LETTERS.find(letter));
     let bits: String = values.map(|value| format!("{value:06b}")).collect();
     let bytes = (0..bits.len() / 8).map(|at| u8::from_str_radix(&bits[at * 8..at * 8 + 8], 2).unwrap());
     String::from_utf8(bytes.collect()).unwrap()
