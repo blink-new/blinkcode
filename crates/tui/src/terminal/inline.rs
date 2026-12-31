@@ -85,6 +85,7 @@ impl Inline {
         let first = screen.first_used().saturating_sub(1).clamp(1.min(rows - 1), rows - 1);
         if done.is_none() && first == self.first && !screen.is_stale() && !is_moved {
             let before = out.len();
+            screen.keep_above(first);
             screen.flush(theme, abilities, out);
             if out.len() > before {
                 self.park(screen, out);
