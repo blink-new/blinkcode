@@ -27,6 +27,7 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || a >= 240
         || (a == 100 && (64..128).contains(&b))
         || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
         || (a == 198 && (18..20).contains(&b)))
 }
 
@@ -41,8 +42,8 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         [0, 0, 0, 0, 0, 0xffff | 0, high, low] => inner(high, low),
         [0x64, 0xff9b, 0, 0, 0, 0, high, low] => inner(high, low),
         [0x2002, high, low, ..] => inner(high, low),
-        // Tunnels and examples, which no web page has.
-        [0x2001, 0 | 0xdb8, ..] => false,
+        // Tunnels, examples and other purposes, which no web page has.
+        [0x2001, 0..0x200 | 0xdb8, ..] => false,
         // Everything handed out for the internet starts with these three bits.
         _ => s[0] & 0xe000 == 0x2000,
     }
@@ -103,6 +104,9 @@ mod tests {
             "fec0::1",
             "2001:db8::1",
             "2001::1",
+            "2001:20::1",
+            "192.88.99.1",
+            "fd00:ec2::254",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
@@ -114,6 +118,7 @@ mod tests {
             "2606:4700::1111",
             "::ffff:8.8.8.8",
             "2001:4860:4860::8888",
+            "2001:200::1",
         ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
