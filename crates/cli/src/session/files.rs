@@ -168,7 +168,8 @@ impl Files for ProjectFiles {
         let at = prompts.iter().position(|prompt| prompt.seq == to_event);
         let text = at.map(|at| prompts[at].text.clone()).unwrap_or_default();
         let plan = self.journal.plan_rewind(to_event, RewindScope::Both).map_err(words)?;
-        let plan = self.journal.describe(&plan, text, SHOWN);
+        let mut plan = self.journal.describe(&plan, text, SHOWN);
+        plan.notes.extend(at.and_then(|at| self.journal.commits_stay(prompts[at].at)));
         Ok(report::RewindPlan { is_only, prompts: at.map(|at| (prompts.len() - at) as u64), ..plan })
     }
 

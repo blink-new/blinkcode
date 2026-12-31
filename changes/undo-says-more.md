@@ -6,4 +6,5 @@
 ### Fixed
 
 - Undo asks about what a command changed after Blink Code was closed, also when only something that the command had started went on. The next session in the folder ends the watch, so later changes of your own are not taken for its work.
+- `/undo` says when a commit was made since then: it takes the files back, and the commit stays.
 - On Windows, a damaged list of sessions that a second window had open stayed on the disk for good. It goes with the next start.
