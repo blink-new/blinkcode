@@ -32,7 +32,8 @@ def test_the_reviewer_is_not_told_to_solve_the_task():
 def test_the_review_is_known_by_the_words_the_engine_uses():
     """If they change there, the proof would send the reviewer to work again."""
     engine = (ENGINE / "review.rs").read_text()
-    assert prove.REVIEW.when in engine and f'"{prove.REVIEW.say.splitlines()[-1]}"' in engine
+    assert any(phrase in engine for phrase in (prove.REVIEW.when, prove.REVIEW_NEW.when))
+    assert f'"{prove.REVIEW.say.splitlines()[-1]}"' in engine
 
 
 def test_the_script_answers_fresh_and_own_look_prompts():
