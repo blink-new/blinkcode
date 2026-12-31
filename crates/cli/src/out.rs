@@ -2,7 +2,7 @@
 //! everything else goes to standard error.
 
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, BufRead, IsTerminal, Write},
     path::MAIN_SEPARATOR,
 };
 
@@ -10,6 +10,38 @@ use std::{
 pub fn line(text: &str) {
     // A reader that closed the pipe, such as `head`, has what it wants.
     let _ = writeln!(io::stdout(), "{text}");
+}
+
+/// A line of the result, broken between words where the terminal ends. A pipe gets it whole.
+pub fn folded(text: &str) {
+    let size = io::stdout().is_terminal().then(crossterm::terminal::size);
+    match size.and_then(Result::ok).filter(|(columns, _)| *columns > 0) {
+        Some((columns, _)) => fold(text, columns.into()).iter().for_each(|row| line(row)),
+        None => line(text),
+    }
+}
+
+/// The rows after the first begin below its words, behind the mark of a list. A word that is longer than a row
+/// stays whole.
+fn fold(text: &str, width: usize) -> Vec<String> {
+    let words = text.trim_start_matches([' ', '+', '-', '=']);
+    let indent = " ".repeat(text.len() - words.len());
+    let mut rows = Vec::new();
+    let mut row = text[..indent.len()].to_owned();
+    let mut is_empty = true;
+    for word in words.split(' ') {
+        if !is_empty && row.chars().count() + 1 + word.chars().count() > width {
+            rows.push(std::mem::replace(&mut row, indent.clone()));
+            is_empty = true;
+        }
+        if !is_empty {
+            row.push(' ');
+        }
+        row.push_str(word);
+        is_empty = false;
+    }
+    rows.push(row);
+    rows
 }
 
 /// Something beside the result.
@@ -76,5 +108,15 @@ mod tests {
         assert_eq!(short("@/a.md:3: see @/b, and `@`."), "~/a.md:3: see ~/b, and `~`.");
         assert_eq!(short("In @. Not @a, nor /mnt@/x"), short("In ~. Not @a, nor /mnt@/x"));
         assert_eq!(with_tilde("/a/b", ""), "/a/b");
+    }
+
+    /// 3F4: rows end between words, and what belongs to a mark stands below its words.
+    #[test]
+    fn a_long_line_is_broken_between_words() {
+        let text = "  - model: use `--model openai:gpt-6.3-astra` after that";
+        let rows = ["  - model: use", "    `--model", "    openai:gpt-6.3-astra`", "    after that"];
+        assert_eq!(fold(text, 16), rows);
+        assert_eq!(fold(text, 200), [text]);
+        assert_eq!(fold("", 10), [""]);
     }
 }
