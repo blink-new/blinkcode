@@ -267,6 +267,26 @@ function aKeyAfterAnUpdate() {
   computer.done()
 }
 
+/**
+ * Skills that somebody has for other agents bring fields we don't know. Whoever has many saw a line for
+ * each at every start, and no machine of CI had any. The screen itself is proved in `lived_in.rs`.
+ */
+function aHomeThatWasLivedIn() {
+  const computer = new Computer('lived-in')
+  const fields = ['inputs:\n  - name: topic', 'references:\n  - notes.md', 'author: somebody', 'tags: [mail]']
+  for (let number = 0; number < 40; number += 1) {
+    const folder = path.join(computer.home, number % 2 ? '.claude' : '.agents', 'skills', `skill-${number}`)
+    fs.mkdirSync(folder, { recursive: true })
+    const head = `name: skill-${number}\ndescription: Does thing ${number}.\n${fields[number % fields.length]}`
+    fs.writeFileSync(path.join(folder, 'SKILL.md'), `---\n${head}\n---\nDo it.\n`)
+  }
+  computer.run(`npm install -g ${MAIN}@${now}`)
+  const said = computer.run('blinkcode -p hello').split('\n').filter((line) => line.trim())
+  assert.ok(said.some((line) => /It works\./.test(line)), said.join('\n'))
+  assert.ok(said.length <= 2, `more than one line beside the answer:\n${said.slice(0, 12).join('\n')}`)
+  computer.done()
+}
+
 /** The program of this system, as npm has put it beside or below the starter. */
 function findProgram(computer) {
   const system = `blinkcode-${process.platform}-${process.arch}/bin/blinkcode${isWindows ? '.exe' : ''}`
@@ -298,6 +318,7 @@ for (const manager of managers) {
 }
 if (managers.includes('npm')) {
   await prove('npm: in one project, with --ignore-scripts', inOneProject)
+  await prove('npm: a home with skills for other agents', aHomeThatWasLivedIn)
   await prove('npm: without optional dependencies', withoutTheProgram)
   await prove('npm: from the longer name to the short one', fromOneNameToTheOther)
   if (first) await prove('npm: from 0.1.0 as npm has it', fromTheFirst)
