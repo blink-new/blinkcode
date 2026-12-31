@@ -2,7 +2,7 @@
 
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
-use crate::{changes::Since, shortcuts, theme, transcript::View};
+use crate::{changes::Since, look::foot::mode_name, shortcuts, theme, transcript::View};
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +59,7 @@ pub const BUILTINS: &[Builtin] = &[
         "level",
         "How long the model thinks: off, minimal, low, medium, high, xhigh, max",
     ),
-    builtin(
-        "mode",
-        &["permissions"],
-        "mode",
-        "What it may do without asking: default, accept-edits, plan, auto",
-    ),
+    builtin("mode", &["permissions"], "mode", "What it may do without asking"),
     builtin("hooks", &[], "", "What runs by itself at which moment, and what the model was told by it"),
     builtin("trust", &[], "", "What this project would run by itself, and whether it may"),
     builtin(
@@ -294,10 +289,25 @@ pub fn read(line: &str) -> Asked {
         "model" => Asked::Engine(Command::SetModel { model: rest.to_owned() }),
         "effort" => read_word::<Effort>(rest)
             .map_or_else(|| wrong(builtin), |effort| Asked::Engine(Command::SetEffort { effort })),
-        "mode" => read_word::<PermissionMode>(rest)
-            .map_or_else(|| wrong(builtin), |mode| Asked::Engine(Command::SetPermissionMode { mode })),
+        "mode" => mode_called(rest).map_or_else(
+            || Asked::Wrong(format!("Which mode? {}", mode_names().collect::<Vec<_>>().join(", "))),
+            |mode| Asked::Engine(Command::SetPermissionMode { mode }),
+        ),
         _ => Asked::Unknown,
     }
+}
+
+/// By the name on the screen, or by the word of the settings.
+fn mode_called(name: &str) -> Option<PermissionMode> {
+    let all = choices("mode").iter().filter_map(|(word, _)| read_word::<PermissionMode>(word));
+    let is_it = |mode: &PermissionMode| mode_name(*mode).eq_ignore_ascii_case(name);
+    all.into_iter().find(is_it).or_else(|| read_word(name))
+}
+
+/// Without the one that isn't there for everybody.
+fn mode_names() -> impl Iterator<Item = &'static str> {
+    let words = choices("mode").iter().filter_map(|(word, _)| read_word(word));
+    words.filter(|mode| *mode != PermissionMode::Bypass).map(mode_name)
 }
 
 fn wrong(builtin: &Builtin) -> Asked {
@@ -324,6 +334,11 @@ mod tests {
             read("/mode accept-edits"),
             Asked::Engine(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits })
         );
+        // By the name that stands on the screen too, and that is what is said when nobody knows it.
+        assert_eq!(read("/mode Ask first"), read("/mode default"));
+        assert_eq!(read("/mode full access"), read("/mode bypass"));
+        let names = "Which mode? Ask first, Accept edits, Plan mode, Auto mode, Allowed only";
+        assert_eq!(read("/mode yolo"), Asked::Wrong(names.into()));
         assert!(matches!(read("/effort"), Asked::Wrong(_)));
         assert_eq!(read("/etc/hosts is wrong"), Asked::Unknown, "TUI-240");
     }

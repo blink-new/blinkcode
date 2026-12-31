@@ -920,8 +920,9 @@ impl App {
             || is("keys", name)
             || (is("mcp", name) && !self.servers.is_empty())
             || (is("model", name) && !self.models.is_empty());
-        // Sessions are found by what was said in them, so by any number of words.
-        ((is_one_word && is_known) || is("resume", name)).then(|| before.len() - rest.len())
+        // Sessions are found by what was said in them, so by any number of words. Modes have names of two.
+        ((is_one_word && is_known) || is("resume", name) || is("mode", name))
+            .then(|| before.len() - rest.len())
     }
 
     fn arguments(&self) -> Vec<Item> {
@@ -984,7 +985,7 @@ impl App {
                 Some(name) => {
                     let has_none = self.sandbox == Some(false);
                     let detail = commands::without_sandbox(value).filter(|_| has_none).unwrap_or(detail);
-                    Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
+                    Item { value: Some(name.to_owned()), label: name.to_owned(), ..item(value, detail) }
                         .that_is(value)
                 }
                 None => item(value, detail),

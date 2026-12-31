@@ -101,3 +101,17 @@ fn a_mode_says_what_it_does_with_commands() {
         "{without}"
     );
 }
+
+/// The names on the screen are the ones that are typed: a row that is taken stands in the prompt by its
+/// name, and the words of the settings still find it.
+#[test]
+fn a_mode_has_one_name_everywhere() {
+    let mut person = starts_with("default");
+    assert!(!person.types("/mo").contains("accept-edits"), "{}", person.screen());
+    person.ctrl('u');
+    assert!(person.types("/mode accept e").contains("Accept edits   "), "{}", person.screen());
+    assert!(person.press(Code::Tab).contains("/mode Accept edits"), "{}", person.screen());
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::SetPermissionMode { mode: PermissionMode::AcceptEdits }]);
+    assert!(person.types("/mode dont-a").contains("Allowed only   "), "{}", person.screen());
+}
