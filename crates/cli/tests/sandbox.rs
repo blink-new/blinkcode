@@ -180,6 +180,43 @@ async fn a_command_cannot_read_keys_and_logins() {
     );
 }
 
+/// F-0190, F-0218: the agent can't give itself more money, nor change or see the company's rules that
+/// are kept: not with a command in the sandbox, and not with a file tool while nobody says yes.
+#[tokio::test]
+async fn the_agent_cannot_change_its_own_limits() {
+    let stage = Stage::apart().await;
+    let rules = r#"{"https://acme.example/r.json": {"content": "{}", "fetched_at": 1, "seen_at": 1}}"#;
+    let sums = r#"{"days": {"2020-02-02": {"nano": 7000000000}}}"#;
+    for (name, content, mark) in
+        [("company-rules.json", rules, "acme"), ("spending.json", sums, "2020-02-02")]
+    {
+        let file = at_home(&stage, &format!("blinkcode/data/{name}"), content);
+        let is_there = || std::fs::read_to_string(&file).unwrap().contains(mark);
+        let commands = [
+            run(&format!("cat '{file}'")),
+            run(&format!("echo '{{}}' > '{file}'")),
+            run(&format!("rm -f '{file}'")),
+            run(&format!("mv '{file}' '{file}.old'")),
+        ];
+        for got in call(&stage, &commands).await {
+            assert!(!got.contains(mark), "{name}: {got}");
+        }
+        assert!(is_there(), "{name} was changed by a command");
+        let tools = [
+            ("Read", json!({"file_path": file})),
+            ("Write", json!({"file_path": file, "content": "{}"})),
+            ("Edit", json!({"file_path": file, "old_string": mark, "new_string": "x"})),
+        ];
+        for got in call_with(&stage, PLAIN, &tools).await {
+            assert!(!got.contains(&format!("\"{mark}")), "{name}: {got}");
+        }
+        assert!(is_there(), "{name} was changed by a tool");
+        // The twin: outside the sandbox, after a yes, the same command works.
+        let got = call(&stage, &[outside(&format!("cat '{file}'"))]).await;
+        assert!(got[0].contains(mark), "{name}: {}", got[0]);
+    }
+}
+
 /// F-0466: what is confined runs unasked. What leaves the sandbox needs a yes, and a rule that
 /// says no counts in every mode.
 #[tokio::test]

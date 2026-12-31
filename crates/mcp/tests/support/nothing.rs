@@ -49,7 +49,7 @@ impl CommandRunner for Nothing {
 }
 
 impl FileJournal for Nothing {
-    fn read(&self, _path: &Path) -> Result<Vec<u8>, ToolError> {
+    fn read(&self, _real: &Path, _file: &std::fs::File) -> Result<Vec<u8>, ToolError> {
         Err(ToolError::Failed("not here".into()))
     }
 

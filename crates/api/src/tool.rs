@@ -1,6 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use blinkcode_protocol::{Access, Secret, ToolContent, ToolSpec};
@@ -43,6 +44,12 @@ pub trait Tool: Send + Sync {
     }
 
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
+
+    /// How long `run` can take to come to its end after `cancel`, at worst. Whoever called it waits
+    /// so long and no longer, and what it had to say then is lost.
+    fn time_to_stop(&self) -> Duration {
+        Duration::from_secs(2)
+    }
 }
 
 /// Which secrets a command gets.

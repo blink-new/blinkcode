@@ -3,7 +3,7 @@
 //! The form is the public one of Codex CLI. Ours differs in two ways: nothing is written
 //! before every part has found its place, and two possible places are an error.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use blinkcode_api::{FileChange, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_protocol::Access;
@@ -17,6 +17,7 @@ use super::{
     matching::{self, Miss},
     open::{self, Encoding},
 };
+use crate::place::Place;
 use crate::{
     args::parse,
     tool::{Form, Shared, from_spec, spec},
@@ -225,7 +226,7 @@ fn finished(parts: Vec<Part<'_>>) -> Result<Vec<Part<'_>>, ToolError> {
 fn apply(
     shared: &Shared,
     parts: &[Part<'_>],
-    paths: &[PathBuf],
+    paths: &[Place],
     context: &ToolContext,
 ) -> Result<(ToolOutput, Vec<Changed>), ToolError> {
     let mut paths = paths.iter();
@@ -241,19 +242,26 @@ fn apply(
                         "{name} exists already; use Update File. Nothing was changed."
                     )));
                 }
-                changes.push(FileChange { path: path.clone(), content: Some(text.clone().into_bytes()) });
+                changes.push(FileChange {
+                    path: path.real().to_owned(),
+                    content: Some(text.clone().into_bytes()),
+                });
                 diffs.push(("Added", Diff::of(&name, "", text), name));
-                changed.push(Changed { path, before: None, after: text.clone(), is_moved: false });
+                changed.push(Changed {
+                    path: path.to_path_buf(),
+                    before: None,
+                    after: text.clone(),
+                    is_moved: false,
+                });
             }
             Action::Delete => {
                 let opened =
                     open::open(&path).map_err(|error| open::failed(shared, &path, context, &error))?;
-                drop(opened);
                 open::writable(&path, &name)?;
-                let before = context.files.read(&path)?;
+                let before = context.files.read(path.real(), &opened.file)?;
                 let before = open::decode(&before, Encoding::Utf8).unwrap_or_default();
                 diffs.push(("Deleted", Diff::of(&name, &before, ""), name));
-                changes.push(FileChange { path, content: None });
+                changes.push(FileChange { path: path.real().to_owned(), content: None });
             }
             Action::Update { to, hunks } => {
                 let (encoding, before) = current(shared, &path, &name, context)?;
@@ -268,13 +276,15 @@ fn apply(
                             "{shown}: that file exists already. Nothing was changed."
                         )));
                     }
-                    changes.push(FileChange { path, content: None });
+                    changes.push(FileChange { path: path.real().to_owned(), content: None });
                 }
-                changes
-                    .push(FileChange { path: target.clone(), content: Some(open::encode(&after, encoding)) });
+                changes.push(FileChange {
+                    path: target.real().to_owned(),
+                    content: Some(open::encode(&after, encoding)),
+                });
                 diffs.push((verb, Diff::of(&shown, &before, &after), shown));
                 let before = to.is_none().then_some(before);
-                changed.push(Changed { path: target, before, after, is_moved: to.is_some() });
+                changed.push(Changed { path: target.to_path_buf(), before, after, is_moved: to.is_some() });
             }
         }
     }

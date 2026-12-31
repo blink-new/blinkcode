@@ -360,7 +360,7 @@ async fn a_path_that_moved_after_the_question_is_refused() {
     let input = json!({"file_path": "link/a.txt"});
     assert_eq!(
         tool.access(&input, &context).unwrap(),
-        Access::Read { paths: vec![bench.root().join("link/a.txt")] }
+        Access::Read { paths: vec![bench.root().join("link/a.txt"), bench.root().join("safe/a.txt")] }
     );
     std::fs::remove_file(bench.root().join("link")).unwrap();
     std::os::unix::fs::symlink("other", bench.root().join("link")).unwrap();
