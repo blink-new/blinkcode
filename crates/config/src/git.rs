@@ -103,23 +103,27 @@ pub fn careful(folder: &Path) -> Command {
 pub fn needs_trust(folder: &Path, time: Duration) -> bool {
     let until = Instant::now() + time;
     let ask = |args: &[&str]| ask(folder, args, until.saturating_duration_since(Instant::now()));
-    brings_programs(ask) || is_its_own(ask) != Some(true)
+    // Every start of Git takes a few milliseconds, and neither needs the answer of the other.
+    std::thread::scope(|both| {
+        let programs = std::thread::Builder::new().spawn_scoped(both, || brings_programs(ask));
+        let is_its_own = is_its_own(ask) == Some(true);
+        !is_its_own || programs.map_or(true, |programs| programs.join().unwrap_or(true))
+    })
 }
 
 fn brings_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> bool {
-    const PROGRAMS: &str = r"^filter\..*\.(clean|smudge|process)$";
-    let has_none = |question: &[&str]| {
-        // For one file alone Git leaves out what it includes, unless it is told.
-        let answer = ask(&[&["config", "--includes"], question].concat());
-        matches!(answer, Err(Failed { code: Some(1), is_silent: true, .. }))
+    /// A working tree can have settings of its own. Without this one Git doesn't read them.
+    const MORE: &str = "extensions.worktreeconfig";
+    const PROGRAMS: &str = r"^(filter\..*\.(clean|smudge|process)|extensions\.worktreeconfig)$";
+    // For one file alone Git leaves out what it includes, unless it is told.
+    let find = |place| match ask(&["config", "--includes", place, "--name-only", "--get-regexp", PROGRAMS]) {
+        Ok(found) if !found.is_empty() => Some(found),
+        Err(Failed { code: Some(1), is_silent: true, .. }) => Some(String::new()),
+        _ => None,
     };
-    let names = ["--name-only", "--get-regexp", PROGRAMS];
-    if !has_none(&[&["--local"], &names[..]].concat()) {
-        return true;
-    }
-    // A working tree can have settings of its own. Without this one Git doesn't read them.
-    !has_none(&["--local", "--get", "extensions.worktreeConfig"])
-        && !has_none(&[&["--worktree"], &names[..]].concat())
+    let Some(found) = find("--local") else { return true };
+    let is_program = |found: &str| found.lines().any(|name| name != MORE);
+    is_program(&found) || !found.is_empty() && find("--worktree").is_none_or(|found| is_program(&found))
 }
 
 /// Whether the files Git would look at belong to this repository: the `.git` beside them leads back
@@ -127,7 +131,10 @@ fn brings_programs(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> bool {
 fn is_its_own(ask: impl Fn(&[&str]) -> Result<String, Failed>) -> Option<bool> {
     let places = ask(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]).ok()?;
     let (top, repository) = places.trim_end().split_once('\n')?;
-    let led_to = ask(&["rev-parse", "--resolve-git-dir", &format!("{top}/.git")]).ok()?;
+    let beside = format!("{top}/.git");
+    // A folder is there to be compared. Only a file, which says where to go, has to be read by Git.
+    let is_folder = fs::metadata(&beside).ok()?.is_dir();
+    let led_to = if is_folder { beside } else { ask(&["rev-parse", "--resolve-git-dir", &beside]).ok()? };
     let real = |path: &str| fs::canonicalize(path.trim_end()).ok();
     Some(real(repository)? == real(&led_to)?)
 }
@@ -389,6 +396,25 @@ mod tests {
         fs::remove_dir(bare.path().join(".git")).unwrap();
         to_home(&bare);
         assert!(needs_trust(bare.path(), TIME), "a folder that is a repository itself");
+    }
+
+    /// A `.git` that is a link counts by where it leads: to this repository, or to somebody else's.
+    #[test]
+    fn a_link_beside_the_files_counts_by_where_it_leads() {
+        use std::os::unix::fs::symlink;
+        let (repo, other, files) = (Repo::new(), Repo::new(), tempfile::tempdir().unwrap());
+        let link = files.path().join(".git");
+        symlink(repo.path().join(".git"), &link).unwrap();
+        assert!(!needs_trust(files.path(), TIME), "it leads to the repository of these files");
+
+        repo.git(&["config", "core.worktree", files.path().to_str().unwrap()]);
+        assert!(!needs_trust(repo.path(), TIME), "and from there back to them");
+        fs::remove_file(&link).unwrap();
+        symlink(other.path().join(".git"), &link).unwrap();
+        assert!(needs_trust(repo.path(), TIME), "these files belong to another repository");
+        fs::remove_file(&link).unwrap();
+        symlink("/nowhere", &link).unwrap();
+        assert!(needs_trust(repo.path(), TIME), "a link that leads nowhere");
     }
 
     /// What people have: the files somewhere else than the repository, and both know each other.
