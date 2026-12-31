@@ -24,6 +24,7 @@ pub(crate) use reader::Paths;
 pub use reader::SessionReader;
 pub(crate) use replay::visible;
 pub use replay::{AgentLeft, Replay, Spent};
+pub(crate) use writer::remove;
 pub use writer::{Appended, OutputFile, SaveProblem, SessionWriter};
 
 /// What a new session starts from. The caller appends `SessionStarted` itself.

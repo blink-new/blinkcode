@@ -74,6 +74,30 @@ async fn a_yes_is_for_what_was_asked_about() {
     assert_eq!(text_of(&results(&stage.requests()[1])[0]), "/home/me/.ssh");
 }
 
+/// The journal hears of a yes for the time of the call, however the call ends, and of no other call.
+#[tokio::test]
+async fn a_yes_opens_places_for_one_call() {
+    let writes = |id: &str| call(&[(id, "Write", "{}")]);
+    let stage = Stage::new([writes("call_0"), writes("call_0"), call(&[("r", "Read", "{}")]), say("done")])
+        .with(
+            FakeTool::new("Write", |_, _| Err(blinkcode_api::ToolError::Failed("the disk is full".into())))
+                .writes(),
+        )
+        .with(FakeTool::echo("Read").reads())
+        .asks_about("Write");
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    for decision in [Decision::Allow, Decision::Deny { feedback: None }] {
+        assert_eq!(stage.files.allowed.lock().unwrap().len() % 2, 0, "nothing is open while a question is");
+        let question = wait_for(&session, "the question", is_question).await;
+        answer(&session, request_id(&question), decision).await;
+    }
+    until_turn_ends(&session).await;
+    let opened =
+        |places: &[&str]| (None, "call_0".to_owned(), places.iter().map(Into::into).collect::<Vec<_>>());
+    assert_eq!(*stage.files.allowed.lock().unwrap(), [opened(&["/p/a"]), opened(&[])]);
+}
+
 #[tokio::test]
 async fn a_question_says_when_a_yes_can_destroy_something() {
     for (tool, wanted) in [("Bash", false), ("Delete", true)] {

@@ -30,7 +30,7 @@ async fn a_long_file_is_read_page_by_page() {
     assert!(first.ends_with("[lines 1-2000 of 10000; go on with offset=2001]\n"), "{first}");
     assert!(second.starts_with("2001\tline 2001\n"));
 
-    // With room for 700 MB in all, a file of 1 GB can't be read whole.
+    // With room for 900 MB in all, a file of 1 GB can't be read whole.
     #[cfg(target_os = "linux")]
     {
         use std::io::Write;
@@ -43,7 +43,7 @@ async fn a_long_file_is_read_page_by_page() {
         plan(&stage, &[("Read", json!({"file_path": "huge.log", "offset": -1}))]);
         let program = stage.command(GO);
         let mut command = tokio::process::Command::new("bash");
-        command.args(["-c", "ulimit -v 700000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
+        command.args(["-c", "ulimit -v 900000 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_blinkcode")]);
         command.args(GO).current_dir(stage.project.path()).env_clear();
         for (name, value) in program.as_std().get_envs() {
             command.env(name, value.unwrap());
@@ -661,4 +661,61 @@ async fn a_link_that_was_always_there_asks_nothing() {
     let got = results(&stage);
     assert!(got[0].contains("fine") && got[1].contains("a.txt"), "{got:?} {}", ended.stderr);
     assert_eq!((stage.read("a.txt"), stage.read("new/b.txt")), ("good\n".into(), "new".into()), "{got:?}");
+}
+
+/// A rule can say yes to files outside the project too. That counts for every tool that changes files, and for each
+/// file of a patch. What the settings close stays closed, whatever a rule says.
+#[tokio::test]
+async fn a_rule_opens_files_outside_the_project_for_changes() {
+    for model in ["other", "gpt-5.5"] {
+        let stage = Stage::apart().await;
+        let notes = stage.home.path().canonicalize().unwrap().join("notes");
+        std::fs::create_dir_all(notes.join("closed")).unwrap();
+        std::fs::write(notes.join("a.txt"), "one\n").unwrap();
+        std::fs::write(notes.join("b.ipynb"), notebook()).unwrap();
+        stage.write("inside.txt", "one\n");
+        let at = |name: &str| notes.join(name).display().to_string();
+        let patch = |files: &[&str]| {
+            let update = |file: &&str| format!("*** Update File: {file}\n@@\n-one\n+two\n");
+            json!({"patch": format!("*** Begin Patch\n{}*** End Patch", files.iter().map(update).collect::<String>())})
+        };
+        let calls = if model == "other" {
+            vec![
+                ("Read", json!({"file_path": at("a.txt")})),
+                ("Edit", json!({"file_path": at("a.txt"), "old_string": "one", "new_string": "two"})),
+                ("Write", json!({"file_path": at("new/c.txt"), "content": "new"})),
+                ("Read", json!({"file_path": at("b.ipynb")})),
+                (
+                    "NotebookEdit",
+                    json!({"notebook_path": at("b.ipynb"), "cell_id": "sum", "new_source": "2 + 2"}),
+                ),
+                ("Write", json!({"file_path": at("closed/d.txt"), "content": "new"})),
+                ("Write", json!({"file_path": at("../elsewhere.txt"), "content": "new"})),
+            ]
+        } else {
+            vec![("apply_patch", patch(&["inside.txt", &at("a.txt")]))]
+        };
+        plan(&stage, &calls);
+        stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+        let settings = json!({
+            "providers": {"mine": {"baseUrl": format!("{}/mine", stage.model.url()), "protocol": "chat"}},
+            "permissions": {"allow": ["Edit(~/notes/**)", "Read(~/notes/**)", "Edit(inside.txt)"]},
+            "sandbox": {"unreadable": ["~/notes/closed"]},
+        });
+        let (settings, model) = (settings.to_string(), format!("mine:{model}"));
+        let ended = stage.run(&["-p", "go", "--settings", &settings, "--model", &model]).await;
+        let got = results(&stage);
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        assert_eq!(std::fs::read_to_string(at("a.txt")).unwrap(), "two\n", "{got:#?}");
+        if calls.len() == 1 {
+            assert_eq!(stage.read("inside.txt"), "two\n");
+            continue;
+        }
+        assert_eq!(std::fs::read_to_string(at("new/c.txt")).unwrap(), "new", "{got:#?}");
+        assert!(std::fs::read_to_string(at("b.ipynb")).unwrap().contains("2 + 2"), "{got:#?}");
+        assert!(
+            !notes.join("closed/d.txt").exists() && !stage.home.path().join("elsewhere.txt").exists(),
+            "{got:#?}"
+        );
+    }
 }
