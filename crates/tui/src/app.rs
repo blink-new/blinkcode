@@ -12,6 +12,7 @@ use serde::Deserialize;
 mod agent_keys;
 mod clicking;
 mod draw;
+mod key_page;
 mod keys;
 mod models;
 mod own_keys;

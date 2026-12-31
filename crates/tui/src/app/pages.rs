@@ -52,6 +52,7 @@ impl App {
                 }
                 sheet
             }
+            About::Keys => key_page::sheet(&self.shortcuts, self.has_alt, width),
             About::Call(call) => self.call_sheet(call, width),
         }
     }
@@ -68,7 +69,7 @@ impl App {
                     file.open = Some(file.open != Some(true));
                 }
             }
-            (About::Words(_) | About::Changes(_) | About::Call(_), _) => {}
+            (About::Words(_) | About::Changes(_) | About::Keys | About::Call(_), _) => {}
         }
     }
 

@@ -371,8 +371,7 @@ impl App {
             }
             Code::Tab if key.shift => self.next_mode(),
             Code::Char('?') if self.draft.is_empty() && !(key.ctrl || key.alt || key.burst) => {
-                let keys = keys_page(&self.shortcuts, self.has_alt);
-                self.open_words("Keys", keys.trim_start_matches("**Keys**"));
+                self.open_page(Page::new("Keys", About::Keys));
             }
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),

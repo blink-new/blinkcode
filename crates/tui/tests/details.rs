@@ -148,3 +148,26 @@ fn a_long_name_of_a_model_loses_its_end() {
         assert!(screen.contains(shown) && screen.contains("Ask first on"), "{cols}: {screen}");
     }
 }
+
+/// `?` in a usual window: the keys that matter first, all of them at once, and the title once.
+#[test]
+fn the_keys_fit_into_a_usual_window() {
+    for (size, most) in [((80, 24), 12), ((120, 36), 8)] {
+        let mut person = Person::with_agents(0);
+        person.size = size;
+        let page = person.types("?");
+        assert_eq!(page.matches("Keys").count(), 1, "{page}");
+        assert!(!page.contains("more ↓") && page.contains("more in /help"), "{page}");
+        for words in
+            ["enter        send", "read all of it", "change the mode", "alt+x twice  stop all agents"]
+        {
+            assert!(page.contains(words), "{words} at {size:?}: {page}");
+        }
+        let from = page.lines().position(|line| line.contains("enter        send"));
+        let rows = page.lines().skip(from.unwrap_or(0)).take_while(|line| !line.trim().is_empty()).count();
+        assert_eq!(rows, most, "{page}");
+    }
+    let mut person = Person::with_agents(0);
+    person.size = (50, 20);
+    assert!(person.types("?").contains("more ↓"));
+}

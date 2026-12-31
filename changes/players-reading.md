@@ -10,6 +10,7 @@
 - A small change stays open when its turn is over.
 - What the model thought goes when the next step comes. `/view verbose` keeps it.
 - Esc closes the list of agents, whatever was typed in it.
+- `?` shows the keys in columns, those that matter most first. `/help` has all of them.
 - The clock of a turn rests while a question waits for you.
 - A question about a file names its folder too.
 - In a narrow window the name of a model loses its end, not its beginning.

@@ -18,6 +18,8 @@ pub enum About {
     Words(Box<Document>),
     /// Changed files. One that is open shows its lines.
     Changes(Vec<Tool>),
+    /// The keys, in as many columns as there is room for.
+    Keys,
     /// All of one call of the conversation.
     Call(Box<Call>),
 }

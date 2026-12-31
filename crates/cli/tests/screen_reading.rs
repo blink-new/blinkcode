@@ -640,7 +640,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     terminal.wait_for("An answer.").unwrap();
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
-        (b"?", "Run a command yourself"),
+        (b"?", "run a command"),
         (b"\x10", "/help"),
         (b"\x12", "hello"),
         (b"\x14", "agents"),
