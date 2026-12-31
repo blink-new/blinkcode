@@ -13,6 +13,7 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ### Fixed
 
+- While a command runs in the background, the folders that the sandbox puts into the project no longer count as changes on Linux.
 - With `--plain`, pasted lines are one prompt. Before, each line was one, and a line with `/exit` or `yes` in it had an effect.
 - An effort that is chosen right after the first start is shown.
 
