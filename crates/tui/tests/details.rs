@@ -118,3 +118,17 @@ fn an_earlier_prompt_goes_when_the_next_one_is_in_sight() {
     let screen = person.screen();
     assert!(screen.contains("and now this") && !screen.contains("split the work"), "{screen}");
 }
+
+/// In a narrow window a name loses its end and never its beginning.
+#[test]
+fn a_long_name_of_a_model_loses_its_end() {
+    let mut person = Person::new();
+    let name = "deepseek-v4.1-flash-1214-with-a-long-name";
+    person.sees(None, json!({"type": "model_changed", "model": name}));
+    person.sees(None, message("user", "hi"));
+    for (cols, shown) in [(60, "deepseek-v4."), (50, "deepsee"), (100, name)] {
+        person.size = (cols, 24);
+        let screen = person.screen();
+        assert!(screen.contains(shown) && screen.contains("Ask first on"), "{cols}: {screen}");
+    }
+}
