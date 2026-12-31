@@ -713,7 +713,9 @@ mod tests {
             let get =
                 move |name: &str| set.iter().find(|(known, _)| *known == name).map(|(_, value)| value.into());
             let files = files_beside(get, Some(Path::new("/home/me")));
-            files.into_iter().map(|(file, _)| file.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+            // Windows writes the separators another way.
+            let shown = |file: PathBuf| file.to_str().unwrap().replace('\\', "/");
+            files.into_iter().map(|(file, _)| shown(file)).collect::<Vec<_>>()
         };
         let usual = of(&[]);
         assert_eq!(usual[0], "/etc/gitconfig");

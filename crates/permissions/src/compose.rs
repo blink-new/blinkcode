@@ -434,7 +434,6 @@ fn plain(value: &str) -> Option<String> {
 #[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
     use super::*;
-    use crate::{ShellParser, judge::judge};
 
     fn compose(path: &str) -> Named {
         Named::Compose(path.into())
@@ -490,8 +489,11 @@ mod tests {
         }
     }
 
+    /// On Windows there is no sandbox to leave, so nobody is asked about this there.
+    #[cfg(unix)]
     #[test]
     fn a_yes_is_for_the_files_as_they_are() {
+        use crate::{ShellParser, judge::judge};
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
         let write = |name: &str, text: &str| {
