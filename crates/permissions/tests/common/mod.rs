@@ -8,6 +8,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use blinkcode_permissions::{Call, Evaluation, PermissionEngine, Places, RuleSet, Sandbox};
@@ -133,14 +134,25 @@ impl World {
 }
 
 /// The shells of this computer, and more in `SHELLS_TO_COMPARE`, such as a Bash 3.2 on Linux.
-/// macOS has all kinds; elsewhere Zsh may be missing.
+/// macOS has all kinds; elsewhere Zsh may be missing. Small containers have only BusyBox.
 pub fn shells() -> Vec<String> {
     let more = std::env::var("SHELLS_TO_COMPARE").unwrap_or_default();
-    let known = ["/bin/bash", "/bin/zsh", "/bin/dash"].into_iter().chain(more.split(':'));
+    let known = ["/bin/bash", "/bin/zsh", "/bin/dash", "/bin/busybox"].into_iter().chain(more.split(':'));
     let shells: Vec<String> = known.filter(|shell| Path::new(shell).is_file()).map(str::to_owned).collect();
     assert!(!shells.is_empty(), "there is no shell to compare with");
     if std::env::var_os("ALL_SHELLS").is_some() {
-        assert!(shells.len() > 3, "asked for all shells, and here are only {shells:?}");
+        assert!(shells.len() > 4, "asked for all shells, and here are only {shells:?}");
     }
     shells
+}
+
+/// Without the files of the person that a shell reads when it starts.
+pub fn start(shell: &str) -> Command {
+    let mut command = Command::new(shell);
+    if shell.ends_with("zsh") {
+        command.arg("-f");
+    } else if shell.ends_with("busybox") {
+        command.arg("sh");
+    }
+    command
 }

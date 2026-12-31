@@ -9,7 +9,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt as _,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -54,10 +54,7 @@ impl Scene {
     fn runs(&self, shell: &str, line: &str) -> bool {
         let _ = fs::remove_file(&self.mark);
         fs::write(&self.victim, "x\n").unwrap();
-        let mut command = Command::new(shell);
-        if shell.ends_with("zsh") {
-            command.arg("-f");
-        }
+        let mut command = common::start(shell);
         let nothing = || Stdio::null();
         command.args(["-c", line]).current_dir(&self.world.root).env("HOME", &self.world.home);
         let mut child = command.stdin(nothing()).stdout(nothing()).stderr(nothing()).spawn().unwrap();

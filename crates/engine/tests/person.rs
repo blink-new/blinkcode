@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::ModelError;
+use blinkcode_api::{Confinement, ModelError, ToolOutput};
 use blinkcode_protocol::{
     Command, Decision, ErrorKind, Event, EventBody, FinishReason, ModelEvent, PermissionMode, Role,
     RuleScope, TurnOutcome,
@@ -48,6 +48,30 @@ async fn a_call_waits_for_the_answer_and_shows_what_will_run() {
     answer(&session, request_id(&question), Decision::Allow).await;
     assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
     assert_eq!(stage.tools[0].count(), 1);
+}
+
+/// While a question is open, a link can come to lead elsewhere. The yes was for the place it
+/// was asked about, so the new one is a new question.
+#[tokio::test]
+async fn a_yes_is_for_what_was_asked_about() {
+    let stage = Stage::new([call(&[("a", "Bash", "{}")]), say("done")])
+        .with(FakeTool::new("Bash", |_, context| {
+            let Confinement::Sandbox { writable, .. } = &context.confinement else { panic!() };
+            Ok(ToolOutput::text(writable[0].display().to_string()))
+        }))
+        .asks_about("Bash");
+    let opens = |place: &str| *stage.rules.opens.lock().unwrap() = Some(place.into());
+    opens("/project/a");
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    let first = wait_for(&session, "the question", is_question).await;
+    opens("/home/me/.ssh");
+    answer(&session, request_id(&first), Decision::Allow).await;
+    let second = wait_for(&session, "a new question", is_question).await;
+    assert_eq!(stage.tools[0].count(), 0);
+    answer(&session, request_id(&second), Decision::Allow).await;
+    assert_eq!(count(&until_turn_ends(&session).await, is_question), 0, "nothing changed since the second");
+    assert_eq!(text_of(&results(&stage.requests()[1])[0]), "/home/me/.ssh");
 }
 
 #[tokio::test]
