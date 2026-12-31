@@ -6,7 +6,7 @@ use std::{
 };
 
 use blinkcode_api::ModelError;
-use tokio::sync::Notify;
+use tokio::sync::futures::Notified;
 use tokio_util::sync::CancellationToken;
 
 /// Only the engine retries. A model client reports the first failure and stops.
@@ -188,9 +188,8 @@ fn in_words(duration: Duration) -> String {
 
 /// Waits by the clock on the wall, so a computer that slept through the wait goes on at once
 /// when it wakes. Returns false when the turn was interrupted.
-pub(crate) async fn wait(delay: Duration, now: &Notify, cancel: &CancellationToken) -> bool {
+pub(crate) async fn wait(delay: Duration, asked: Notified<'_>, cancel: &CancellationToken) -> bool {
     let until = SystemTime::now() + delay;
-    let asked = now.notified();
     tokio::pin!(asked);
     loop {
         let Ok(left) = until.duration_since(SystemTime::now()) else { return true };
@@ -331,11 +330,11 @@ mod tests {
     /// MODEL-246
     #[tokio::test]
     async fn a_wait_ends_at_once_when_the_person_says_so() {
-        let (now, cancel) = (Notify::new(), CancellationToken::new());
+        let (now, cancel) = (tokio::sync::Notify::new(), CancellationToken::new());
         let hour = Duration::from_secs(3_600);
-        let (went_on, ()) = tokio::join!(wait(hour, &now, &cancel), async { now.notify_waiters() });
+        let (went_on, ()) = tokio::join!(wait(hour, now.notified(), &cancel), async { now.notify_waiters() });
         assert!(went_on);
-        let (went_on, ()) = tokio::join!(wait(hour, &now, &cancel), async { cancel.cancel() });
+        let (went_on, ()) = tokio::join!(wait(hour, now.notified(), &cancel), async { cancel.cancel() });
         assert!(!went_on);
     }
 }
