@@ -475,7 +475,8 @@ async fn a_server_of_one_command_answers_the_next() {
         let ask = format!("{CURL} http://127.0.0.1:{}/page", port.trim());
         assert_eq!(session.run(&ask, Some(network)).await, (0, "found\n".into()));
         let other = Session::new(&[]);
-        assert_ne!(other.run(&ask, Some(network)).await.0, 0, "another session has another network");
+        let (code, said) = other.run(&ask, Some(network)).await;
+        assert!(code != 0, "another session has another network, and here it heard: {said}");
     }
 }
 
