@@ -44,6 +44,9 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     /// Set when the person interrupts. A tool stops, cleans up and says what it had done.
     pub cancel: CancellationToken,
+    /// Bytes a result may have in this model's window. A tool with pages makes them this long;
+    /// what is longer all the same is shortened, and the whole goes to a file.
+    pub room: usize,
     /// Live output for the screen.
     pub live: UnboundedSender<String>,
     pub commands: Arc<dyn CommandRunner>,

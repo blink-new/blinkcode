@@ -153,7 +153,7 @@ async fn an_unreadable_answer_fails_at_once() {
     let huge = bench.err("mcp__good__big", json!({"size": 40_000_000})).await;
     assert!(huge.contains("larger than 16 MB"), "{huge}");
     let big = bench.ok("mcp__good__big", json!({"size": 60_000})).await;
-    assert!(big.contains("10000 characters left out") && big.len() < 51_000, "{}", big.len());
+    assert!(big.contains("KB left out. The whole result is in ") && big.len() < 51_000, "{}", big.len());
     assert_eq!(bench.ok("mcp__good__echo", json!({"text": "hi"})).await, "hi");
 }
 

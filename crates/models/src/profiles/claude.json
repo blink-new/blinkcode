@@ -17,6 +17,7 @@
   "output_tokens": 64000,
   "compact_at": 400000,
   "system_midway": true,
+  "tokens_at_most": 1.4,
   "review": false,
   "tool_call_marks": ["<invoke name=", "<function_calls>"],
   "think_tags": false,

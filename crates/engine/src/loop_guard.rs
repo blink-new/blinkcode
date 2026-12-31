@@ -10,6 +10,8 @@ use serde_json::Value;
 
 /// The third identical call with the identical result changes what the model is told.
 const HINT_FROM: u32 = 3;
+/// Bytes of a result that is sent again although it is the same.
+const SHORT: usize = 400;
 /// Arguments that change nothing about what a call does.
 const NOISE: [&str; 2] = ["timeout", "description"];
 
@@ -22,14 +24,17 @@ pub(crate) struct LoopGuard {
 }
 
 impl LoopGuard {
-    /// Records a finished call. Returns the hint to add to its result, if it is due.
-    pub fn record(
-        &mut self,
-        tool: &str,
-        input: &Value,
-        result: &ToolResult,
-        only_reads: bool,
-    ) -> Option<String> {
+    /// Records a finished call. From the third equal result on the model gets a note in its
+    /// place: what it says is in the conversation already, and would be paid for with each call.
+    pub fn note(&mut self, tool: &str, input: &Value, result: &mut ToolResult, only_reads: bool) {
+        let Some(hint) = self.record(tool, input, result, only_reads) else { return };
+        if result.text().len() > SHORT {
+            result.content.clear();
+        }
+        result.content.push(ToolContent::Text { text: hint });
+    }
+
+    fn record(&mut self, tool: &str, input: &Value, result: &ToolResult, only_reads: bool) -> Option<String> {
         if !only_reads && !result.is_error {
             // A command counts as a write too, so its own repeats are kept.
             let key = key(tool, input, result);
@@ -39,13 +44,19 @@ impl LoopGuard {
         }
         let count = self.seen.entry(key(tool, input, result)).or_insert(0);
         *count += 1;
-        (*count >= HINT_FROM).then(|| {
-            format!(
-                "Note from the program: this is call number {count} to {tool} with the same arguments and \
-                 the same result. Repeating it won't change anything. Use what you already know, or try a \
-                 different way. If you are stuck, say what is missing."
-            )
-        })
+        let more = match *count {
+            0..HINT_FROM => return None,
+            HINT_FROM..5 => {
+                "Repeating it won't change anything. Use what you already know, or try a different way. If you are \
+                 stuck, say what is missing."
+            }
+            5..8 => "You are going in circles. Do something else now, or say what stops you.",
+            _ => "Stop this. Make another call than this one, or end your turn and say what you need.",
+        };
+        Some(format!(
+            "Note from the program: this is call number {count} to {tool} with the same arguments and the same \
+             result, which you have above. {more}"
+        ))
     }
 }
 
@@ -110,6 +121,25 @@ mod tests {
             hints(&[test.clone(), edit(1), test.clone(), edit(2), test.clone(), edit(3), test]),
             [false; 7]
         );
+    }
+
+    /// Forty equal calls cost forty lines, not forty files.
+    #[test]
+    fn an_equal_result_is_sent_twice_at_most() {
+        let mut guard = LoopGuard::default();
+        let mut sent = Vec::new();
+        for _ in 0..40 {
+            let mut result = ToolResult::ok("c", "a line of a file\n".repeat(300));
+            guard.note("Read", &json!({"file_path": "a"}), &mut result, true);
+            sent.push(result.text());
+        }
+        assert!(sent[1].len() > 5_000 && sent[2].len() < 400);
+        assert!(sent[2..].concat().len() < 40 * 400);
+        assert!(sent[4].contains("in circles") && sent[7].contains("Stop this."));
+        let mut short = ToolResult::ok("c", "done");
+        (0..3).for_each(|_| guard.note("Bash", &json!({"command": "x"}), &mut short.clone(), true));
+        guard.note("Bash", &json!({"command": "x"}), &mut short, true);
+        assert!(short.text().starts_with("done\nNote from the program"));
     }
 
     #[test]

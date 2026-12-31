@@ -94,6 +94,8 @@ pub struct ModelInfo {
     pub compact_at: Option<u64>,
     /// Tell it after a change that nothing has checked it yet.
     pub remind_to_check: bool,
+    /// How many tokens a text can have for each one we guess, with the tokenizer of this model.
+    pub tokens_at_most: f64,
 }
 
 impl Default for ModelInfo {
@@ -104,6 +106,7 @@ impl Default for ModelInfo {
             price: None,
             compact_at: None,
             remind_to_check: false,
+            tokens_at_most: 1.1,
         }
     }
 }

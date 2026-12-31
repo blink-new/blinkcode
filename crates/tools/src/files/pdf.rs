@@ -19,14 +19,14 @@ use crate::tool::guarded;
 const PAGES: usize = 10;
 const TEXT: usize = 60_000;
 
-pub fn read(name: &str, bytes: Vec<u8>, pages: Option<&str>) -> Result<ToolOutput, ToolError> {
+pub fn read(name: &str, bytes: Vec<u8>, pages: Option<&str>, room: usize) -> Result<ToolOutput, ToolError> {
     let (thread_name, pages) = (name.to_owned(), pages.map(str::to_owned));
-    guarded(move || read_pages(&thread_name, bytes, pages.as_deref())).unwrap_or_else(|| {
+    guarded(move || read_pages(&thread_name, bytes, pages.as_deref(), room)).unwrap_or_else(|| {
         Err(ToolError::Failed(format!("{name} is a PDF that can't be read; try `pdftotext` in Bash.")))
     })
 }
 
-fn read_pages(name: &str, bytes: Vec<u8>, pages: Option<&str>) -> Result<ToolOutput, ToolError> {
+fn read_pages(name: &str, bytes: Vec<u8>, pages: Option<&str>, room: usize) -> Result<ToolOutput, ToolError> {
     let pdf = Pdf::new(Arc::new(bytes)).map_err(|error| {
         ToolError::Failed(match error {
             LoadPdfError::Decryption(_) => {
@@ -49,8 +49,8 @@ fn read_pages(name: &str, bytes: Vec<u8>, pages: Option<&str>) -> Result<ToolOut
             text.push_str(&format!("\n--- page {number} ---\n{page}\n"));
         }
         shown = number;
-        if text.len() > TEXT {
-            text.truncate(crate::tool::floor(&text, TEXT));
+        if text.len() > TEXT.min(room) {
+            text.truncate(crate::tool::floor(&text, TEXT.min(room)));
             text.push_str("[… cut]\n");
             break;
         }

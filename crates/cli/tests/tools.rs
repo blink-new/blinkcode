@@ -583,3 +583,26 @@ async fn nothing_is_sent_that_nobody_asked_for() {
         "{paths:?}"
     );
 }
+
+/// F-0524, CC-1028: 12,000 characters of a command's output, or what the settings say, with the
+/// error from the middle and every byte in the file.
+#[cfg(unix)]
+#[tokio::test]
+async fn long_output_is_shortened_to_what_the_settings_say() {
+    let command =
+        "seq -f 'line %.0f of a long log' 1 1500; echo 'error: no such table'; seq -f 'line %.0f' 1 3000";
+    let input = json!({"command": command, "description": "a long log"});
+    for (settings, most) in [(json!({}), 12_000), (json!({"commands": {"maxOutput": 3_000}}), 3_000)] {
+        let stage = Stage::new([]).await;
+        let settings = settings.to_string();
+        let args = [GO, &["--settings", &settings]].concat();
+        let result = call_with(&stage, &args, &[("Bash", input.clone())]).await.remove(0);
+        assert!((most * 8 / 10..most + 600).contains(&result.len()), "{} for {most}", result.len());
+        for piece in ["line 1 of a long log\n", "error: no such table\n", "line 3000\n", "lines, "] {
+            assert!(result.contains(piece), "{piece:?} for {most}: {result}");
+        }
+        let place = result.split("The whole output is in ").nth(1).unwrap().split(".txt").next().unwrap();
+        let whole = std::fs::read_to_string(format!("{place}.txt")).unwrap();
+        assert_eq!(whole.lines().count(), 4_501);
+    }
+}

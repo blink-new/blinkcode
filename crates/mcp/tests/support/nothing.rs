@@ -25,6 +25,7 @@ pub fn context_in(
         agent_id: None,
         cwd: std::env::temp_dir(),
         cancel,
+        room: usize::MAX,
         live,
         commands: Arc::new(Nothing),
         confinement: Confinement::None,

@@ -169,7 +169,8 @@ fn answer(
         }
         let now = as_sent(body);
         let same = now.iter().zip(&seen.before).take_while(|(a, b)| a == b).count();
-        seen.cached.push((same as f64 / habits.bytes_per_token) as u64);
+        // The share of the whole request, because its JSON is longer than what is counted.
+        seen.cached.push((input as f64 * same as f64 / now.len().max(1) as f64) as u64);
         seen.before = now;
         seen.sizes.push(input);
         seen.answered += 1;

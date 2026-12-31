@@ -144,7 +144,9 @@ impl StartText<'_> {
                 carried.rules_left_out
             ));
         }
-        text.push_str("\nWhat the person wrote, word for word, oldest first:\n");
+        if !carried.first.is_empty() {
+            text.push_str("\nWhat the person wrote, word for word, oldest first:\n");
+        }
         carried.first.iter().for_each(|words| quote(text, words));
         if carried.left_out > 0 {
             text.push_str(&format!(

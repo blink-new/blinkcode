@@ -7,10 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{
-    RoomFor,
-    tool::{floor, size},
-};
+use blinkcode_protocol::cut::{Errors, floor, gap, in_words};
+
+use crate::RoomFor;
 
 /// The file with the whole output stops growing here.
 const LARGEST_FILE: u64 = 2 * 1024 * 1024 * 1024;
@@ -18,8 +17,8 @@ const LARGEST_FILE: u64 = 2 * 1024 * 1024 * 1024;
 const BETWEEN_LOOKS: u64 = 16 * 1024 * 1024;
 const PIECE: usize = 1024;
 
-/// Keeps the first third and the last two thirds of `limit` bytes. Errors are at the end,
-/// what was run is at the start, and the middle is rarely missed.
+/// The rule of [`cut`](blinkcode_protocol::cut) for an output that is still coming, and that can
+/// be larger than the memory.
 pub struct Output {
     limit: usize,
     head: String,
@@ -28,6 +27,9 @@ pub struct Output {
     tail_bytes: usize,
     left_out_bytes: u64,
     left_out_lines: u64,
+    /// The number of the next line that is shown, and those that report an error.
+    lines: u64,
+    errors: Errors,
     folder: Folder,
     file: WholeFile,
 }
@@ -43,6 +45,8 @@ impl Output {
             tail_bytes: 0,
             left_out_bytes: 0,
             left_out_lines: 0,
+            lines: 0,
+            errors: Errors::new(limit),
             folder: Folder::default(),
             file: WholeFile {
                 path,
@@ -81,12 +85,11 @@ impl Output {
         if self.left_out_bytes > 0 {
             let start = text.rfind('\n').filter(|at| text.len() - at < 500).map_or(text.len(), |at| at + 1);
             text.truncate(start);
-            text.push_str(&format!(
-                "\n[… {} lines, {} left out. {} …]\n\n",
-                self.left_out_lines,
-                size(self.left_out_bytes),
-                self.file.note()
-            ));
+            let first = text.matches('\n').count() as u64;
+            let errors = self.errors.between(first, first + self.left_out_lines);
+            text.push('\n');
+            text.push_str(&gap(self.left_out_lines, self.left_out_bytes, &self.file.note(), &errors));
+            text.push('\n');
         }
         let mut tail: String = self.tail.iter().map(String::as_str).collect();
         if self.left_out_bytes > 0
@@ -96,7 +99,7 @@ impl Output {
         }
         text.push_str(&tail);
         if self.left_out_bytes == 0 && self.folder.steps > 0 {
-            text.push_str(&format!("[{} progress lines folded. {}]\n", self.folder.steps, self.file.note()));
+            text.push_str(&format!("[{} progress lines folded. {} ]\n", self.folder.steps, self.file.note()));
         }
         text
     }
@@ -137,6 +140,9 @@ impl Output {
     }
 
     fn show(&mut self, held: &Held) {
+        if self.head_full {
+            self.errors.line(self.lines, &held.line);
+        }
         self.keep(&held.line);
         self.keep("\n");
         match held.repeats {
@@ -152,6 +158,7 @@ impl Output {
     }
 
     fn keep(&mut self, mut text: &str) {
+        self.lines += text.matches('\n').count() as u64;
         if !self.head_full {
             let room = self.limit / 3 - self.head.len();
             let end = floor(text, room);
@@ -258,7 +265,7 @@ impl WholeFile {
                 Some(why) => {
                     format!(
                         "Only the first {} are saved ({why}), in {}",
-                        size(self.bytes),
+                        in_words(self.bytes),
                         self.path.display()
                     )
                 }

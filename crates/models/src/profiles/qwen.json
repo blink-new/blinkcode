@@ -14,6 +14,7 @@
   "edit": "replace",
   "output_tokens": 65536,
   "system_midway": false,
+  "tokens_at_most": 1.45,
   "review": true,
   "tool_call_marks": ["<tool_call>", "<function="],
   "think_tags": true,

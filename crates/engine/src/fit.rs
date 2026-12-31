@@ -137,7 +137,7 @@ fn shorten(text: &mut String, most: u64, size: u64, log: &dyn SessionLog) -> boo
 /// A text in at most about `most` tokens. For what the session file has anyway.
 pub(crate) fn within(text: &str, most: u64) -> String {
     let size = estimate_tokens(text);
-    let short = || cut(text, bytes_of(text, most, size), "The whole text is in the session file.");
+    let short = || cut(text, bytes_of(text, most, size), "The whole text is in the session file");
     if size > most { short().unwrap_or_else(|| text.to_owned()) } else { text.to_owned() }
 }
 
@@ -160,7 +160,7 @@ pub(crate) fn cut_to(text: &mut String, bytes: usize, log: &dyn SessionLog) -> b
 
 fn keep(text: &str, log: &dyn SessionLog) -> String {
     match log.keep(text) {
-        Some(path) => format!("The whole text is in {}.", path.display()),
+        Some(path) => format!("The whole text is in {}", path.display()),
         None => "Ask for a smaller part of it.".into(),
     }
 }

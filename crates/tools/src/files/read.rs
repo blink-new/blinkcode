@@ -104,7 +104,7 @@ impl Tool for Read {
 fn read(shared: &Shared, path: &Path, args: &Args, context: &ToolContext) -> Result<ToolOutput, ToolError> {
     let name = shared.shown(path, context);
     if path.is_dir() {
-        return folder(path, &name);
+        return folder(path, &name, context);
     }
     let opened = open::open(path).map_err(|error| open::failed(shared, path, context, &error))?;
     let io = |error: std::io::Error| ToolError::Failed(format!("{name}: {error}"));
@@ -116,7 +116,9 @@ fn read(shared: &Shared, path: &Path, args: &Args, context: &ToolContext) -> Res
             Ok(picture.output(&name))
         }
         Kind::Pdf if opened.size > LARGEST_PICTURE => Err(too_large(&name, opened.size)),
-        Kind::Pdf => pdf::read(&name, open::read_all(opened).map_err(io)?, args.pages.as_deref()),
+        Kind::Pdf => {
+            pdf::read(&name, open::read_all(opened).map_err(io)?, args.pages.as_deref(), context.room)
+        }
         Kind::Binary(what, hint) => Err(ToolError::Failed(format!(
             "{name} is {what} ({}), not text. {hint}",
             crate::tool::size(opened.size)
@@ -159,7 +161,7 @@ fn text(
     let bytes = context.files.read(path)?;
     if path.extension().is_some_and(|extension| extension == "ipynb")
         && args.offset.is_none()
-        && let Some(cells) = notebook::show(name, &bytes, shared.options.image_side)
+        && let Some(cells) = notebook::show(name, &bytes, shared.options.image_side, context.room)
     {
         return Ok(cells);
     }
@@ -198,7 +200,8 @@ impl Page {
         let mut full = false;
         let mut damaged = false;
         let total = lines(open().map_err(io)?, context, |number, start, length| {
-            full |= number >= first.saturating_add(self.limit) || (number > first && out.len() >= PAGE);
+            full |= number >= first.saturating_add(self.limit)
+                || (number > first && out.len() + start.len() > PAGE.min(context.room));
             if number < first || full {
                 return;
             }
@@ -279,7 +282,7 @@ fn lines(
     Ok(number)
 }
 
-fn folder(path: &Path, name: &str) -> Result<ToolOutput, ToolError> {
+fn folder(path: &Path, name: &str, context: &ToolContext) -> Result<ToolOutput, ToolError> {
     let entries = std::fs::read_dir(path).map_err(|error| ToolError::Failed(format!("{name}: {error}")))?;
     let mut names: Vec<String> = entries
         .flatten()
@@ -296,6 +299,6 @@ fn folder(path: &Path, name: &str) -> Result<ToolOutput, ToolError> {
     if count > FOLDER_ENTRIES {
         text.push_str(&format!("[… {} more; use Glob]\n", count - FOLDER_ENTRIES));
     }
-    text.truncate(floor(&text, PAGE));
+    text.truncate(floor(&text, PAGE.min(context.room)));
     Ok(ToolOutput::text(text))
 }

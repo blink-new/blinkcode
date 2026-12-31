@@ -94,7 +94,7 @@ pub(crate) struct Agent {
     pub rules: Vec<String>,
     /// The hooks at the start of the session. The first turn waits for what they say.
     pub start_hooks: Option<JoinHandle<Said>>,
-    guard: LoopGuard,
+    pub guard: LoopGuard,
     answered_by: Option<String>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
@@ -319,6 +319,7 @@ impl Agent {
             if self.host.has_look() {
                 self.show_filling();
             }
+            self.set_room_for_results();
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
@@ -884,6 +885,7 @@ impl Agent {
             *extras.entry(part.clone()).or_default() += tokens;
         }
         *lock(&self.host.extras) = extras;
+        let input = input.max(self.history.tokens_at_most(self.fixed_tokens, info.tokens_at_most));
         let left = info.context_window.saturating_sub(input + margin(info.context_window));
         let left = left.clamp(1_000, u32::MAX.into()) as u32;
         ModelRequest {

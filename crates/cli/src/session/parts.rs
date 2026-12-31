@@ -87,6 +87,7 @@ impl ModelCatalog for Models {
             remind_to_check: own
                 .and_then(|own| own.remind_to_check)
                 .unwrap_or(self.client.profile(model).remind_to_check),
+            tokens_at_most: self.client.profile(model).tokens_at_most,
         }
     }
 }

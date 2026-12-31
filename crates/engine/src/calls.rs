@@ -22,6 +22,7 @@ use crate::{
     agent::from_program,
     arguments::parse_arguments,
     crew::TASK,
+    fit::cut_to,
     hooks::{Moment, Permission, Said},
     host::{AgentHost, PermissionQuestion},
     lock,
@@ -32,8 +33,8 @@ use crate::{
 const SIDE_BY_SIDE: usize = 10;
 /// How long an interrupted tool may take to clean up and say what it had done.
 const GRACE: Duration = Duration::from_secs(2);
-/// A last line of defence. Tools limit their results far below this and say where the rest is.
-const LONGEST_RESULT: usize = 400_000;
+/// What a tool may add to a full page: where it goes on, and where the whole is.
+const NOTES: usize = 1_000;
 
 /// What came of the calls of one answer.
 pub(crate) struct CallsDone {
@@ -309,6 +310,7 @@ impl AgentHost {
             agent_id: self.id.clone(),
             cwd: self.place.cwd.clone(),
             cancel: cancel.child_token(),
+            room: self.room_for_result.load(Ordering::Relaxed),
             live,
             commands: Arc::clone(&self.shared.parts.commands),
             // Nothing, until the permission engine has spoken.
@@ -577,6 +579,13 @@ impl AgentHost {
     /// Every call ends here, once, whether it ran or not.
     fn finish(&self, id: &str, mut result: ToolResult, took: Duration, display: Option<Value>) -> ToolResult {
         clean(&mut result, &self.shared.masker);
+        // Tools keep to the room they are given. This holds for hooks, agents and servers too.
+        let room = self.room_for_result.load(Ordering::Relaxed);
+        for content in &mut result.content {
+            if let ToolContent::Text { text } = content {
+                cut_to(text, room + NOTES, &*self.shared.parts.log);
+            }
+        }
         self.emit(EventBody::ToolFinished {
             call_id: id.to_owned(),
             result: result.clone(),
@@ -669,29 +678,11 @@ fn clean(result: &mut ToolResult, masker: &Masker) {
         if let std::borrow::Cow::Owned(hidden) = masker.mask(text) {
             *text = hidden;
         }
-        shorten(text);
     }
     result.content.retain(|content| !matches!(content, ToolContent::Text { text } if text.trim().is_empty()));
     if result.content.is_empty() {
         result.content.push(ToolContent::Text { text: "(no output)".into() });
     }
-}
-
-/// Keeps a third from the start and two thirds from the end, where errors usually are.
-fn shorten(text: &mut String) {
-    if text.len() <= LONGEST_RESULT {
-        return;
-    }
-    let mut head = LONGEST_RESULT / 3;
-    while !text.is_char_boundary(head) {
-        head -= 1;
-    }
-    let mut tail = text.len() - LONGEST_RESULT * 2 / 3;
-    while !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    let left_out = format!("\n[{} bytes left out here]\n", tail - head);
-    text.replace_range(head..tail, &left_out);
 }
 
 fn masked(value: Value, masker: &Masker) -> Value {
@@ -706,10 +697,8 @@ fn masked(value: Value, masker: &Masker) -> Value {
 }
 
 fn hinted(mut result: ToolResult, plan: &Plan, guard: &mut LoopGuard) -> ToolResult {
-    if let Plan::Run(ready) = plan
-        && let Some(text) = guard.record(&ready.call.name, &ready.input, &result, ready.only_reads)
-    {
-        result.content.push(ToolContent::Text { text });
+    if let Plan::Run(ready) = plan {
+        guard.note(&ready.call.name, &ready.input, &mut result, ready.only_reads);
     }
     result
 }
@@ -717,14 +706,6 @@ fn hinted(mut result: ToolResult, plan: &Plan, guard: &mut LoopGuard) -> ToolRes
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_huge_result_keeps_its_start_and_its_end() {
-        let mut text = format!("start{}end", "é".repeat(LONGEST_RESULT));
-        shorten(&mut text);
-        assert!(text.starts_with("start") && text.ends_with("end") && text.contains("bytes left out here"));
-        assert!(text.len() < LONGEST_RESULT + 100);
-    }
 
     /// MODEL-132, MODEL-134, MODEL-301
     #[test]
