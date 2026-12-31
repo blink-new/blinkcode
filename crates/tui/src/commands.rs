@@ -86,7 +86,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("theme", &["themes", "colors", "color"], "name", "Change the color theme"),
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
     builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
-    builtin("plan", &[], "", "Show the approved plan"),
+    builtin("plan", &[], "", "Show the last plan"),
     builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
     builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or view the schedule"),

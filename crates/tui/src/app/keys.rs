@@ -835,8 +835,9 @@ impl App {
             Asked::Copy => self.copy_answer(),
             Asked::Search(words) => self.search_conversation(&words),
             Asked::Plan => match self.plan.clone() {
-                Some(plan) => self.open_words("The plan you approved", &plan),
-                None => self.say("No approved plan yet    shift+tab switch to Plan mode"),
+                Some((plan, true)) => self.open_words("The plan you approved", &plan),
+                Some((plan, false)) => self.open_words("The last plan, not approved", &plan),
+                None => self.say("No plan yet    shift+tab switch to Plan mode"),
             },
             Asked::Redo => match self.redo.take() {
                 Some(to_event) => self.commands.push(Command::Rewind {
@@ -1533,7 +1534,6 @@ impl App {
                 self.questions.done();
                 let mut back = Composer::default();
                 back.set(&words.into());
-                self.say("Nothing was approved. Plan mode is still on");
                 self.in_main_prompt(|app| app.give_back(back));
                 self.stop();
             }
