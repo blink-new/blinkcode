@@ -3,8 +3,10 @@
 
 use std::path::Path;
 
-use blinkcode_config::{Edit, has_secret};
+use blinkcode_config::{Config, Edit, has_secret};
 use blinkcode_models::{Endpoint, Key};
+use blinkcode_protocol::PermissionMode;
+use blinkcode_tui::mode_name;
 use serde_json::{Map, Value, json};
 
 use super::{Around, Does, Step, opencode, owned};
@@ -28,7 +30,7 @@ pub fn steps(root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
     let is_own =
         |name: &str| around.is_own() && root.get("model_providers").and_then(|all| all.get(name)).is_some();
     if root.contains_key("approval_policy") || root.contains_key("sandbox_mode") {
-        steps.push(mode(root));
+        steps.push(mode(root, around.config));
     }
     for (key, value) in root {
         match (key.as_str(), value) {
@@ -41,7 +43,10 @@ pub fn steps(root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
             ("model_context_window" | "model_auto_compact_token_limit", Value::Number(tokens)) => {
                 let ours = if key == "model_context_window" { "contextWindow" } else { "compactAt" };
                 steps.push(match text("model") {
-                    Some(model) => Step::set(key, &["models", model, ours], tokens.clone()),
+                    Some(model) => {
+                        let there = at_blink(provider, model, is_own(provider), around);
+                        Step::set(key, &["models", there.as_deref().unwrap_or(model), ours], tokens.clone())
+                    }
                     None => Step::no_equal(key, "it is for one model here, and the file names none"),
                 });
             }
@@ -103,30 +108,47 @@ pub fn steps(root: &Map<String, Value>, around: &Around<'_>) -> Vec<Step> {
     steps
 }
 
+/// Whether somebody can use this provider here: it is in the settings, or has its key.
+fn is_connected(provider: &str, is_own: bool, around: &Around<'_>) -> bool {
+    let has_key = |preset: Endpoint| match &preset.key {
+        Key::Env(names) => names.iter().any(|name| std::env::var_os(name).is_some_and(|key| !key.is_empty())),
+        _ => true,
+    };
+    is_own
+        || around.config.settings().providers.contains_key(provider)
+        || Endpoint::preset(provider).is_some_and(has_key)
+}
+
+/// The name that Blink has for a model, when nobody is connected to its provider here.
+fn at_blink(provider: &str, model: &str, is_own: bool, around: &Around<'_>) -> Option<String> {
+    if is_connected(provider, is_own, around) {
+        return None;
+    }
+    let (whole, ending) = (format!("{provider}/{model}"), format!("/{model}"));
+    let named = |name: &str| around.at_blink.iter().find(|known| *known == name);
+    let mut alike = around.at_blink.iter().filter(|known| known.ends_with(&ending));
+    let only = alike.next().filter(|_| alike.next().is_none());
+    named(&whole).or_else(|| named(model)).or(only).cloned()
+}
+
 /// A model of a provider, unless nobody could use it here: a start that fails is no help.
 pub fn model_step(key: &str, provider: &str, model: &str, is_own: bool, around: &Around<'_>) -> Step {
-    let known = around.config.settings().providers.contains_key(provider) || is_own;
     let from = if key == "smallModel" { "small_model" } else { "model" };
-    if !known {
-        let Some(preset) = Endpoint::preset(provider) else {
-            return Step::no_equal(from, format!("{model}: there is no provider {provider} here"));
-        };
-        let has_key = match &preset.key {
-            Key::Env(names) => {
-                names.iter().any(|name| std::env::var_os(name).is_some_and(|key| !key.is_empty()))
-            }
-            _ => true,
-        };
-        if !has_key {
-            return Step::no_equal(
-                from,
-                format!(
-                    "{model} needs a key for {provider}, and there is none here. After `blinkcode login {provider}` use `--model {provider}:{model}`"
-                ),
-            );
-        }
+    if is_connected(provider, is_own, around) {
+        return Step::set(from, &[key], format!("{provider}:{model}"));
     }
-    Step::set(from, &[key], format!("{provider}:{model}"))
+    if let Some(name) = at_blink(provider, model, is_own, around) {
+        return Step::set(from, &[key], name);
+    }
+    if Endpoint::preset(provider).is_none() {
+        return Step::no_equal(from, format!("{model}: there is no provider {provider} here"));
+    }
+    Step::no_equal(
+        from,
+        format!(
+            "{model} needs a key for {provider}, and there is none here. After `blinkcode login {provider}` use `--model {provider}:{model}`"
+        ),
+    )
 }
 
 /// One provider for the person's settings, with what was left out of it.
@@ -200,7 +222,7 @@ fn effort(word: &str) -> Step {
 }
 
 /// When it asks and what commands may touch are two settings there and one mode here.
-fn mode(root: &Map<String, Value>) -> Step {
+fn mode(root: &Map<String, Value>, config: &Config) -> Step {
     let sandbox = root.get("sandbox_mode").and_then(Value::as_str).unwrap_or("workspace-write");
     let approval = root.get("approval_policy").and_then(Value::as_str).unwrap_or("on-request");
     let from = format!("approval_policy {approval}, sandbox_mode {sandbox}");
@@ -214,10 +236,7 @@ fn mode(root: &Map<String, Value>) -> Step {
     };
     let stays_in = || vec![Edit::Set(owned(&["sandbox", "allowUnconfined"]), false.into())];
     match (sandbox, approval) {
-        ("danger-full-access", _) => Step::no_equal(
-            from,
-            "not brought over: here commands stay in the sandbox and the rest is asked about. `--permission-mode bypass` allows more for one run",
-        ),
+        ("danger-full-access", _) => full_access(from, config),
         ("read-only", "never") => mode(
             "dont-ask",
             "nothing is changed and nobody is asked. Commands can still write in the project, in the sandbox",
@@ -248,6 +267,23 @@ fn mode(root: &Map<String, Value>) -> Step {
         ),
         _ => Step::lost(from, "this version doesn't know these words"),
     }
+}
+
+/// Never brought over by a list that somebody says yes to. What holds here instead is said.
+fn full_access(from: String, config: &Config) -> Step {
+    let bypass = PermissionMode::Bypass;
+    let may = config.may_use_mode(bypass).is_ok();
+    let start = config.settings().permissions.default_mode;
+    if start == Some(bypass) && may {
+        let says = "new sessions start with full access here, too".into();
+        return Step { from, says, does: Does::IsSo, is_wider: false };
+    }
+    let now = match start.filter(|_| may || start != Some(bypass)) {
+        Some(mode) => format!("sessions start in {} here", mode_name(mode)),
+        None => "here commands run in the sandbox, and leaving it is asked about".into(),
+    };
+    let more = if may { ". For full access: `/config permissions.defaultMode=bypass`" } else { "" };
+    Step::no_equal(from, format!("not brought over: {now}{more}"))
 }
 
 impl Step {
@@ -385,11 +421,55 @@ fn put(root: &mut Value, edit: &Edit) {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_config::{Options, Paths};
+
     use super::*;
+
+    fn config_in(folder: &Path, settings: &str) -> Config {
+        let paths = Paths {
+            config: folder.join("config"),
+            data: folder.join("data"),
+            home: None,
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        std::fs::write(paths.config.join("settings.json"), settings).unwrap();
+        Config::load(Options::new(paths, folder)).unwrap()
+    }
+
+    /// What holds here is said as it is, and nothing is taken over.
+    #[test]
+    fn full_access_there_is_compared_with_the_mode_here() {
+        for (settings, does, words) in [
+            (
+                "{}",
+                Does::Nothing,
+                "not brought over: here commands run in the sandbox, and leaving it is asked",
+            ),
+            (
+                r#"{"permissions": {"defaultMode": "plan"}}"#,
+                Does::Nothing,
+                "not brought over: sessions start in Plan mode here. For full access: `/config",
+            ),
+            (
+                r#"{"permissions": {"defaultMode": "bypass"}}"#,
+                Does::IsSo,
+                "new sessions start with full access here, too",
+            ),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let step = full_access(String::new(), &config_in(folder.path(), settings));
+            assert_eq!(step.does, does, "{}", step.says);
+            assert!(step.says.starts_with(words), "{}", step.says);
+        }
+    }
 
     fn mode_of(approval: &str, sandbox: &str) -> (Vec<Edit>, bool) {
         let root = json!({"approval_policy": approval, "sandbox_mode": sandbox});
-        let step = mode(root.as_object().unwrap());
+        let folder = tempfile::tempdir().unwrap();
+        let config = config_in(folder.path(), "{}");
+        let step = mode(root.as_object().unwrap(), &config);
         (if let Does::Edits(edits) = step.does { edits } else { Vec::new() }, step.is_wider)
     }
 

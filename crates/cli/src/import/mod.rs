@@ -10,8 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_account::{ActiveProfile, Environment, KeyRequest, Profiles, choose_key};
 use blinkcode_config::{Config, Edit, Level, Options, Paths, clean, has_secret, hide_secrets};
 use blinkcode_mcp::{Found, Imported, Places, Scope, find_foreign};
+use blinkcode_models::{Catalog, Endpoint};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -65,6 +67,8 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Does {
     Nothing,
+    /// It is so here already, whoever has set it.
+    IsSo,
     Edits(Vec<Edit>),
     /// A settings file of its own.
     File {
@@ -100,6 +104,8 @@ struct Around<'a> {
     level: Level,
     /// Names of the MCP servers in the same file, for the names of their tools.
     servers: Vec<String>,
+    /// The models that Blink has for this person. None when nobody is signed in.
+    at_blink: &'a [String],
 }
 
 impl Around<'_> {
@@ -211,14 +217,25 @@ fn read(source: &Source) -> Result<Map<String, Value>, String> {
     }
 }
 
-fn steps(source: &Source, root: &Map<String, Value>, config: &Config) -> Vec<Step> {
+/// What Blink answers with, as this program knows it without asking anybody.
+fn models_at_blink(config: &Config) -> Vec<String> {
+    let environment = Environment::of_this_process();
+    let active = ActiveProfile::at(config.paths().data.join("profile")).get().ok().flatten();
+    let request = KeyRequest { key: None, profile: None, active };
+    let is_signed_in = Profiles::of_this_person()
+        .is_ok_and(|profiles| choose_key(&request, &environment, &profiles).is_ok());
+    let list = || Catalog::new(&Endpoint::blink().id, Some(config.paths().data.join("cache"))).list();
+    if is_signed_in { list().into_iter().map(|model| model.id.clone()).collect() } else { Vec::new() }
+}
+
+fn steps(source: &Source, root: &Map<String, Value>, config: &Config, at_blink: &[String]) -> Vec<Step> {
     let servers = match source.form {
         Form::Codex => root.get("mcp_servers"),
         _ => root.get("mcp").map(|mcp| mcp.get("servers").unwrap_or(mcp)),
     };
     let servers =
         servers.and_then(Value::as_object).map(|all| all.keys().cloned().collect()).unwrap_or_default();
-    let around = Around { config, level: source.level, servers };
+    let around = Around { config, level: source.level, servers, at_blink };
     match source.form {
         Form::OpenCode => opencode::steps(root, &around),
         Form::OpenCodeScreen => opencode::screen(root),
@@ -238,6 +255,7 @@ enum State {
 fn state(config: &Config, level: Level, does: &Does) -> State {
     let edits = match does {
         Does::Nothing => return State::New,
+        Does::IsSo => return State::There,
         Does::File { path, content } => {
             if std::fs::symlink_metadata(path).is_err() {
                 return State::New;
@@ -289,27 +307,31 @@ pub fn run(arguments: Arguments) -> Exit {
 
 async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> {
     let found = sources(&config, arguments.from);
+    if arguments.from.is_none() {
+        about_claude(&config);
+    }
     if found.is_empty() {
-        out::line("OpenCode and Codex have no settings here.");
+        out::folded("OpenCode and Codex have no settings here.");
         return Ok(Exit::Done);
     }
     let mut writes: Vec<(Level, Step)> = Vec::new();
     // What a project's files loosen, until the person says that they trust it.
     let mut chosen_there: Vec<(&Source, Step)> = Vec::new();
     let mut has_broken = false;
+    let at_blink = models_at_blink(&config);
     let files = ServerFiles::new(config.clone());
     let (mut server_lines, new_servers) = about_servers(&files, &servers(&config, arguments.from));
     for source in &found {
-        out::line(&source.title());
+        out::folded(&source.title());
         let root = match read(source) {
             Ok(root) => root,
             Err(why) => {
                 has_broken = true;
-                out::line(&clean(&format!("  Skipped this file because it couldn't be read: {why}")));
+                out::folded(&clean(&format!("  Skipped this file because it couldn't be read: {why}")));
                 continue;
             }
         };
-        for step in steps(source, &root, &config) {
+        for step in steps(source, &root, &config, &at_blink) {
             let is_new =
                 step.does != Does::Nothing && matches!(state(&config, source.level, &step.does), State::New);
             if is_new && loosens(&config, source.level, &step.does) {
@@ -322,18 +344,18 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
             }
         }
         for about in server_lines.extract_if(.., |about| about.file == source.file) {
-            out::line(&about.line);
+            out::folded(&about.line);
         }
     }
     // Of files that hold nothing else for us.
     while let Some(ServerLine { file, tool, .. }) = server_lines.first().cloned() {
-        out::line(&format!("{tool}, {}", clean(&file.display().to_string())));
-        server_lines.extract_if(.., |about| about.file == file).for_each(|about| out::line(&about.line));
+        out::folded(&format!("{tool}, {}", clean(&file.display().to_string())));
+        server_lines.extract_if(.., |about| about.file == file).for_each(|about| out::folded(&about.line));
     }
     remember(&config, &found);
     let left_out = if arguments.yes { std::mem::take(&mut chosen_there).len() } else { 0 };
     if left_out > 0 {
-        out::line(&format!(
+        out::folded(&format!(
             "Skipped {left_out} project settings that grant permissions because you haven't trusted this folder. Run `blinkcode import` without --yes to review them."
         ));
     }
@@ -341,11 +363,11 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     writes.extend(chosen_there.into_iter().map(|(source, step)| (source.level, step)));
     let count = writes.len() + new_servers.len();
     if count == 0 {
-        out::line(if left_out > 0 { "Nothing else to import" } else { "Nothing new to import" });
+        out::folded(if left_out > 0 { "Nothing else to import" } else { "Nothing new to import" });
         return Ok(if has_broken { Exit::Failed } else { Exit::Done });
     }
     if arguments.dry_run {
-        out::line("Nothing was changed.");
+        out::folded("Nothing was changed.");
         return Ok(Exit::Done);
     }
     if !arguments.yes {
@@ -356,7 +378,7 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
             ));
         }
         if !out::ask("Bring over what is marked with +? [y/N] ")? {
-            out::line("Nothing was changed.");
+            out::folded("Nothing was changed.");
             return Ok(Exit::Done);
         }
     }
@@ -368,8 +390,22 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
             out::note(&format!("The server {} was left out: {reason}.", server.name));
         }
     }
-    out::line("Done. Your files there are as they were.");
+    out::folded("Done. Your files there are as they were.");
     Ok(if has_broken { Exit::Failed } else { Exit::Done })
+}
+
+/// Its files need no import, and somebody who has them asks about them.
+fn about_claude(config: &Config) {
+    let home = config.paths().home.iter().map(PathBuf::as_path);
+    let mut folders = home.chain([&*config.project().root]).map(|folder| folder.join(".claude"));
+    if !folders.any(|folder| folder.is_dir()) {
+        return;
+    }
+    out::folded(if config.settings().claude_files == Some(false) {
+        "Claude Code: nothing of it is read, because `claudeFiles` is off in your settings"
+    } else {
+        "Claude Code: its instructions, skills, agents, hooks and rules already work here. Its model doesn't come over, and its MCP servers do with `blinkcode mcp import`"
+    });
 }
 
 /// Whether whoever wrote the project would allow something here that the person hasn't allowed. What
@@ -379,7 +415,7 @@ fn loosens(config: &Config, level: Level, does: &Does) -> bool {
         return false;
     }
     match does {
-        Does::Nothing => false,
+        Does::Nothing | Does::IsSo => false,
         Does::Edits(edits) => edits.iter().any(|edit| config.needs_trust(edit)),
         Does::File { .. } => true,
     }
@@ -390,11 +426,11 @@ fn show_chosen_there(config: &Config, steps: &[(&Source, Step)]) {
     if steps.is_empty() {
         return;
     }
-    out::line("From this project's own files. Whoever wrote the project chose these:");
+    out::folded("From this project's own files. Whoever wrote the project chose these:");
     let mut file = None;
     for (source, step) in steps {
         if file != Some(&source.file) {
-            out::line(&source.title());
+            out::folded(&source.title());
             file = Some(&source.file);
         }
         show(config, source.level, step);
@@ -405,13 +441,14 @@ fn show_chosen_there(config: &Config, steps: &[(&Source, Step)]) {
 fn show(config: &Config, level: Level, step: &Step) {
     let (mark, more) = match (&step.does, state(config, level, &step.does)) {
         (Does::Nothing, _) => ('-', String::new()),
+        (Does::IsSo, _) => ('=', String::new()),
         (_, State::New) => ('+', String::new()),
         (_, State::There) => ('=', " (there already)".into()),
         (_, State::Other(own)) => ('=', format!(" (you have {own} here, and that stays)")),
     };
-    out::line(&clean(&format!("  {mark} {}: {}{more}", step.from, step.says)));
+    out::folded(&clean(&format!("  {mark} {}: {}{more}", step.from, step.says)));
     if step.is_wider {
-        out::line("    CAREFUL: this allows more here than there.");
+        out::folded("    CAREFUL: this allows more here than there.");
     }
 }
 
@@ -422,7 +459,7 @@ fn write(mut config: Config, writes: Vec<(Level, Step)>) -> Result<(), Failure> 
     let mut files: Vec<(PathBuf, Value)> = Vec::new();
     for (level, step) in writes {
         match step.does {
-            Does::Nothing => {}
+            Does::Nothing | Does::IsSo => {}
             Does::File { path, content } => files.push((path, content)),
             Does::Edits(new) => match edits.iter_mut().find(|(there, _)| *there == level) {
                 Some((_, all)) => all.extend(new),
@@ -474,6 +511,7 @@ fn about_servers(files: &ServerFiles, found: &[Found]) -> (Vec<ServerLine>, Vec<
     let mut new: Vec<Found> = Vec::new();
     let mut lines: Vec<ServerLine> = Vec::new();
     let mut said: Vec<&str> = Vec::new();
+    let mut there: Vec<&Found> = Vec::new();
     for Found { name, .. } in found {
         if said.contains(&&**name) {
             continue;
@@ -491,7 +529,7 @@ fn about_servers(files: &ServerFiles, found: &[Found]) -> (Vec<ServerLine>, Vec<
             lines.push(ServerLine { file: first.file.clone(), tool: first.tool, line });
         };
         if known.iter().any(|entry| entry.name == *name) {
-            say('=', &all, "a server with this name is there already");
+            there.push(all[0]);
             continue;
         }
         let (can, not): (Vec<&Found>, Vec<&Found>) =
@@ -507,6 +545,13 @@ fn about_servers(files: &ServerFiles, found: &[Found]) -> (Vec<ServerLine>, Vec<
         if !others.is_empty() {
             say('-', &others, "another server, and only one can have this name");
         }
+    }
+    if let Some(first) = there.first() {
+        let line = match there.len() {
+            1 => clean(&format!("  = MCP server {}: there already", first.name)),
+            many => format!("  = {many} MCP servers: there already"),
+        };
+        lines.push(ServerLine { file: first.file.clone(), tool: first.tool, line });
     }
     (lines, new)
 }
