@@ -162,6 +162,28 @@ async fn nobody_gets_the_model_the_company_forbids() {
     assert!(notices(&lines).contains("start another one with --model other:big"), "{lines:?}");
 }
 
+/// A rule the company adds while a session runs counts at once.
+#[tokio::test]
+async fn a_new_limit_counts_in_a_session_that_runs() {
+    let company = company(&json!({}));
+    let stage = Stage::new([Reply::text("One."), Reply::text("Two.")]).await;
+    let mut child = at_work(&stage, &company, &LINES).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut talk = Talk::with(&mut child);
+    talk.say(&said("go")).await;
+    talk.until("result").await;
+    let limits = json!({"policy": {"deniedModes": ["accept-edits"], "deniedModels": ["secret/*"]}});
+    std::fs::write(company.path().join("managed.json"), limits.to_string()).unwrap();
+    for wish in [
+        json!({"type": "set_permission_mode", "mode": "accept-edits"}),
+        json!({"type": "set_model", "model": "secret/plan"}),
+    ] {
+        talk.say(&wish.to_string()).await;
+        let told = talk.until("notice").await["text"].as_str().unwrap().to_owned();
+        assert!(told.contains("is refused by your company"), "{told}");
+    }
+    talk.finish().await;
+}
+
 /// The same in the screen, where the refusal can be read.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_says_who_forbids_it() {

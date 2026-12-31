@@ -66,7 +66,7 @@ impl Draft {
             Arc::new(Models {
                 client,
                 settings: settings.models.clone(),
-                config: Arc::new(ground.config.clone()),
+                live: Arc::clone(&ground.live),
                 provider: provider.name.clone(),
             }),
             Arc::new(ground.trial.runner()),

@@ -19,12 +19,11 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Failure, Notes,
-    careful::CarefulPermissions,
-    extensions, failed,
+    Failure, Notes, extensions, failed,
     files::ProjectFiles,
     ground::roots,
-    rules::rules_are_ignored,
+    live::{Live, not_applied},
+    rules::permissions,
     saved::open_session,
     settings::{Loaded, load, load_config},
     tools::choose_tools,
@@ -82,8 +81,13 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         .iter()
         .map(|tool| Offered { spec: tool.spec().clone(), read_only: tool.runs_in_parallel(&json!({})) });
     let offered = offered.collect();
-    let cautious = config.cautious() || rules_are_ignored(&config, &notes);
-    let walls = Walls::new(&config, &trial, &cwd, &outputs, cautious);
+    let ignored = not_applied(&config);
+    if !ignored.is_empty() {
+        notes.add(format!(
+            "This version can't apply these rules yet, so nothing runs: {}",
+            ignored.join(", ")
+        ));
+    }
     let net = Net::new(blinkcode_net::Settings::from_env());
     let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &notes);
     hooks.list.retain(|hook| OF_A_CALL.contains(&hook.event.as_str()));
@@ -92,9 +96,10 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
         hook.in_background |= std::mem::take(&mut hook.wakes);
     }
     hooks.scratch.clone_from(&outputs);
-    roots.push(outputs);
-    let permissions =
-        CarefulPermissions { config: Arc::new(config), roots, cautious, walls, commands_run_unasked: false };
+    let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
+    roots.push(outputs.clone());
+    let live = Live::new(config.clone());
+    let permissions = permissions(&live, &roots, false, build);
     let mut parts = Parts::new(
         Arc::new(NoModel),
         Arc::new(NoModel),
@@ -111,13 +116,14 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     options.version = env!("CARGO_PKG_VERSION").into();
     options.hooks = hooks;
     let session = Arc::new(Session::start(parts, options));
-    let reading = tokio::spawn(read(Arc::clone(&session)));
+    let reading = tokio::spawn(read(Arc::clone(&session), live));
     Ok(ForOthers { tools: offered, session, reading, _scratch: saved.scratch })
 }
 
 /// Nobody watches this session. What it has to say goes to standard error.
-async fn read(session: Arc<Session>) {
+async fn read(session: Arc<Session>, live: Arc<Live>) {
     while let Some(event) = session.next_event().await {
+        live.news().iter().for_each(|text| out::note(text));
         if let EventBody::Notice { text } = event.body {
             out::note(&text);
         }

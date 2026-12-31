@@ -6,17 +6,18 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::Config;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
-use super::walls::{Hold, Refused, Walls};
+use super::{
+    live::Live,
+    walls::{Hold, Refused, Walls},
+};
 
 /// What holds until the permission engine is part of the program. It knows no rules, so it lets
 /// only reads inside the project and commands in the sandbox through, and asks about the rest.
 pub struct CarefulPermissions {
-    /// What the company and the settings allow.
-    pub config: Arc<Config>,
+    pub live: Arc<Live>,
     pub roots: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
@@ -63,7 +64,7 @@ impl Permissions for CarefulPermissions {
     }
 
     fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
-        self.config.may_use_mode(mode).map_err(|refused| format!("{refused}."))
+        self.live.may_use_mode(mode)
     }
 
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
@@ -152,7 +153,7 @@ mod tests {
         super::walls::tests::{nothing_leaves, switched_off, walls, without_a_sandbox},
         *,
     };
-    use blinkcode_config::{Options, Paths};
+    use blinkcode_config::{Config, Options, Paths};
     use serde_json::json;
 
     fn careful(root: &Path, walls: Walls, cautious: bool) -> CarefulPermissions {
@@ -163,9 +164,9 @@ mod tests {
             company: Vec::new(),
             managed: Vec::new(),
         };
-        let config = Arc::new(Config::load(Options::new(paths, root)).unwrap());
+        let live = Live::new(Config::load(Options::new(paths, root)).unwrap());
         CarefulPermissions {
-            config,
+            live,
             roots: vec![root.to_path_buf()],
             cautious,
             walls,

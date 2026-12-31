@@ -1,62 +1,63 @@
 //! What a session may do without asking, and the walls around its commands.
 
-use std::sync::Arc;
-
-use blinkcode_config::{Behavior, Config};
+use std::{path::PathBuf, sync::Arc};
 
 use super::{
-    Draft, Ground, Notes,
+    Draft, Ground,
     careful::CarefulPermissions,
+    live::{self, Live, LivePermissions},
     walls::{self, Walls},
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     let (config, settings) = (&ground.config, ground.config.settings());
-    let cautious = config.cautious() || rules_are_ignored(config, &ground.notes);
+    let ignored = live::not_applied(config);
+    if !ignored.is_empty() {
+        ground.notes.add(format!(
+            "This version can't apply these rules yet, so it asks about every call: {}",
+            ignored.join(", ")
+        ));
+    }
+    let cautious = config.cautious() || !ignored.is_empty();
     let idle = walls::without_effect(config);
     if !idle.is_empty() {
         ground.notes.add(format!("These settings have no effect in this version: {}", idle.join(", ")));
     }
-    let walls = Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
-        .trusting(config, ground.waits.is_empty());
+    let build = |cautious| {
+        Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
+            .trusting(config, ground.waits.is_empty())
+    };
+    let walls = build(cautious);
     let (mode, second_look) = ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
     (draft.options.permission_mode, draft.options.second_look) = (mode, second_look);
 
     draft.tools.output_folder = walls.outputs().to_owned();
     draft.tools.language_servers = walls.language_servers();
-    draft.tools.helpers = walls.helpers();
+    // Helpers run without a question, so they too hear of a rule that comes later.
+    let (live, usual, careful) = (Arc::clone(&ground.live), build(false).helpers(), build(true).helpers());
+    draft.tools.helpers =
+        Arc::new(
+            move |mode, helper| if live.is_careful() { careful(mode, helper) } else { usual(mode, helper) },
+        );
     draft.tools.formatters = walls.formatters(config);
 
     let mut roots = ground.roots.clone();
     // The model reads there what was too long for the conversation.
     roots.push(ground.outputs.clone());
     let commands_run_unasked = settings.sandbox.auto_allow != Some(false);
-    let config = Arc::new(config.clone());
-    draft.parts.permissions =
-        Arc::new(CarefulPermissions { config, roots, cautious, walls, commands_run_unasked });
+    draft.parts.permissions = Arc::new(permissions(&ground.live, &roots, commands_run_unasked, build));
 }
 
-/// Rules that forbid or ask need the permission engine, which is not part of this version yet.
-/// Until it is, one such rule makes every call a question, and none is passed over in silence.
-pub fn rules_are_ignored(config: &Config, notes: &Notes) -> bool {
-    let tool_only = |rule: &str| !rule.contains('(');
-    let mut ignored: Vec<String> = config
-        .permission_rules()
-        .into_iter()
-        .filter(|rule| match rule.behavior {
-            Behavior::Allow => false,
-            Behavior::Deny => !tool_only(&rule.rule),
-            Behavior::Ask => true,
-        })
-        .map(|rule| rule.rule)
-        .collect();
-    ignored
-        .extend(config.settings().sandbox.read_only.iter().map(|place| format!("sandbox.readOnly {place}")));
-    if !ignored.is_empty() {
-        notes.add(format!(
-            "This version can't apply these rules yet, so it asks about every call: {}",
-            ignored.join(", ")
-        ));
-    }
-    !ignored.is_empty()
+/// A rule can come while the session runs, so both kinds are ready, each with walls of its own.
+pub fn permissions(
+    live: &Arc<Live>,
+    roots: &[PathBuf],
+    commands_run_unasked: bool,
+    build: impl Fn(bool) -> Walls,
+) -> LivePermissions {
+    let rules = |cautious| {
+        let (live, roots, walls) = (Arc::clone(live), roots.to_vec(), build(cautious));
+        Arc::new(CarefulPermissions { live, roots, cautious, walls, commands_run_unasked })
+    };
+    LivePermissions { live: Arc::clone(live), usual: rules(false), careful: rules(true) }
 }

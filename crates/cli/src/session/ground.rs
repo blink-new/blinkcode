@@ -11,7 +11,7 @@ use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Paths};
 use blinkcode_models::Profile;
 
 use super::{
-    Failure, Notes, Request,
+    Failure, Live, Notes, Request,
     provider::{Provider, connect},
     saved::{Saved, open_session},
     settings::{Loaded, load, load_config},
@@ -31,7 +31,10 @@ pub struct Ground<'a> {
     pub attended: bool,
     pub notes: Notes,
     pub cwd: PathBuf,
+    /// The settings at the start.
     pub config: Config,
+    /// The settings as they are at any moment. A file that is saved counts at the next call.
+    pub live: Arc<Live>,
     pub found: Arc<Extensions>,
     pub instructions: Instructions,
     /// What the project brings and the person has not said yes to. It is off.
@@ -66,12 +69,14 @@ impl<'a> Ground<'a> {
         let outputs = saved.writer.output_folder();
         let roots = roots(&config, &cwd);
         let found = Arc::new(found);
+        let live = Live::new(config.clone());
         Ok(Self {
             cli,
             attended,
             notes,
             cwd,
             config,
+            live,
             found,
             instructions,
             waits,

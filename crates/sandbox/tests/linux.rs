@@ -146,8 +146,14 @@ async fn a_killed_run_leaves_nothing_for_long() {
     }
     if step == "be killed" {
         let cwd = std::env::current_dir().unwrap();
-        let confinement =
-            Confinement::Sandbox { writable: vec![cwd.clone()], unreadable: vec![], network: false };
+        let confinement = Confinement::Sandbox {
+            writable: vec![cwd.clone()],
+            unreadable: vec![],
+            read_only: vec![],
+            readable: vec![],
+            unix_sockets: vec![],
+            network: false,
+        };
         let command = "echo up; read wait".into();
         let request = CommandRequest { command, cwd, env: vec![], confinement, terminal: None };
         let mut command = runner().start(request).await.unwrap();
