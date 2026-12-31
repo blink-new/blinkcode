@@ -402,6 +402,46 @@ async fn shortcuts_of_ones_own() {
     terminal.wait_for("No other agents have worked here").unwrap();
 }
 
+/// F-0730: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn the_key_files_of_other_agents() {
+    let stage = Stage::new([]).await;
+    let claude = stage.home.path().join(".claude/keybindings.json");
+    let file = stage.home.path().join("blinkcode/keys.json");
+    for file in [&claude, &file] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    let theirs = r#"{"$schema": "https://www.schemastore.org/claude-code-keybindings.json", "bindings": [
+        {"context": "Chat", "bindings": {
+            "ctrl+x u": "command:usage", "ctrl+e": "chat:cycleMode", "meta+o": "chat:fastMode"}}]}"#;
+    std::fs::write(&claude, theirs).unwrap();
+    std::os::unix::fs::symlink(&claude, &file).unwrap();
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Only Claude Code has this, so its keys do nothing here: chat:fastMode").unwrap();
+    terminal.wait_for("Asks first").unwrap();
+    terminal.press(Key::Ctrl('e')).unwrap();
+    terminal.wait_for("Edits freely").unwrap();
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("Next: u /usage").unwrap();
+    terminal.type_text("u").unwrap();
+    terminal.wait_for("in this session").unwrap();
+    terminal.type_text("/keys agents").unwrap();
+    terminal.wait_for("› agents").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Press the new key for agents").unwrap();
+    terminal.press(Key::Ctrl('b')).unwrap();
+    terminal.wait_for("in the form of Claude Code").unwrap();
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), theirs);
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, r#"{"keybinds": {"agent.cycle": "f6,ctrl+x", "leader": "ctrl+y"}}"#).unwrap();
+    terminal.send(b"\x1b[O\x1b[I").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    terminal.press(Key::Ctrl('x')).unwrap();
+    terminal.wait_for("Plans only").unwrap();
+}
+
 /// One black point, as any program would save it.
 const POINT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc`\0\0\0\x02\0\x01H\xaf\xa4q\0\0\0\0IEND\xaeB`\x82";
 
