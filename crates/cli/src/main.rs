@@ -2,6 +2,7 @@
 //! in a file or folder of its own, and starts what it needs itself.
 
 mod account;
+mod acp;
 mod app_server;
 mod auth;
 mod company_rules;
@@ -87,6 +88,8 @@ enum Command {
     Mcp(servers::command::Arguments),
     /// Control sessions with JSON messages over stdin and stdout
     AppServer,
+    /// Connect Zed and other editors that use the Agent Client Protocol
+    Acp(acp::Arguments),
     /// Ask a new agent to review uncommitted changes, a branch, a commit or a pull request
     Review(Box<review::Arguments>),
     /// Generate a shell completion script
@@ -164,6 +167,7 @@ fn main() -> Exit {
         Some(Command::Models(own)) => models::run(&own, &arguments.run),
         Some(Command::Mcp(arguments)) => servers::command::run(arguments),
         Some(Command::AppServer) => app_server::run(),
+        Some(Command::Acp(arguments)) => acp::run(&arguments),
         Some(Command::Review(arguments)) => review::run(*arguments),
         Some(Command::Completion(arguments)) => completion::run(&arguments, Arguments::command()),
         Some(Command::Dare(arguments)) => dare::run(&arguments),

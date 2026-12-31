@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The types of the Agent Client Protocol. Forking a session is not part of its stable version yet.
+agent-client-protocol-schema = { version = "1.26", default-features = false, features = ["unstable_session_fork"] }
 async-trait.workspace = true
 blinkcode-account.workspace = true
 blinkcode-api.workspace = true

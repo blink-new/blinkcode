@@ -286,6 +286,15 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 - A client that hangs up ends its sessions, with their commands. So does one that stops reading.
 - A message with a mistake is refused with the reason, and everything else goes on. A field nobody knows in `open` is a mistake, because it could be the one that protects something.
 
+`blinkcode acp` is the same for editors, in the [Agent Client Protocol](https://agentclientprotocol.com) version 1.
+
+- An editor opens, loads, resumes, forks and closes sessions. Prompts may hold text, pictures, links to files and attached text. A link to a file is read inside the person's rules, like `@file`.
+- **An edit is shown as a difference**, with the question when there is one. Everything but a yes is a no, also a closed window.
+- The modes offered are those the session may change to. What a session holds back, such as hooks of a folder nobody trusts yet, is said at its start.
+- Nobody signed in is an error the editor knows. It then starts `blinkcode acp --login` in its terminal.
+- Zed 1.33 opened a session, showed an edit and its question, and took the yes. In its settings: `"agent_servers": {"blink-code": {"type": "custom", "command": "blinkcode", "args": ["acp"]}}`. Other editors were not tried.
+- Not there yet: the MCP servers an editor sends along, which is said when it sends some, and questions with choices, which the model asks in its answer.
+
 ## MCP servers
 
 - One set of connections for the whole program: agents share it. The first request waits a second at most for servers that start; the tools of a slower one come in at a later prompt. In a run, `--mcp-config` adds servers. A server starts after the first frame, and on its first use once its tools are known. One that fails is alone in it, says why in a sentence, and can be restarted by itself.
