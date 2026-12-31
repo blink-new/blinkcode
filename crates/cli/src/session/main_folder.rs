@@ -120,7 +120,7 @@ mod tests {
             let mode = PermissionMode::Bypass;
             match rules.check(&PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: &top })
             {
-                Verdict::Deny { reason } => Some(reason),
+                Verdict::Deny { reason } => Some(reason.replace(std::path::MAIN_SEPARATOR, "/")),
                 _ => None,
             }
         };
