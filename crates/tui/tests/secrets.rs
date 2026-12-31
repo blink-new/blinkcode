@@ -455,3 +455,15 @@ fn the_page_of_secrets_lists_them_and_removes_one() {
     person.app.show_secrets(Vec::new());
     assert!(person.screen().contains("There are none"), "{}", person.screen());
 }
+
+/// In the conversation the call says what was asked for, in the words of a person.
+#[test]
+fn the_call_says_what_was_asked_for() {
+    let mut person = Person::new();
+    person.sees(None, json!({"type": "turn_started", "turn": 1}));
+    let call = json!({"type": "tool_call", "id": "c1", "name": "RequestSecret", "arguments": "{\"name\":\"STRIPE_KEY\"}"});
+    person.sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [call]}}));
+    let screen = person.screen();
+    let words: Vec<&str> = screen.lines().map(str::trim).filter(|row| row.starts_with("Ask ")).collect();
+    assert!(words.iter().any(|row| row.contains("for $STRIPE_KEY")), "{screen}");
+}
