@@ -56,7 +56,9 @@ fn nearest(catalog: &Catalog, wrong: &str) -> Option<String> {
     let words: Vec<&str> =
         wrong.split(|letter: char| !letter.is_alphanumeric()).filter(|word| word.len() > 2).collect();
     let mut models = catalog.list();
-    models.retain(|model| !model.id.contains(':') && !model.id.starts_with('~'));
+    let is_other_form =
+        |id: &str| id.contains(':') || id.starts_with('~') || id.ends_with("-batch") || id.ends_with("-fast");
+    models.retain(|model| !is_other_form(&model.id));
     models.sort_by_key(|model| model.released);
     let shared = |id: &str| words.iter().filter(|word| id.contains(**word)).count();
     let most = models.iter().max_by_key(|model| shared(&model.id)).filter(|model| shared(&model.id) > 0);

@@ -25,6 +25,8 @@ const CLICK_MS: u64 = 300;
 const LONGEST_COMMAND: usize = 16 * 1024;
 /// How many results a list asks for.
 pub const RESULTS: usize = 50;
+/// The level of a model for which nobody has chosen one.
+pub const OWN_LEVEL: &str = "default";
 
 impl App {
     pub fn input(&mut self, input: Input) {
@@ -979,7 +981,9 @@ impl App {
                     .is_none_or(|levels| levels.iter().any(|known| foot::effort_name(*known) == level))
             };
             let levels = commands::choices(name).iter().filter(|(level, _)| knows(level));
-            return levels.map(|(level, detail)| item(level, detail)).collect();
+            // Nobody has chosen one yet, and Enter right away leaves it at that.
+            let own = self.effort.is_none().then(|| item(OWN_LEVEL, "What the model does by itself"));
+            return own.into_iter().chain(levels.map(|(level, detail)| item(level, detail))).collect();
         }
         let mode = |value: &str| match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetPermissionMode { mode }) => Some(foot::mode_name(mode)),
@@ -1009,6 +1013,9 @@ impl App {
 
     /// Choosing it would change nothing.
     pub(super) fn is_in_use(&self, name: &str, value: &str) -> bool {
+        if is("effort", name) && value == OWN_LEVEL {
+            return self.effort.is_none();
+        }
         match commands::read(&format!("/{name} {value}")) {
             Asked::Engine(Command::SetModel { model }) => {
                 model == self.model || self.model_known_as(&model).is_some_and(|known| known.id == self.model)
@@ -1340,6 +1347,11 @@ impl App {
                     // The list of what may follow opens at once.
                     self.edit_draft(Code::Char(' ').into());
                 }
+            }
+            Kind::Argument if is("effort", self.command_name()) && item.label == OWN_LEVEL => {
+                self.draft.take();
+                self.is_command = false;
+                self.uncover_draft();
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);

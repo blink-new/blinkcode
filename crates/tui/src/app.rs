@@ -20,7 +20,7 @@ mod paying;
 mod reading;
 mod selecting;
 
-pub use keys::RESULTS;
+pub use keys::{OWN_LEVEL, RESULTS};
 use reading::Reading;
 
 use crate::{

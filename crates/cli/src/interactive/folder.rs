@@ -242,15 +242,16 @@ const MOST_USED: usize = 3;
 fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     let mut models = catalog.list();
     let is_recommended = |id: &str| RECOMMENDED.iter().any(|(known, _)| *known == id);
-    // `:fast` and names that move, such as `~zai/glm-latest`, stand behind the models they stand for.
-    let is_other_name = |id: &str| id.contains(':') || id.starts_with('~');
+    // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
+    let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
     models.sort_by_key(|model| {
         let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
         let is_other = is_other_name(&model.id);
         (lately, !is_recommended(&model.id), is_other, std::cmp::Reverse(model.released))
     });
-    // A route such as `:batch` answers hours later, and nobody means it here.
-    models.retain(|model| model.tools != Some(false) && !model.id.ends_with(":batch"));
+    // One such as `:batch` answers hours later, and nobody means it here.
+    let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
+    models.retain(|model| model.tools != Some(false) && !is_for_later(&model.id));
     // A short name stands there only when its model does.
     let short = short_names().filter_map(|(short, full)| {
         let known = choice(models.iter().find(|model| model.id == full)?);

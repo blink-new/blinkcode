@@ -487,7 +487,9 @@ async fn each_family_gets_what_the_table_says() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_is_short_and_a_wrong_name_is_refused() {
     let stage = Stage::new([Reply::text("Hi."), Reply::text("Still me.")]).await;
-    let models = ["anthropic/claude-opus-5.6", "zai/glm-5.4", "a/used", "a/never"].map(|id| (id, 200_000));
+    // The last one answers hours later, so it isn't there at all.
+    let models = ["anthropic/claude-opus-5.6", "zai/glm-5.4", "a/used", "a/never", "a/used-batch"];
+    let models = models.map(|id| (id, 200_000));
     stage.has_models(&models);
     let ended = stage.run(&["-p", "go", "--model", "a/used"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);

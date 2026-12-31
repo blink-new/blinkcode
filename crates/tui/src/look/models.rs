@@ -9,6 +9,7 @@ use super::{
     signs::{self, GAP},
 };
 use crate::{
+    app::OWN_LEVEL,
     areas::{Area, Hit},
     choices,
     commands::{Model, Price},
@@ -234,7 +235,7 @@ impl Page<'_> {
         };
         // Nobody has chosen one, so the model has its own.
         if self.effort.is_none() {
-            level("default", model.is_some());
+            level(OWN_LEVEL, model.is_some());
         }
         levels.iter().for_each(|known| level(effort_name(*known), Some(*known) == self.effort));
         line.slice(0, text::byte_at(&line.text, width))

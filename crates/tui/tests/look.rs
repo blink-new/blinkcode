@@ -932,6 +932,17 @@ fn says(mut body: serde_json::Value) -> Event {
     serde_json::from_value(body).unwrap()
 }
 
+/// Where nobody has chosen a level, Enter in the list right away leaves it at that.
+#[test]
+fn the_level_of_the_model_itself_can_stay() {
+    let mut app = App::new(blinkcode_tui::Options::default());
+    app.set_models(many_models(), false);
+    typed(&mut app, "/effort ");
+    press(&mut app, blinkcode_tui::Code::Enter);
+    assert_eq!(app.take_commands(), []);
+    assert!(!shown(&mut app, 120, 36).contains("/effort"));
+}
+
 /// F19: both lists have the same levels under the same names, and say which one is on.
 #[test]
 fn the_levels_have_one_set_of_names() {
@@ -952,6 +963,8 @@ fn the_levels_have_one_set_of_names() {
         !screen.contains("minimal") && !screen.contains("medium"),
         "this model has no such level: {screen}"
     );
+    let screen = in_use("/effort ", None);
+    assert!(screen.marks("default") && screen.contains("in use"), "Enter changes nothing: {screen}");
     let screen = in_use("/model ", Some("off"));
     assert!(screen.contains("Thinking   off  low  high  max") && !screen.contains("default"), "{screen}");
     assert!(in_use("/model ", None).contains("Thinking   default  off  low  high  max"));
