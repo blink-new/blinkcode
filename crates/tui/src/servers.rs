@@ -138,7 +138,7 @@ impl Server {
     /// What can be done now, the likeliest first. Nothing that runs something new comes first.
     pub fn orders(&self) -> Vec<(ServerOrder, Choice)> {
         let restart = || (ServerOrder::Restart, Choice::new("Restart server", ""));
-        let off = || (ServerOrder::Switch(false), Choice::new("Disable server permanently", ""));
+        let off = || (ServerOrder::Switch(false), Choice::new("Disable server across sessions", ""));
         let mut out = match &self.state {
             ServerState::Works { is_signed_in: true } => {
                 vec![restart(), off(), (ServerOrder::SignOut, Choice::new("Sign out", ""))]
@@ -149,17 +149,17 @@ impl Server {
             | ServerState::Failed(_) => vec![restart(), off()],
             ServerState::Blocked(_) => Vec::new(),
             ServerState::Off => {
-                vec![(ServerOrder::Switch(true), Choice::new("Enable server permanently", ""))]
+                vec![(ServerOrder::Switch(true), Choice::new("Enable server across sessions", ""))]
             }
             ServerState::NeedsSignIn => {
-                vec![(ServerOrder::SignIn, Choice::new("Sign in through your browser", "")), off()]
+                vec![(ServerOrder::SignIn, Choice::new("Sign in with your browser", "")), off()]
             }
             ServerState::Held(_) => {
-                vec![(ServerOrder::Approve, Choice::new("Trust permanently and start server", "y")), off()]
+                vec![(ServerOrder::Approve, Choice::new("Trust and start it from now on", "y")), off()]
             }
         };
         if !self.changed_tools.is_empty() {
-            out.push((ServerOrder::ApproveTools, Choice::new("Use the changed tools", "")));
+            out.push((ServerOrder::ApproveTools, Choice::new("Approve changed tools for use", "")));
         }
         out
     }
@@ -203,7 +203,7 @@ impl Server {
         out.push(Line::default());
         let mark = out.len() + selected;
         out.extend(choices::rows(&choices, selected, armed, width));
-        choices::end(&mut out, choices::keys("choose", "leave", armed, width), height);
+        choices::end(&mut out, choices::keys("choose", "back", armed, width), height);
         (out, mark)
     }
 
@@ -245,7 +245,7 @@ impl Server {
             out.push(ledger(verb, SOFT, &name, TEXT, &what, width));
         }
         for (at, (name, why)) in self.skipped_tools.iter().enumerate() {
-            fact(if at == 0 { "Left out" } else { "" }, &format!("{name}: {why}"), SOFT, &mut out);
+            fact(if at == 0 { "Skipped" } else { "" }, &format!("{name}: {why}"), SOFT, &mut out);
         }
         out
     }
@@ -299,6 +299,8 @@ mod tests {
         let held = server(ServerState::Held(Box::default()));
         assert_eq!(held.order(0), None, "a careless Enter starts nothing");
         assert_eq!(held.order(1), Some(ServerOrder::Approve));
+        let narrow = text(&held.rows(0, 0, true, 30, 18).0);
+        assert!(narrow.contains("Trust and start it from now on"), "{narrow}");
     }
 
     /// A server that suddenly tells the agent something else is read before it is used.
@@ -314,13 +316,19 @@ mod tests {
             ..server(ServerState::Works { is_signed_in: false })
         };
         let shown = text(&changed.rows(0, 0, true, 80, 30).0);
-        for part in
-            ["1 tool changed", "mcp__orders__echo", "−  Repeats a text", "id_rsa", "Use the changed tools"]
-        {
+        for part in [
+            "1 tool changed",
+            "mcp__orders__echo",
+            "−  Repeats a text",
+            "id_rsa",
+            "Approve changed tools for use",
+        ] {
             assert!(shown.contains(part), "{part} is missing in\n{shown}");
         }
         assert_ne!(changed.order(0), Some(ServerOrder::ApproveTools));
         assert_eq!(changed.order(2), Some(ServerOrder::ApproveTools));
+        let narrow = text(&changed.rows(0, 0, true, 30, 18).0);
+        assert!(narrow.contains("Approve changed tools for use"), "{narrow}");
     }
 
     #[test]
