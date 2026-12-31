@@ -206,8 +206,7 @@ fn one_line_of_10_mb_is_no_different() {
     within("a key", slowest((0..200).map(|_| stage.key(Code::Char('x')))), 2);
 }
 
-/// A letter that stands everywhere in the longest line of an output that is kept, looked for on the page of its
-/// call.
+/// A letter that stands a million times in one line, looked for on the page of its call.
 #[test]
 #[ignore = "a limit: run with --release"]
 fn a_search_in_one_long_line_is_quick() {
@@ -219,7 +218,6 @@ fn a_search_in_one_long_line_is_quick() {
     stage.frame();
     within("the page of the call", begun.elapsed(), 500);
     stage.key(Code::Char('/'));
-    // Measured from the beginning of the line for every place, it was 180 ms.
     within("a letter that is everywhere", stage.key(Code::Char('x')), 60);
 }
 
