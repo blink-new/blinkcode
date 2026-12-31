@@ -260,7 +260,7 @@ impl Bash {
             limit: options.background_limit,
             keep_running: shells.keep_running,
         };
-        let running = Running::start(command, start, shells.token());
+        let running = Running::start(command, start, shells);
         shells.keep(Arc::clone(&running));
         Ok(running)
     }
