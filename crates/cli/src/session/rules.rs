@@ -111,8 +111,8 @@ impl Rules {
         std::thread::spawn(move || {
             if let Some(folder) = looks.engine().refused_files().unseen {
                 looks.live.tell(format!(
-                    "This project has more files than are looked through for those your rules refuse. A \
-                     program in the sandbox could read one from {} on.",
+                    "Blink Code couldn't check every file against your rules. Starting at {}, a program \
+                     in the sandbox could read a blocked file.",
                     folder.display()
                 ));
             }
@@ -303,7 +303,8 @@ fn verdict(
         && matches!(request.access, Access::Execute { .. })
         && let Some(why) = walls.why_unconfined()
     {
-        reason = format!("{reason} {why}");
+        let end = if reason.ends_with(['.', '?', '!']) { "" } else { "." };
+        reason = format!("{reason}{end} {why}");
     }
     if found.action == Action::Deny {
         let is_outside = found.hold == Some(Hold::Outside);

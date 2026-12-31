@@ -369,8 +369,7 @@ async fn one_yes_covers_the_edits_of_the_session() {
     let terminal = ready(&stage, &[]);
     say(&terminal, "go");
     terminal.wait_for("Change a.txt?").unwrap();
-    for part in
-        ["2     two", "3  −  three", "3  +  3", "4     four", "Changing files needs your yes in this mode."]
+    for part in ["2     two", "3  −  three", "3  +  3", "4     four", "This mode asks before changing files"]
     {
         terminal.wait_for(part).unwrap();
     }
