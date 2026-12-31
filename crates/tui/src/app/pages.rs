@@ -58,7 +58,7 @@ impl App {
                     sheet.choices.push(sheet.rows.len());
                     let is_open = open.as_ref() == Some(&schedule.id);
                     if goals::plan_rows(schedule, self.now, width, is_open, &mut sheet.rows) {
-                        sheet.enter = "all of it";
+                        sheet.enter = "show all";
                     }
                     sheet.rows.push(Line::default());
                 }

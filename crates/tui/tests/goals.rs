@@ -120,7 +120,7 @@ fn only_what_could_be_read_is_taken_away() {
     plan["schedule"]["prompt"] = long.into();
     person.sees(None, plan);
     let page = run(&mut person, "/schedule");
-    assert!(page.marks("tell me more") && page.contains("enter all of it"), "{page}");
+    assert!(page.marks("tell me more") && page.contains("enter show all"), "{page}");
     assert!(!page.contains("very last word"), "{page}");
     person.waits(2_000);
     let page = person.press(Code::Enter);
