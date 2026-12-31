@@ -159,6 +159,19 @@ pub(crate) struct Index {
     total: AtomicUsize,
 }
 
+/// Nothing that was said stays in a list that was put aside. One that others go on from stays as a mark, empty.
+fn clear(list: &Path, is_mark: bool) {
+    for ending in ["", "-wal", "-shm"] {
+        let mut name = list.as_os_str().to_owned();
+        name.push(ending);
+        if !(ending.is_empty() && is_mark) {
+            let _ = fs::remove_file(name);
+        } else if fs::metadata(list).is_ok_and(|meta| meta.len() > 0) {
+            let _ = fsio::replace(list, b"");
+        }
+    }
+}
+
 /// What was read from one session file.
 struct Read {
     summary: SessionSummary,
@@ -330,16 +343,14 @@ impl Index {
         if fsio::private_file().write(true).create_new(true).open(self.numbered(next)).is_err() {
             return;
         }
-        for ending in ["", "-wal", "-shm"] {
-            let mut name = old.as_os_str().to_owned();
-            name.push(ending);
-            // One that others go on from stays as a mark, empty of what was in it.
-            if ending.is_empty() && next > 1 {
-                let _ = fsio::replace(&old, b"");
-            } else {
-                let _ = fs::remove_file(name);
-            }
-        }
+        clear(&old, next > 1);
+    }
+
+    /// What was put aside goes now, if it couldn't then: Windows removes no file that another window has open.
+    fn drop_put_aside(&self) {
+        let Some(last) = (1..).take_while(|n| self.numbered(*n).exists()).last() else { return };
+        clear(&self.dir.join(format!("{NAME}.sqlite")), false);
+        (1..last).for_each(|n| clear(&self.numbered(n), true));
     }
 
     pub fn state(&self) -> IndexState {
@@ -429,6 +440,7 @@ impl Index {
     pub fn remove(&self, id: &SessionId) -> Result<()> {
         // It must not live on in one of them.
         self.drop_earlier(Duration::ZERO);
+        self.drop_put_aside();
         self.with(|db| {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             drop_session(&transaction, id.as_str())?;
@@ -482,6 +494,7 @@ impl Index {
             transaction.commit()
         })?;
         self.drop_earlier(A_DAY);
+        self.drop_put_aside();
         Ok(())
     }
 

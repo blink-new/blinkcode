@@ -239,6 +239,31 @@ fn what_an_earlier_version_made_is_made_again() {
     assert_eq!(fs::read(&offsets).unwrap()[7], 3, "whoever goes on writes it anew");
 }
 
+/// A damaged list that another window had open couldn't go when it was put aside. It goes later, and is never read.
+#[test]
+fn what_was_put_aside_goes_later() {
+    let place = Place::new();
+    talk(&place, &place.project, &["first question"]);
+    let gone = talk(&place, &place.project, &["erase me"]);
+    let numbered = |n: usize| index_file(&place).with_extension(format!("{n}.sqlite"));
+    let leave = || {
+        for path in [index_file(&place), numbered(1)] {
+            fs::write(path, "what was said").unwrap();
+        }
+    };
+    let is_gone = || !index_file(&place).exists() && fs::read(numbered(1)).unwrap().is_empty();
+    leave();
+    fs::write(numbered(2), "").unwrap();
+    let store = Store::open(place.store.data()).unwrap();
+    store.refresh_index().unwrap();
+    assert!(is_gone());
+    leave();
+    store.erase(&gone).unwrap();
+    assert!(is_gone());
+    assert_eq!(found(&store, "question"), ["first question"]);
+    assert!(numbered(2).exists() && !numbered(3).exists());
+}
+
 /// A version reads only what it wrote itself. One that knows more kinds of events was here, and is perhaps
 /// still open: this one lists the session whole, from its file, and leaves the other's list alone.
 #[test]
