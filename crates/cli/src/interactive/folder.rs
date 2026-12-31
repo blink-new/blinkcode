@@ -143,8 +143,7 @@ fn choices(catalog: &Catalog) -> Vec<Choice> {
         let Choice { detail, .. } = choice(&catalog.get(full));
         Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
     });
-    let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
-    short.chain(all).collect()
+    short.chain(models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model))).collect()
 }
 
 /// How long the first list of models may take, and how often to look for it. After that, those that
