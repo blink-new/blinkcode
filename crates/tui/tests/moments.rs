@@ -630,8 +630,9 @@ fn an_open_list_follows_what_it_lists() {
     let mine =
         |name: &str| blinkcode_tui::ThemeFile { name: name.into(), place: "yours".into(), text: "{}".into() };
     person.app.set_themes(&[mine("night"), mine("fog")]);
-    let screen = person.screen();
-    assert!(screen.marks("dark") && screen.contains("night"), "{screen}");
+    assert!(person.screen().marks("dark"), "{}", person.screen());
+    let is_there = (0..8).any(|_| person.press(Code::Down).marks("night"));
+    assert!(is_there, "{}", person.screen());
 }
 
 /// The models come a moment after the start. The page is there for whoever is quicker, and says so; they come

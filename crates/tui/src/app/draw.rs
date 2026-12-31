@@ -15,6 +15,7 @@ use crate::{
         start::{self, Head, Start},
         wordmark,
     },
+    menu::{LEAST_ROWS, MOST_ROWS},
     quiet::QUIET_MS,
     receipt,
     style::Ink,
@@ -660,18 +661,20 @@ impl App {
     /// above the row `above`. So the field never moves.
     fn draw_menu(&self, screen: &mut Screen, place: &Place, above: usize, below: std::ops::Range<usize>) {
         let Some(menu) = self.menu.as_ref().filter(|_| self.list_has_keyboard()) else { return };
-        let (rows, mark) = menu.rows(place.width.saturating_sub(2));
-        // By the most it can have: it never changes sides while it gets shorter.
-        let is_below = crate::menu::MOST_ROWS + 1 < below.len();
-        // The title and the keys, each with a blank row, where there is room for them.
-        let has_room = |around: &usize| {
-            crate::menu::MOST_ROWS + 2 * around < if is_below { below.len() - 1 } else { above }
-        };
-        let around = menu.title().map(|_| 2).filter(has_room).unwrap_or(0);
+        // By the window alone: it never changes sides while it gets shorter.
+        let is_below = LEAST_ROWS + 1 < below.len();
+        let room = if is_below { below.len() - 1 } else { above };
+        // The title and the keys, each with a blank row, where there is room for them. What completes a word in a
+        // sentence has neither: there Tab and Enter mean what they mean everywhere.
+        let has_title = menu.title().is_some() && MOST_ROWS + 4 < room;
+        let around = if has_title { 2 } else { 0 };
+        let keys = if menu.is_search() { menu.rows_for_keys(room - around) } else { 0 };
+        let most = if is_below || keys > 0 { room - around - keys } else { MOST_ROWS };
+        let (rows, mark) = menu.rows(place.width.saturating_sub(2), most.min(MOST_ROWS));
         let (top, end) = if is_below {
             (below.start + 1, below.end)
         } else {
-            (above.saturating_sub(rows.len() + 2 * around + 1), above)
+            (above.saturating_sub(rows.len() + around + keys + 1), above)
         };
         let skipped = if is_below { 0 } else { rows.len().saturating_sub(above) };
         for row in top.saturating_sub(1)..end {
@@ -680,9 +683,11 @@ impl App {
         }
         if let Some(title) = menu.title().filter(|_| around > 0) {
             put_row(screen, place, top, &Line::new(&text::shorten(title, place.width), TEXT.bold()));
+        }
+        if keys > 0 {
             let choose = [("↑↓", "move"), ("enter", "choose"), ("esc", "back")];
-            let keys = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
-            put_row(screen, place, top + around + rows.len() + 1, &keys);
+            let words = choices::keys_of(&choose[if mark.is_some() { 0 } else { 2 }..], place.width);
+            put_row(screen, place, top + around + rows.len() + keys - 1, &words);
         }
         let top = top + around;
         frame::put_rows(screen, place, top, rows.get(skipped..).unwrap_or_default());
