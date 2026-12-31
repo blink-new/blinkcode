@@ -53,7 +53,7 @@ pub use around::SESSION_START;
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use extensions::moment;
-pub use facts::{needs_trust, run_git};
+pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;
 use live::Headline;

@@ -394,6 +394,12 @@ impl Session {
         self.shared.masker.clone()
     }
 
+    /// The files that are different from how the session found them, as the person would write them.
+    pub async fn changed_files(&self) -> Vec<String> {
+        let files = Arc::clone(&self.shared.parts.files);
+        tokio::task::spawn_blocking(move || files.changed_files()).await.unwrap_or_default()
+    }
+
     /// The settings changed: these hooks count from now on.
     pub fn set_hooks(&self, hooks: Vec<Hook>) {
         self.shared.hooks.replace(hooks);

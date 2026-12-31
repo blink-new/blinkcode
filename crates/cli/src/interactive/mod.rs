@@ -675,10 +675,16 @@ impl Current {
         let folder = started.facts.folder().to_owned();
         tokio::spawn(pull_request::keep(folder.clone(), told.clone(), inbox.clone()));
         let (changed, rings) = watch::channel(());
-        tokio::spawn(changes::keep(folder, rings, inbox.clone(), waiting.clone()));
-        if was_used {
-            changed.send_replace(());
-        }
+        let (session, counts, waits) = (Arc::clone(&started.session), inbox.clone(), waiting.clone());
+        let root = started.config.project().root.clone();
+        tokio::spawn(async move {
+            let ours = match was_used {
+                true => Some(session.changed_files().await.iter().map(|name| root.join(name)).collect()),
+                false => None,
+            };
+            drop(session);
+            changes::keep(folder, ours, rings, counts, waits).await;
+        });
         tokio::spawn(own_line::keep(Arc::clone(&started.live), saved, told, inbox.clone()));
         let mut current =
             Self { started, was_used, notes: 0, tell, changed, changing: changes::Changing::default() };

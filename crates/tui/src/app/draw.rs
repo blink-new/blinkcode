@@ -247,13 +247,13 @@ impl App {
     /// `room` cells, or not at all. Then whether that is all that the last turn changed.
     fn changed(&self, room: usize) -> Option<(Line, bool)> {
         let works = self.turn.is_some();
-        let of_turn = self.transcript.changed(works)?;
+        let of_turn = self.transcript.changed(works);
         let diff = if self.in_folder.is_some() { DIFF } else { DIFF_TURN };
-        let files = self.in_folder.filter(|_| works || !self.is_counting).unwrap_or(of_turn);
+        let files = self.in_folder.filter(|_| works || !self.is_counting).or(of_turn)?;
         if files == FileCount::default() {
             return None;
         }
-        let is_all = files == of_turn;
+        let is_all = Some(files) == of_turn;
         let can_undo = !works && self.transcript.offers_undo();
         let line = |commands: &[&str], is_short: bool| {
             let mut line = receipt::total(&files, is_short);
