@@ -30,12 +30,12 @@ async fn marked_text_is_copied_as_it_was_written() {
     assert_eq!(copied(&terminal), format!("{code}\n\nDone."));
 }
 
-/// F-0617: that it thought is said, what it thought only when somebody opens it.
+/// F-0617: one row says that it thought, with how that begins. The rest is there when somebody opens it.
 #[tokio::test(flavor = "multi_thread")]
 async fn thoughts_are_folded_until_somebody_opens_them() {
     let piece = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
     let reply = Reply::chunks(vec![
-        piece(json!({"reasoning_content": "The bridge is older than the road."})),
+        piece(json!({"reasoning_content": "Two ways lead there.\n\nThe bridge is older than the road."})),
         piece(json!({"content": "Take the bridge."})),
         json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
     ]);
@@ -66,7 +66,7 @@ async fn thoughts_are_folded_until_somebody_opens_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_plain_screen_only_adds_lines_of_words() {
     let run = Reply::tool_calls(&[("c1", "Bash", json!({"command": "echo made > made"}))]);
-    let stage = Stage::new([run, Reply::text("It is **made**.")]).await;
+    let stage = Stage::new([run, Reply::text("It is made.")]).await;
     let terminal = open(&stage, &["--plain", "--permission-mode", "default"], &[]);
     terminal.wait_for("/help lists the commands").unwrap();
     terminal.type_text("make it\n").unwrap();
