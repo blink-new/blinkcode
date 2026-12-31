@@ -84,7 +84,9 @@ fn private_folder(folder: &Path, me: u32) -> io::Result<()> {
 /// folders of most sessions. It is the same for every session of a person, whatever `HOME` and
 /// the variables that move our folders say: two sessions in one project have to know of each
 /// other, or one takes away what the other needs.
-#[cfg(target_os = "linux")]
+///
+/// It is closed to the commands of every session. So whatever of ours has to lie among temporary files
+/// belongs in here.
 pub fn shared() -> io::Result<PathBuf> {
     // SAFETY: only reads a number.
     let me = unsafe { libc::getuid() };
