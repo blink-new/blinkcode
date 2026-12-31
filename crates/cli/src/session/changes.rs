@@ -7,7 +7,7 @@ use blinkcode_account::SECRET_VARIABLES;
 use blinkcode_config::git::{self, DIFF};
 use tokio::process::Command;
 
-use super::facts::brings_filters;
+use super::facts::needs_trust;
 
 /// `gh` asks a server, and a large repository takes a while.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -135,10 +135,10 @@ impl Git<'_> {
     }
 
     async fn uncommitted(&self) -> Result<String, String> {
-        if !self.is_trusted && brings_filters(self.folder, PATIENCE).await {
+        if !self.is_trusted && needs_trust(self.folder, PATIENCE).await {
             return Err(
-                "This repository names programs of its own that Git would run for this, or Git didn't say \
-                        whether it does. Trust the folder first, or review a commit."
+                "This repository names programs that Git would run for this, or another folder whose files \
+                 it would show, or Git didn't say. Trust the folder first, or review a commit."
                     .into(),
             );
         }

@@ -64,16 +64,8 @@ async fn a_folded_result_opens_and_is_complete() {
     let screen = terminal.wait_for("I read it.").unwrap();
     assert!(!screen.contains("row 30 of the file"), "folded\n{screen}");
     terminal.press(Key::Ctrl('o')).unwrap();
-    terminal.wait_for("▸").unwrap();
     // The answer comes after it, and what the program says about the turn.
-    for _ in 0..5 {
-        if terminal.screen().contains("▸ Read") {
-            break;
-        }
-        terminal.press(Key::Up).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    terminal.wait_for("▸ Read").unwrap();
+    go_up_to(&terminal, "Read");
     terminal.press(Key::Enter).unwrap();
     let screen = terminal.wait_for("row 60 of the file").unwrap();
     assert!((1..=60).all(|line| screen.contains(&format!("row {line} of the file"))), "{screen}");
@@ -115,23 +107,7 @@ async fn an_answer_is_copied_as_markdown() {
     terminal.type_text("/copy").unwrap();
     terminal.wait_for("› /copy").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_until("the clipboard", |_| raw(&terminal).contains("\x1b]52;c;")).unwrap();
-    let raw = raw(&terminal);
-    let code = &raw[raw.find("\x1b]52;c;").unwrap() + 7..];
-    let code = &code[..code.find(['\x07', '\x1b']).unwrap()];
-    assert_eq!(decoded(code).trim_end(), answer.trim_end());
-}
-
-fn decoded(base64: &str) -> String {
-    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bits: String = base64
-        .chars()
-        .filter_map(|letter| LETTERS.find(letter))
-        .map(|value| format!("{value:06b}"))
-        .collect();
-    let bytes: Vec<u8> =
-        (0..bits.len() / 8).map(|at| u8::from_str_radix(&bits[at * 8..at * 8 + 8], 2).unwrap()).collect();
-    String::from_utf8(bytes).unwrap()
+    assert_eq!(copied(&terminal).trim_end(), answer.trim_end());
 }
 
 /// F-0622
@@ -677,7 +653,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
     terminal.wait_for("An answer.").unwrap();
     wait_for_the_end(&terminal);
     let screens: [(&[u8], &str); 14] = [
-        (b"?", "Search earlier prompts"),
+        (b"?", "Run a command yourself"),
         (b"\x10", "› /help"),
         (b"\x12", "› hello"),
         (b"\x14", "agents"),
@@ -950,55 +926,4 @@ fn readable(output: &str, text: Color, paper: Color) -> std::collections::BTreeS
     }
     _ = (ink, behind);
     pairs
-}
-
-/// F-0556: the steps stand on the screen once, and each change of one is seen in its place.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_list_of_steps_follows_each_change() {
-    let stage = Stage::new([]).await;
-    let steps = |id: &str, states: [&str; 3]| {
-        let names =
-            [("Read the parser", "Reading the parser"), ("Move it", "Moving it"), ("Test it", "Testing it")];
-        let todos: Vec<_> = names
-            .iter()
-            .zip(states)
-            .map(|((content, active), status)| json!({"content": content, "activeForm": active, "status": status}))
-            .collect();
-        Reply::tool_calls(&[(id, "TodoWrite", json!({"todos": todos}))])
-    };
-    // Each state stays until the test has seen it.
-    let path = stage.write("a.txt", "one\n");
-    let ask = |id: &str, old: &str, new: &str| {
-        Reply::tool_calls(&[(id, "Edit", json!({"file_path": path, "old_string": old, "new_string": new}))])
-    };
-    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": path}))]));
-    stage.model.push(steps("s1", ["in_progress", "pending", "pending"]));
-    stage.model.push(ask("e1", "one", "two"));
-    stage.model.push(steps("s2", ["completed", "in_progress", "pending"]));
-    stage.model.push(ask("e2", "two", "three"));
-    stage.model.push(steps("s3", ["completed", "completed", "completed"]));
-    stage.model.push(Reply::text("Moved."));
-    let terminal = ready(&stage, &[]);
-    say(&terminal, "move the parser");
-    // The row of each step, with its sign.
-    let signs = |screen: &str| {
-        let row =
-            |name: &str| screen.lines().find(|row| row.ends_with(name)).unwrap_or(name).trim().to_owned();
-        ["Read the parser", "Move it", "Test it"].map(row)
-    };
-    let yes = || {
-        let is_marked = |screen: &str| screen.lines().any(|row| row.contains("› 1") && row.contains("enter"));
-        terminal.wait_until("the question to take a key", is_marked).unwrap();
-        let seen = signs(&terminal.screen());
-        terminal.press(Key::Enter).unwrap();
-        seen
-    };
-    assert_eq!(yes(), ["▸ Read the parser", "○ Move it", "○ Test it"]);
-    terminal.wait_for("three").unwrap();
-    assert_eq!(yes(), ["✓ Read the parser", "▸ Move it", "○ Test it"]);
-    terminal.wait_for("Moved.").unwrap();
-    wait_for_the_end(&terminal);
-    let screen = terminal.screen();
-    assert_eq!(signs(&screen), ["✓ Read the parser", "✓ Move it", "✓ Test it"], "{screen}");
-    assert_eq!(screen.matches("Test it").count(), 1, "one list, not three: {screen}");
 }

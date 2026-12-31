@@ -246,7 +246,10 @@ fn an_earlier_prompt_comes_when_it_was_read() {
         app.draw(&mut screen);
         screen.text()
     };
-    let earlier = || vec!["rename the module".to_owned(), "count the refunds".to_owned()];
+    let earlier = || blinkcode_tui::Earlier {
+        prompts: vec!["rename the module".into(), "count the refunds".into()],
+        ..Default::default()
+    };
     let mut app = App::new(blinkcode_tui::Options::default());
     "my draft".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
     assert!(shown(&mut app).contains("› my draft"));

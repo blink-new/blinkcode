@@ -17,7 +17,7 @@ use super::{
     Failure, Ground, Switch, around, cash_desk, extensions, facts, failed,
     files::ProjectFiles,
     parts::{Log, Models},
-    plan_model, prompt, rules, servers, stand_ins, start, tools,
+    plan_model, prompt, rules, servers, stand_ins, start, swarm, tools,
     walls::Held,
 };
 
@@ -64,6 +64,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     tools::add(ground, draft);
     facts::add(ground, draft);
     extensions::add(ground, draft)?;
+    swarm::add(ground, draft);
     prompt::add(ground, draft)?;
     around::add(ground, draft);
     // Last, because it tells what all others brought.
