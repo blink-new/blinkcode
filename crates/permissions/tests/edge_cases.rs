@@ -52,9 +52,9 @@ fn a_second_command_needs_its_own_permission() {
         rule,
         &[
             ("mytool ok\nevil", "`evil`"),
-            ("mytool ok && rm file", "`rm file`"),
+            ("mytool ok && rm file", "deletes file"),
             ("mytool ok # rm -rf /tmp/x\nevil", "`evil`"),
-            ("mytool ok #\nrm file", "`rm file`"),
+            ("mytool ok #\nrm file", "deletes file"),
             ("mytool ok | evil", "`evil`"),
         ],
     );
@@ -132,7 +132,7 @@ fn interpreters_run_what_they_are_given() {
         &[
             ("cat script | python3 -", "`python3 -`"),
             ("cat script | bash", "runs whatever it is given to read"),
-            ("bash -c 'rm file'", "`rm file`"),
+            ("bash -c 'rm file'", "deletes file"),
             ("bash -c 'bash -c \"rm -rf src\"'", "deletes a folder"),
             ("python3 -c \"subprocess.run(['rm','file'])\"", ""),
         ],

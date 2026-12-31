@@ -1,5 +1,7 @@
 //! The decision.
 
+mod whole;
+
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -984,7 +986,7 @@ impl<'e> View<'e> {
                 "this mode asks before changing files".into()
             }
             Where::At(_) if fine(in_reach) => {
-                format!("this command changes {}, so this mode asks for approval", file.shown)
+                format!("this command changes {}, {BY_MODE}", file.shown)
             }
             Where::At(_) => format!("it changes {}, which is outside the project", file.shown),
         };
@@ -1174,12 +1176,16 @@ impl<'e> View<'e> {
     /// The worst of all parts of a line.
     fn line(self, mode: PermissionMode, line: &str, judged: &[Judged], leaves: Option<&str>) -> Finding {
         let mut worst: Option<Finding> = None;
+        let mut asks: Vec<(usize, Finding)> = Vec::new();
         // What someone allowed in all projects says nothing about a program that this one names.
         let whole = self.whole_line(line, judged.iter().any(|part| part.by_project));
         for (index, part) in judged.iter().enumerate() {
             let finding = self.part(mode, judged, index, whole);
+            if finding.level == Answer::Ask {
+                asks.push((index, finding.clone()));
+            }
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
-                worst = Some(if judged.len() > 1 && finding.level != Answer::Fine {
+                worst = Some(if judged.len() > 1 && finding.level == Answer::Deny {
                     Finding { why: name_the_part(&part.shown, &finding.why), ..finding }
                 } else {
                     finding
@@ -1189,13 +1195,16 @@ impl<'e> View<'e> {
             {
                 // A rule says more than "it only reads".
                 worst = Some(finding);
-            } else if let Some(worst) = &mut worst {
-                let asks = finding.level == Answer::Ask;
-                worst.destructive |= finding.destructive && asks;
-                if asks {
-                    worst.answered_by = worst.answered_by.max(finding.answered_by);
-                }
             }
+        }
+        if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
+            // One yes is for all of them, so all of them say what it takes.
+            let destructive = asks.iter().any(|(_, finding)| finding.destructive);
+            let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max();
+            asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
+            let why = self.about_all(mode, judged, &asks);
+            worst = asks.into_iter().next().map(|(_, first)| Finding { why, destructive, ..first });
+            worst = worst.map(|worst| worst.at_least(answered_by.unwrap_or(AnsweredBy::Judge)));
         }
         let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
         if finding.level == Answer::Deny || mode == PermissionMode::Bypass && self.engine.sandbox.may_leave {
@@ -1725,6 +1734,7 @@ impl<'e> View<'e> {
 }
 
 const LEAVES: &str = "it wants to run outside the sandbox";
+const BY_MODE: &str = "so this mode asks for approval";
 const STAYS: &str = "your settings let no command run outside the sandbox (`sandbox.allowUnconfined`)";
 const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";

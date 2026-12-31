@@ -227,6 +227,58 @@ fn an_unknown_word_asks_only_about_what_it_can_become() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A yes is for a whole line, so the question names all of it that matters, and the worst first. A yes for good is
+/// offered only when it answers this very question.
+#[test]
+fn a_question_speaks_about_the_whole_line() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new(), true);
+    let mut wrong = Vec::new();
+    for (line, wanted) in [
+        (
+            "mkdir -p assets && python3 - <<'PY'\nprint(1)\nPY",
+            "This command runs Python code and changes assets, so this mode asks for approval",
+        ),
+        ("mkdir assets", "This command changes assets, so this mode asks for approval"),
+        ("touch a && touch b && touch c", "This command changes a, b and c, so this mode asks for approval"),
+        ("touch a b c d e", "This command changes a, b, c and 2 more files, so this mode asks for approval"),
+        ("bash -c 'rm file'", "This command deletes file, so this mode asks for approval"),
+        (
+            "node -e 'x()' && make && tee log",
+            "This command runs JavaScript code and `make`, and changes log, so this mode asks for approval",
+        ),
+        ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
+        (
+            "npm test && rm -rf src",
+            "`rm -rf src` deletes a folder and everything in it. It also runs `npm test`.",
+        ),
+        (
+            "python3 x.py && git push",
+            "`git push` needs the network, so it runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can.",
+        ),
+        (
+            "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
+            "`kill '$(…)'` only works outside the sandbox, so it needs approval. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
+        ),
+        (
+            "curl -o a.jpg https://a.example/1; python3 x.py",
+            "`curl -o a.jpg https://a.example/1` needs the network, so all of this runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can. It also changes a.jpg.",
+        ),
+    ] {
+        let got = world.run(&engine, Default, line);
+        if (got.action, got.reason.as_str()) != (Ask, wanted) {
+            wrong.push(format!("{line}\n   got {:?} {}\n  want {wanted}", got.action, got.reason));
+        }
+        if let Some(offer) = &got.offer {
+            let then = world.run(&world.engine(allow(&[&offer.rule]), true), Default, line);
+            if then.action != Allow {
+                wrong.push(format!("{line}: {} promises too much: {}", offer.rule, then.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// SAFE-040 AGENT-110: patterns start from the disk, the home folder or the folder of
 /// the rule, and a refused file stays closed to every tool and command.
 #[test]

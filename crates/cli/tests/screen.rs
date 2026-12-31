@@ -132,6 +132,39 @@ async fn an_early_esc_is_never_lost() {
     assert!(!stage.project.path().join("made").exists());
 }
 
+/// The question about a line says what the agent wants with it, and all that would happen. The yes for good that it
+/// offers keeps its word: the same line then runs without a question.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg(unix)]
+async fn a_question_about_a_line_names_the_code_in_it() {
+    let stage = Stage::apart().await;
+    let command = "mkdir -p assets && python3 - <<'PY'\nprint('no', 'PIL')\nPY";
+    let input = json!({"command": command, "description": "Check for an image library"});
+    stage.model.push(Reply::tool_calls(&[("c1", "Bash", input.clone())]));
+    stage.model.push(Reply::text("First done."));
+    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
+    say(&terminal, "make me a page for my bakery");
+    let screen = terminal.wait_for("enter").unwrap();
+    for told in [
+        "“Check for an image library”",
+        "This command runs Python code and changes assets, so this mode asks",
+        "Yes, and don't ask again for changes to assets in this project",
+    ] {
+        assert!(screen.contains(told), "{told} is missing: {screen}");
+    }
+    assert!(screen.find("Agent says") < screen.rfind("mkdir -p assets && python3 -"), "{screen}");
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Yes, always allow Edit(").unwrap();
+    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("First done.").unwrap();
+
+    stage.model.push(Reply::tool_calls(&[("c2", "Bash", input)]));
+    stage.model.push(Reply::text("Second done."));
+    say(&terminal, "once more");
+    terminal.wait_for("Second done.").unwrap();
+}
+
 /// A yes to a file outside the project changes that file, and only for the call it was given to. A no changes
 /// nothing. Undo and the list of changes know it, by its whole name.
 #[tokio::test(flavor = "multi_thread")]
