@@ -192,6 +192,10 @@ impl Inbox {
         self.0.changed.notify_one();
     }
 
+    pub(super) fn has_bytes(&self) -> bool {
+        !self.lock().bytes.is_empty()
+    }
+
     pub(super) fn system(&self, message: Message) {
         self.lock().system.push(message);
         self.0.changed.notify_one();

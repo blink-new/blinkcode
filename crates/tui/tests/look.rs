@@ -223,6 +223,32 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     assert!(!screen.contains("are still coming"), "{screen}");
 }
 
+/// F-0593: Up right after the start, before the file with the earlier prompts was read.
+#[test]
+fn an_earlier_prompt_comes_when_it_was_read() {
+    use blinkcode_tui::{Code, Input, Key};
+    let press = |app: &mut App, code: Code| app.input(Input::Key(Key::new(code)));
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 24);
+        app.draw(&mut screen);
+        screen.text()
+    };
+    let earlier = || vec!["rename the module".to_owned(), "count the refunds".to_owned()];
+    let mut app = App::new(blinkcode_tui::Options::default());
+    "my draft".chars().for_each(|letter| press(&mut app, Code::Char(letter)));
+    press(&mut app, Code::Up);
+    app.set_history(earlier());
+    assert!(shown(&mut app).contains("› count the refunds"), "{}", shown(&mut app));
+    press(&mut app, Code::Down);
+    assert!(shown(&mut app).contains("› my draft"), "{}", shown(&mut app));
+    // Whoever goes on writing meanwhile keeps what they write.
+    let mut app = App::new(blinkcode_tui::Options::default());
+    press(&mut app, Code::Up);
+    press(&mut app, Code::Char('a'));
+    app.set_history(earlier());
+    assert!(shown(&mut app).contains("› a"), "{}", shown(&mut app));
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

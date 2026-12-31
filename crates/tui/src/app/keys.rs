@@ -66,6 +66,7 @@ impl App {
     }
 
     fn known_key(&mut self, key: Key) {
+        self.asked_for_older = false;
         if key.ctrl && !key.alt && self.control_key(key) || self.scroll_key(key) {
             return;
         }
@@ -85,12 +86,12 @@ impl App {
 
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
-        if self.questions.is_armed(self.now)
+        if self.questions.is_armed()
             && let Some(ask) = self.questions.asked()
         {
             return ask.paste(text);
         }
-        if self.questions.is_armed(self.now)
+        if self.questions.is_armed()
             && let Some(plan) = self.questions.planned()
         {
             return plan.paste(text);
@@ -583,9 +584,14 @@ impl App {
         let newer = std::mem::replace(&mut self.history, prompts);
         self.history.retain(|prompt| !newer.contains(prompt));
         self.history.extend(newer);
+        if std::mem::take(&mut self.asked_for_older) {
+            self.older();
+        }
     }
 
     fn older(&mut self) {
+        // Right after the start they may not have been read yet. Then they come a moment later.
+        self.asked_for_older = self.history.is_empty();
         let next = self.browsing.unwrap_or(self.history.len()).checked_sub(1);
         if let Some(at) = next {
             if self.browsing.is_none() {
@@ -943,10 +949,16 @@ impl App {
     }
 
     fn question_key(&mut self, key: Key) {
-        let counts = self.questions.is_armed(self.now) && !key.repeat && !key.burst;
+        // Esc allows nothing, so nobody has to have read the question first, and it is never lost. The
+        // question that isn't on the terminal yet is no question to anybody: Esc is for the work then.
+        let is_no = key.code == Code::Escape && !key.repeat;
+        if is_no && !self.questions.was_shown() {
+            return self.stop();
+        }
+        let counts = is_no || self.questions.is_armed() && !key.repeat && !key.burst;
         // Once it takes answers, typing is the answer in one's own words. Enter still has to
         // stand alone.
-        let is_armed = self.questions.is_armed(self.now) && (counts || key.code != Code::Enter);
+        let is_armed = is_no || self.questions.is_armed() && (counts || key.code != Code::Enter);
         if is_armed && let Some(ask) = self.questions.asked() {
             if key.code == Code::Escape {
                 if !ask.back() {
@@ -1008,14 +1020,11 @@ impl App {
     }
 
     pub(super) fn open(&mut self, what: What) {
-        self.panel = Some(Panel { what, selected: 0, quiet_since: None });
+        self.panel = Some(Panel { what, selected: 0, quiet: Quiet::default() });
     }
 
     pub(super) fn panel_is_armed(&self) -> bool {
-        self.panel
-            .as_ref()
-            .and_then(|panel| panel.quiet_since)
-            .is_some_and(|since| self.now.saturating_sub(since) >= question::QUIET_MS)
+        self.panel.as_ref().is_some_and(|panel| panel.quiet.is_armed())
     }
 
     /// Undo and trust stand where the prompt is.
@@ -1042,7 +1051,9 @@ impl App {
     fn panel_key(&mut self, key: Key) {
         let covers = self.panel_covers_prompt();
         let is_empty = self.draft.is_empty();
-        let counts = self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
+        // Esc leaves everything as it is, so it counts at once.
+        let is_no = key.code == Code::Escape && !key.repeat && covers;
+        let counts = is_no || self.panel_is_armed() && !key.repeat && !key.burst && (covers || is_empty);
         let Some(panel) = &mut self.panel else { return };
         let (count, leaves, trusts) = match &panel.what {
             What::Takeover(_) => (3, 2, false),
@@ -1062,7 +1073,7 @@ impl App {
         if let Some(choice) = answer.filter(|_| counts) {
             return self.take_panel(choice);
         }
-        panel.quiet_since = panel.quiet_since.map(|_| self.now);
+        panel.quiet.begin_again(self.now);
         let goes_on_writing = !is_empty && matches!(key.code, Code::Char(_));
         if covers && answer.is_some() && !key.burst && !goes_on_writing {
             // Too early to be an answer, and nobody would see it in the prompt.

@@ -245,7 +245,14 @@ impl Window<'_> {
             // With a frame to come anyway, what arrives until then is drawn with it.
             let collects = self.is_dirty && !std::mem::take(&mut self.has_backlog);
             let batch = self.inbox.take(self.wait(started), collects);
-            app.set_time(self.clock.now());
+            let now = self.clock.now();
+            // A question takes an answer only from somebody who had the time to read it. When the
+            // program stood still for a while, a key from before that may still be on its way.
+            if app.is_about_to_settle(now) && self.has_keys(&batch) {
+                app.set_time_before_keys(now);
+            } else {
+                app.set_time(now);
+            }
             if let Some(ended) = self.handle(app, batch)? {
                 return Ok(ended);
             }
@@ -338,6 +345,11 @@ impl Window<'_> {
         }
     }
 
+    /// Something was pressed and isn't handled yet, wherever it is.
+    fn has_keys(&self, batch: &Batch) -> bool {
+        !batch.bytes.is_empty() || self.parser.is_waiting() || self.system.has_input(self.inbox)
+    }
+
     /// How long nothing needs to happen, if nothing arrives.
     fn wait(&self, started: Instant) -> Option<Duration> {
         let now = self.clock.now();
@@ -389,7 +401,10 @@ impl Window<'_> {
                     app.found_sessions(asked, sessions);
                     self.is_dirty = true;
                 }
-                Message::History(prompts) => app.set_history(prompts),
+                Message::History(prompts) => {
+                    app.set_history(prompts);
+                    self.is_dirty = true;
+                }
                 Message::Models(models, more_come) => {
                     app.set_models(models, more_come);
                     self.is_dirty = true;
