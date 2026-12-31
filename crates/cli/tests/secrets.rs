@@ -220,6 +220,20 @@ async fn a_command_outside_finds_nothing_in_our_old_environment() {
     assert_eq!(traces("our environment", seen.as_bytes()), Vec::<String>::new());
 }
 
+/// Something else a command left behind goes on when the run is over. With a secret it doesn't.
+#[tokio::test]
+async fn nothing_with_a_secret_outlives_the_run() {
+    let stage = stage().await;
+    let beat = with_secret("(while true; do echo x >> beats; sleep 0.1; done) & echo started");
+    let (ended, got) = play(&stage, &["--output-format", "json"], &[beat]).await;
+    assert_eq!(ended.result()["left_running"], json!([]), "{}", ended.stderr);
+    assert!(ended.stderr.contains("shell_1 still ran and ends with this run"), "{}", ended.stderr);
+    assert!(!got[0].contains("also when you are done"), "{}", got[0]);
+    let last = stage.read("beats");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(stage.read("beats"), last, "it goes on");
+}
+
 /// F-0692. `ps` shows the arguments of every program to everybody on the computer.
 #[tokio::test]
 async fn no_list_of_programs_shows_it() {

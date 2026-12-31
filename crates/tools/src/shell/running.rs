@@ -281,9 +281,10 @@ impl Running {
         self.input.send(input).await.is_ok()
     }
 
-    /// The end of its terminal ends what runs in one.
+    /// The end of its terminal ends what runs in one, and nothing that has a secret of the person goes on
+    /// without us.
     pub fn can_stay(&self) -> bool {
-        !self.terminal
+        !self.terminal && self.secrets.is_empty()
     }
 
     /// Whether it stays when the session is over: something that a finished command left behind, as a
