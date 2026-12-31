@@ -75,6 +75,22 @@ pub trait RunningCommand: Send {
     }
     /// Let go of it without ending it, for a server that must outlive the program.
     fn detach(self: Box<Self>);
+    /// The same for one that prints to us. Its pipes stay open, for somebody else to read. `None`
+    /// when it can't live without us, and then it is ended.
+    async fn let_go(self: Box<Self>) -> Option<LetGo> {
+        None
+    }
+}
+
+/// A command that goes on without us.
+pub struct LetGo {
+    /// The number of its process group: a signal to it reaches all that stayed together. `None` when
+    /// the rest went away from there, as a daemon does.
+    pub group: Option<u32>,
+    /// What it had printed and nobody has read.
+    pub unread: Vec<CommandOutput>,
+    /// From here on, whatever it prints goes into this file, from where it was written last.
+    pub print_to: Box<dyn FnOnce(std::fs::File) -> std::io::Result<()> + Send>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

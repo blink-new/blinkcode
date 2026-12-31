@@ -26,6 +26,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     }
     draft.tools.room = outputs::room(&config.paths().data);
     draft.tools.variables = extensions::variables(config, &ground.notes);
+    draft.handles.background = draft.tools.background.clone();
     let mut options = draft.tools.clone();
     options.edit_form = match ground.profile().edit {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
