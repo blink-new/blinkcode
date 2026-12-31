@@ -13,7 +13,7 @@ use blinkcode_protocol::ScriptSum;
 
 use crate::{
     Places, deeds,
-    facts::{Cwds, Word, facts},
+    facts::{Cwds, facts},
     judge::{Judged, judge},
     paths,
     syntax::parse,

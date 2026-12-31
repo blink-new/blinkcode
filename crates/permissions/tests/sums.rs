@@ -56,7 +56,7 @@ fn the_scripts_of_a_command() {
         ("bin/run", &["bin/run"]),
         // What a script starts is followed as far as it can be read. It has its own sum either way.
         ("sh lib/odd.sh", &["lib/odd.sh"]),
-        ("sh lib/open.sh x", &["lib/open.sh"]),
+        ("sh lib/open.sh x", &["lib/env.sh", "lib/open.sh"]),
         ("python3 -c 'print(1)'", &[]),
         ("stripe listen --forward-to localhost:3000", &[]),
         ("curl -H \"Authorization: $KEY\" https://example.com", &[]),
