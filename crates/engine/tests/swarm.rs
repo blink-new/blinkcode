@@ -221,7 +221,7 @@ impl World {
                 events.push(session.next_event().await.unwrap());
             }
         };
-        let found = tokio::time::timeout(Duration::from_secs(10), search).await;
+        let found = tokio::time::timeout(support::HANGS, search).await;
         let state = found.unwrap_or_else(|_| panic!("it never came to that: {:#?}", self.state()));
         while let Some(event) = session.try_next_event() {
             events.push(event);
@@ -617,7 +617,7 @@ async fn the_main_agent_knows_the_state_and_no_worker_pauses() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), on_disk).await.expect("a lands");
+    tokio::time::timeout(support::HANGS, on_disk).await.expect("a lands");
     session.send(prompt_of("How is it going? The word is hunter2.")).await;
     session.idle().await;
     let main = world.requests_of("Working folder").pop().unwrap();
