@@ -329,7 +329,7 @@ async fn without_a_sandbox_a_person_decides() {
 /// nothing does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_says_what_holds_its_commands() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let json = [GO, &["--output-format", "stream-json"]].concat();
     let required = [&json[..], &["--settings", r#"{"sandbox": {"required": true}}"#]].concat();
     let asks = ["-p", "go", "--output-format", "stream-json"];
@@ -527,7 +527,7 @@ async fn a_long_output_is_kept_whole() {
 /// whatever it puts there costs no other session its own.
 #[tokio::test]
 async fn a_session_never_costs_another_one_its_outputs() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let old = |name: &str, length: u64, days: u64| {
         let path = at_home(&stage, &format!("blinkcode/data/sessions/p/{name}"), "kept\n");
         let file = std::fs::File::options().write(true).open(&path).unwrap();
@@ -549,7 +549,7 @@ async fn a_session_never_costs_another_one_its_outputs() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_output_never_fills_the_disk() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let data = stage.home.path().join("blinkcode");
     std::fs::create_dir(&data).unwrap();
     // 60 MB of output for a disk of 50, of which a tenth has to stay free.
@@ -610,7 +610,7 @@ async fn a_background_command_is_looked_at_and_ended_with_its_children() {
 /// F-0481: a stop ends the script, its child and its grandchild, in the sandbox and outside.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_ends_everything_a_command_started() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let beat = |name: &str| format!("while true; do date +%s%N > {name}; sleep 0.1; done");
     // Nobody waits for the two in the background, and one of them has a parent that is gone.
     let script = format!(
@@ -835,7 +835,7 @@ async fn a_formatter_that_hangs_is_left_out_from_then_on() {
 /// project can set one, and never take one from the person, though the project is trusted.
 #[tokio::test]
 async fn the_settings_hand_variables_to_commands() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     at_home(
         &stage,
         "blinkcode/settings.json",
@@ -857,7 +857,7 @@ async fn the_settings_hand_variables_to_commands() {
 /// does what a hook of the project hands on. The person's own hook hands on what it likes.
 #[tokio::test]
 async fn variables_of_a_project_never_leave_the_sandbox() {
-    let stage = stage().await;
+    let stage = Stage::apart().await;
     let hook = |command: &str| json!([{"hooks": [{"type": "command", "shell": "bash", "command": command}]}]);
     let runs = |mark: &str| hook(&format!("ls > /dev/null; echo ran >> \"$HOME/{mark}\""));
     let person = json!({"hooks": {
