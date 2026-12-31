@@ -106,8 +106,10 @@ pub struct Questions {
     confirming: bool,
     /// The person has just gone from one step of this question to the other.
     is_next_step: bool,
-    /// Rows scrolled in the middle of a long command.
+    /// Pages scrolled in the middle of a long command.
     scroll: usize,
+    /// It didn't fit into the last frame, so what stands there is that the window is too small.
+    is_cut: bool,
     /// The question in the last frame that was drawn.
     in_frame: Option<String>,
     /// Changes of questions that haven't come yet.
@@ -292,7 +294,7 @@ impl Questions {
     /// What can be read of the question in the last frame.
     pub fn sight(&self) -> Option<InFrame> {
         let front = self.waiting.front()?;
-        let is_there = Some(front.request_id()) == self.in_frame.as_deref();
+        let is_there = Some(front.request_id()) == self.in_frame.as_deref() && !self.is_cut;
         let is_end_of_plan = matches!(front, Pending::Plan(plan) if plan.end_is_in_frame());
         let last_page = self.last_page_in_frame;
         is_there.then_some(InFrame { number: self.number, is_end_of_plan, last_page })
@@ -308,6 +310,10 @@ impl Questions {
     /// The last frame is on the terminal. A question that came after it wasn't in it. What makes a key
     /// count changes here, and never while a frame is drawn.
     pub fn drawn(&mut self, now: u64) {
+        if self.is_cut {
+            // What was read before is gone from the window, and has to be read again when it is back.
+            self.arrive();
+        }
         if self.sight().is_none() {
             return;
         }
@@ -343,7 +349,7 @@ impl Questions {
 
     /// Whoever looks at the terminal has seen it, for however short a time.
     pub fn was_shown(&self) -> bool {
-        self.quiet.was_shown()
+        self.quiet.was_shown() || self.is_cut
     }
 
     /// Mark choice `index`, if there is one.
@@ -394,7 +400,7 @@ impl Questions {
     pub fn scroll(&mut self, forward: bool) {
         match self.planned() {
             Some(plan) => plan.scroll_page(forward),
-            None => self.scroll = self.scroll.saturating_add_signed(if forward { 5 } else { -5 }),
+            None => self.scroll = self.scroll.saturating_add_signed(if forward { 1 } else { -1 }),
         }
     }
 
@@ -466,8 +472,19 @@ impl Questions {
         Some(Answered { request_id: question.request_id().to_owned(), decision, frees_edits: false })
     }
 
-    /// The question, at most `height` rows. Marks in the margin are returned with their row.
+    /// The question, at most `height` rows. One that has no room for all that a person has to read before a yes
+    /// isn't shown at all, and takes no answer: an answer counts only for what stands in the frame.
     pub fn rows(&mut self, width: usize, height: usize) -> Panel {
+        let panel = self.panel(width, height);
+        self.is_cut = panel.rows.len() > height;
+        if self.is_cut {
+            return Panel { rows: choices::too_small(width, height), ..Panel::default() };
+        }
+        panel
+    }
+
+    /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
+    fn panel(&mut self, width: usize, height: usize) -> Panel {
         let armed = self.is_armed();
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
         if let Some(ask) = self.asked() {
@@ -484,24 +501,20 @@ impl Questions {
         if let Some(plan) = self.planned() {
             return plan.rows(width, height, armed);
         }
-        let words = self.is_writing.then(|| {
-            let drawn = self.words.rows(width);
-            (self.words.place(&drawn), drawn)
-        });
+        let words = self.is_writing.then(|| self.words.rows_at_cursor(width, height / 3));
         let Some(question) = self.permission() else { return Panel::default() };
         let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(&self.root, width, &mut head);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
-        let mut choices: Vec<_> =
-            self.choice_rows(question, width, armed).into_iter().map(|row| vec![row]).collect();
+        let mut choices = self.choice_rows(question, width, armed);
         let mut cursor = None;
         if let (Some(((col, row), drawn)), Some(last)) = (words, choices.last_mut()) {
             // What to do instead is written where the choice stands.
             if self.words.is_empty() {
                 last[0] = Line::new(&text::shorten(" What should it do instead?", width), SOFT);
             } else {
-                *last = drawn.into_iter().map(|row| row.line).collect();
+                *last = drawn;
             }
             choices::number(last, self.selected, true);
             cursor = Some((col, row));
@@ -527,13 +540,21 @@ impl Questions {
             }
         }
         let gap = usize::from(!facts.is_empty());
-        let subject = fold(subject, spare.saturating_sub(facts.len() + gap).max(1), self.scroll, width);
+        let mut room = spare.saturating_sub(facts.len() + gap);
+        // Air and reasons are the first to go in a low window. What will run has to be there.
+        let is_tight = subject.len().min(LEAST) > room;
+        if is_tight {
+            facts.clear();
+            room = height.saturating_sub(fixed - 2);
+        }
+        let air = |out: &mut Vec<Line>| out.extend((!is_tight).then(Line::default));
+        let folded = fold(subject, room, self.scroll, width);
 
-        head.push(Line::default());
-        head.extend(subject);
-        head.push(Line::default());
-        head.extend(facts);
-        if gap > 0 {
+        air(&mut head);
+        head.extend(folded);
+        air(&mut head);
+        if !facts.is_empty() {
+            head.extend(facts);
             head.push(Line::default());
         }
         let mut areas = Vec::new();
@@ -555,7 +576,7 @@ impl Questions {
         Panel { rows: head, mark: armed.then_some(mark), cursor, areas }
     }
 
-    fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
+    fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
         let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
@@ -583,7 +604,11 @@ impl Questions {
             };
             self.choices().iter().map(label).collect()
         };
-        choices::rows(&labels, self.selected, armed, width)
+        if self.confirming {
+            // Its first choice is the only place that says what is allowed from now on.
+            return choices::whole_rows(&labels, self.selected, armed, width);
+        }
+        choices::rows(&labels, self.selected, armed, width).into_iter().map(|row| vec![row]).collect()
     }
 }
 
@@ -667,15 +692,19 @@ pub struct Panel {
     pub areas: Vec<Area>,
 }
 
-/// Fit rows into `room`, keeping the start and the end, and saying what isn't shown.
-pub fn fold(rows: Vec<Line>, room: usize, scroll: usize, width: usize) -> Vec<Line> {
-    if rows.len() <= room {
+/// Rows of a text that doesn't fit: one to read it in, one that says how much is hidden, and its end.
+const LEAST: usize = 3;
+
+/// Fit rows into `room`, keeping the start and the end, and saying what isn't shown. Each page goes on where the one
+/// before ended. With less room than for [`LEAST`] rows these are more than fit, because nobody could read it all.
+pub fn fold(rows: Vec<Line>, room: usize, page: usize, width: usize) -> Vec<Line> {
+    if rows.len() <= room.max(LEAST) {
         return rows;
     }
     let tail = TAIL.min(room.saturating_sub(2)).max(1);
-    let window = room.saturating_sub(tail + 1);
+    let window = room.saturating_sub(tail + 1).max(1);
     let most = rows.len() - tail - window;
-    let scroll = scroll.min(most);
+    let scroll = page.saturating_mul(window).min(most);
     let hidden = rows.len() - tail - window;
     let mut line = Line::new(
         &text::shorten(&format!("⋯ {} hidden", format::plural(hidden, "row", "rows")), width),

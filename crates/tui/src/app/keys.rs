@@ -295,7 +295,7 @@ impl App {
         if let Some(scroll) = scroll.filter(|_| self.questions.is_empty() && !key.shift)
             && matches!(key.code, Code::PageUp | Code::PageDown)
         {
-            let by = if key.code == Code::PageUp { -5 } else { 5 };
+            let by = if key.code == Code::PageUp { -1 } else { 1 };
             *scroll = scroll.saturating_add_signed(by);
             return true;
         }

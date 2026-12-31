@@ -237,3 +237,116 @@ fn a_question_about_a_file_has_all_of_its_path() {
     let screen = has_read(&mut person);
     assert_eq!(screen.matches("/etc/ho<U+202E>sts").count(), 1, "{screen}");
 }
+
+const TOO_SMALL: &str = "Make the window";
+
+/// S6: in a window of any size either everything about a command can be read, or it can't be allowed.
+#[test]
+fn what_can_be_allowed_can_be_read() {
+    let parts: Vec<String> = (100..160).map(|n| format!("echo {n};")).collect();
+    let command = parts.join(" ");
+    let mut sizes = Vec::new();
+    for width in [20, 24, 33, 48, 90] {
+        sizes.extend((3..30).map(|height| (width, height)));
+    }
+    let mut readable = 0;
+    for size in sizes {
+        let mut person = Person::new();
+        person.size = size;
+        person.asks(None, "p", &command);
+        let mut seen = has_read(&mut person);
+        for _ in 0..80 {
+            person.app.input(Input::Key(Key::new(Code::PageDown)));
+            seen += &person.screen();
+        }
+        // The first answer is yes.
+        has_read(&mut person);
+        person.press(Code::Enter);
+        let sent = answers(&mut person);
+        if sent.is_empty() {
+            assert!(joined(&seen).contains(TOO_SMALL), "{size:?}\n{}", person.screen());
+            // A no can be said to anything.
+            person.press(Code::Escape);
+            assert_eq!(answers(&mut person).len(), 1, "{size:?}");
+            continue;
+        }
+        readable += 1;
+        assert!(seen.contains("Yes, run it once"), "{size:?}\n{seen}");
+        for n in 100..160 {
+            assert!(seen.contains(&n.to_string()), "{n} was never there in {size:?}");
+        }
+    }
+    assert!(readable > 60, "it works in {readable} of 135 sizes");
+}
+
+/// S6: a window that got smaller hides what was read, and one that got larger again has to be read again.
+#[test]
+fn a_window_that_changes_asks_again() {
+    let mut person = Person::new();
+    person.asks(None, "p", "make");
+    has_read(&mut person);
+    person.size = (20, 4);
+    let screen = person.screen();
+    assert!(joined(&screen).contains(TOO_SMALL), "{screen}");
+    person.waits(2_000);
+    person.screen();
+    person.press(Code::Enter);
+    person.press(Code::Char('1'));
+    assert_eq!(answers(&mut person), []);
+    person.ctrl('u');
+    person.size = (90, 24);
+    person.screen();
+    person.app.input(Input::Key(Key::new(Code::Enter)));
+    assert_eq!(answers(&mut person), [], "nobody has read it yet");
+    has_read(&mut person);
+    person.press(Code::Enter);
+    assert_eq!(answers(&mut person), allowed("p"));
+}
+
+/// The same for a plan and for a question of the model: no answer where the answers can't be seen.
+#[test]
+fn no_question_is_answered_in_a_window_too_small_for_it() {
+    let mut readable = 0;
+    for ask in [plan, question] {
+        for height in 1..30 {
+            let mut person = Person::new();
+            person.size = (30, height);
+            ask(&mut person);
+            // A plan is read to its end with Enter first.
+            for _ in 0..12 {
+                let screen = has_read(&mut person);
+                person.press(Code::Enter);
+                if !answers(&mut person).is_empty() {
+                    assert!(screen.contains("Yes") || screen.contains("Red"), "{height}\n{screen}");
+                    readable += 1;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(readable > 30, "it works in {readable} of 58 windows");
+}
+
+/// S4, S6: all of what is allowed for ever stands there, also where it needs three rows.
+#[test]
+fn a_lasting_yes_says_all_of_what_it_allows() {
+    let command = "cargo run --package the-one-with-the-long-name --example another-long-name";
+    for width in [30, 44, 60, 90] {
+        let mut person = Person::new();
+        person.size = (width, 30);
+        person.sees(
+            None,
+            json!({"type": "permission_requested", "request_id": "r1", "reason": "no rule",
+                "call": {"id": "c1", "name": "Bash", "arguments": "{}"}, "suggested_rule": format!("Bash({command}:*)"),
+                "access": {"kind": "execute", "command": format!("{command} --release"), "cwd": "/work/shop"}}),
+        );
+        has_read(&mut person);
+        person.press(Code::Char('2'));
+        let screen = has_read(&mut person);
+        let words = |text: &str| text.split_whitespace().collect::<String>();
+        let allows = words(&format!("Yes, always allow Bash({command}:*) in this project"));
+        assert!(words(&screen).contains(&allows), "{width}\n{screen}");
+        person.press(Code::Char('1'));
+        assert_eq!(answers(&mut person).len(), 1, "{width}");
+    }
+}
