@@ -59,6 +59,14 @@ pub fn say(terminal: &Terminal, text: &str) {
     terminal.press(Key::Enter).unwrap();
 }
 
+/// The program asks for the account beside its first frames. Whoever changes the answers has to wait
+/// until all of its questions are there, or some of them get the new answers.
+pub fn until_looked(stage: &Stage, terminal: &Terminal) {
+    let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
+    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
+    terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
+}
+
 /// The last message of a request holds these words of the person and nothing else, apart from
 /// what the program puts in front of the first ones: the state of the computer and what is at hand.
 #[track_caller]

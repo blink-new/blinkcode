@@ -56,7 +56,7 @@ fn person_shell(tools: &Tools, runner: impl CommandRunner + 'static) -> Option<P
 /// What a session offers its model: tools sent with every request, and tools that are only
 /// named. A bare name in a deny rule takes a tool away; `--tools` names the only ones to offer,
 /// and those are all sent.
-fn choose_tools(
+pub fn choose_tools(
     cli: &RunArgs,
     config: &Config,
     mut tools: Tools,

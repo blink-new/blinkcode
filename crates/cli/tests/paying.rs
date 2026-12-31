@@ -56,12 +56,6 @@ fn edits_and_then(stage: &Stage, refused: Reply) {
     stage.model.push(refused);
 }
 
-/// The program asks for the account beside its first frames.
-fn until_looked(stage: &Stage, terminal: &Terminal) {
-    let asked = |_: &str| stage.model.requests().iter().any(|one| one.path.starts_with("/api/v1/ai/credits"));
-    terminal.wait_until("the account to be asked", asked).unwrap();
-}
-
 /// The person comes back from the browser of another computer.
 fn finish_in_browser(terminal: &Terminal) {
     terminal.wait_for("Paste here").unwrap();
@@ -199,6 +193,25 @@ async fn the_first_screen_names_the_plan() {
     let stage = signed_in().await;
     let terminal = open(&stage, ASKS, &[("BLINK_API_KEY", "")]);
     terminal.wait_for("Blink Pro").unwrap();
+}
+
+/// There is money, and one call wants more: nobody is told that all of it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn too_little_for_one_call_is_not_called_used_up() {
+    let stage = signed_in().await;
+    account(&stage, 0.5, "wsp_1");
+    stage.model.push(refusal(402, "insufficient_quota"));
+    let script = stage.run(&["-p", "hello"]).await;
+    let said = &script.stderr;
+    assert!(said.contains("What is left doesn't cover this call. Add money: "), "{said}");
+    stage.model.push(refusal(402, "insufficient_quota"));
+    let terminal = open(&stage, &[], &OVER_SSH);
+    say(&terminal, "hello");
+    terminal.wait_for("What is left doesn't cover this call.").unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    assert!(screen.contains("/ai/balance") && !screen.contains("used up"), "{screen}");
+    terminal.press(Key::Escape).unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// Nobody on the Free plan is sent to a page that refuses them, or types in vain first. When there

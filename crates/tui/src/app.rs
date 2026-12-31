@@ -661,12 +661,12 @@ impl App {
             }
             EventBody::PermissionResolved { request_id, .. }
             | EventBody::QuestionAnswered { request_id, .. } => self.withdraw(&request_id),
-            EventBody::AgentStarted { id, name, model, task } => {
+            EventBody::AgentStarted { id, name, model, task, .. } => {
                 let mut agent = Agent::new(id, name, model, task, self.now);
                 agent.transcript.set_folder(&self.folder);
                 self.agents.add(agent);
             }
-            EventBody::AgentFinished { id, ok, summary } => {
+            EventBody::AgentFinished { id, ok, summary, .. } => {
                 let now = self.now;
                 if let Some(agent) = self.agents.get(&id) {
                     agent.ended = Some((now, ok, summary));

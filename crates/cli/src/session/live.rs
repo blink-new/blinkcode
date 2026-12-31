@@ -8,6 +8,7 @@ use std::{
 
 use blinkcode_config::{Behavior, Config, Level, Origin, Severity};
 use blinkcode_permissions::RuleSet;
+use blinkcode_protocol::PermissionMode;
 
 use super::Note;
 use crate::out;
@@ -112,6 +113,16 @@ impl Live {
     /// yes is for this session only and stands in no file.
     pub fn go_on_with(&self, config: Config) {
         self.state().go_on_with(config);
+    }
+
+    /// Whether the company lets a session change to this mode now. While its rules can't be read, only
+    /// to one that asks.
+    pub fn may_use_mode(&self, mode: PermissionMode) -> Result<(), String> {
+        let config = self.now();
+        if self.is_broken() && !matches!(mode, PermissionMode::Default | PermissionMode::Plan) {
+            return Err("The rules of your company can't be read right now.".into());
+        }
+        config.may_use_mode(mode).map_err(|refused| format!("{refused}."))
     }
 
     /// The company's file can't be read right now.

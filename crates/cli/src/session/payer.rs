@@ -19,6 +19,7 @@ use super::{Failure, usage};
 use crate::{auth, whose_key};
 
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
+const TOO_LITTLE: &str = "What is left doesn't cover this call.";
 
 /// The sign-in to Blink that a session runs on.
 pub struct Payer {
@@ -179,7 +180,7 @@ impl Payer {
             // There is some money, and this call wants more than that.
             ErrorKind::Payment if standing.credits.is_some() => {
                 let usual = hosts.add_money_page(workspace.as_deref()).to_string();
-                Help { page: page.or(Some(usual)), ..with_ways(NO_MONEY, Answer::OpenAndWait) }
+                Help { page: page.or(Some(usual)), ..with_ways(TOO_LITTLE, Answer::OpenAndWait) }
             }
             ErrorKind::Payment => {
                 Help { page, ..with_ways("This key may not pay for the call.", Answer::SignIn) }
@@ -196,7 +197,13 @@ impl Payer {
         }
         let now = self.now().clone();
         match self.account.standing(&now.key).await {
-            Ok(standing) => standing.next_step(self.account.hosts()).map(|step| step.to_string()),
+            Ok(standing) => {
+                let hosts = self.account.hosts();
+                let step = standing.next_step(hosts).map(|step| step.to_string());
+                let has_some = kind == ErrorKind::Payment && standing.credits.is_some();
+                let page = hosts.add_money_page(now.workspace_id.as_deref());
+                step.or_else(|| has_some.then(|| format!("{TOO_LITTLE} Add money: {page}")))
+            }
             Err(error) => Some(auth::what_helps(&error, self.account.hosts(), &now)),
         }
     }
