@@ -108,9 +108,6 @@ impl AgentHost {
     }
 }
 
-/// What a receipt says when nobody else looked at a change, so that nobody thinks they did.
-pub(crate) const NOBODY_LOOKED: &str = "nobody else looked at this change; /review does that";
-
 /// What a receipt says when a reviewer came to no end.
 pub(crate) fn nothing_found() -> String {
     format!("Nothing found in {STEPS} steps")

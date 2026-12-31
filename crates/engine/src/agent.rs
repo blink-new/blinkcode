@@ -117,7 +117,7 @@ pub(crate) struct Agent {
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
-    /// Or why nobody was asked.
+    /// Or why a reviewer who was asked came to no end.
     not_reviewed: Option<String>,
 }
 
@@ -272,6 +272,7 @@ impl Agent {
                 TurnOutcome::Interrupted
             }
             Err(Stop::Budget(text)) => {
+                self.last_error = Some(text.clone());
                 self.host.emit(EventBody::Notice { text });
                 TurnOutcome::BudgetLimit
             }
@@ -324,9 +325,6 @@ impl Agent {
         });
         let mut receipt = shared.evidence.receipt(from, &answer, count.unwrap_or_default(), review, reading);
         receipt.not_reviewed.clone_from(&self.not_reviewed);
-        if shared.review.is_none() && receipt.review.is_none() && shared.evidence.changed_after(from.now) {
-            receipt.not_reviewed = Some(review::NOBODY_LOOKED.into());
-        }
         self.host.emit(EventBody::TurnReceipt { turn: self.turn, receipt });
     }
 
@@ -510,7 +508,6 @@ impl Agent {
             return Ok(false);
         }
         if options.when == ReviewWhen::Large && is_small(&change) && shared.evidence.is_shown_good() {
-            self.not_reviewed = Some("small, and its tests passed".into());
             return Ok(false);
         }
         let task = self.words.last().cloned().unwrap_or_default();
@@ -808,7 +805,7 @@ impl Agent {
                 // The new one may read less at once than the old one did.
                 self.make_room(cancel).await?;
             }
-            let info = self.info();
+            let mut info = self.info();
             if let Some(error) = shared.outbox.storage_error() {
                 let message =
                     format!("The session can't be saved: {error}. Nothing more is sent until it can.");
@@ -822,6 +819,13 @@ impl Agent {
             }
             let input = self.context_tokens();
             let cached = if self.history_was_sent() { input * 9 / 10 } else { 0 };
+            if info.price.is_none() && self.host.purses.need_a_price() {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Err(Stop::Interrupted),
+                    () = shared.parts.catalog.look_for_prices() => info = self.info(),
+                }
+            }
             let reservation = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Stop::Interrupted),

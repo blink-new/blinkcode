@@ -199,10 +199,7 @@ async fn a_project_below_a_folder_of_programs_is_work_like_any_other() {
 #[tokio::test]
 async fn a_fresh_reviewer_looks_at_the_change() {
     let settings = |when: &str| json!({"review": {"when": when}}).to_string();
-    let nobody = json!("nobody else looked at this change; /review does that");
-    let small = json!("small, and its tests passed");
-    for (when, why_not) in [("always", Value::Null), ("large", small), ("never", nobody)] {
-        let is_reviewed = why_not.is_null();
+    for (when, is_reviewed) in [("always", true), ("large", false), ("never", false)] {
         let stage = stage().await;
         stage.write("AGENTS.md", "Prices are whole numbers.");
         write(&stage, "12");
@@ -212,7 +209,7 @@ async fn a_fresh_reviewer_looks_at_the_change() {
         stage.model.push(Reply::text("It does what was asked.\nVERDICT: ok"));
         let args = ["-p", "Set the price to 12", "--output-format", "json", "--settings", &settings(when)];
         let receipt = stage.run(&args).await.result()["receipt"].clone();
-        assert_eq!(receipt["not_reviewed"], why_not, "{when}: {receipt}");
+        assert_eq!(receipt["not_reviewed"], Value::Null, "{when}: no word of a review that wasn't there");
         assert_eq!(receipt["review"]["passed"] == json!(true), is_reviewed, "{when}: {receipt}");
         assert_eq!(stage.asked().len(), if is_reviewed { 5 } else { 3 }, "{when}");
         if is_reviewed {

@@ -713,11 +713,12 @@ impl Desk {
         if self.host.has_look() {
             agent.show_filling();
         }
-        let changes = self.schedules.turn_ended(outcome, &agent.history.last_answer());
+        let (answer, why) = (agent.history.last_answer(), agent.last_error.clone().unwrap_or_default());
+        let changes = self.schedules.turn_ended(outcome, &answer, &why);
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
         self.tell(Ok(changes));
-        let next = self.after_goal_round(outcome, &agent.history.last_answer());
+        let next = self.after_goal_round(outcome, &answer, &why);
         self.resting = Some(agent);
         self.held = outcome != TurnOutcome::Done;
         self.take_in_own();
@@ -831,24 +832,29 @@ impl Desk {
     }
 
     /// The words for the next round, when a turn has ended and there is a goal to work on.
-    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str) -> Option<String> {
+    fn after_goal_round(&mut self, outcome: TurnOutcome, answer: &str, why: &str) -> Option<String> {
         let goal = self.goal.as_mut().filter(|_| !self.goal_rests)?;
         if !goal.is_running {
             // The person asked for something in between, and the goal goes on after it. When that didn't come to
             // its end, neither does the goal go on by itself.
             let (end, reason) = match outcome {
                 TurnOutcome::Done => return Some(goal.round("")),
-                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it"),
-                TurnOutcome::Failed => (GoalEnd::Failed, "the turn before its next round failed"),
-                TurnOutcome::TurnLimit | TurnOutcome::BudgetLimit => {
-                    (GoalEnd::Limit, "the turn before its next round reached a limit")
+                TurnOutcome::Interrupted => (GoalEnd::Stopped, "you stopped it".into()),
+                TurnOutcome::Failed => {
+                    (GoalEnd::Failed, format!("the turn before its next round failed: {why}"))
+                }
+                TurnOutcome::BudgetLimit => {
+                    (GoalEnd::Limit, format!("the turn before its next round met a limit. {why}"))
+                }
+                TurnOutcome::TurnLimit => {
+                    (GoalEnd::Limit, "the turn before its next round reached its limit of steps".into())
                 }
             };
-            self.end_goal(end, reason.into(), false);
+            self.end_goal(end, reason, false);
             return None;
         }
         let now_known = self.host.shared.evidence.standing_since(goal.since);
-        let after = goal.after(outcome, answer, &now_known);
+        let after = goal.after(outcome, answer, &now_known, why);
         match after {
             After::Round(words) => {
                 let goal = goal.goal.clone();

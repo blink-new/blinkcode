@@ -72,7 +72,11 @@ async fn a_small_change_is_reviewed_unless_the_person_wants_only_large_ones() {
     };
     let small = only_large([edit(), test(), say("Done.")], &[]);
     let made = receipt(&small.play("go").await);
-    assert_eq!((made.review, made.not_reviewed.as_deref()), (None, Some("small, and its tests passed")));
+    assert_eq!(
+        (made.review, made.not_reviewed),
+        (None, None),
+        "nobody is told of a review that wasn't there"
+    );
     assert!(asked_reviewers(&small).is_empty());
     let unproved = only_large([test(), edit(), say("Done.")], &good());
     let large = only_large([edit(), test(), say("Done.")], &good());
