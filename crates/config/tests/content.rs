@@ -287,10 +287,13 @@ fn a_package_is_not_followed_into_its_depths() {
     let config = world.load();
     let held = only(config.held_back());
     assert_eq!(held.files.len(), 1);
-    assert!(
-        held.unclear[0].contains("Blink Code doesn't check the other files in those packages"),
-        "{:?}",
-        held.unclear
+    let script = std::path::Path::new("node_modules").join("lint").join("cli.js");
+    assert_eq!(
+        held.unclear[0],
+        format!(
+            "{} comes from the project's packages. Blink Code doesn't check the other files in those packages.",
+            script.display()
+        )
     );
 }
 
