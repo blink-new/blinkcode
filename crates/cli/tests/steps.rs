@@ -139,6 +139,8 @@ async fn several_edits_of_one_answer_are_made_in_order() {
 async fn words_that_are_measured_are_sent_only_when_asked_for() {
     let words = [
         ("many-edits", "every answer costs the person seconds"),
+        ("only-lists", "Change a file, all places at once."),
+        ("try-together", "put every case that could matter into one script"),
         ("check-along", "Put an edit and the call that checks it in one answer"),
         ("edit-list", "Make all changes to a file in one call"),
         ("larger-reads", "read a file whole or one large part of it"),
@@ -150,6 +152,7 @@ async fn words_that_are_measured_are_sent_only_when_asked_for() {
         "edit-list",
         "larger-reads",
         "check-along",
+        "only-lists,try-together",
         "larger-reads,many-edits,edit-list,check-along",
     ] {
         let stage = Stage::new([Reply::text("ok")]).await;
@@ -162,4 +165,26 @@ async fn words_that_are_measured_are_sent_only_when_asked_for() {
         }
         assert!(sent.len() < 8_000, "{asked:?}: {} bytes", sent.len());
     }
+}
+
+/// Where only the list is shown, a call in the usual form still works.
+#[tokio::test]
+async fn an_edit_that_shows_only_lists_takes_both_forms() {
+    let stage = Stage::new([]).await;
+    let a = stage.write("a.txt", "one\ntwo\n");
+    stage.model.push(Reply::tool_calls(&[("r", "Read", json!({"file_path": a}))]));
+    let list = json!([{"old_string": "one", "new_string": "1"}, {"old_string": "two", "new_string": "2"}]);
+    stage.model.push(Reply::tool_calls(&[
+        ("e1", "Edit", json!({"file_path": a, "edits": list})),
+        ("e2", "Edit", json!({"file_path": a, "old_string": "2", "new_string": "3"})),
+    ]));
+    stage.model.push(Reply::text("Done."));
+    let mut command = stage.command(&["-p", "go", "--permission-mode", "acceptEdits"]);
+    command.env("BLINKCODE_MEASURE", "only-lists");
+    assert_eq!(stage.end(command, None).await.code, Some(0));
+    assert_eq!(stage.read("a.txt"), "1\n3\n");
+    let tools = stage.asked()[0]["tools"].as_array().unwrap().clone();
+    let edit = tools.iter().find(|tool| tool["function"]["name"] == "Edit").unwrap();
+    let shown = edit["function"]["parameters"]["properties"].as_object().unwrap();
+    assert_eq!(shown.keys().collect::<Vec<_>>(), ["file_path", "edits"], "{edit}");
 }

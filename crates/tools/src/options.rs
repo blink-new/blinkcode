@@ -81,6 +81,8 @@ pub enum Helper {
 pub struct Wording {
     /// All changes to a file in one call, instead of a call for each.
     pub edit_list: bool,
+    /// `Edit` shows only the list. One change is a list of one. Calls in the usual form work too.
+    pub only_lists: bool,
     /// A file whole or in one large part with `Read`, instead of many small ones with `sed`.
     pub larger_reads: bool,
 }

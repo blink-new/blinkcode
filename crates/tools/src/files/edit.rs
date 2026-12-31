@@ -71,6 +71,9 @@ impl Edit {
 }
 
 fn replace_spec(wording: Wording) -> Form {
+    if wording.only_lists {
+        return list_spec();
+    }
     let several = if wording.edit_list {
         "Make all changes to a file in one call with `edits`; they are made in order, all or none. For several \
          files put several calls into one answer."
@@ -95,6 +98,30 @@ fn replace_spec(wording: Wording) -> Form {
             "new_string": text,
             "replace_all": {"type": "boolean"},
             "edits": {"type": "array", "items": edit},
+        }),
+        &["file_path"],
+    )
+}
+
+/// The same tool, with one way to say it: a list of changes.
+fn list_spec() -> Form {
+    let text = json!({"type": "string"});
+    let edit = json!({
+        "type": "object",
+        "properties": {"old_string": text, "new_string": text, "replace_all": quiet(json!({"type": "boolean"}))},
+        "required": ["old_string", "new_string"],
+    });
+    spec(
+        "Edit",
+        "Change a file, all places at once. Each of `edits` replaces old_string, the exact text there now with \
+         enough lines around it to be unique, by new_string. They are made in order, all or none. The result \
+         shows the diff.",
+        json!({
+            "file_path": text,
+            "edits": {"type": "array", "minItems": 1, "items": edit},
+            "old_string": quiet(text.clone()),
+            "new_string": quiet(text.clone()),
+            "replace_all": quiet(json!({"type": "boolean"})),
         }),
         &["file_path"],
     )

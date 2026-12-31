@@ -17,8 +17,15 @@ const EDITS_TOO: &str = "- Put independent calls in one answer, because every an
 const CHECK_ALONG: &str = "- Put an edit and the call that checks it in one answer. They run in order, so the \
                            check sees the edit. Don't ask for a diff afterwards: the result of an edit shows it.";
 
+/// Ten of 27 calls of a recorded run are small experiments with a case or two each.
+const TRY_TOGETHER: &str = "- When you try something out, put every case that could matter into one script and \
+                            print them all: one run of many cases tells more than many runs of one.";
+
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let mut text = system_prompt(ground.cli, ground.profile().prompt)?.text();
+    if measures("try-together") {
+        text = text.replace(TOGETHER, &format!("{TOGETHER}\n{TRY_TOGETHER}"));
+    }
     if measures("check-along") {
         text = text.replace(TOGETHER, &format!("{TOGETHER}\n{CHECK_ALONG}"));
     }

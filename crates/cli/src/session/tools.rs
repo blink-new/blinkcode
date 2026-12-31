@@ -29,7 +29,11 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
         blinkcode_models::EditForm::Replace => EditForm::Replace,
         blinkcode_models::EditForm::Patch => EditForm::Patch,
     };
-    options.wording = Wording { edit_list: measures("edit-list"), larger_reads: measures("larger-reads") };
+    options.wording = Wording {
+        edit_list: measures("edit-list"),
+        only_lists: measures("only-lists"),
+        larger_reads: measures("larger-reads"),
+    };
     options.net = provider.net.clone();
     options.search = search;
     let mut tools = blinkcode_tools::builtin(options);
