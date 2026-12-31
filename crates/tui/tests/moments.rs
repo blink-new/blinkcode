@@ -290,7 +290,7 @@ fn the_state_line_names_what_isnt_the_model() {
     let agent = |id: &str, kind: &str| json!({"type": "agent_started", "id": id, "name": id, "model": "b/small", "task": "Look", "kind": kind});
     for (begins, says) in [
         (vec![agent("a1", "review")], "Waiting for the review"),
-        (vec![agent("explorer", "explore")], "Waiting for explorer"),
+        (vec![agent("explorer", "explore")], "Waiting for 1 agent"),
         (vec![agent("a1", "explore"), agent("a2", "explore")], "Waiting for 2 agents"),
         (vec![hook(None)], "Waiting for the hook scripts/check-all.sh --slow"),
         (vec![hook(Some("Checking the style"))], "Checking the style"),
