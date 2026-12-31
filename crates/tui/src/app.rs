@@ -263,6 +263,8 @@ pub struct App {
     places: Places,
     /// The keyboard moves through the conversation.
     reading: Option<Reading>,
+    /// Since when somebody is asked something.
+    asked_since: Option<u64>,
     /// Something to look at, over the conversation.
     page: Option<Page>,
     receipt: Option<Receipt>,
@@ -534,6 +536,7 @@ impl App {
             is_in_front: None,
             places: Places::default(),
             reading: None,
+            asked_since: None,
             page: None,
             receipt: None,
             redo: None,

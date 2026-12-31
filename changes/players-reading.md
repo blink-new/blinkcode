@@ -9,3 +9,5 @@
 - A small change stays open when its turn is over.
 - What the model thought goes when the next step comes. `/view verbose` keeps it.
 - Esc closes the list of agents, whatever was typed in it.
+- The clock of a turn rests while a question waits for you.
+- A question about a file names its folder too.

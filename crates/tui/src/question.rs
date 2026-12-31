@@ -120,6 +120,8 @@ pub struct Questions {
     is_writing: bool,
     /// The folder that the head of the window names.
     folder: Option<String>,
+    /// The folder of the project.
+    pub root: String,
 }
 
 /// What can be read in a frame. The same as before only when nothing about it has changed.
@@ -466,7 +468,7 @@ impl Questions {
             (self.words.place(&drawn), drawn)
         });
         let Some(question) = self.permission() else { return Panel::default() };
-        let mut head = vec![question.title(width, self.len() - 1)];
+        let mut head = vec![question.title(&self.root, width, self.len() - 1)];
         question.places(width, &mut head);
         let mut facts = Vec::new();
         question.facts(self.folder.as_deref(), width, &mut facts);
@@ -698,11 +700,13 @@ impl Permission {
         }
     }
 
-    pub fn title(&self, width: usize, more: usize) -> Line {
+    /// `root` is the folder of the project, without which a file in it is named.
+    pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
+        let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
             Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
-            Access::Read { paths } => format!("Read {}?", name_files(self.named(paths).0)),
-            Access::Write { paths } => format!("Change {}?", name_files(self.named(paths).0)),
+            Access::Read { paths } => format!("Read {}?", named(paths)),
+            Access::Write { paths } => format!("Change {}?", named(paths)),
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
@@ -839,11 +843,23 @@ fn is_the_same_on_a_mac(name: &Path, place: &Path) -> bool {
     place.strip_prefix("/private").is_ok_and(|rest| name.strip_prefix("/").is_ok_and(|name| name == rest))
 }
 
-fn name_files(paths: &[PathBuf]) -> String {
+/// Cells of a title that aren't the name of the file, and how much of a name stays in a narrow window.
+const LEAST_BESIDE: usize = 28;
+const LEAST_NAME: usize = 16;
+
+/// With its folder, because many files have the same name. The path of one outside the project is there in full or
+/// not at all: all of it stands under the title.
+fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
     match paths {
         [only] => {
-            let name = only.file_name().unwrap_or(only.as_os_str()).to_string_lossy();
-            text::exact(&name).into_owned()
+            let inside =
+                only.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
+            let name = text::exact(&inside.unwrap_or(only).to_string_lossy()).into_owned();
+            let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
+            let is_shown = inside.is_some() || text::width(&name) <= room;
+            let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
+            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),
     }
@@ -877,10 +893,10 @@ mod tests {
         let title = |name: &str, access: &Access| {
             let mut question = run("r", "");
             (question.call.name, question.access) = (name.into(), access.clone());
-            question.title(80, 0).text
+            question.title("/work", 80, 0).text
         };
-        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read a.rs? "));
-        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change a.rs? "));
+        assert!(title("Read", &Access::Read { paths: paths.clone() }).starts_with("Read /tmp/a.rs? "));
+        assert!(title("Write", &Access::Write { paths: paths.clone() }).starts_with("Change /tmp/a.rs? "));
     }
 
     /// The person reads where a yes really leads, for reading and for changing, and nothing that helps nobody.
@@ -1023,7 +1039,7 @@ mod tests {
         let mut questions = Questions::default();
         questions.ask(question);
         let shown = text(&questions.rows(60, 30));
-        assert!(shown.contains("Change a.rs?"), "{shown}");
+        assert!(shown.contains("Change /work/src/a.rs?"), "{shown}");
         assert!(shown.contains("    −  let a = 1;\n    +  let a = 2;\n"), "{shown}");
     }
 

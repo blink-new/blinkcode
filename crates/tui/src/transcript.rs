@@ -1010,6 +1010,10 @@ impl Transcript {
         }
     }
 
+    pub fn is_prompt(&self, item: usize) -> bool {
+        self.items.get(item).is_some_and(|item| item.body.is_prompt())
+    }
+
     /// The prompt of the turn that `item` belongs to, when `item` comes after it, and how many parts of the
     /// turn stand between the two.
     pub fn above(&self, item: usize) -> Option<(String, usize)> {
@@ -1645,8 +1649,9 @@ impl Tool {
 
     /// Not all that it printed or changed is in the conversation, or not all of each line.
     fn has_more(&self, all: bool, width: usize) -> bool {
+        let margin = if self.is_own { 0 } else { VERBS };
         let is_wide = |text: &str| {
-            text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + VERBS > width)
+            text.trim_end().rsplit('\n').take(OWN_PREVIEW).any(|line| text::width(line) + margin > width)
         };
         !self.is_open(all)
             || self.is_cut(all)

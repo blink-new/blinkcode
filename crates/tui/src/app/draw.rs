@@ -72,6 +72,7 @@ impl App {
         if self.is_searching() {
             self.go_on_searching();
         }
+        self.rest_the_clock();
         let is_free = self.questions.is_empty();
         if let Some(panel) = &mut self.panel {
             // The offer stands where the conversation is, and the others where the prompt is.
@@ -588,6 +589,7 @@ impl App {
         let first = self.draw_header(screen, place);
         // The folder is said when nobody can see it, or when it is another one.
         self.questions.set_folder((first > 0).then(|| self.folder.clone()));
+        self.questions.root.clone_from(&self.folder);
         let panel = self.question_panel(place, bottom.saturating_sub(first + 2));
         let top = bottom.saturating_sub(panel.rows.len());
         self.draw_transcript(screen, place, first, top);
@@ -608,6 +610,10 @@ impl App {
         let (Some(spot), true) = (self.places.spots.first(), first > 0 && self.agent_list.is_none()) else {
             return;
         };
+        // With the next prompt in sight nobody asks what the rows above it belong to.
+        if self.places.spots.iter().any(|spot| self.transcript.is_prompt(spot.item)) {
+            return;
+        }
         let Some((request, parts)) = self.transcript.above(spot.item) else { return };
         let hint = format!("↑ {parts} more  pgup");
         let mut room = place.width;
@@ -742,6 +748,18 @@ impl App {
         }
         // No event says that a try has begun. Once its time has come, the silence is its own.
         self.state(turn.since, turn.retry.as_ref().map_or(turn.heard, |retry| retry.at))
+    }
+
+    /// While somebody is asked, the time is theirs and not that of the turn.
+    fn rest_the_clock(&mut self) {
+        if !self.questions.is_empty() {
+            self.asked_since.get_or_insert(self.now);
+        } else if let Some(since) = self.asked_since.take()
+            && let Some(turn) = &mut self.turn
+        {
+            let waited = self.now.saturating_sub(since);
+            (turn.since, turn.heard) = (turn.since + waited, (turn.heard + waited).min(self.now));
+        }
     }
 
     /// The agent whose conversation is on screen.
