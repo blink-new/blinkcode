@@ -27,7 +27,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{folders::Temporary, spawn, system};
+use crate::{folders::Temporary, guard::Ticket, spawn, system};
 
 const CHUNK: usize = 64 * 1024;
 const CHUNKS_WAITING: usize = 16;
@@ -176,14 +176,21 @@ pub struct Running {
     walls: Option<system::Walls>,
     /// The temporary folder is there as long as a command may use it.
     temporary: Option<Arc<Temporary>>,
+    /// It ends with us as long as this is there.
+    ticket: Option<Ticket>,
 }
 
 impl Running {
-    pub fn new(shell: Child, ends: Ends, walls: Option<(system::Walls, Arc<Temporary>)>) -> Self {
+    pub fn new(
+        shell: Child,
+        ends: Ends,
+        walls: Option<(system::Walls, Arc<Temporary>)>,
+        ticket: Option<Ticket>,
+    ) -> Self {
         let first = shell.id().and_then(|id| i32::try_from(id).ok()).unwrap_or_default();
         let (walls, temporary) = walls.unzip();
         let group = walls.as_ref().and_then(system::Walls::group).unwrap_or(first);
-        Self { shell, ends, group, gone: first == 0, walls, temporary }
+        Self { shell, ends, group, gone: first == 0, walls, temporary, ticket }
     }
 
     fn signal(&self, signal: i32) -> bool {
@@ -202,7 +209,8 @@ impl Running {
     }
 
     /// From now on dropping it ends nothing.
-    fn stay(&self) {
+    fn stay(&mut self) {
+        self.ticket = None;
         self.ends.detached.store(true, Ordering::Release);
         if let Some(temporary) = &self.temporary {
             temporary.keep.store(true, Ordering::Release);
@@ -276,10 +284,13 @@ impl RunningCommand for Running {
         let alive = shell_runs
             || self.walls.as_ref().and_then(system::Walls::is_alive).unwrap_or_else(|| self.signal(0));
         self.gone = !alive;
+        if self.gone {
+            self.ticket = None;
+        }
         alive
     }
 
-    fn detach(self: Box<Self>) {
+    fn detach(mut self: Box<Self>) {
         self.stay();
     }
 
