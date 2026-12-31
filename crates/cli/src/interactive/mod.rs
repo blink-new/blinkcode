@@ -50,7 +50,7 @@ use crate::{
     headless::{args::RunArgs, stdin::read_pipe},
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, assemble, payer::Payer},
+    session::{Assembled, Cleaning, Failure, Held, Live, Request, assemble, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -224,6 +224,7 @@ struct Started {
     writer: SessionWriter,
     /// A copy that goes again when nothing was done in it.
     is_copy: bool,
+    cleaning: Option<Cleaning>,
     /// Temporary files of a session that leaves none behind.
     _scratch: Option<TempDir>,
 }
@@ -273,6 +274,7 @@ async fn start(args: &RunArgs) -> Result<Started, Failure> {
         background: handles.background,
         writer: handles.writer,
         is_copy: handles.is_copy,
+        cleaning: handles.cleaning,
         _scratch: scratch,
     })
 }
@@ -408,6 +410,16 @@ async fn relay(
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
     tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
+    if let Some(cleaning) = now.started.cleaning.take() {
+        let told = inbox.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(announcement)) = cleaning.begin().await {
+                told.send(notice(announcement.words.clone()));
+                // Else it is said again at the next start.
+                let _ = announcement.was_said();
+            }
+        });
+    }
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let mut is_leaving = false;
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);

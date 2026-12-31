@@ -13,6 +13,7 @@ mod walk;
 
 #[cfg(test)]
 pub(crate) use db::Db;
+pub(crate) use db::Standing;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,11 +27,11 @@ use blinkcode_api::{FileChange, FileJournal, ToolError};
 use blinkcode_protocol::report;
 use serde::{Deserialize, Serialize};
 
-use self::core::Core;
 pub(crate) use self::place::{open_file, put_new_file, read_some};
 pub use self::project_copy::{Fingerprint, ProjectCopy, copy_project, open_folders};
 pub use self::text::{Encoding, LineEnd, TextFormat};
-use crate::{Result, SessionWriter};
+use self::{core::Core, repository::Repository};
+use crate::{Result, SessionWriter, StoreError, fsio, session::Lock};
 
 /// What no undo can reach, to be said wherever undo is offered.
 pub const BEYOND_UNDO: [&str; 4] = [
@@ -39,6 +40,42 @@ pub const BEYOND_UNDO: [&str; 4] = [
     "what Git did: commits, also those that were pushed",
     "files outside the project",
 ];
+
+/// Trims the history of one project, a step at a time. Whoever saves or changes something there
+/// meanwhile waits for one step at most, and when somebody is at it already, it is left alone.
+pub(crate) fn clean(dir: &Path, limits: &ChangeLimits, standing: &dyn Fn(&str) -> Standing) -> Result<u64> {
+    if !db::is_there(dir) {
+        return Ok(0);
+    }
+    let mut db = db::Db::open(dir)?;
+    let before = fsio::now_ms().saturating_sub(limits.age.as_millis() as u64);
+    let mut freed = 0;
+    loop {
+        // A look at the project and an edit both save contents before they say whose they are.
+        let locks = ["look.lock", "change.lock"].map(|name| Lock::take(&dir.join(name)));
+        if locks.iter().any(|lock| matches!(lock, Err(StoreError::InUse { .. }))) {
+            return Ok(freed);
+        }
+        match db.trim(limits.disk, before, standing)? {
+            Some(bytes) => {
+                freed += bytes;
+                // Else somebody who waits would hardly ever be next.
+                drop(locks);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None => {
+                db.drop_stray_clones()?;
+                // The copy of Git's folder is only there for changes that can still be undone.
+                if db.is_empty()?
+                    && let Ok(_alone) = Lock::take(&dir.join("git.lock"))
+                {
+                    Repository::new(Path::new(""), dir.join("git")).forget(limits.age);
+                }
+                return Ok(freed);
+            }
+        }
+    }
+}
 
 /// Every change to a file goes through here: reads are remembered, old contents are saved,
 /// and what shell commands changed is found out.
@@ -288,10 +325,6 @@ impl ChangeJournal {
     /// Bytes on disk that are only there for undo in this project.
     pub fn disk_used(&self) -> Result<u64> {
         self.core.disk_used()
-    }
-
-    pub(crate) fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
-        self.core.clean(session_exists)
     }
 }
 

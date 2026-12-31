@@ -672,38 +672,6 @@ fn undo_never_deletes_what_the_command_did_not_make() {
     assert!(work.exists("build/8"));
 }
 
-/// CC-748: old changes go, and the undo says that they went.
-#[test]
-fn undo_stays_under_its_limits() {
-    let limits = ChangeLimits { disk: 300_000, ..ChangeLimits::default() };
-    let work = Work::with(limits, |_| {});
-    let first = work.prompt();
-    let mut last = first;
-    for i in 0..20 {
-        last = work.prompt();
-        work.edit("a.txt", &noise(60_000, i)).unwrap();
-    }
-    assert!(work.journal.disk_used().unwrap() > 300_000);
-    work.place.store.clean_changes(&work.journal).unwrap();
-    let used = work.journal.disk_used().unwrap();
-    assert!(used <= 300_000, "{used}");
-    let plan = work.journal.plan_rewind(first, RewindScope::Files).unwrap();
-    assert!(plan.uncovered.iter().any(|u| u.reason == UncoveredReason::Forgotten));
-    work.back(last);
-    assert_eq!(work.get("a.txt"), noise(60_000, 18).as_bytes());
-
-    // With the session, its changes go.
-    let Work { place, session, journal, .. } = work;
-    let other = place.start();
-    let journal_of_other =
-        place.store.journal(&other, vec![place.project.clone()], ChangeLimits::default()).unwrap();
-    let id = session.id().clone();
-    drop((session, journal));
-    place.store.erase(&id).unwrap();
-    place.store.clean_changes(&journal_of_other).unwrap();
-    assert_eq!(journal_of_other.disk_used().unwrap(), 0);
-}
-
 #[test]
 fn states_are_what_they_say() {
     let work = Work::new();

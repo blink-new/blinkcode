@@ -148,6 +148,93 @@ async fn a_conversation_is_saved_for_people_or_without_its_contents() {
     assert!(!shape.contains("hunter2") && !shape.contains("keys") && !shape.contains("welcome"), "{shape}");
 }
 
+/// F-0505: with 30 days set, one of 31 days is gone, but the person hears of it one start before. One
+/// with a name and one that is newer stay, and without the setting nothing goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_sessions_go_only_when_a_time_is_set_and_never_unannounced() {
+    let stage = Stage::new([]).await;
+    let old = say_once(&stage, "long ago", "Yes.", &[]).await;
+    let named = say_once(&stage, "long ago too", "Yes.", &["--name", "the good one"]).await;
+    say_once(&stage, "just now", "Yes.", &[]).await;
+    for id in [&old, &named] {
+        make_old(&file_of(&stage, id));
+    }
+    let deleted = || async { list(&stage, &["--deleted"]).await.len() };
+    let cleaned = stage.home.path().join("blinkcode/data/sessions/.cleaned");
+    // Leaves when the cleaning of this start has written down that it was here, and what it says is there.
+    let start = |more: Vec<&'static str>, says: Option<&'static str>| {
+        let (stage, cleaned) = (&stage, &cleaned);
+        async move {
+            let _ = fs::remove_file(cleaned);
+            let terminal = open(stage, &more, &[]);
+            terminal.wait_until("the cleaning", |_| cleaned.exists()).unwrap();
+            says.map(|says| terminal.wait_for(says).unwrap());
+            let screen = terminal.screen();
+            assert_eq!(leave(terminal), 0);
+            screen
+        }
+    };
+    let set = vec!["--settings", r#"{"sessions": {"keepDays": 30}}"#];
+    assert!(!start(vec![], None).await.contains("keepDays"));
+    assert_eq!(deleted().await, 0, "nothing was set");
+    let screen = start(set.clone(), Some("One session was not used since")).await;
+    assert!(screen.contains("keepDays is 30"), "{screen}");
+    assert_eq!(deleted().await, 0, "it was only said");
+    let terminal = open(&stage, &set, &[]);
+    for _ in 0..100 {
+        if deleted().await == 1 {
+            break;
+        }
+    }
+    assert!(!terminal.screen().contains("keepDays is"), "said once: {}", terminal.screen());
+    assert_eq!(leave(terminal), 0);
+    let gone = list(&stage, &["--deleted"]).await;
+    assert_eq!(titles(&gone), ["long ago"]);
+    assert_eq!(stage.run(&["sessions", "undelete", &old]).await.code, Some(0));
+    assert_eq!(list(&stage, &[]).await.len(), 3);
+}
+
+/// Two programs that start in the same moment clean up beside each other. Both work, and what the
+/// person deleted long ago is gone for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_programs_that_clean_at_once_do_not_disturb_each_other() {
+    let stage = Stage::new([]).await;
+    let mut old = Vec::new();
+    for prompt in ["one", "two", "three"] {
+        let id = say_once(&stage, prompt, "Yes.", &[]).await;
+        assert_eq!(stage.run(&["sessions", "delete", &id, "--yes"]).await.code, Some(0));
+        let file = file_of(&stage, &id);
+        let names = file.with_extension("meta.json");
+        let mut meta: Value = serde_json::from_str(&fs::read_to_string(&names).unwrap()).unwrap();
+        meta["deleted_at"] = (meta["deleted_at"].as_u64().unwrap() - A_MONTH.as_millis() as u64).into();
+        fs::write(&names, meta.to_string()).unwrap();
+        old.push(file);
+    }
+    let kept = say_once(&stage, "just now", "Yes.", &[]).await;
+    let _ = fs::remove_file(stage.home.path().join("blinkcode/data/sessions/.cleaned"));
+    let [first, second] = [(); 2].map(|()| open(&stage, &[], &[]));
+    for terminal in [&first, &second] {
+        terminal.wait_for("Ask for anything").unwrap();
+    }
+    first.wait_until("the old ones to go", |_| old.iter().all(|file| !file.exists())).unwrap();
+    for (terminal, prompt) in [(first, "in the first"), (second, "in the second")] {
+        stage.model.push(Reply::text("It works."));
+        say(&terminal, prompt);
+        terminal.wait_for("It works.").unwrap();
+        assert_eq!(leave(terminal), 0);
+    }
+    assert!(file_of(&stage, &kept).exists());
+    assert_eq!(list(&stage, &[]).await.len(), 3);
+}
+
+const A_MONTH: Duration = Duration::from_secs(31 * 24 * 60 * 60);
+
+/// Nobody has used it for 31 days.
+fn make_old(file: &std::path::Path) {
+    let then = std::time::SystemTime::now() - A_MONTH;
+    fs::File::options().append(true).open(file).unwrap().set_modified(then).unwrap();
+}
+
 /// F-0501, F-0502, F-0503, F-0506: a name, a copy, a file and a new start, from inside a session.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_is_named_copied_saved_and_left_from_inside() {

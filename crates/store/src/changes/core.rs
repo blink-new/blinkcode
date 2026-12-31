@@ -21,14 +21,17 @@ use rusqlite::params;
 use super::{
     BaselineState, ChangeLimits, ChangeSource, ChangedFile, CommandChanges, Conflict, ContentId, FileState,
     OnConflict, RewindPlan, RewindReport, RewindScope, Uncovered, UncoveredReason,
-    db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
+    db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved, Standing},
     hand,
     place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
     repository::Repository,
     text::keep_format,
     walk::{self, Found, threads},
 };
-use crate::{Result, SessionWriter, StoreError, fsio, project, session::Lock};
+use crate::{
+    Result, SessionWriter, StoreError, fsio, project,
+    session::{Lock, Paths},
+};
 
 /// A larger file is cloned where the disk can do that. A smaller one is read faster.
 const WORTH_A_CLONE: u64 = 64 * 1024;
@@ -230,6 +233,23 @@ impl Core {
         }
     }
 
+    /// Before a command, when the history is nearly full: the oldest changes go, those of sessions that
+    /// are open now after all others.
+    fn make_room(&self, db: &mut Db) -> Result<()> {
+        let enough = self.limits.disk / 10 * 7;
+        while db.trim(enough, 0, &|session| self.standing(session))?.is_some() {}
+        while db.trim(enough, 0, &|_| Standing::Closed)?.is_some() {}
+        Ok(())
+    }
+
+    /// The sessions of a project lie side by side.
+    fn standing(&self, session: &str) -> Standing {
+        let is_open = session
+            .parse()
+            .is_ok_and(|id| Lock::is_held(&Paths::new(self.session.paths().dir().to_owned(), id).lock()));
+        if is_open { Standing::Open } else { Standing::Closed }
+    }
+
     fn look_with(
         &self,
         catalog: &mut Option<Catalog>,
@@ -240,7 +260,7 @@ impl Core {
         let first = {
             let mut db = locked(&self.db);
             if db.stored()? > self.limits.disk / 10 * 9 {
-                db.clean(self.limits.disk / 10 * 7, 0, &|_| true)?;
+                self.make_room(&mut db)?;
             }
             let generation = db.fact("generation")?;
             if catalog.as_ref().is_none_or(|c| c.generation != generation) {
@@ -1581,20 +1601,6 @@ impl Core {
 
     pub fn disk_used(&self) -> Result<u64> {
         locked(&self.db).stored()
-    }
-
-    pub fn clean(&self, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
-        let _alone = Lock::wait(&self.dir.join("look.lock"))?;
-        let mut db = locked(&self.db);
-        db.drop_stray_clones()?;
-        let before = fsio::now_ms().saturating_sub(self.limits.age.as_millis() as u64);
-        let freed = db.clean(self.limits.disk, before, session_exists)?;
-        let left: i64 = db.db.query_row("SELECT COUNT(*) FROM changes", [], |row| row.get(0))?;
-        if left == 0 {
-            let _alone = Lock::wait(&self.dir.join("git.lock"))?;
-            locked(&self.repository).forget(self.limits.age);
-        }
-        Ok(freed)
     }
 }
 

@@ -256,6 +256,17 @@ pub(crate) fn replay(reader: &SessionReader, upto: usize, agent_id: Option<&str>
     Ok(state)
 }
 
+/// The prompts that were still to come by themselves, without reading the conversation.
+pub(crate) fn planned(reader: &SessionReader) -> Result<Vec<Schedule>> {
+    let mut state = Replay::default();
+    for at in (0..reader.len()).filter(|&at| reader.kind(at) == Some(EventKind::State)) {
+        for record in reader.records(at..at + 1)?.iter().filter(|one| one.seq > reader.header().copied()) {
+            state.follow_schedules(record.known());
+        }
+    }
+    Ok(state.schedules)
+}
+
 /// What holds until something else takes its place, however long ago it was said.
 fn stands(body: &EventBody) -> bool {
     matches!(

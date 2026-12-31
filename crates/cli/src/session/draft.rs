@@ -14,7 +14,7 @@ use blinkcode_tools::{Background, ToolOptions};
 use serde_json::{Value, json};
 
 use super::{
-    Failure, Ground, around, before, cash_desk, extensions, facts, failed,
+    Cleaning, Failure, Ground, around, before, cash_desk, extensions, facts, failed,
     files::{ProjectFiles, change_limits},
     own_models,
     parts::{Log, Models},
@@ -56,6 +56,8 @@ pub struct Handles {
     pub writer: SessionWriter,
     /// It is a copy, only because the session itself is open in another program.
     pub is_copy: bool,
+    /// To be begun once the person sees something.
+    pub cleaning: Option<Cleaning>,
 }
 
 /// The parts of a session, in the order in which they build on each other. A new one is a file of
@@ -148,6 +150,7 @@ impl Draft {
                 background,
                 writer: saved.writer.clone(),
                 is_copy: saved.is_copy,
+                cleaning: Cleaning::new(saved, &settings.sessions),
             },
         })
     }

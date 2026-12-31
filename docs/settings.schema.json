@@ -1027,7 +1027,7 @@
         "keepDays": {
           "type": "integer",
           "minimum": 0,
-          "description": "Days until an unused session is deleted. Empty keeps them all. Ignored in a project's file."
+          "description": "Days until a session nobody used is deleted, if it has no name. Empty or 0 keeps them all. Ignored in a project's file."
         },
         "undo": {
           "type": "boolean",

@@ -1,7 +1,7 @@
 //! What is kept of the project's past: contents, once each, and who changed what when.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, File},
     path::{Path, PathBuf},
     time::Duration,
@@ -149,6 +149,38 @@ fn source_of(name: &str) -> ChangeSource {
 }
 
 const FILE: &str = "undo-v1.sqlite";
+
+/// How many changes are forgotten in one step, while others wait.
+const MOST_AT_ONCE: usize = 500;
+
+/// How a session is that something is kept for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Some program has it now. Nothing of it is forgotten.
+    Open,
+    Closed,
+    /// It is erased, and what it changed can't be undone any more.
+    Gone,
+}
+
+/// Whether a folder holds a history.
+pub(crate) fn is_there(dir: &Path) -> bool {
+    dir.join(FILE).is_file()
+}
+
+/// The session remembers up to where it can't go back any more.
+fn forget(db: &Connection, change: i64) -> Result<()> {
+    db.execute(
+        "INSERT INTO forgotten SELECT session, event FROM changes WHERE id = ?1
+         ON CONFLICT(session) DO UPDATE SET event = MAX(event, excluded.event)",
+        [change],
+    )?;
+    for table in ["files", "uncovered"] {
+        db.execute(&format!("DELETE FROM {table} WHERE change = ?1"), [change])?;
+    }
+    db.execute("DELETE FROM changes WHERE id = ?1", [change])?;
+    Ok(())
+}
 
 impl Db {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -313,56 +345,50 @@ impl Db {
         Ok(sum as u64)
     }
 
-    /// Forget old changes, then every content nobody needs. Returns the bytes that are free.
-    pub fn clean(&mut self, disk: u64, before: u64, session_exists: &dyn Fn(&str) -> bool) -> Result<u64> {
-        let start = self.stored()?;
-        let forget = |db: &Connection, id: i64| -> Result<()> {
-            db.execute(
-                "INSERT INTO forgotten SELECT session, event FROM changes WHERE id = ?1
-                 ON CONFLICT(session) DO UPDATE SET event = MAX(event, excluded.event)",
-                [id],
-            )?;
-            for table in ["files", "uncovered"] {
-                db.execute(&format!("DELETE FROM {table} WHERE change = ?1"), [id])?;
-            }
-            db.execute("DELETE FROM changes WHERE id = ?1", [id])?;
-            Ok(())
-        };
-        let mut changes: Vec<(i64, String, i64)> = {
+    /// One step of cleaning up: forgets the oldest changes that are past their time, or else, when
+    /// more than `disk` is kept, the oldest there are. Then every content nobody needs any more.
+    /// Says how many bytes are free now, and `None` when nothing was left to do.
+    pub fn trim(
+        &mut self,
+        disk: u64,
+        before: u64,
+        standing: &dyn Fn(&str) -> Standing,
+    ) -> Result<Option<u64>> {
+        let changes: Vec<(i64, String, i64)> = {
             let mut query =
                 self.db.prepare("SELECT id, session, at FROM changes WHERE done = 1 ORDER BY id")?;
             let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let sessions: HashMap<String, bool> = changes
-            .iter()
-            .map(|c| c.1.clone())
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .map(|s| (s.clone(), session_exists(&s)))
-            .collect();
-        self.transaction(|db| {
-            for (id, _, _) in changes
-                .extract_if(.., |(_, session, at)| (*at as u64) < before || !sessions[session.as_str()])
-            {
-                forget(db, id)?;
+        let mut sessions = HashMap::new();
+        let (mut past, mut others) = (Vec::new(), Vec::new());
+        for (id, session, at) in changes {
+            match sessions.entry(session).or_insert_with_key(|session| standing(session)) {
+                Standing::Open => {}
+                Standing::Closed if at as u64 >= before => others.push(id),
+                Standing::Closed | Standing::Gone => past.push(id),
             }
-            Ok(())
-        })?;
-        self.drop_unused()?;
-        // The oldest go first, in steps, because contents are shared.
-        let step = (changes.len() / 50).max(1);
-        let mut oldest = changes.into_iter().map(|(id, _, _)| id);
-        while self.stored()? > disk {
-            let some: Vec<i64> = oldest.by_ref().take(step).collect();
-            if some.is_empty() {
-                break;
-            }
-            self.transaction(|db| some.iter().try_for_each(|&id| forget(db, id)))?;
-            self.drop_unused()?;
         }
+        let start = self.stored()?;
+        let mut some = if past.is_empty() && start > disk {
+            // In small steps, because contents are shared.
+            others.truncate((others.len() / 50).max(1));
+            others
+        } else {
+            past
+        };
+        some.truncate(MOST_AT_ONCE);
+        if some.is_empty() {
+            return Ok(None);
+        }
+        self.transaction(|db| some.iter().try_for_each(|&id| forget(db, id)))?;
+        self.drop_unused()?;
         self.db.execute_batch("PRAGMA incremental_vacuum")?;
-        Ok(start.saturating_sub(self.stored()?))
+        Ok(Some(start.saturating_sub(self.stored()?)))
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(!self.db.prepare("SELECT 1 FROM changes")?.exists([])?)
     }
 
     fn drop_unused(&mut self) -> Result<()> {
