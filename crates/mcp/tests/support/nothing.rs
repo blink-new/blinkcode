@@ -19,7 +19,6 @@ pub fn context_in(
     cancel: CancellationToken,
     live: mpsc::UnboundedSender<String>,
     session: Arc<dyn SessionHost>,
-    secrets: blinkcode_api::CallSecrets::default(),
 ) -> ToolContext {
     ToolContext {
         call_id: "call_1".into(),
@@ -31,6 +30,7 @@ pub fn context_in(
         confinement: Confinement::None,
         files: Arc::new(Nothing),
         session,
+        secrets: blinkcode_api::CallSecrets::default(),
     }
 }
 
