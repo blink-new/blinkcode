@@ -585,7 +585,7 @@ impl Contents {
         // Rather nothing than something else than what was there.
         if hash(&content) != id.0 {
             return Err(StoreError::Changes(
-                "the undo history is damaged: a saved content is not what it was".into(),
+                "the undo history is damaged because a saved copy has changed".into(),
             ));
         }
         Ok(Held::Bytes(content))
@@ -616,5 +616,5 @@ pub(crate) fn hash_file(file: &File) -> std::io::Result<String> {
 }
 
 fn gone() -> StoreError {
-    StoreError::Changes("a saved content was cleaned up and can't be brought back".into())
+    StoreError::Changes("a saved copy was removed during cleanup and can't be restored".into())
 }

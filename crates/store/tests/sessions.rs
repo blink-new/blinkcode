@@ -634,7 +634,7 @@ fn a_newer_session_is_not_misread() {
     assert!(matches!(place.store.resume(&id), Err(StoreError::NewerFormat { readable: true, .. })));
     fs::write(&path, newer.replacen("\"read_by\":1", "\"read_by\":2", 1)).unwrap();
     let refused = place.store.read(&id).unwrap_err();
-    assert!(refused.to_string().contains("update to read it"), "{refused}");
+    assert!(refused.to_string().contains("Update Blink Code to read it."), "{refused}");
     assert!(fs::read_to_string(&path).unwrap().contains("\"read_by\":2"), "left as it was");
 }
 

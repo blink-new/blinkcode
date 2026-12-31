@@ -601,6 +601,6 @@ fn a_read_only_data_folder_still_lists() {
     // Root may write everywhere.
     if !rustix::process::geteuid().is_root() {
         assert_eq!(state, IndexState::Unavailable);
-        assert!(session.unwrap().unsaved.unwrap().reason.contains("can't be written"));
+        assert!(session.unwrap().unsaved.unwrap().reason.contains("can't write to the data folder"));
     }
 }
