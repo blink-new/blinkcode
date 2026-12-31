@@ -6,6 +6,7 @@
 mod changes;
 mod commands;
 mod earlier;
+mod effort;
 mod first_start;
 mod folder;
 mod look;
@@ -23,6 +24,7 @@ use blinkcode_tui::{
     App, CustomCommand, Ended, HeldBack, Inbox, Input, Look, Options, Setup, end_by, run_plain,
 };
 use clap::Args;
+use effort::RealEffort;
 use folder::Folder;
 use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
@@ -152,6 +154,7 @@ struct Started {
     /// What the project would run, and may not yet.
     held: HeldBack,
     commands: Vec<CustomCommand>,
+    effort: RealEffort,
     /// What the person's own status line is told, and the settings that name its command.
     facts: own_line::Facts,
     config: Config,
@@ -167,6 +170,7 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
         before = earlier::events(&session_id);
     }
     let id = (!args.no_session_persistence).then_some(session_id);
+    let effort = RealEffort::new(handles.client, start["model"].as_str().unwrap_or_default(), handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
         [("model_changed", "model"), ("permission_mode_changed", "mode"), ("effort_changed", "effort")];
@@ -184,7 +188,19 @@ async fn start(args: RunArgs, waiting: Waiting) -> Result<Started, Failure> {
     let held = waiting.hold(config.clone(), held, start);
     let commands = commands::of(skills);
     let held_by = handles.held_by;
-    Ok(Started { session, live, id, before, held_by, held, commands, facts, config, _scratch: scratch })
+    Ok(Started {
+        session,
+        live,
+        id,
+        before,
+        held_by,
+        held,
+        commands,
+        effort,
+        facts,
+        config,
+        _scratch: scratch,
+    })
 }
 
 /// Something the person should know, beside what the session says.
@@ -265,17 +281,28 @@ async fn relay(
     inbox: Inbox,
     mut commands: mpsc::Receiver<Command>,
 ) -> Over {
-    let Started { session, live, id, before, held_by, held, commands: own, mut facts, config, _scratch } =
-        match start.await {
-            Ok(started) => started,
-            Err(Failure { exit, message }) => {
-                let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
-                inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
-                // The person reads it, and leaves when they want to.
-                while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
-                return Over { exit, again: None };
-            }
-        };
+    let Started {
+        session,
+        live,
+        id,
+        before,
+        held_by,
+        held,
+        commands: own,
+        mut effort,
+        mut facts,
+        config,
+        _scratch,
+    } = match start.await {
+        Ok(started) => started,
+        Err(Failure { exit, message }) => {
+            let body = EventBody::Error { kind: ErrorKind::Internal, message, url: None };
+            inbox.send(Event { seq: 0, at: 0, agent_id: None, body });
+            // The person reads it, and leaves when they want to.
+            while commands.recv().await.is_some_and(|command| command != Command::Shutdown) {}
+            return Over { exit, again: None };
+        }
+    };
     let mut was_used = before.iter().any(|event| matches!(event.body, EventBody::MessageAdded { .. }));
     before.into_iter().for_each(|event| inbox.send(event));
     inbox.hold(held);
@@ -296,13 +323,15 @@ async fn relay(
         tokio::select! {
             event = session.next_event() => match event {
                 Some(event) => {
-                    if facts.event(&event) {
-                        tell.send_replace(facts.clone());
+                    for event in effort.of(event).into_iter().flatten() {
+                        if facts.event(&event) {
+                            tell.send_replace(facts.clone());
+                        }
+                        if let Some((request_id, path, change)) = preview::of(&event.body).await {
+                            inbox.preview(request_id, path, change);
+                        }
+                        inbox.send(event);
                     }
-                    if let Some((request_id, path, change)) = preview::of(&event.body).await {
-                        inbox.preview(request_id, path, change);
-                    }
-                    inbox.send(event);
                     live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                 }
                 None => break,

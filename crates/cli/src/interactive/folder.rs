@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_config::Paths;
-use blinkcode_models::{Catalog, Endpoint, ModelInfo};
+use blinkcode_models::{Catalog, Endpoint, ModelInfo, short_names};
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store};
 use blinkcode_tui::{Choice, Host, Since, Trusted};
 use ignore::WalkBuilder;
@@ -143,7 +143,12 @@ impl Host for Folder {
         let mut models = catalog.list();
         // The newest are what people look for.
         models.sort_by_key(|model| std::cmp::Reverse(model.released));
-        models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model)).collect()
+        let short = short_names().map(|(short, full)| {
+            let Choice { detail, .. } = choice(&catalog.get(full));
+            Choice { value: short.to_owned(), label: None, detail: format!("{full}   {detail}") }
+        });
+        let all = models.iter().filter(|model| model.tools != Some(false)).map(|model| choice(model));
+        short.chain(all).collect()
     }
 }
 

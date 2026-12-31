@@ -362,7 +362,7 @@ impl App {
             EventBody::UsageUpdated { model, usage, cost, context_window } => {
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
-                    agent.dollars += cost.map_or(0.0, |cost| cost.usd);
+                    agent.spent.add(cost);
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
@@ -545,7 +545,8 @@ impl App {
                 let why = format!("The conversation could not be made smaller: {reason}");
                 self.transcript_of(None).note(&why, WARN);
             }
-            EventBody::ModelChanged { model } => self.model = model,
+            // The effort of the new one is told right after it, if it has such a setting.
+            EventBody::ModelChanged { model } => (self.model, self.effort) = (model, None),
             EventBody::EffortChanged { effort } => self.effort = Some(effort),
             EventBody::PermissionModeChanged { mode } => {
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
