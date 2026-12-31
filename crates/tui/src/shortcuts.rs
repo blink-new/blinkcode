@@ -18,6 +18,8 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("model", "alt+p", "Another model"),
     ("effort", "alt+t", "How long the model thinks"),
     ("agents", "ctrl+t", "The agents"),
+    ("stop-agents", "alt+x", "Stop all agents, pressed twice"),
+    ("steps", "alt+s", "The steps of the work above the prompt, or away"),
     ("read", "ctrl+o", "Move through the conversation, open, search and copy"),
     ("editor", "ctrl+g", "Write the prompt in your own editor"),
     ("history", "ctrl+r", "Search earlier prompts"),

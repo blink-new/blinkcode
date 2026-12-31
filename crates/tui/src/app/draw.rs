@@ -1,12 +1,14 @@
 //! From the state to a frame.
 
+use blinkcode_protocol::event::{Todo, TodoStatus};
+
 use super::*;
 use crate::{
     areas::Hit,
     quiet::QUIET_MS,
     search,
     style::{GOOD, Ink, OWN, Paper},
-    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line},
+    transcript::{MOMENT_MS, Moment, Row, counted, ledger, one_line, step_rows},
 };
 
 impl App {
@@ -83,6 +85,7 @@ impl App {
         if !self.queue.is_empty() {
             bottom = self.draw_queue(screen, &place, bottom.saturating_sub(1));
         }
+        bottom = self.draw_steps(screen, &place, bottom);
         bottom = self.draw_now(screen, &place, bottom);
         self.draw_transcript(screen, &place, bottom);
         self.draw_menu(screen, &place, above_rule);
@@ -195,6 +198,33 @@ impl App {
             }
         }
         row
+    }
+
+    /// All steps, or in a small window one row with how far it is.
+    fn draw_steps(&self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {
+        let steps = self.transcript.steps();
+        if !self.shows_steps || steps.is_empty() || bottom < 8 {
+            return bottom;
+        }
+        let mut rows = Vec::new();
+        steps.iter().for_each(|step| step_rows(step, place.width, &mut rows));
+        if rows.len() > bottom / 3 {
+            let is = |status: TodoStatus| move |step: &&Todo| step.status == status;
+            let done = steps.iter().filter(is(TodoStatus::Done)).count();
+            let now = steps.iter().find(is(TodoStatus::InProgress));
+            let mut row = Line::new(&format!("{done} of {} done", steps.len()), SOFT);
+            if let Some(now) = now.or_else(|| steps.iter().find(is(TodoStatus::Pending))) {
+                let room = place.width.saturating_sub(row.width() + 3);
+                row.push("   ", TEXT);
+                row.push(&text::shorten(&text::prose(&now.text).replace('\n', " "), room), TEXT);
+            }
+            rows = vec![row];
+        }
+        let top = bottom - 1 - rows.len();
+        for (at, row) in rows.iter().enumerate() {
+            screen.put_line(place.left, top + at, place.right, row);
+        }
+        top
     }
 
     fn draw_prompt(&mut self, screen: &mut Screen, place: &Place, bottom: usize) -> usize {

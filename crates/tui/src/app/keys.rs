@@ -86,6 +86,14 @@ impl App {
         if self.selecting.clear() && key.code == Code::Escape {
             return;
         }
+        if key.alt && !key.ctrl && !key.repeat {
+            // Wherever one is: also from a question that an agent asks.
+            match key.code {
+                Code::Char('x') => return self.stop_all_agents(),
+                Code::Char('s') => return self.show_steps(),
+                _ => {}
+            }
+        }
         if !self.questions.is_empty() {
             self.question_key(key);
         } else if self.agent_list.is_some() {
@@ -645,6 +653,7 @@ impl App {
                 None => self.say("Nothing was undone, so there is nothing to return to"),
             },
             Asked::Agents => self.open_agents(),
+            Asked::Steps => self.show_steps(),
             Asked::Trust if self.held.things.is_empty() => {
                 self.say("This project brings nothing that waits for a yes")
             }
@@ -679,6 +688,14 @@ impl App {
     fn show_usage(&mut self) {
         let page = self.meter.page();
         self.transcript.page(&page);
+    }
+
+    /// The steps of the work stand above the prompt, or go again.
+    fn show_steps(&mut self) {
+        self.shows_steps = !self.shows_steps;
+        if self.shows_steps && self.transcript.steps().is_empty() {
+            self.say("There are no steps yet. They stand here when the agent writes some down");
+        }
     }
 
     // ---- Earlier prompts ----
@@ -1364,6 +1381,8 @@ const KEYS: &[(&str, &str)] = &[
     ("tab", "While several questions wait: look at the next one first"),
     ("shift+tab", "What it may do without asking: the next mode"),
     ("alt+p, alt+t", "Another model; how long it thinks"),
+    ("alt+s", "The steps of the work above the prompt, or away"),
+    ("alt+x alt+x", "Stop all agents. The session goes on"),
     ("ctrl+s", "Put the prompt aside, and bring it back"),
     ("esc esc", "Empty the prompt. With an empty one: go back to an earlier prompt"),
     ("up, down", "Earlier prompts"),

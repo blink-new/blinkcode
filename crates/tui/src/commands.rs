@@ -44,6 +44,7 @@ pub const BUILTINS: &[Builtin] = &[
     ),
     builtin("redo", &[], "", "Return to where you were before the last undo"),
     builtin("agents", &["tasks"], "", "The agents that work beside the main one"),
+    builtin("steps", &["todos", "todo"], "", "The steps of the work above the prompt, or away"),
     builtin("status", &["doctor"], "", "What this session runs on, and where that is set"),
     builtin("usage", &["cost", "stats", "credits"], "", "Where the tokens and the money went"),
     builtin("model", &["models"], "name", "Go on with another model"),
@@ -161,6 +162,7 @@ pub enum Asked {
     Redo,
     Plan,
     Agents,
+    Steps,
     Engine(Command),
     /// Known, but it can't be done like this. Says what to do instead.
     Wrong(String),
@@ -193,6 +195,7 @@ pub fn read(line: &str) -> Asked {
         "redo" => Asked::Redo,
         "statusline" => Asked::Line(rest.to_owned()),
         "agents" => Asked::Agents,
+        "steps" => Asked::Steps,
         "trust" => Asked::Trust,
         "mcp" => Asked::Server(rest.to_owned()),
         "keys" => match shortcuts::ACTIONS.iter().find(|(name, ..)| *name == rest) {

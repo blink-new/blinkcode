@@ -180,6 +180,10 @@ pub struct App {
     panels: u64,
     /// How many notices.
     notices: u64,
+    /// Until then the same key stops all agents.
+    stopping_all_until: u64,
+    /// The steps of the work stand above the prompt.
+    shows_steps: bool,
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
@@ -412,6 +416,8 @@ impl App {
             asked_for_older: false,
             panels: 0,
             notices: 0,
+            stopping_all_until: 0,
+            shows_steps: false,
             models: Vec::new(),
             more_models_come: false,
             held: HeldBack::default(),

@@ -311,6 +311,15 @@ impl Transcript {
         }
     }
 
+    /// The steps of the work as they stand now, from the newest turn that has any.
+    pub fn steps(&self) -> &[Todo] {
+        let steps = self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Todos(todos) => Some(&todos[..]),
+            _ => None,
+        });
+        steps.unwrap_or_default()
+    }
+
     /// Go back to just before an event. Gives the words of the prompt that was taken back.
     pub fn rewind(&mut self, event: u64, to_event: u64) -> Option<Words> {
         let place = |item: &Item| item.seq >= to_event;
@@ -1246,17 +1255,7 @@ impl Body {
             Self::Tool(tool) => tool.rows(width, out),
             Self::Receipt { receipt, ms, open, .. } => receipt::rows(receipt, *ms, *open, width, out),
             Self::Counted { count, .. } => out.push(counted(*count)),
-            Self::Todos(todos) => {
-                for todo in todos {
-                    let (mark, mark_style, style) = match todo.status {
-                        TodoStatus::Done => ("✓ ", GOOD, SOFT),
-                        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
-                        TodoStatus::Pending => ("○ ", SOFT, TEXT),
-                    };
-                    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
-                    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
-                }
-            }
+            Self::Todos(todos) => todos.iter().for_each(|todo| step_rows(todo, width, out)),
             Self::Note { text, style } => {
                 for line in text::prose(text).split('\n') {
                     wrap(&Line::new(line, *style), width, &Line::default(), &Line::default(), out);
@@ -1428,6 +1427,17 @@ impl Tool {
             }
         }
     }
+}
+
+/// One step with its state.
+pub fn step_rows(todo: &Todo, width: usize, out: &mut Vec<Line>) {
+    let (mark, mark_style, style) = match todo.status {
+        TodoStatus::Done => ("✓ ", GOOD, SOFT),
+        TodoStatus::InProgress => ("▸ ", ACCENT, TEXT),
+        TodoStatus::Pending => ("○ ", SOFT, TEXT),
+    };
+    let text = Line::new(&text::prose(&todo.text).replace('\n', " "), style);
+    wrap(&text, width, &Line::new(mark, mark_style), &Line::new("  ", TEXT), out);
 }
 
 /// The end of what a command printed: that is where it says what went wrong.

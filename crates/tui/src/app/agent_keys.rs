@@ -54,6 +54,23 @@ impl App {
         }
     }
 
+    /// All of them at once. The second press does it, and the work of the main agent goes on.
+    pub(super) fn stop_all_agents(&mut self) {
+        let at_work: Vec<String> = self.agents.at_work().map(str::to_owned).collect();
+        let is_second = self.now < self.stopping_all_until;
+        self.stopping_all_until = 0;
+        let count = format::plural(at_work.len(), "agent", "agents");
+        if at_work.is_empty() {
+            self.say("No agents are at work");
+        } else if is_second {
+            self.say(&format!("Stopping {count}. What they did stays"));
+            self.commands.extend(at_work.into_iter().map(|agent_id| Command::AgentStop { agent_id }));
+        } else {
+            self.stopping_all_until = self.now + LEAVE_MS;
+            self.say(&format!("alt+x again stops {count}. The session goes on"));
+        }
+    }
+
     /// Put another conversation on the screen. Each keeps its place and its draft.
     pub(super) fn show_agent(&mut self, id: Option<String>) {
         if id == self.shown_agent {

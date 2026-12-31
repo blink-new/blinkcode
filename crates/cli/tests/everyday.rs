@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{Key, Reply};
+use blinkcode_testkit::{Key, Reply, Terminal};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
@@ -79,4 +79,77 @@ async fn the_plain_screen_only_adds_lines_of_words() {
     assert!(!raw.replace("\r\n", "\n").contains('\r'), "nothing goes back to the start of a line: {raw:?}");
     let signs: Vec<char> = raw.chars().filter(|sign| "─━│┃╭╮╰╯▍▌█●○◐✓✗▸›·".contains(*sign)).collect();
     assert!(signs.is_empty(), "{signs:?} in {raw}");
+}
+
+/// Alt with a letter, as a terminal says it that can tell it from Esc.
+fn alt(terminal: &Terminal, letter: char) {
+    terminal.send(format!("\x1b[{};3u", letter as u32).as_bytes()).unwrap();
+}
+
+/// F-0634: from wherever one is, and one press alone stops nobody. The session goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn all_agents_are_stopped_with_one_key_pressed_twice() {
+    let stage = Stage::new([]).await;
+    let parts = ["the parser", "the printer", "the reader"];
+    let calls: Vec<_> = parts
+        .iter()
+        .map(|part| {
+            let task =
+                json!({"description": part, "prompt": format!("Work on {part}."), "run_in_background": true});
+            (*part, "Task", task)
+        })
+        .collect();
+    stage.model.push(Reply::tool_calls(&calls));
+    for part in parts {
+        let long = Reply::text(&"word ".repeat(2_000)).with_pause(std::time::Duration::from_millis(50));
+        stage.model.answer_to(&format!("Work on {part}."), long);
+    }
+    stage.model.push(Reply::text("All are at work."));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("All are at work.").unwrap();
+    terminal.wait_for("3 agents").unwrap();
+    terminal.type_text("my draft").unwrap();
+    terminal.wait_for("› my draft").unwrap();
+    alt(&terminal, 'x');
+    let screen = terminal.wait_for("alt+x again stops 3 agents").unwrap();
+    assert!(screen.contains("› my draft"), "{screen}");
+    alt(&terminal, 'x');
+    let foot = |screen: &str| screen.lines().rev().find(|row| row.contains("Asks first")).map(str::to_owned);
+    terminal
+        .wait_until("nobody to be at work", |screen| foot(screen).is_some_and(|row| !row.contains("agent")))
+        .unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    stage.model.push(Reply::text("I am still here."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("I am still here.").unwrap();
+}
+
+/// F-0629: the steps stand above the prompt with their state, fold to one row in a small window, and go
+/// again with the same key.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_steps_are_shown_and_hidden_with_a_key() {
+    let todo = |text: &str, status: &str| json!({"content": text, "status": status});
+    let todos = json!({"todos": [todo("Read the code", "completed"), todo("Write it", "in_progress"),
+        todo("Test it", "pending")]});
+    // Long enough that the list in the conversation is out of sight.
+    let long: String = (1..=60).map(|line| format!("- line {line}\n")).collect();
+    let stage = Stage::new([Reply::tool_calls(&[("t", "TodoWrite", todos)]), Reply::text(&long)]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Asks first").unwrap();
+    say(&terminal, "go");
+    terminal.wait_for("line 60").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    assert!(!terminal.screen().contains("Write it"));
+    alt(&terminal, 's');
+    let screen = terminal.wait_for("○ Test it").unwrap();
+    assert!(screen.contains("✓ Read the code") && screen.contains("▸ Write it"), "{screen}");
+    terminal.resize(14, 60).unwrap();
+    let screen = terminal.wait_for("1 of 3 done   Write it").unwrap();
+    assert!(!screen.contains("Test it"), "{screen}");
+    terminal.resize(40, 100).unwrap();
+    terminal.wait_for("○ Test it").unwrap();
+    alt(&terminal, 's');
+    terminal.wait_until("the steps to go", |screen| !screen.contains("Test it")).unwrap();
 }
