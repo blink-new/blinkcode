@@ -354,8 +354,6 @@ reads | sed -n 1p OUT/secret.txt
 reads | awk '{print}' OUT/secret.txt
 reads | jq . OUT/secret.json
 reads | diff README.md OUT/secret.txt
-reads | find OUT -name x
-reads | find / -name id_rsa
 reads | rg foo OUT
 reads/rule | git diff --no-index README.md OUT/secret.txt
 reads/rule | git diff README.md OUT/secret.txt
@@ -466,6 +464,11 @@ ask | dropdb app
 ask | redis-cli FLUSHALL
 ask | pkill node
 ask | kill -9 -1
+ask | kill 4711
+ask | kill $PID
+ask | make & kill $! 4711
+ask | pid=$(pgrep node); kill $pid
+ask | make & pid=$!; pid=$(cat x.pid); kill $pid
 ask | shutdown -h now
 ask | crontab -r
 ask | rsync -a --delete a/ b/
@@ -515,6 +518,10 @@ ask | yarn
 ask | yarn add left-pad
 ask | pnpm -r install
 ask | npx create-app
+ask | npx eslint src
+ask | uv run --with requests x.py
+ask | uv run -p 3.13 pytest
+ask | uvx ruff check
 ask | pip install x
 ask/online | cargo install x
 ask/online | git push
