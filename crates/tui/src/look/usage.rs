@@ -1,10 +1,13 @@
 //! How much is left, how full the conversation is, and what it cost: bars first, numbers below them.
 
-use super::signs::{GAP, POINT};
+use super::{
+    bar::{bar, percent},
+    signs::{GAP, POINT},
+};
 use crate::{
     format::{self, Spent, credits, dollars, in_credits},
     meter::Meter,
-    style::{ACCENT, BAD, FAINT, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, FAINT, SOFT, Style, TEXT},
     text::{self, Line, wrap},
     usage::{Account, KeyLimit, Payer, Status, Usage, Week},
 };
@@ -12,13 +15,7 @@ use crate::{
 /// The column that says what a row is about, with the space after it.
 const NAMES: usize = 16;
 const NARROW_NAMES: usize = 14;
-/// The widest a bar gets. A longer one says nothing more.
-const WIDEST: usize = 56;
-/// From this share on something soon runs out.
-const NEARLY: f64 = 0.85;
 const OWN_PRICE: &str = "pays the provider's own price";
-const FULL: &str = "█";
-const EMPTY: &str = "░";
 const STEPS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 
 /// All rows of the page below its title.
@@ -259,25 +256,8 @@ impl Page<'_> {
 
     /// `Context   ███░░░░░   38% full`
     fn bar(&self, name: &str, share: f64, word: &str) -> Line {
-        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
-        let words = if word.is_empty() { String::new() } else { format!("{} {word}", percent(share)) };
-        let room = self.width.saturating_sub(self.names + GAP.len() + "100% used".len()).min(WIDEST);
-        // Something is never drawn as nothing, nor nearly all as all.
-        let mut filled = (share * room as f64).round() as usize;
-        if share > 0.0 && share < 1.0 {
-            filled = filled.clamp(1, room.saturating_sub(1).max(1)).min(room);
-        }
-        let style = if share >= 1.0 {
-            BAD
-        } else if share >= NEARLY {
-            WARN
-        } else {
-            ACCENT
-        };
         let mut line = Line::new(&format!("{name:<0$}", self.names), SOFT);
-        line.push(&FULL.repeat(filled), style);
-        line.push(&EMPTY.repeat(room - filled), FAINT);
-        line.push(&format!("{GAP}{words}"), if share >= NEARLY { style.bold() } else { TEXT.bold() });
+        line.push_line(&bar(share, word, self.width.saturating_sub(self.names)));
         cut(line, self.width)
     }
 
@@ -322,12 +302,6 @@ fn in_short(spent: Spent, mark: &str) -> String {
 /// A balance to the cent. An amount above nothing is never shown as nothing.
 fn money(balance: f64) -> String {
     if balance > 0.0 && balance < 0.01 { "less than $0.01".to_owned() } else { format!("${balance:.2}") }
-}
-
-/// Whole percents. A little is never none, and nearly all is never all.
-fn percent(share: f64) -> String {
-    let number = share * 100.0;
-    if number > 0.0 && number < 1.0 { "1%".to_owned() } else { format!("{}%", (number + 1e-6).floor()) }
 }
 
 fn cut(line: Line, width: usize) -> Line {
