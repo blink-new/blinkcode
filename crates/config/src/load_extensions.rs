@@ -364,7 +364,7 @@ impl Config {
             for part in ["skills", "agents", "commands", "output-styles"] {
                 let inside = Path::new(hidden).join(part);
                 let main = project.main.join(&inside);
-                if main.is_dir() && !project.root.join(&inside).exists() {
+                if main.is_dir() && !files::is_there(&project.root.join(&inside)) {
                     let message = format!(
                         "The main folder has {} and this worktree doesn't. If Git ignores it, link it here.",
                         inside.display()

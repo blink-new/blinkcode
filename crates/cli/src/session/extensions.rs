@@ -298,6 +298,12 @@ pub fn variables(config: &Config, notes: &Notes) -> CommandVariables {
     all
 }
 
+/// Those that hold outside the sandbox, for MCP servers. What is wrong with one is said when a
+/// session begins.
+pub fn own_variables(config: &Config) -> BTreeMap<String, String> {
+    variables(config, &Notes::new(true)).own.into_iter().collect()
+}
+
 /// Fills in `${NAME}` and nothing else, because a password can have a `$` in it. `Err` is a name
 /// that has no value.
 fn filled<'a>(text: &str, value: impl Fn(&str) -> Option<&'a str>) -> Result<String, String> {

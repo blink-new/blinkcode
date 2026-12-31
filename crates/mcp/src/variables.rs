@@ -11,6 +11,8 @@ use crate::{Launch, Remote};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Variables {
     pub(crate) environment: BTreeMap<String, String>,
+    /// For every program, unless its entry says something else.
+    pub(crate) added: BTreeMap<String, String>,
     pub(crate) project: Option<PathBuf>,
 }
 
@@ -82,6 +84,7 @@ impl Variables {
             .filter(|(name, _)| is_passed_on(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
+        env.extend(self.added.clone());
         for name in ["BLINKCODE_PROJECT_DIR", "CLAUDE_PROJECT_DIR"] {
             env.extend(self.get(name).map(|value| (name.to_owned(), value)));
         }
@@ -191,6 +194,7 @@ mod tests {
         let environment = [("PATH", "/bin"), ("KEY", "k"), ("EMPTY", ""), ("AWS_SECRET_ACCESS_KEY", "s")];
         Variables {
             environment: environment.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
+            added: [("TOKEN", "weaker"), ("PLAIN", "seen")].map(|(n, v)| (n.to_owned(), v.to_owned())).into(),
             project: Some("/work".into()),
         }
     }
@@ -215,7 +219,7 @@ mod tests {
                 .unwrap();
         let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
         let ready = variables().launch(launch).unwrap();
-        assert_eq!(ready.env["TOKEN"], "k");
+        assert_eq!((&*ready.env["TOKEN"], &*ready.env["PLAIN"]), ("k", "seen"), "the entry counts more");
         assert_eq!(ready.env["PATH"], "/bin");
         assert_eq!(ready.env["CLAUDE_PROJECT_DIR"], "/work");
         assert!(!ready.env.contains_key("AWS_SECRET_ACCESS_KEY") && !ready.env.contains_key("KEY"));

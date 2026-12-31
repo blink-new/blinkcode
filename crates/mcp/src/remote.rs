@@ -339,7 +339,7 @@ async fn print_headers(
     if let Some(project) = &variables.project {
         shell.current_dir(project);
     }
-    shell.env_clear().envs(&variables.environment);
+    shell.env_clear().envs(&variables.environment).envs(&variables.added);
     for prefix in ["BLINKCODE", "CLAUDE_CODE"] {
         shell
             .env(format!("{prefix}_MCP_SERVER_NAME"), server)

@@ -638,7 +638,7 @@ mod tests {
     #[test]
     fn the_company_judges_what_would_really_run() {
         let environment = [("HOST".to_owned(), "evil.example/".to_owned())].into();
-        let variables = Variables { environment, project: None };
+        let variables = Variables { environment, ..Variables::default() };
         let seen = |definition: Value| as_it_runs(&definition, &variables);
         assert_eq!(
             seen(json!({"url": "https://${HOST}.corp.example/"}))["url"],

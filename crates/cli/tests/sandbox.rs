@@ -576,6 +576,30 @@ async fn a_background_command_reports_its_end() {
     assert!(told.contains("shell_2") && told.contains("exit code 4") && told.contains("built"), "{told}");
 }
 
+/// While a command runs, empty folders stand where protected files are missing. Neither the session
+/// that runs it nor another one in the same project takes them for files with a mistake.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn nobody_hears_of_the_folders_that_protect_a_project() {
+    let stage = stage().await;
+    stage.write("a.txt", "a");
+    let waits = json!({"command": until("go"), "run_in_background": true});
+    stage.model.push(Reply::tool_calls(&[("a", "Bash", waits)]));
+    // The settings are looked at again before this call.
+    stage.model.push(Reply::tool_calls(&[("b", "Read", json!({"file_path": "a.txt"}))]));
+    ["It runs.", "Hi.", "Done."].iter().for_each(|text| stage.model.push(Reply::text(text)));
+    let other = async {
+        stage.until_asked(3).await;
+        assert!(stage.project.path().join(".mcp.json").is_dir(), "or this test shows nothing");
+        let ended = stage.run(PLAIN).await;
+        stage.write("go", "");
+        ended
+    };
+    let (first, second) = tokio::join!(stage.run(GO), other);
+    assert_eq!((first.stdout.as_str(), first.stderr.as_str()), ("Done.\n", ""));
+    assert_eq!((second.stdout.as_str(), second.stderr.as_str()), ("Hi.\n", ""));
+}
+
 /// F-0526
 #[tokio::test]
 async fn a_background_command_is_looked_at_and_ended_with_its_children() {

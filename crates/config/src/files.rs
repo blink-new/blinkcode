@@ -5,11 +5,32 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
+
+static PLACEHOLDERS: OnceLock<fn(&Path) -> bool> = OnceLock::new();
+
+/// Tells which files and folders are none, although something is there: the sandbox puts empty ones
+/// into a project while a command runs. Whatever `is_one` says yes to counts as missing for
+/// everything that is read here, and nothing is said about it. The first call counts.
+pub fn ignore_placeholders(is_one: fn(&Path) -> bool) {
+    let _ = PLACEHOLDERS.set(is_one);
+}
+
+fn is_placeholder(path: &Path) -> bool {
+    PLACEHOLDERS.get().is_some_and(|is_one| is_one(path))
+}
+
+/// Whether something of somebody's is there, also a link that leads nowhere.
+pub(crate) fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok() && !is_placeholder(path)
+}
 
 /// What tells that a file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +44,7 @@ pub(crate) struct Stamp {
 impl Stamp {
     /// `None` when there is no such file.
     pub fn of(path: &Path) -> Option<Self> {
-        fs::metadata(path).ok().map(|meta| Self::new(&meta))
+        fs::metadata(path).ok().filter(|_| !is_placeholder(path)).map(|meta| Self::new(&meta))
     }
 
     fn new(meta: &fs::Metadata) -> Self {
@@ -68,16 +89,20 @@ pub(crate) fn read(path: &Path, limit: u64) -> Result<Content, Unread> {
             std::thread::sleep(Duration::from_millis(attempt * 2));
         }
         match read_once(path, limit) {
+            // Asked afterwards, because one can come at any moment.
+            Ok(Some(_)) if is_placeholder(path) => return Err(Unread::Missing),
             Ok(Some(content)) => return Ok(content),
             Ok(None) => last = "it is being changed all the time".into(),
             Err(error) => match error.kind() {
-                io::ErrorKind::NotFound if fs::symlink_metadata(path).is_ok() => {
+                io::ErrorKind::NotFound if fs::symlink_metadata(path).is_ok_and(|it| it.is_symlink()) => {
                     return Err(Unread::Unusable("the link points to a file that isn't there".into()));
                 }
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => return Err(Unread::Missing),
                 io::ErrorKind::PermissionDenied => {
                     return Err(Unread::Unusable("you have no right to read it".into()));
                 }
+                // It can be gone again by now, too.
+                io::ErrorKind::InvalidInput if !is_there(path) => return Err(Unread::Missing),
                 io::ErrorKind::InvalidInput => return Err(Unread::Unusable(error.to_string())),
                 _ => last = error.to_string(),
             },
