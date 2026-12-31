@@ -11,7 +11,7 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Event, EventBody, PermissionMode, RuleScope, ToolContent, ToolSpec,
+    Access, AnsweredBy, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent, ToolSpec,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -264,6 +264,13 @@ pub trait Permissions: Send + Sync {
     /// hook. A rule nobody can read fits, so that a guard with a mistake in it still guards.
     fn rule_fits(&self, _rule: &str, _request: &PermissionCheck<'_>) -> bool {
         true
+    }
+
+    /// The files with code that a command runs, for a yes that has to end when one of them changes.
+    /// Shell scripts are followed to those they start. `Err` says why nobody can tell which files
+    /// these are, and then no earlier yes covers the command.
+    fn scripts(&self, _request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
+        Err("this version can't tell which scripts it runs".into())
     }
 
     /// Keep a rule the person chose with "always allow".

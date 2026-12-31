@@ -6,13 +6,13 @@ use std::{
 };
 
 use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
-use blinkcode_protocol::{Access, AnsweredBy, PermissionMode};
+use blinkcode_protocol::{Access, AnsweredBy, PermissionMode, ScriptSum};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
     Places, RuleSet, ShellParser,
-    deeds::{self, Deed, Facts, Script, host},
+    deeds::{self, Deed, Facts, host},
     facts::Word,
     folders::{Folders, Most, Wanted},
     glob::Pattern,
@@ -333,7 +333,7 @@ impl PermissionEngine {
 
     /// The files with code that a command runs, with a sum of what is in each, and those that they
     /// start in turn as far as that can be followed. `Err`: nobody can tell which ones it runs.
-    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<Script>, String> {
+    pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<ScriptSum>, String> {
         sums::of(line, cwd, &self.places)
     }
 

@@ -9,9 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_protocol::ScriptSum;
+
 use crate::{
-    Places,
-    deeds::{self, Script},
+    Places, deeds,
     facts::{Cwds, Word, facts},
     judge::{Judged, judge},
     paths,
@@ -77,10 +78,10 @@ const RUN_THE_PROJECT: [&str; 50] = [
 ];
 
 /// The files with code that this line runs. `Err`: nobody can tell which ones, and why.
-pub(crate) fn of(line: &str, cwd: &Path, places: &Places) -> Result<Vec<Script>, String> {
+pub(crate) fn of(line: &str, cwd: &Path, places: &Places) -> Result<Vec<ScriptSum>, String> {
     let mut found = Found { places, files: BTreeMap::new() };
     found.line(line, &paths::real(cwd), 0)?;
-    Ok(found.files.into_iter().map(|(path, hash)| Script { path, hash: Some(hash) }).collect())
+    Ok(found.files.into_iter().map(|(path, sha256)| ScriptSum { path, sha256 }).collect())
 }
 
 struct Found<'a> {
@@ -93,10 +94,17 @@ impl Found<'_> {
         let read =
             parse(line).and_then(|tree| facts(tree, Cwds::one(cwd.to_path_buf()), self.places, depth > 0));
         let all = judge(&read.map_err(|why| format!("it can't be checked: {why}"))?, self.places);
-        all.iter().try_for_each(|part| self.part(part, depth))
+        for part in &all {
+            let done = self.part(part, cwd, depth);
+            // Inside a script the rest is followed all the same.
+            if depth == 0 {
+                done?;
+            }
+        }
+        Ok(())
     }
 
-    fn part(&mut self, part: &Judged, depth: u32) -> Result<(), String> {
+    fn part(&mut self, part: &Judged, start: &Path, depth: u32) -> Result<(), String> {
         let Some(program) = part.words.first() else { return Ok(()) };
         let Some(name) = program.literal() else {
             return Err(format!(
@@ -124,6 +132,8 @@ impl Found<'_> {
         }
         let folder = match part.cwds.0.as_deref() {
             Some([folder]) => folder.clone(),
+            // After `. ./env.sh` in a script it is most likely still the same one.
+            _ if depth > 0 => start.to_owned(),
             _ => return Err("it runs a script, and nobody can know before it runs in which folder".into()),
         };
         match given {
