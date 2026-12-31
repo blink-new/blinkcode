@@ -278,6 +278,7 @@ impl App {
             }
             (About::Usage(usage), Did::Key('a', _)) => {
                 let page = usage.known_account().and_then(|account| account.page.clone());
+                usage.has_address = page.is_some();
                 self.effects.extend(page.map(Effect::Open));
             }
             (About::Settings(settings), Did::Choice(at)) => {
