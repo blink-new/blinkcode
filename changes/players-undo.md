@@ -13,6 +13,7 @@
 - `/resume` with words that fit no session says so in one line, and the session you are in stays open. `blinkcode -c` in a folder without sessions says it and opens nothing.
 - After `/resume` the conversation is what you see: what the start has to say stands above it, and a prompt that was undone long ago isn't back in the line.
 - A session with nothing but your own `!` commands is kept, under the name of the first one.
+- What you do yourself with `!` while a command of the agent runs is never taken back without a question.
 - Undo only ever touches the folder that was changed. When a session goes on in a copy or another worktree of its project, `/undo` leaves the files there alone and names the folder that the earlier changes are in. A project that was moved or renamed keeps its undo.
 - Undo never watches, counts or offers Blink Code's own files, wherever its folders lie.
 - After going back, the last line says how full the conversation is now.
