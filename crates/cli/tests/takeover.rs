@@ -449,7 +449,9 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     let terminal = open(&stage, &["--permission-mode", "default"], &[]);
     card(&terminal, FROM_CLAUDE);
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Change refunds.py?").unwrap();
+    // On Windows the folder of the test has a short name, and the question has the real one before the file.
+    let asks = |screen: &str| screen.contains("Change ") && screen.contains("refunds.py?");
+    terminal.wait_until("the question about the file", asks).unwrap();
     assert_eq!(stage.read("refunds.py"), "pay()\n");
     terminal.wait_for("enter").unwrap();
     terminal.press(Key::Enter).unwrap();
