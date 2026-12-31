@@ -122,6 +122,34 @@ fn a_notice_leaves_the_first_screen_there() {
     insta::assert_snapshot!(screen.text());
 }
 
+/// CC-178: somebody can ask for the list before the models are there, as in the first session of all.
+#[test]
+fn the_list_of_models_opens_when_they_come() {
+    use blinkcode_tui::{Choice, Code, Input, Key};
+    let models =
+        || vec![Choice { value: "moonshotai/kimi-k3.2".into(), label: None, detail: "200k context".into() }];
+    let shown = |app: &mut App| {
+        let mut screen = Screen::new(80, 24);
+        app.draw(&mut screen);
+        screen.text()
+    };
+    let asked_for = |text: &str| {
+        let mut app = App::new(blinkcode_tui::Options::default());
+        text.chars().for_each(|letter| app.input(Input::Key(Key::new(Code::Char(letter)))));
+        app
+    };
+    let mut app = asked_for("/model ");
+    assert!(!shown(&mut app).contains("200k context"));
+    app.set_models(models());
+    assert!(shown(&mut app).contains("› moonshotai/kimi-k3.2"), "{}", shown(&mut app));
+    // Nothing opens over what somebody writes meanwhile.
+    for text in ["/model ki", "a model ", ""] {
+        let mut app = asked_for(text);
+        app.set_models(models());
+        assert!(!shown(&mut app).contains("200k context"), "{text}");
+    }
+}
+
 /// TUI-105
 #[test]
 fn everything_fits_a_small_terminal() {

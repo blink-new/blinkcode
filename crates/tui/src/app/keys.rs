@@ -612,6 +612,10 @@ impl App {
     /// The models to choose from, best known first.
     pub fn set_models(&mut self, models: Vec<commands::Choice>) {
         self.models = models;
+        if self.menu.is_none() && self.draft.text().ends_with(' ') && is("model", self.command_name()) {
+            // In the first session of all they arrive a moment after the start, and somebody waits.
+            self.complete(Key::new(Code::Char(' ')));
+        }
     }
 
     fn search(&mut self, query: String) {
