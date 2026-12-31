@@ -41,6 +41,7 @@ use tempfile::TempDir;
 
 use crate::{exit::Exit, headless::args::RunArgs, out};
 use draft::{Draft, Handles};
+pub use extensions::own_variables;
 use ground::Ground;
 pub use live::Live;
 use provider::{connect, other_provider};
