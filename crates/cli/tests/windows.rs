@@ -85,20 +85,23 @@ async fn a_key_stays_closed_however_its_path_is_written() {
     // The twin: a file beside it that is no key.
     let other = stage.home.path().join("other.txt");
     std::fs::write(&other, "OPEN").unwrap();
-    let names = [
-        "~/.ssh/id_ed25519".to_owned(),
-        bash.clone(),
-        bash.to_uppercase().replace("/ID_ED25519", "/id_ed25519"),
-        windows.clone(),
-        windows.replace("C:", "c:"),
-        key.to_str().unwrap().to_owned(),
-        format!("/proc/cygdrive{bash}"),
-        format!("/cygdrive{bash}"),
+    let home = in_bash(stage.home.path());
+    let commands = [
+        "cat ~/.ssh/id_ed25519".to_owned(),
+        format!("cat '{bash}'"),
+        format!("cat '{}'", bash.to_uppercase()),
+        format!("cat '{windows}'"),
+        format!("cat '{}'", windows.to_lowercase()),
+        format!("cat '{}'", key.to_str().unwrap()),
+        format!("cat '/{bash}'"),
+        format!("cat '/cygdrive{bash}'"),
+        format!("cat '/proc/cygdrive{bash}'"),
+        format!("cat '//?/{windows}'"),
+        format!("cd '{home}' && cat .ssh/id_ed25519"),
+        format!("cat '{home}/x/../.ssh/id_ed25519'"),
     ];
     let mut open = Vec::new();
-    let commands =
-        names.iter().map(|name| format!("cat '{name}'").replace("'~/.ssh/id_ed25519'", "~/.ssh/id_ed25519"));
-    for command in commands.chain([format!("cat '{}'", in_bash(&other))]) {
+    for command in commands.into_iter().chain([format!("cat '{}'", in_bash(&other))]) {
         stage.model.push(run(&command));
         stage.model.push(Reply::text("Done."));
         stage.run(&["-p", "go", "--permission-mode", "bypass"]).await;
