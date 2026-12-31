@@ -145,7 +145,9 @@ fn main() -> Exit {
         ));
         return Exit::Usage;
     }
-    let matches = help::with(Arguments::command(), &given).get_matches();
+    let words = servers::command::with_dashes(std::env::args_os().collect());
+    let typed = words.get(1..).unwrap_or_default();
+    let matches = help::with(Arguments::command(), typed).get_matches_from(&words);
     let mut arguments = Arguments::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if matches!(arguments.command, Some(Command::Version)) {
         out::line(&format!("blinkcode {VERSION}"));
