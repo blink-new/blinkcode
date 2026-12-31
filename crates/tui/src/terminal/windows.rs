@@ -6,7 +6,7 @@ use std::{
     path::Path,
     ptr,
     sync::{
-        OnceLock,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -21,9 +21,9 @@ use windows_sys::Win32::{
             CONSOLE_SCREEN_BUFFER_INFO, CTRL_CLOSE_EVENT, DISABLE_NEWLINE_AUTO_RETURN, ENABLE_EXTENDED_FLAGS,
             ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
             ENABLE_WINDOW_INPUT, FlushConsoleInputBuffer, GetConsoleMode, GetConsoleOutputCP,
-            GetConsoleScreenBufferInfo, GetStdHandle, INPUT_RECORD, KEY_EVENT, ReadConsoleInputW,
-            STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode, SetConsoleOutputCP,
-            WINDOW_BUFFER_SIZE_EVENT,
+            GetConsoleScreenBufferInfo, GetNumberOfConsoleInputEvents, GetStdHandle, INPUT_RECORD, KEY_EVENT,
+            ReadConsoleInputW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
+            SetConsoleOutputCP, WINDOW_BUFFER_SIZE_EVENT,
         },
         Threading::WaitForSingleObject,
     },
@@ -48,6 +48,9 @@ static CLOSING: OnceLock<Inbox> = OnceLock::new();
 const UTF8: u32 = 65001;
 /// The Alt key, whose release carries a character typed on the number pad.
 const VK_MENU: u16 = 0x12;
+
+/// Held by the reader from the console to the inbox, so that a key is always in one of the two.
+static IN_HAND: Mutex<()> = Mutex::new(());
 
 pub struct System {
     kind: Kind,
@@ -89,6 +92,15 @@ impl System {
         Ok(system)
     }
 
+    /// Something happened that the screen hasn't taken yet: a key, or an event that means nothing here.
+    pub fn has_input(&self, inbox: &Inbox) -> bool {
+        let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut count = 0;
+        // SAFETY: the pointer is to a live value.
+        unsafe { GetNumberOfConsoleInputEvents(handle(STD_INPUT_HANDLE), &raw mut count) };
+        count > 0 || inbox.has_bytes()
+    }
+
     pub fn enter(&self) -> io::Result<()> {
         let output =
             ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
@@ -103,6 +115,7 @@ impl System {
             check(SetConsoleOutputCP(UTF8))?;
         }
         ACTIVE.store(true, Ordering::SeqCst);
+        self.kind.set_current();
         write_all(&self.kind.enter())
     }
 
@@ -169,7 +182,7 @@ unsafe extern "system" fn on_close(event: u32) -> i32 {
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
         // Nothing can be done about a terminal that is gone.
-        let _ = write_all(Kind::Modern.leave());
+        let _ = write_all(Kind::current().leave());
         set_before();
     }
 }
@@ -222,6 +235,7 @@ fn read(inbox: &Inbox) {
             thread::sleep(Duration::from_millis(20));
             continue;
         }
+        let _in_hand = IN_HAND.lock().unwrap_or_else(PoisonError::into_inner);
         let mut count = 0;
         // SAFETY: the array is live, and its length is the one given.
         let result =
