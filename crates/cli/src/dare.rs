@@ -75,6 +75,7 @@ fn dare(arguments: &Arguments) -> Result<Exit, String> {
     loop {
         offer(locked.is_some());
         let Some(answer) = ask("› ").filter(|answer| !answer.is_empty()) else {
+            drop(stage);
             out::line("The copy is gone, and your project is as it was.");
             return Ok(Exit::Done);
         };
@@ -170,8 +171,10 @@ struct Stage {
 }
 
 impl Drop for Stage {
-    /// A folder that was closed, in the middle of a round, could not be removed.
+    /// A folder that was closed, in the middle of a round, could not be removed. And nobody waits until
+    /// a session is safe on the disk that goes in the next moment.
     fn drop(&mut self) {
+        self.session.discard().ok();
         open_folders(&self.copy);
     }
 }
@@ -192,10 +195,9 @@ impl Stage {
         let took = began.elapsed();
         let store = Store::open(root.join("store")).map_err(|error| words(&error))?;
         let new = NewSession { cwd: copy.clone(), id: None, title: None };
+        let limits = ChangeLimits { disk: u64::MAX / 2, lasts: false, ..Default::default() };
         let session = store.create(new).map_err(|error| words(&error))?;
-        let journal = store
-            .journal(&session, vec![copy.clone()], ChangeLimits { disk: u64::MAX / 2, ..Default::default() })
-            .map_err(|error| words(&error))?;
+        let journal = store.journal(&session, vec![copy.clone()], limits).map_err(|error| words(&error))?;
         journal.prepare().map_err(|error| words(&error))?;
         Ok(Self { copy, session, journal, made, took, _folder: folder })
     }

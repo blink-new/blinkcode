@@ -290,16 +290,17 @@ impl Crew for Team {
     fn record(&self, step: SwarmStep) -> Event {
         let step = self.masked(step);
         let body = EventBody::Swarm(step.clone());
-        let seq = self.host.record(body.clone());
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        let event = Event { seq, at, agent_id: None, body };
-        let state = {
+        let (event, state) = {
+            // Held while the step is saved and shown: who asks right after it hears of it, too.
             let mut state = lock(&self.state);
+            let seq = self.host.record(body.clone());
+            let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let event = Event { seq, at, agent_id: None, body };
             Swarm::follow(&mut state, &event);
             if let Some(state) = &mut *state {
                 state.usd = self.spent().max(state.usd);
             }
-            state.clone()
+            (event, state.clone())
         };
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {

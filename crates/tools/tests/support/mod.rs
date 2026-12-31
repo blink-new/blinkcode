@@ -199,8 +199,7 @@ impl Host {
                 changed.await;
             }
         };
-        let limit = std::time::Duration::from_secs(20);
-        tokio::time::timeout(limit, wait).await.expect("no such event in 20 s")
+        tokio::time::timeout(blinkcode_testkit::HANGS, wait).await.expect("no such event")
     }
 }
 

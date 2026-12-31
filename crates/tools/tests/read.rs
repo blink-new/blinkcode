@@ -397,7 +397,7 @@ async fn a_growing_file_is_read_to_where_it_was() {
         }
     });
     let read = bench.ok("Read", json!({"file_path": "grows.log", "limit": 1}));
-    let text = tokio::time::timeout(std::time::Duration::from_secs(20), read).await;
+    let text = tokio::time::timeout(blinkcode_testkit::HANGS, read).await;
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     writer.join().unwrap();
     assert!(text.unwrap().starts_with("1\tx\n[lines 1-1 of "));

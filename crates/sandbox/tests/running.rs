@@ -237,16 +237,26 @@ async fn a_killed_program_leaves_nothing_running() {
         if step == "with its guard" {
             assert!(run("next").status.success());
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
         let beats = || std::fs::read_dir(&ground.project).unwrap().map(|file| file.unwrap());
-        beats().for_each(|file| drop(std::fs::remove_file(file.path())));
-        let goes_on = || beats().filter(|file| file.metadata().is_ok_and(|about| about.is_file()));
-        eventually("those that were let go go on", || goes_on().count() >= 2).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let mut names: Vec<_> = goes_on().map(|file| file.file_name().into_string().unwrap()).collect();
-        names.sort();
+        // Those that write their file anew within half a second.
+        let who_beats = async || {
+            beats().for_each(|file| drop(std::fs::remove_file(file.path())));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let files = beats().filter(|file| file.metadata().is_ok_and(|about| about.is_file()));
+            let mut names: Vec<_> = files.map(|file| file.file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        // What doesn't listen gets a second before it is killed, and on a busy computer that is a long one.
+        // So the state counts and not the time, twice in a row, because one beat can be late too.
+        let (mut names, mut twice, start) = (Vec::new(), false, std::time::Instant::now());
+        while !twice && start.elapsed() < LONG {
+            let before = std::mem::replace(&mut names, who_beats().await);
+            twice = names == ["free-held", "free-plain"] && before == names;
+        }
+        println!("{step}: it took {:?}", start.elapsed());
         ground.write("stop", "");
-        assert_eq!(names, ["free-held", "free-plain"], "{step}");
+        assert!(twice, "{step}: only what was let go may go on, and all of it: {names:?}");
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 }

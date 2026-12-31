@@ -163,7 +163,7 @@ async fn an_interruption_has_its_own_exit_code() {
                 tokio::task::yield_now().await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(10), asked).await.unwrap();
+        tokio::time::timeout(HANGS, asked).await.unwrap();
         let id = child.id().unwrap().to_string();
         std::process::Command::new("kill").args([signal, &id]).status().unwrap();
         let ended = ended(child).await;

@@ -100,6 +100,8 @@ async fn the_prompt_becomes_a_command_line_and_a_prompt_again() {
     terminal.wait_for("Ask for anything").unwrap();
     terminal.press(Key::Up).unwrap();
     terminal.wait_until("the last prompt", |screen| last_line(screen, "› a prompt")).unwrap();
+    // The session had begun, so what the command printed went to the model by itself.
+    assert!(!terminal.screen().contains("own-command"), "words for the model\n{}", terminal.screen());
 }
 
 /// The prompt itself, below everything that was said.

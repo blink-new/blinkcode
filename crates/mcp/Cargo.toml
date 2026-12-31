@@ -32,6 +32,7 @@ which = "8"
 
 [dev-dependencies]
 blinkcode-config.workspace = true
+blinkcode-testkit.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 

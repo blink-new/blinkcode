@@ -520,7 +520,7 @@ async fn the_end_is_never_lost_between_looking_and_waking() {
         let id = format!("shell_{n}");
         let said = bench.ok("BashOutput", json!({"shell_id": id, "timeout": 1})).await;
         let told = said.contains("[ended");
-        let limit = Instant::now() + Duration::from_secs(10);
+        let limit = Instant::now() + blinkcode_testkit::HANGS;
         let note = loop {
             let events = bench.host.events.lock().unwrap().clone();
             if let Some((_, note, _)) = events.into_iter().find(|(event, _, ended)| *event == id && *ended) {
