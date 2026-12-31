@@ -11,8 +11,12 @@ mod repository;
 mod text;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use db::Db;
+
 use std::{
     collections::HashMap,
+    fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -105,8 +109,8 @@ impl Default for ChangeLimits {
 }
 
 impl FileJournal for ChangeJournal {
-    fn read(&self, path: &Path) -> Result<Vec<u8>, ToolError> {
-        self.core.read(&self.seen, path)
+    fn read(&self, real: &Path, file: &File) -> Result<Vec<u8>, ToolError> {
+        self.core.read(&self.seen, real, file)
     }
 
     fn apply(&self, call_id: &str, changes: Vec<FileChange>) -> Result<(), ToolError> {

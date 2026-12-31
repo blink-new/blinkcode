@@ -193,10 +193,11 @@ impl Takeover {
 
 /// Lets a session that nobody needs any more end, and removes it when a store is given.
 pub async fn end(started: Started, erase_from: Option<Store>) {
-    let Started { session, session_id, .. } = started;
+    let Started { session, session_id, background, .. } = started;
     session.send(Command::Shutdown).await;
     let ended = async { while session.next_event().await.is_some() {} };
     tokio::time::timeout(END, ended).await.ok();
+    background.over().await;
     drop(session);
     let id = session_id.parse::<SessionId>().ok();
     if let Some((store, id)) = erase_from.zip(id) {

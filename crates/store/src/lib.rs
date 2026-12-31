@@ -27,6 +27,7 @@
 //! small write. Call the rest from `spawn_blocking`.
 
 mod changes;
+mod database;
 mod error;
 mod export;
 pub mod foreign;

@@ -7,7 +7,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -203,17 +203,31 @@ pub(crate) fn not_a_file(meta: &fs::Metadata) -> &'static str {
 
 /// Read a file that nobody changes meanwhile. `None` when somebody keeps doing so.
 pub(crate) fn read_steady(path: &Path, most: u64) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
-    read_steady_and(path, most, || ())
+    steady(|| open_inside(path), most, || ())
+}
+
+/// The same for a file that somebody has opened.
+pub(crate) fn read_open(mut file: &File, most: u64) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
+    let again = || {
+        file.rewind()?;
+        let meta = file.metadata()?;
+        if meta.is_file() {
+            Ok((file.try_clone()?, meta))
+        } else {
+            Err(io::Error::new(io::ErrorKind::InvalidInput, not_a_file(&meta)))
+        }
+    };
+    steady(again, most, || ())
 }
 
 /// `seen` runs each time the size is known and nothing has been read yet.
-fn read_steady_and(
-    path: &Path,
+fn steady(
+    mut open: impl FnMut() -> io::Result<(File, fs::Metadata)>,
     most: u64,
     mut seen: impl FnMut(),
 ) -> io::Result<Option<(Vec<u8>, Stat, Extra)>> {
     for _ in 0..3 {
-        let (file, meta) = open_inside(path)?;
+        let (file, meta) = open()?;
         let before = stat_of(&meta);
         if before.size > most {
             return Err(io::Error::new(io::ErrorKind::FileTooLarge, "it is too large"));
@@ -655,12 +669,12 @@ mod system {
     /// Commands have no sandbox here that they could leave through a folder.
     pub(super) fn is_at(_: &File, path: &Path) -> bool {
         let Some(parent) = path.parent() else { return false };
-        crate::project::real(parent).is_ok_and(|real| real == parent)
+        crate::project::real(parent).is_ok_and(|real| real == crate::project::plain(parent.into()))
     }
 
     impl Folder {
         pub fn open(path: &Path) -> io::Result<Self> {
-            if crate::project::real(path)? != path {
+            if crate::project::real(path)? != crate::project::plain(path.into()) {
                 return Err(io::Error::other("a folder on the way to it was replaced; nothing was changed"));
             }
             Ok(Self { path: path.into() })
@@ -831,13 +845,14 @@ mod tests {
             file.write_all(&[b'x'; 100]).unwrap();
         };
         // It grows under every look: after three we give up, and take no half of it.
-        assert!(read_steady_and(&path, 1 << 30, grow).unwrap().is_none());
+        assert!(steady(|| open_file(&path), 1 << 30, grow).unwrap().is_none());
         assert_eq!(size(), 305);
         // It grows once more and then stands still.
         let mut once = Some(grow);
-        let read = read_steady_and(&path, 1 << 30, || once.take().into_iter().for_each(|grow| grow()));
+        let read = steady(|| open_file(&path), 1 << 30, || once.take().into_iter().for_each(|grow| grow()));
         let (bytes, stat, _) = read.unwrap().unwrap();
         assert_eq!((bytes.len() as u64, stat.size, size()), (405, 405, 405));
+        let path = crate::project::real(&path).unwrap();
         assert!(read_steady(&path, 3).is_err());
         assert!(read_steady(&path, 1 << 30).unwrap().is_some());
     }

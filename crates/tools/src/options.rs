@@ -122,7 +122,7 @@ pub enum Helper {
     Found,
 }
 
-/// Made for each search, from the folder it goes through and whether it shows what is in files.
+/// Made for each search, from the real path of the folder it goes through and whether it shows what is in files.
 pub type PassesOver = Arc<dyn Fn(&Path, bool) -> Skips + Send + Sync>;
 
 /// Whether a search leaves this file or folder out. It is asked about every one it meets, by the
