@@ -89,14 +89,35 @@ async fn the_allowance_of_a_plan_is_read_as_far_as_it_is_said() {
     let (name, credits) = (Some("Max 30,000".to_owned()), Some(PlanCredits(30_000.0)));
     assert_eq!(plan, Plan { name, credits, every: Some(Every::Month), ..Plan::default() });
 
-    let later = json!({"id": "pro", "name": "Pro", "credits": 200, "credits_every": "week", "credits_used": 50.5,
-        "credits_reset_at": "2027-01-04T08:00:00.000Z", "credits_extra": 12});
-    let plan = ask(Reply::json(json!({"plan": later}))).await.unwrap();
-    assert_eq!((plan.every, plan.credits_used), (Some(Every::Week), Some(PlanCredits(50.5))));
-    assert_eq!(plan.credits_reset_at.as_deref(), Some("2027-01-04T08:00:00.000Z"));
-    assert_eq!(plan.credits_extra, Some(PlanCredits(12.0)));
+    assert_eq!(plan.allowance(), None, "the size of the plan is no limit");
 
-    let free = json!({"id": "free", "name": "Free", "credits": null, "credits_every": null});
+    // More than the plan has, because credits were carried over.
+    let full = json!({"id": "max-800", "name": "Max 800", "credits": 800, "credits_every": "month",
+        "credits_limit": 1500, "credits_used": 570.5, "credits_reset_at": "2027-01-14T09:00:00.000Z",
+        "credits_extra": 40});
+    let plan = ask(Reply::json(json!({"plan": full.clone()}))).await.unwrap();
+    assert_eq!((plan.credits, plan.every), (Some(PlanCredits(800.0)), Some(Every::Month)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+    assert_eq!(plan.credits_reset_at.as_deref(), Some("2027-01-14T09:00:00.000Z"));
+    assert_eq!(plan.credits_extra, Some(PlanCredits(40.0)));
+
+    // A payment is due, or the plan ends before its next refill: only the day is missing.
+    let mut due = full.clone();
+    (due["credits_reset_at"], due["credits_every"]) = (Value::Null, json!("week"));
+    let plan = ask(Reply::json(json!({"plan": due.clone()}))).await.unwrap();
+    assert_eq!((plan.credits_reset_at.as_deref(), plan.every), (None, Some(Every::Week)));
+    assert_eq!(plan.allowance(), Some((PlanCredits(1500.0), PlanCredits(570.5))));
+
+    // Paused, or before the first credits. One of the two alone makes no bar either.
+    for (limit, used) in [(json!(null), json!(null)), (json!(1500), json!(null)), (json!(null), json!(5))] {
+        let mut without = due.clone();
+        (without["credits_limit"], without["credits_used"]) = (limit, used);
+        let plan = ask(Reply::json(json!({"plan": without}))).await.unwrap();
+        assert_eq!((plan.allowance(), plan.credits), (None, Some(PlanCredits(800.0))));
+    }
+
+    let free = json!({"id": "free", "name": "Free", "credits": null, "credits_every": null, "credits_limit": null,
+        "credits_used": null, "credits_reset_at": null, "credits_extra": 0});
     assert_eq!(ask(Reply::json(json!({"plan": free}))).await, None);
     assert_eq!(ask(Reply::error(404, json!({"error": "Not found"}))).await, None, "an older service");
     assert_eq!(ask(Reply::json(json!({"plan": {}}))).await, Some(Plan::default()));

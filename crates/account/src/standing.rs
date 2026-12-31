@@ -112,7 +112,7 @@ pub enum Every {
 }
 
 /// The credits that come with a plan, as `GET /api/v1/plan` says it. What the service doesn't say is
-/// `None`: today that is all of `credits_used`, `credits_reset_at` and `credits_extra`.
+/// `None`: an older one leaves out everything from `credits_limit` on.
 ///
 /// The day on which the subscription renews is left out on purpose. A yearly plan renews in months while
 /// its credits are new every month.
@@ -120,12 +120,16 @@ pub enum Every {
 pub struct Plan {
     /// Such as `Max 30,000`.
     pub name: Option<String>,
-    /// The allowance.
+    /// The size of the plan as it is sold, for its name. What can be spent is `credits_limit`: credits
+    /// that were carried over make it larger, and a trial has less.
     pub credits: Option<PlanCredits>,
     pub every: Option<Every>,
-    /// Of the allowance, since it was new.
+    /// What can be spent until the credits are new. See [`Self::allowance`].
+    pub credits_limit: Option<PlanCredits>,
+    /// Of `credits_limit`, since it was new.
     pub credits_used: Option<PlanCredits>,
-    /// When the allowance is new again, as the service writes it.
+    /// When the credits are new again, as the service writes it. `None` also when they won't be, because
+    /// a payment is due or the plan ends before.
     pub credits_reset_at: Option<String>,
     /// What is left beside the allowance, such as a bonus. [`Credits::plan_credits`] has both together,
     /// so it says nothing about the allowance.
@@ -133,6 +137,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The limit and what is used of it, for a bar. `None` unless the service says both: the size of the
+    /// plan never stands in for the limit.
+    pub fn allowance(&self) -> Option<(PlanCredits, PlanCredits)> {
+        self.credits_limit.filter(|limit| limit.0 > 0.0).zip(self.credits_used)
+    }
+
     /// `Some(None)` is the Free plan, which has no allowance for a model here.
     pub(crate) fn read(answer: &Value) -> Option<Option<Self>> {
         let plan = answer.get("plan")?.as_object()?;
@@ -150,6 +160,7 @@ impl Plan {
             name: text("name"),
             credits: credits("credits"),
             every,
+            credits_limit: credits("credits_limit"),
             credits_used: credits("credits_used"),
             credits_reset_at: text("credits_reset_at"),
             credits_extra: credits("credits_extra"),
