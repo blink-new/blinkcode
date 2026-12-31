@@ -60,8 +60,7 @@ pub fn rows(
         out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
     }
     if plan.ignored > 0 {
-        let more = format!("and {}", format::plural(plan.ignored as usize, "ignored file", "ignored files"));
-        out.push(ledger("", SOFT, &more, SOFT, &Line::default(), width));
+        out.push(ledger("", SOFT, "and ignored files", SOFT, &Line::default(), width));
     }
     if !exceptions.is_empty() {
         air(&mut out);
@@ -126,7 +125,7 @@ impl Row<'_> {
     }
 }
 
-/// Files that go back and that a person knows of. Ignored ones go back too, and are only counted.
+/// Files that go back and that a person knows of. Ignored ones go back too, and are not counted.
 pub fn known(plan: &RewindPlan) -> u64 {
     plan.file_count.saturating_sub(plan.ignored)
 }
@@ -136,9 +135,7 @@ fn title(plan: &RewindPlan) -> String {
         return "No file changed since then".to_owned();
     }
     let files = match known(plan) {
-        0 if plan.ignored > 0 => {
-            format::plural(plan.ignored as usize, "ignored file goes back", "ignored files go back")
-        }
+        0 if plan.ignored > 0 => "Ignored files go back".to_owned(),
         files => format::plural(files as usize, "file goes back", "files go back"),
     };
     match (plan.conflicts.len(), plan.uncovered.len()) {
@@ -234,7 +231,7 @@ mod tests {
 
     /// They go back as well, but nobody has to read their names.
     #[test]
-    fn ignored_files_are_counted_and_not_listed() {
+    fn ignored_files_are_one_row() {
         let mut plan = plan(5);
         for file in &mut plan.files[2..] {
             (file.is_ignored, file.path) = (true, "__pycache__/a.pyc".into());
@@ -243,10 +240,10 @@ mod tests {
         let (rows, _) = rows(&plan, 0, true, 70, 20);
         let text: String = rows.iter().map(|row| format!("{}\n", row.text)).collect();
         assert!(text.starts_with("2 files go back, nothing is lost\n"), "{text}");
-        assert!(text.contains("folder1/1.ts") && text.contains("and 3 ignored files"), "{text}");
+        assert!(text.contains("folder1/1.ts") && text.contains("and ignored files"), "{text}");
         assert!(!text.contains("pyc"), "{text}");
         (plan.files, plan.file_count, plan.ignored) = (Vec::new(), 1, 1);
-        assert_eq!(title(&plan), "1 ignored file goes back, nothing is lost");
+        assert_eq!(title(&plan), "Ignored files go back, nothing is lost");
     }
 
     #[test]
