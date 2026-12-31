@@ -39,7 +39,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) {
     if config.settings().memory.enabled != Some(false) {
         tools.push(Arc::new(notes::Notes::new(Arc::clone(&ground.live))));
     }
-    let has_skills = !ground.found.skill_list(0).0.is_empty();
+    let has_skills = !ground.found.skill_list(0, &[]).0.is_empty();
     let has_servers = draft.parts.servers.is_some();
     (draft.parts.tools, draft.parts.later_tools) =
         choose_tools(ground.cli, config, tools, ground.attended, has_skills, has_servers, &ground.notes);
@@ -83,7 +83,7 @@ fn choose_tools(
     let wanted: Vec<&str> = wanted.split([',', ' ']).filter(|name| !name.is_empty()).collect();
     for name in &wanted {
         if !tools.iter().any(|tool| tool.spec().name.eq_ignore_ascii_case(name)) {
-            notes.add(format!("--tools: there is no tool {name}."));
+            notes.speak_up(format!("--tools: there is no tool {name}."));
         }
     }
     tools.retain(|tool| wanted.iter().any(|name| tool.spec().name.eq_ignore_ascii_case(name)));

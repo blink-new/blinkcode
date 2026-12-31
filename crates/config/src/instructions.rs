@@ -21,8 +21,8 @@ use blinkcode_protocol::cut::{cut, share_of};
 use globset::{GlobBuilder, GlobMatcher};
 
 use crate::{
-    Config, HeldBack, Level, Levels, Origin,
-    check::{Check, clean, fields_of, nearest},
+    Config, HeldBack, Level, Levels, Origin, Severity,
+    check::{Check, clean, fields_of},
     files::{self, Stamp, Unread},
     front,
     jsonc::{Kind, Node},
@@ -43,6 +43,8 @@ const MOST_FILES: usize = 1000;
 const UNREAD: &str = "It can't be read";
 const EXCLUDED: &str = "Your settings leave it out.";
 const SAME: &str = "It says the same as ";
+const CUT: &str = "Only the first ";
+const NO_ROOM: &str = "There is no room";
 /// How deep rules folders are searched.
 const RULES_DEPTH: usize = 6;
 
@@ -139,10 +141,23 @@ impl Instructions {
     /// What the person should know: a file was cut, an import leads in a circle, a pattern is
     /// wrong. What they left out themselves isn't among it.
     pub fn problems(&self) -> Vec<String> {
+        self.all_problems().into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// Those of [`Instructions::problems`] that say that a file is too large, so the model doesn't get
+    /// something the person counts on.
+    pub fn too_large(&self) -> Vec<String> {
+        self.all_problems().into_iter().filter(|(is_large, _)| *is_large).map(|(_, text)| text).collect()
+    }
+
+    /// Whether it is about the size of a file, and what to say.
+    fn all_problems(&self) -> Vec<(bool, String)> {
         let mut out = Vec::new();
         for file in &self.files {
             let place = |line: u32| Origin { line, ..file.origin.clone() };
-            out.extend(file.notes.iter().map(|note| format!("{}: {note}", place(0))));
+            out.extend(
+                file.notes.iter().map(|note| (note.starts_with(CUT), format!("{}: {note}", place(0)))),
+            );
             if let InstructionState::LeftOut(why) = &file.state
                 && why != EXCLUDED
                 && !why.starts_with(SAME)
@@ -150,7 +165,8 @@ impl Instructions {
                 let by = file.imported_by.as_ref();
                 let by =
                     by.map(|by| format!(", which {} imports in line {}", by.display(), file.origin.line));
-                out.push(format!("{}{} is left out. {why}", place(0), by.unwrap_or_default()));
+                let text = format!("{}{} is left out. {why}", place(0), by.unwrap_or_default());
+                out.push((why.starts_with(NO_ROOM), text));
             }
         }
         out
@@ -322,7 +338,7 @@ pub fn render(files: &[InstructionFile]) -> String {
                 );
             }
             InstructionState::LeftOut(why)
-                if file.imported_by.is_none() && file.bytes > 0 && why.starts_with("There is no room") =>
+                if file.imported_by.is_none() && file.bytes > 0 && why.starts_with(NO_ROOM) =>
             {
                 left_out.push(name);
             }
@@ -446,6 +462,8 @@ struct Reader {
     root: PathBuf,
     main: PathBuf,
     home: Option<PathBuf>,
+    /// Folders whose files are the person's, also when we work there.
+    persons: Vec<PathBuf>,
     claude: bool,
     levels: Levels,
     file_bytes: u64,
@@ -518,6 +536,7 @@ impl Reader {
             root: project.root.clone(),
             main: project.main.clone(),
             home: config.paths().home.clone(),
+            persons: if config.view().is_none() { config.paths().persons() } else { Vec::new() },
             claude: settings.claude_files != Some(false),
             levels: config.levels(),
             file_bytes: limits.max_file_bytes.unwrap_or(FILE_BYTES),
@@ -548,10 +567,11 @@ impl Reader {
         for folder in config.paths().company.clone() {
             self.names(&folder, NAMES, Level::Company, refuses);
         }
-        let own = config.paths().config.clone();
+        // A home folder can lie in the checkout of a pull request, whose author has no say here.
+        let own = self.seen(&config.paths().config);
         self.names(&own, NAMES, Level::User, refuses);
         self.rules_in(&own.join("rules"), &self.root.clone(), Level::User, refuses);
-        if let Some(home) = self.home.clone().filter(|_| self.claude) {
+        if let Some(home) = self.home.as_ref().filter(|_| self.claude).map(|home| self.seen(home)) {
             self.names(&home.join(".claude"), NAMES, Level::User, refuses);
             self.rules_in(&home.join(".claude/rules"), &self.root.clone(), Level::User, refuses);
         }
@@ -589,26 +609,26 @@ impl Reader {
         if !self.folders.insert(folder.into()) {
             return;
         }
-        // Work in the home folder: its `.claude` is the person's own and was read already.
-        self.names(folder, NAMES, Level::Project, refuses);
-        self.names(&folder.join(".blinkcode"), NAMES, Level::Project, refuses);
-        self.rules_in(&folder.join(".blinkcode/rules"), folder, Level::Project, refuses);
+        // Work in the home folder: what lies there is the person's own, and its `.claude` was read already.
+        let is_persons = self.persons.iter().any(|own| own == folder);
+        let level_of = |usual| if is_persons { Level::User } else { usual };
+        let level = level_of(Level::Project);
+        self.names(folder, NAMES, level, refuses);
+        self.names(&folder.join(".blinkcode"), NAMES, level, refuses);
+        self.rules_in(&folder.join(".blinkcode/rules"), folder, level, refuses);
         if self.claude {
-            self.names(&folder.join(".claude"), NAMES, Level::Project, refuses);
-            self.rules_in(&folder.join(".claude/rules"), folder, Level::Project, refuses);
+            self.names(&folder.join(".claude"), NAMES, level, refuses);
+            self.rules_in(&folder.join(".claude/rules"), folder, level, refuses);
         }
-        self.names(folder, LOCAL_NAMES, Level::ProjectLocal, refuses);
+        self.names(folder, LOCAL_NAMES, level_of(Level::ProjectLocal), refuses);
         // Git ignores the person's own files, so a new worktree lacks them. The main folder's count
         // there, one by one, as long as the worktree has none.
         if self.main != self.root
             && let Ok(inside) = folder.strip_prefix(&self.root)
         {
             let main = self.main.join(inside);
-            let missing: Vec<&str> = LOCAL_NAMES
-                .iter()
-                .copied()
-                .filter(|name| std::fs::symlink_metadata(folder.join(name)).is_err())
-                .collect();
+            let missing: Vec<&str> =
+                LOCAL_NAMES.iter().copied().filter(|name| !files::is_there(&folder.join(name))).collect();
             self.names(&main, &missing, Level::ProjectLocal, refuses);
         }
     }
@@ -619,7 +639,7 @@ impl Reader {
         }
         for name in names {
             let path = folder.join(name);
-            let stamp = std::fs::symlink_metadata(&path).ok();
+            let stamp = std::fs::symlink_metadata(&path).ok().filter(|_| files::is_there(&path));
             if stamp.is_none() {
                 self.stamps.push((path, None));
                 continue;
@@ -677,9 +697,8 @@ impl Reader {
                 }));
             }
         }
-        entry.notes.extend(
-            check.problems.iter().map(|problem| format!("Line {}: {}", problem.origin.line, problem.message)),
-        );
+        let wrong = check.problems.iter().filter(|problem| problem.severity != Severity::Hint);
+        entry.notes.extend(wrong.map(|problem| format!("Line {}: {}", problem.origin.line, problem.message)));
         entry.text = body;
         if !asked || entry.state != InstructionState::Loaded {
             return;
@@ -888,7 +907,7 @@ impl Reader {
         if content.is_cut() {
             let (shown, all) = (size(bytes.len() as u64), size(content.length));
             entry.notes.push(format!(
-                "Only the first {shown} of {all} are used. Shorten it, or raise `instructions.maxFileBytes`."
+                "{CUT}{shown} of {all} are used. Shorten it, or raise `instructions.maxFileBytes`."
             ));
             let _ = write!(
                 body,
@@ -1251,7 +1270,7 @@ fn walk(folder: &Path, depth: usize, seen: &mut HashSet<PathBuf>, found: &mut Ve
             if depth > 1 {
                 walk(&path, depth - 1, seen, found);
             }
-        } else if name.ends_with(".md") && nearest(&name, ["README.md"].into_iter()).is_none() {
+        } else if name.ends_with(".md") && !name.eq_ignore_ascii_case("README.md") {
             found.push(path);
         }
     }

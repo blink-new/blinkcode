@@ -5,7 +5,6 @@ use std::{
     collections::HashSet,
     process::Stdio,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
 };
 
 use blinkcode_testkit::{FakeModel, Reply};
@@ -15,7 +14,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
 };
 
-use super::{MODEL, Stage, last_text, said, text_of};
+use super::{HANGS, MODEL, Stage, last_text, said, text_of};
 
 /// The first words of the request for a summary.
 pub const WANTS_SUMMARY: &str = "This conversation is getting too long";
@@ -255,6 +254,8 @@ pub struct Person {
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     pub events: Vec<Value>,
+    /// What it wrote to standard error so far.
+    pub said: Arc<Mutex<String>>,
 }
 
 impl Person {
@@ -263,7 +264,16 @@ impl Person {
         all.extend(args);
         let mut child = stage.command(&all).stdin(Stdio::piped()).spawn().unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { stdin: child.stdin.take().unwrap(), child, lines, events: Vec::new() }
+        let said = Arc::new(Mutex::new(String::new()));
+        let (mut errors, all) = (BufReader::new(child.stderr.take().unwrap()).lines(), Arc::clone(&said));
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = errors.next_line().await {
+                let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+                all.push_str(&line);
+                all.push('\n');
+            }
+        });
+        Self { stdin: child.stdin.take().unwrap(), child, lines, events: Vec::new(), said }
     }
 
     pub async fn send(&mut self, line: &str) {
@@ -274,9 +284,9 @@ impl Person {
     pub async fn wait(&mut self, what: &str, fits: impl Fn(&Value) -> bool) -> Value {
         loop {
             // It only ends a test that would go on for ever: a long turn says something all the time.
-            let line = match tokio::time::timeout(Duration::from_secs(20), self.lines.next_line()).await {
+            let line = match tokio::time::timeout(HANGS, self.lines.next_line()).await {
                 Ok(line) => line.unwrap(),
-                Err(_) => panic!("20 s of silence before {what}: {:?}", self.errors()),
+                Err(_) => panic!("silence before {what}: {:?}", self.errors()),
             };
             let Some(line) = line else {
                 panic!("the program ended before {what}: {:?}", self.errors());

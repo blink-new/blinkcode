@@ -133,6 +133,8 @@ pub enum Severity {
     Hint,
     /// Something was left out.
     Warning,
+    /// What was left out was meant to refuse something. All else works as usual.
+    Gap,
     /// Something that protects the person could not be read. See [`crate::Config::cautious`].
     Unsafe,
 }

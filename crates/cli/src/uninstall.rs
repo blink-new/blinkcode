@@ -31,13 +31,15 @@ const SETTINGS: [&str; 10] = [
     "output-styles",
     ".blinkcode.lock",
 ];
-const DATA: [&str; 19] = [
+const DATA: [&str; 23] = [
     "sessions",
     "changes",
     "outputs",
     "cache",
     "logs",
     "history.jsonl",
+    "seen-settings.json",
+    "skills-used.json",
     "spending.json",
     "company-rules.json",
     "memory",
@@ -45,6 +47,9 @@ const DATA: [&str; 19] = [
     "locks",
     "trust.json",
     "takeovers.json",
+    // Written by versions before 0.1.2.
+    "setup-told.json",
+    "told-plan-credits",
     ".takeovers.lock",
     "dare",
     // What was said yes to, to show what changed since.

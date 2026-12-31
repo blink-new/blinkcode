@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use blinkcode_testkit::{Key, Reply, Terminal, TerminalOptions};
@@ -108,7 +108,7 @@ impl Computer {
     /// Windows deletes a program only once it has ended.
     fn program_goes(&self) {
         let folder = self.program().parent().unwrap().to_owned();
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + blinkcode_testkit::HANGS;
         while fs::read_dir(&folder).unwrap().count() > 0 {
             assert!(
                 Instant::now() < end,

@@ -80,10 +80,13 @@ pub enum Message {
         change: String,
     },
     Status(Vec<(String, String)>),
+    Hooks(Vec<(String, String)>),
     /// What the project would run, and may not yet.
     Held(HeldBack),
     /// Do walls hold the commands of the agent?
     Sandbox(bool),
+    /// The same, because the person asked.
+    HeldNow(Option<HeldBack>),
     PullRequest(Option<PullRequest>),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),

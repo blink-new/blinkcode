@@ -22,15 +22,6 @@ use tokio::{
 };
 use url::Url;
 
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
-
 async fn servers(stage: &Stage) -> Vec<Value> {
     let listed = stage.run(&["mcp", "list", "--json"]).await;
     assert_eq!(listed.code, Some(0), "{}", listed.stderr);
@@ -203,7 +194,7 @@ async fn finished(mut child: Child, mut said: Lines<BufReader<ChildStderr>>) -> 
         assert!(child.wait().await.unwrap().success(), "{rest}");
         (result, rest)
     };
-    tokio::time::timeout(Duration::from_secs(20), ends).await.expect("the sign-in ends within 20 s")
+    tokio::time::timeout(HANGS, ends).await.expect("the sign-in ends")
 }
 
 /// F-0336, F-0337
@@ -269,7 +260,7 @@ impl Keychain {
             .spawn()
             .ok()?;
         let mut said = BufReader::new(session.stdout.take().unwrap()).lines();
-        let bus = tokio::time::timeout(Duration::from_secs(20), said.next_line()).await;
+        let bus = tokio::time::timeout(HANGS, said.next_line()).await;
         let bus = bus.expect("the keychain of GNOME starts").unwrap()?;
         Some(Self::Gnome { bus, _session: Box::new(session) })
     }
