@@ -363,15 +363,9 @@ impl Server {
             let _place = self.shared.places.acquire().await;
             let gate = Gatekeeper::new(&self.shared.settings, &self.entry);
             let work = async {
-                let connection = Connection::open(
-                    &self.entry.name,
-                    config,
-                    &gate,
-                    &self.shared.context,
-                    memory.era,
-                    &clues,
-                )
-                .await?;
+                let connection =
+                    Connection::open(&self.entry, config, &gate, &self.shared.context, memory.era, &clues)
+                        .await?;
                 let connection = Arc::new(connection);
                 match connection.list().await {
                     Ok(listing) => Ok((connection, listing)),
@@ -498,7 +492,7 @@ impl Server {
             return Err(failed("it is a program on this machine, which has no sign-in".into()));
         };
         let context = &self.shared.context;
-        let variables = context.variables_of(&self.entry.name, &config.transport).await.map_err(failed)?;
+        let variables = context.variables_of(&self.entry, &config.transport).await.map_err(failed)?;
         let url = variables.fill(&remote.url).map_err(failed)?;
         let url = url::Url::parse(&url).map_err(|_| failed("its address is not a web address".into()))?;
         let secret = remote.oauth.client_secret.as_deref();

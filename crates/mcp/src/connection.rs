@@ -27,7 +27,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Host, Launch, Refusal, ServerConfig, Transport,
+    Host, Launch, Refusal, ServerConfig, ServerEntry, Transport,
     client::{Client, Progress},
     keys::Keys,
     offer::{Listing, MAX_OTHERS, MAX_TOOLS},
@@ -75,8 +75,12 @@ pub(crate) struct Context {
 
 impl Context {
     /// The variables with the keys of this server, read for each start and not remembered.
-    pub(crate) async fn variables_of(&self, name: &str, transport: &Transport) -> Result<Variables, String> {
-        let keys = Keys::new(self.tokens.place.clone()).read(name, transport).await?;
+    pub(crate) async fn variables_of(
+        &self,
+        entry: &ServerEntry,
+        transport: &Transport,
+    ) -> Result<Variables, String> {
+        let keys = Keys::new(self.tokens.place.clone()).read(entry, transport).await?;
         Ok(Variables { keys, ..Variables::clone(&self.variables) })
     }
 
@@ -157,14 +161,15 @@ pub(crate) enum CallError {
 impl Connection {
     /// Start the server and agree on a version. The caller limits the time.
     pub(crate) async fn open(
-        name: &str,
+        entry: &ServerEntry,
         config: &ServerConfig,
         gate: &Gatekeeper,
         context: &Context,
         era: Option<Era>,
         clues: &Clues,
     ) -> Result<Self, Failure> {
-        let variables = &context.variables_of(name, &config.transport).await?;
+        let name = entry.name.as_str();
+        let variables = &context.variables_of(entry, &config.transport).await?;
         let remote = match &config.transport {
             Transport::Stdio(launch) => {
                 return Self::open_program(name, launch, gate, context, variables, era, clues).await;

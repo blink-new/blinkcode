@@ -71,6 +71,13 @@ impl ServerFiles {
         self.read().waiting.clone()
     }
 
+    /// Every entry of this name without a yes, also when another one is used in its place.
+    fn held(&self, name: &str) -> Vec<HeldBack> {
+        let read = self.read();
+        let held = read.config.held_back().iter();
+        held.filter(|held| held.kind == "mcpServers" && held.name == name).cloned().collect()
+    }
+
     /// Each entry of this name in the settings files, strongest first.
     fn places(&self, name: &str) -> Vec<Candidate> {
         self.read().config.explain_at(&["mcpServers", name])
@@ -167,9 +174,8 @@ impl Settings for ServerFiles {
             _ => Level::User,
         };
         let file = self.read().config.file_of(level).unwrap_or_default();
-        let waiting = self.waiting().into_iter().filter(|question| question.name == name);
         let places = self.places(name).into_iter().map(|place| place.origin);
-        let mut places = places.chain(waiting.map(|question| question.origin));
+        let mut places = places.chain(self.held(name).into_iter().map(|held| held.origin));
         if let Some(place) = places.find(|place| place.level == level) {
             let there = place.file.display();
             if definition.is_some() {

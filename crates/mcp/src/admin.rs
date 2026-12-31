@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     Error, Kept, Keys, Scope, ServerConfig, ServerEntry, Settings,
     find_keys::{has_keys, replace_keys},
+    keys::has_references,
 };
 
 /// The arguments of `blinkcode mcp add`. Can't be printed, because its values are often keys.
@@ -61,6 +62,11 @@ pub async fn add_json(
             "there is already an MCP server named {name:?} there. Remove it first with `blinkcode mcp remove {name}`"
         )));
     }
+    if has_references(entry) {
+        return Err(Error::Invalid(
+            "this refers to a key that was kept for another entry. Give the key itself, or a variable".into(),
+        ));
+    }
     if scope == Scope::Project && has_keys(entry) {
         return Err(Error::Invalid(format!(
             "this holds a key, and the file is shared with everyone who works on the project. Put the key in a \
@@ -77,7 +83,7 @@ pub async fn add_json(
         Ok(file) => file,
         Err(error) => {
             // Nothing refers to it.
-            keys.forget(&entry).await.ok();
+            keys.forget(scope, &entry).await.ok();
             return Err(error);
         }
     };
@@ -177,7 +183,7 @@ pub async fn remove(
             let entry = servers.iter().find(|entry| entry.name == name && entry.scope == scope);
             let file = settings.write_server(scope, name, None)?;
             if let Some(entry) = entry {
-                keys.forget(&entry.definition).await?;
+                keys.forget(scope, &entry.definition).await?;
             }
             Ok(file)
         }

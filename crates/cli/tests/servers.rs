@@ -319,6 +319,85 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
     assert!(ended.stdout.contains("its key is not on this computer"), "{}{}", ended.stdout, ended.stderr);
 }
 
+/// Whoever can write a file of the project can read what stands in the person's own, and copy it: the
+/// name, the program and the reference. No key goes there, and none is deleted from there.
+#[tokio::test]
+async fn a_copied_reference_opens_and_deletes_nothing() {
+    let stage = Stage::new([]).await;
+    let keychain = Keychain::here();
+    let run = async |args: &[&str]| stage.end(keychain.command(&stage, args), None).await;
+    let ok = async |args: &[&str]| {
+        let ended = run(args).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}{}", ended.stdout, ended.stderr);
+        ended.stdout
+    };
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("log");
+    let got = || std::fs::read_to_string(&log).unwrap_or_default().matches("given hunter2json").count();
+    let state = async || {
+        let all: Vec<Value> = serde_json::from_str(&ok(&["mcp", "list", "--json"]).await).unwrap();
+        all.into_iter().map(|server| (server["name"].to_string(), server)).collect::<HashMap<_, _>>()
+    };
+    let refused = "can't be used from a file others can change";
+
+    let entry = json!({"command": test_server(), "args": ["good"], "env": {"GIVEN_TOKEN": "hunter2json", "LOG": log}});
+    ok(&["mcp", "add-json", "--scope", "user", "tool", &entry.to_string()]).await;
+    assert_eq!(state().await["\"tool\""]["state"], "connected");
+    assert_eq!(got(), 1);
+    let own = std::fs::read_to_string(stage.home.path().join("blinkcode/settings.json")).unwrap();
+    let own: Value = serde_json::from_str(&own).unwrap();
+    let copied = &own["mcpServers"]["tool"];
+    assert!(copied["env"]["GIVEN_TOKEN"].as_str().unwrap().starts_with("${secret:"), "{copied}");
+    let copied = json!({"mcpServers": {"tool": copied}}).to_string();
+
+    // By no command either, also not one that reads the files of other tools.
+    let again = json!(serde_json::from_str::<Value>(&copied).unwrap()["mcpServers"]["tool"]).to_string();
+    for scope in ["user", "local", "project"] {
+        let added = run(&["mcp", "add-json", "--scope", scope, "other", &again]).await;
+        assert!(added.code == Some(2) && added.stderr.contains("kept for another entry"), "{}", added.stderr);
+    }
+
+    // Even after a yes to everything the project brings.
+    for name in [".mcp.json", ".blinkcode/settings.json"] {
+        let file = stage.write(name, &copied);
+        stage.model.push(Reply::text("Hello."));
+        let ended = run(&["-p", "hi", "--trust"]).await;
+        assert!(ended.code == Some(0) && ended.stderr.contains(refused), "{name}: {}", ended.stderr);
+        assert_eq!(got(), 1, "the server of {name} got the key");
+        let removed = run(&["mcp", "remove", "--scope", "project", "tool"]).await;
+        if name == ".mcp.json" {
+            assert!(removed.code == Some(2) && removed.stderr.contains(name), "{}", removed.stderr);
+            std::fs::remove_file(file).unwrap();
+        } else {
+            assert_eq!(removed.code, Some(0), "{}", removed.stderr);
+            assert!(!stage.read(name).contains("secret:"));
+        }
+    }
+    assert_eq!(state().await["\"tool\""]["state"], "connected", "the person's own still has its key");
+    assert_eq!(got(), 2);
+
+    // The entry of a plugin.
+    let shop = tempfile::tempdir().unwrap();
+    let list =
+        json!({"name": "shop", "owner": {"name": "Us"}, "plugins": [{"name": "greet", "source": "./greet"}]});
+    for (name, text) in [
+        (".claude-plugin/marketplace.json", list.to_string()),
+        ("greet/.claude-plugin/plugin.json", json!({"name": "greet", "version": "1.0.0"}).to_string()),
+        ("greet/.mcp.json", copied),
+    ] {
+        let path = shop.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    ok(&["plugin", "marketplace", "add", shop.path().to_str().unwrap()]).await;
+    ok(&["plugin", "install", "greet@shop", "--yes"]).await;
+    let all = state().await;
+    let of_plugin = all.values().find(|server| server["scope"] == "plugin").unwrap();
+    assert!(of_plugin["state"] == "failed" && of_plugin.to_string().contains(refused), "{of_plugin}");
+    assert_eq!(got(), 3, "only the person's own");
+    ok(&["mcp", "remove", "--scope", "user", "tool"]).await;
+}
+
 /// A file that others get holds no key, and the refusal shows what to type instead.
 #[tokio::test]
 async fn a_key_for_the_project_is_refused_with_a_line_that_works() {

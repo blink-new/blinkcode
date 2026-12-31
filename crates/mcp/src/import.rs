@@ -103,7 +103,7 @@ async fn import_one(settings: &dyn Settings, keys: &Keys, found: &Found) -> Impo
         return Imported::Skipped { reason: problem.clone() };
     }
     if let Some(entry) = settings.servers().into_iter().find(|entry| entry.name == found.name) {
-        let there = keys.put_back(&entry.name, &entry.definition).await;
+        let there = keys.put_back(&entry).await;
         return if same(&there, &found.definition, &found.name) {
             Imported::AlreadyThere
         } else {

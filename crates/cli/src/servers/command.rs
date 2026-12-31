@@ -189,19 +189,27 @@ pub fn run(arguments: Arguments) -> Exit {
             Command::Remove { name, scope } => {
                 // First, because afterwards nobody knows its address. No sign-in is no problem.
                 sign_out(&files, &name).await.ok();
-                let waiting = files.waiting().into_iter().find(|held| held.name == name);
+                let scope = scope.map(Scope::from);
+                let waiting = match scope {
+                    None => files.waiting().into_iter().find(|held| held.name == name),
+                    Some(_) => files
+                        .held(&name)
+                        .into_iter()
+                        .find(|held| Some(super::scope(held.origin.level)) == scope),
+                };
                 let file = match waiting {
                     // Nobody has to say yes to a server to get rid of it.
                     Some(held) => {
                         let level = held.origin.level;
+                        let scope = super::scope(level);
                         let entry = files.places(&name).into_iter().find(|place| place.origin.level == level);
-                        let file = files.write_server(super::scope(level), &name, None).map_err(refused)?;
+                        let file = files.write_server(scope, &name, None).map_err(refused)?;
                         match entry {
-                            Some(entry) => keys.forget(&entry.value).await.map(|()| file),
+                            Some(entry) => keys.forget(scope, &entry.value).await.map(|()| file),
                             None => Ok(file),
                         }
                     }
-                    None => blinkcode_mcp::remove(&*files, &keys, scope.map(Scope::from), &name).await,
+                    None => blinkcode_mcp::remove(&*files, &keys, scope, &name).await,
                 };
                 let file = file.map_err(refused)?;
                 out::line(&format!("Removed {name} from {}.", file.display()));

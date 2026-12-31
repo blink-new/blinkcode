@@ -27,7 +27,7 @@ use tokio::{
 
 const SHARED: &str = "blnk_ak_1111111111111111one1";
 const PROVIDER: &str = "sk-of-another-provider-0123456789";
-const HEADER: &str = "Bearer of-a-server-0123456789";
+const HEADER: &str = "of-a-server-0123456789";
 const TYPED: &str = "typed by the person 0123456789";
 /// At the end of each token that the scripted sign-in server gives out.
 const TOKEN: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -86,7 +86,7 @@ async fn write_every_key(stage: &Stage, layout: &[(&str, &str)]) {
     };
     run(&["login", "--with-key"], SHARED).await;
     run(&["login", "openai", "--with-key", "--in-file"], PROVIDER).await;
-    let header = format!("Authorization: {HEADER}");
+    let header = format!("Authorization: Bearer {HEADER}");
     run(&["mcp", "add", "--scope", "user", "docs", "https://example.invalid/mcp", "-H", &header], "").await;
     run(&["-p", TYPED], "").await;
     if cfg!(target_os = "linux") {

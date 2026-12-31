@@ -9,7 +9,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::{
-    Error, Kept, SecretPlace, Transport,
+    Error, Kept, Scope, SecretPlace, ServerConfig, ServerEntry, Transport,
     find_keys::replace_keys,
     variables::{Piece, pieces},
 };
@@ -61,8 +61,11 @@ impl Keys {
         Ok(Some((entry, kept)))
     }
 
-    /// Forgets the keys this entry refers to.
-    pub async fn forget(&self, definition: &Value) -> Result<(), Error> {
+    /// Forgets the keys this entry refers to. One of a file that others can change has none of its own.
+    pub async fn forget(&self, scope: Scope, definition: &Value) -> Result<(), Error> {
+        if !scope.may_have_keys() {
+            return Ok(());
+        }
         for id in ids_in(definition) {
             let gone = self.0.forget(&account(&id)).await;
             gone.map_err(|reason| Error::Settings(format!("its key is still there: {reason}")))?;
@@ -71,10 +74,10 @@ impl Keys {
     }
 
     /// The keys of an entry, by what `${secret:…}` calls them. Only for the server they were given
-    /// for: an entry that leads somewhere else gets none.
+    /// for, and only from the person's own files: an entry that leads somewhere else gets none.
     pub(crate) async fn read(
         &self,
-        name: &str,
+        entry: &ServerEntry,
         transport: &Transport,
     ) -> Result<BTreeMap<String, String>, String> {
         let mut texts: Vec<&str> = Vec::new();
@@ -95,6 +98,9 @@ impl Keys {
         let mut ids: Vec<String> = texts.into_iter().flat_map(ids_of).collect();
         ids.sort();
         ids.dedup();
+        if !ids.is_empty() && !entry.scope.may_have_keys() {
+            return Err("a key can't be used from a file others can change. Add the server again".into());
+        }
         let mut keys = BTreeMap::new();
         for id in ids {
             let secret = self.0.read(&account(&id)).await;
@@ -103,7 +109,7 @@ impl Keys {
             let Some(record) = record else {
                 return Err("its key is not on this computer. Add the server again".into());
             };
-            if (&*record.server, &record.home) != (name, &home) {
+            if (&*record.server, &record.home) != (&*entry.name, &home) {
                 return Err("its key was given for another address or program. Add the server again".into());
             }
             let values = record.values.into_iter().enumerate();
@@ -113,9 +119,10 @@ impl Keys {
     }
 
     /// An entry as it was before its keys were put away. As it is when they can't be read.
-    pub(crate) async fn put_back(&self, name: &str, definition: &Value) -> Value {
-        let Ok(config) = crate::ServerConfig::parse(name, definition) else { return definition.clone() };
-        let keys = self.read(name, &config.transport).await.unwrap_or_default();
+    pub(crate) async fn put_back(&self, entry: &ServerEntry) -> Value {
+        let definition = &entry.definition;
+        let Ok(config) = ServerConfig::parse(&entry.name, definition) else { return definition.clone() };
+        let keys = self.read(entry, &config.transport).await.unwrap_or_default();
         change_texts(definition, &mut |text| {
             let put = |text: String, (name, key): (&String, &String)| {
                 text.replace(&format!("${{secret:{name}}}"), key)
@@ -127,6 +134,16 @@ impl Keys {
 
 fn account(id: &str) -> String {
     format!("mcp-key-{id}")
+}
+
+/// Whether an entry was written with a reference, which only we do.
+pub(crate) fn has_references(definition: &Value) -> bool {
+    let mut has = false;
+    change_texts(definition, &mut |text| {
+        has |= pieces(text).iter().any(|piece| matches!(piece, Piece::Key(_)));
+        String::new()
+    });
+    has
 }
 
 fn ids_of(text: &str) -> Vec<String> {

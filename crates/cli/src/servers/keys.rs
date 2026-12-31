@@ -96,7 +96,7 @@ pub async fn put_away(mut config: Config, say: impl Fn(String)) -> Config {
                 say(format!("The key of the MCP server {server} was moved out of {file}. {}", place(&kept)));
             }
             Err(error) => {
-                keys.forget(&entry).await.ok();
+                keys.forget(super::scope(level), &entry).await.ok();
                 say(format!(
                     "The key of the MCP server {server} lies open in {file}, which could not be changed: {error}"
                 ));
