@@ -240,7 +240,7 @@ fn play(app: App, events: Vec<Event>, arguments: &Arguments) -> Result<ExitCode,
         if arguments.plain { run_plain(&inbox, Vec::new(), send) } else { run(app, &setup, &inbox, send) };
     match ended.map_err(|error| error.to_string())? {
         Ended::Left => Ok(ExitCode::SUCCESS),
-        Ended::Switched(session) => {
+        Ended::Switched { session, .. } => {
             // Nothing is left to do when even this can't be written.
             let _ = writeln!(std::io::stdout(), "switched to {}", session.as_deref().unwrap_or("a new one"));
             Ok(ExitCode::SUCCESS)

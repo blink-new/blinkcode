@@ -31,6 +31,7 @@ impl App {
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),
+            Input::Burst(text) => self.burst(&text),
             Input::Mouse(mouse) => self.mouse(mouse),
             // Told again, it is no news, and nobody did anything.
             Input::Focus(is_front) if self.is_in_front == Some(is_front) => {}
@@ -116,6 +117,24 @@ impl App {
         }
     }
 
+    /// In the prompt they are a paste. A list to look something up in has one line, so there they were typed:
+    /// Enter ends the first of them, and the rest belongs to whatever has the keyboard then. Nothing of it is
+    /// lost, and nothing of it answers a question.
+    fn burst(&mut self, text: &str) {
+        let has_one_line = self.agent_list.is_some() && self.questions.is_empty();
+        let (line, rest) = match text.split_once('\n') {
+            Some(_) if !has_one_line => return self.paste(text),
+            Some((line, rest)) => (line, Some(rest)),
+            None => (text, None),
+        };
+        let press = |code| Key { burst: true, ..Key::new(code) };
+        line.chars().for_each(|letter| self.key(press(Code::Char(letter))));
+        if let Some(rest) = rest {
+            self.key(press(Code::Enter));
+            self.burst(rest);
+        }
+    }
+
     /// A paste is always text. It opens no list, runs no command and answers nothing.
     fn paste(&mut self, text: &str) {
         if self.questions.is_armed()
@@ -130,6 +149,9 @@ impl App {
         }
         if let Some(words) = self.questions.words() {
             return words.paste(text);
+        }
+        if self.agent_list.is_some() && self.questions.is_empty() {
+            return self.look_for_agents(text);
         }
         self.reading = None;
         self.shortcuts.forget_waiting();

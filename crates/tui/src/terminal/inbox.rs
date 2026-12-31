@@ -276,8 +276,8 @@ impl Inbox {
         batch.events = events;
     }
 
-    /// Wait until the terminal has answered its last question, throwing away what comes before.
-    pub(super) fn wait_for_last_answer(&self, most: Duration) {
+    /// Wait until the terminal has answered its last question. Gives what came before that.
+    pub(super) fn wait_for_last_answer(&self, most: Duration) -> Vec<u8> {
         let deadline = Instant::now() + most;
         let mut seen = Vec::new();
         while let Some(left) = deadline.checked_duration_since(Instant::now()) {
@@ -287,10 +287,18 @@ impl Inbox {
                 part.starts_with(b"\x1b[?")
                     && part[3..].iter().find(|byte| byte.is_ascii_alphabetic()) == Some(&b'c')
             };
-            if (0..seen.len()).any(|at| is_answer(&seen[at..])) {
-                return;
+            if let Some(at) = (0..seen.len()).find(|at| is_answer(&seen[*at..])) {
+                let length = seen[at + 3..].iter().position(u8::is_ascii_alphabetic).map_or(0, |end| end + 1);
+                seen.drain(at..at + 3 + length);
+                break;
             }
         }
+        seen
+    }
+
+    /// What was typed and nobody has read.
+    pub(super) fn take_bytes(&self) -> Vec<u8> {
+        std::mem::take(&mut self.lock().bytes).concat()
     }
 
     fn lock(&self) -> MutexGuard<'_, Batch> {

@@ -127,11 +127,11 @@ impl Setup {
 pub enum Ended {
     /// The person left, or the engine closed the inbox.
     Left,
-    /// The person wants to go on with that session, or to begin a new one.
-    Switched(Option<String>),
+    /// The person wants to go on with that session, or to begin a new one. What they wrote since comes along.
+    Switched { session: Option<String>, draft: Words },
     /// Go on with the same session on another model. The draft comes along, and `goes_on` says that
     /// the last prompt still waits for its answer.
-    Elsewhere { draft: String, goes_on: bool },
+    Elsewhere { draft: Words, goes_on: bool },
     /// The program was told to end. Save, then call [`end_by`].
     Signal(i32),
     /// The window is gone.
@@ -142,6 +142,9 @@ fn elsewhere(app: &App) -> Ended {
     let (draft, goes_on) = app.left_behind();
     Ended::Elsewhere { draft, goes_on }
 }
+
+/// Typed while one session ended, and not read yet by the next.
+static TYPED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// End the program the way this signal would have.
 pub fn end_by(signal: i32) -> ! {
@@ -160,6 +163,10 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         kind => kind,
     };
     modes::leave_out_mouse(setup.no_mouse);
+    let typed = std::mem::take(&mut *TYPED.lock().unwrap_or_else(PoisonError::into_inner));
+    if !typed.is_empty() {
+        inbox.bytes(&typed);
+    }
     let system = system::System::open(kind, setup.log.as_deref(), inbox)?;
     let (cols, rows) = system.size();
     if kind == Kind::Inline {
@@ -217,7 +224,12 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         let _ = system::write_all(small::FORGET_ALL);
     }
     window.writer.stop();
-    system.close(inbox);
+    let goes_on = matches!(result, Ok(Ended::Switched { .. } | Ended::Elsewhere { .. }));
+    let mut typed = window.parser.take_rest();
+    typed.extend(system.close(inbox, goes_on));
+    if goes_on {
+        *TYPED.lock().unwrap_or_else(PoisonError::into_inner) = typed;
+    }
     window.saver.finish();
     result
 }
@@ -370,7 +382,10 @@ impl Window<'_> {
             for effect in app.take_effects() {
                 match effect {
                     Effect::Quit => return Ok(Ended::Left),
-                    Effect::Switch(session) => return Ok(Ended::Switched(session)),
+                    Effect::Switch(session) => {
+                        let (draft, _) = app.left_behind();
+                        return Ok(Ended::Switched { session, draft });
+                    }
                     Effect::FindSessions { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {

@@ -131,7 +131,7 @@ impl Connect {
     pub fn input(&mut self, input: Input, now: u64) -> Option<Picked> {
         match input {
             Input::Key(key) => self.press(key, now),
-            Input::Paste(text) => {
+            Input::Paste(text) | Input::Burst(text) => {
                 (self.key, self.number, self.pasted_at) = (None, None, Some(now));
                 let is_one = self.page.key.is_some() && !text.trim().is_empty();
                 is_one.then(|| Picked::Key(Secret::new(text)))

@@ -68,6 +68,15 @@ impl App {
         }
     }
 
+    /// A paste looks for an agent as typing does. The prompt behind the list isn't there to be seen.
+    pub(super) fn look_for_agents(&mut self, text: &str) {
+        let waiting = self.questions.agents();
+        if let Some(list) = &mut self.agent_list {
+            list.filter.type_text(text.trim().lines().next().unwrap_or_default());
+            self.agents.step(list, &waiting, 0, self.now);
+        }
+    }
+
     /// All of them at once. The second press does it, and the work of the main agent goes on.
     pub(super) fn stop_all_agents(&mut self) {
         let at_work: Vec<String> = self.agents.at_work().map(str::to_owned).collect();

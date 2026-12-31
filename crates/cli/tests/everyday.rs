@@ -387,3 +387,27 @@ async fn the_pull_request_of_the_branch_is_shown_until_it_is_merged() {
     terminal.wait_for("Three.").unwrap();
     terminal.wait_until("it to go", |screen| !screen.contains("#1")).unwrap();
 }
+
+/// Somebody goes on writing while one session ends and the next begins. Every letter is in the next one, in
+/// its order.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_the_session_changes_is_in_the_next_one() {
+    let stage = Stage::new([Reply::text("One.")]).await;
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "first");
+    terminal.wait_for("One.").unwrap();
+    for pause in [0, 5, 30] {
+        terminal.type_text("/clear").unwrap();
+        terminal.wait_for_marked("/clear").unwrap();
+        terminal.press(Key::Enter).unwrap();
+        let words = "none of these words is lost on the way";
+        for word in words.split_inclusive(' ') {
+            terminal.type_text(word).unwrap();
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+        terminal.wait_for_marked(words).unwrap();
+        terminal.press(Key::Ctrl('c')).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+    }
+}

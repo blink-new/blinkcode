@@ -132,7 +132,8 @@ impl Hall {
         }
         // Nothing can be done about a terminal that is gone.
         let _ = system::write_all(&self.erased());
-        self.system.close(&self.inbox);
+        // What was pressed here was meant for a page, and not for the first prompt.
+        self.system.close(&self.inbox, false);
         self.system.hand_back();
     }
 

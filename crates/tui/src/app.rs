@@ -982,8 +982,8 @@ impl App {
 
     /// Words from a pipe wait in the prompt. Somebody else may have written them, so they stay words, also
     /// with a `!` in front.
-    pub fn begin_with(&mut self, text: &str) {
-        self.draft.put(&Words::brought(text));
+    pub fn begin_with(&mut self, words: &Words) {
+        self.draft.put(words);
     }
 
     /// What the dropped files turned out to be. `None` when they don't exist, so it was text.

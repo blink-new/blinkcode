@@ -117,7 +117,7 @@ async fn the_screen_has_the_effort_that_is_really_used() {
     terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
     // Its maker says that medium means high there.
     say(&terminal, "/model deepseek");
-    terminal.wait_for("DeepSeek V4.1 Flash 1214  high").unwrap();
+    terminal.wait_for("deepseek-v4.1-flash-1214  high").unwrap();
     say(&terminal, "two");
     terminal.wait_for("The second.").unwrap();
     let efforts: Vec<Value> =

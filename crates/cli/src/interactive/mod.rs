@@ -31,7 +31,7 @@ use blinkcode_models::Client;
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
-use blinkcode_tui::{App, CustomCommand, Ended, Entrance, Inbox, Options, Setup, end_by, run_plain};
+use blinkcode_tui::{App, CustomCommand, Ended, Entrance, Inbox, Options, Setup, Words, end_by, run_plain};
 use clap::Args;
 use effort::RealEffort;
 use folder::Folder;
@@ -102,7 +102,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     }
     // `git diff | blinkcode`: what comes through the pipe waits in the prompt.
     let piped = if std::io::stdin().is_terminal() { None } else { read_pipe(true).unwrap_or_default() };
-    let mut waits = piped.filter(|text| !text.trim().is_empty());
+    let mut waits = piped.filter(|text| !text.trim().is_empty()).map(|text| Words::brought(&text));
     let mut goes_on = false;
     loop {
         match one_session(&args, screen, &wanted, waits.take(), std::mem::take(&mut goes_on)) {
@@ -113,9 +113,10 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
                 goes_on = waits_for_answer && args.resume.is_some();
-                waits = Some(draft).filter(|text| !text.is_empty());
+                waits = Some(draft);
             }
-            Next::Session(session) => {
+            Next::Session { session, draft } => {
+                waits = Some(draft);
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
@@ -128,12 +129,15 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
 enum Next {
     Leave(Exit),
     /// That one, or a new one.
-    Session(Option<String>),
+    Session {
+        session: Option<String>,
+        draft: Words,
+    },
     /// The same one, if anything was said in it, with another model.
     Elsewhere {
         session: Option<String>,
         model: Option<String>,
-        draft: String,
+        draft: Words,
         /// The last prompt got no answer, and is sent again.
         waits_for_answer: bool,
     },
@@ -150,7 +154,7 @@ fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
     wanted: &Wanted,
-    waits: Option<String>,
+    waits: Option<Words>,
     goes_on: bool,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -167,8 +171,8 @@ fn one_session(
         ..Options::default()
     });
     app.set_look(wanted.entrance.look.clone());
-    if let Some(text) = waits {
-        app.begin_with(&text);
+    if let Some(words) = waits {
+        app.begin_with(&words);
     }
     let mut setup = wanted.entrance.setup.clone();
     if let Ok(paths) = Paths::from_env()
@@ -322,7 +326,7 @@ fn show(
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched(session)) => return Next::Session(session),
+        Ok(Ended::Switched { session, draft }) => return Next::Session { session, draft },
         Ok(Ended::Elsewhere { draft, goes_on }) => {
             let model = paying.chosen();
             return Next::Elsewhere { session: again, model, draft, waits_for_answer: goes_on };

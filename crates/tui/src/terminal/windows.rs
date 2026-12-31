@@ -132,18 +132,23 @@ impl System {
         write_all(&self.kind.enter())
     }
 
-    pub fn close(&self, inbox: &Inbox) {
+    /// As in `unix.rs`.
+    pub fn close(&self, inbox: &Inbox, goes_on: bool) -> Vec<u8> {
         if !ACTIVE.swap(false, Ordering::SeqCst) {
-            return;
+            return Vec::new();
         }
         // Nothing can be done about a terminal that is gone.
         let _ = write_all(self.kind.leave());
         let _ = write_all(modes::LAST_QUESTION);
-        inbox.wait_for_last_answer(Duration::from_millis(50));
+        let mut typed = inbox.wait_for_last_answer(Duration::from_millis(50));
         self.pause();
-        // SAFETY: a call without pointers.
-        unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
+        typed.extend(inbox.take_bytes());
+        if !goes_on {
+            // SAFETY: a call without pointers.
+            unsafe { FlushConsoleInputBuffer(handle(STD_INPUT_HANDLE)) };
+        }
         set_before();
+        typed
     }
 
     /// After [`Self::close`]: the keys go to whoever had them before. With nobody there, Ctrl+C ends the

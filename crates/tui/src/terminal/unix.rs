@@ -132,22 +132,28 @@ impl System {
         write_all(&self.kind.enter())
     }
 
-    /// Give the terminal back for good. Key reports under way are thrown away, or the shell
-    /// would show them.
-    pub fn close(&self, inbox: &Inbox) {
+    /// Give the terminal back. For good, key reports under way are thrown away, or the shell would show them.
+    /// With `goes_on` another session takes it next: then what was typed meanwhile comes back from here, or
+    /// stays where that one will read it.
+    pub fn close(&self, inbox: &Inbox, goes_on: bool) -> Vec<u8> {
         if !ACTIVE.swap(false, Ordering::SeqCst) {
-            return;
+            return Vec::new();
         }
         write_leave();
+        let mut typed = Vec::new();
         if self.kind.is_modern() {
             // Nothing can be done about a terminal that is gone.
             let _ = write_all(modes::LAST_QUESTION);
-            inbox.wait_for_last_answer(Duration::from_millis(50));
+            typed = inbox.wait_for_last_answer(Duration::from_millis(50));
         }
         self.pause();
-        // SAFETY: a plain call on our own descriptor.
-        unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
+        typed.extend(inbox.take_bytes());
+        if !goes_on {
+            // SAFETY: a plain call on our own descriptor.
+            unsafe { libc::tcflush(INPUT.load(Ordering::SeqCst), libc::TCIFLUSH) };
+        }
         set_before();
+        typed
     }
 
     /// After [`Self::close`]: signals and orders go to whoever had the terminal before. With nobody there, a

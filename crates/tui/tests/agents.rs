@@ -275,3 +275,22 @@ fn a_notice_says_who_still_works() {
     assert_eq!(notices(&mut person), ["Done after 9.0s"]);
     assert!(!person.app.title().contains("working"), "{}", person.app.title());
 }
+
+/// On a slow line a word, Enter and the words after it arrive at once. They belong to the agent that Enter
+/// opened, and neither they nor a paste go to a prompt that nobody sees.
+#[test]
+fn words_behind_an_enter_reach_the_agent_they_were_typed_for() {
+    let mut person = Person::with_agents(5);
+    person.types("my draft");
+    person.ctrl('t');
+    person.app.input(Input::Burst("agent 2\nbe brief".into()));
+    let screen = person.screen();
+    assert!(screen.marks("be brief") && !screen.contains("my draft"), "{screen}");
+    assert_eq!(person.sent(), []);
+    person.ctrl('t');
+    person.app.input(Input::Paste("agent 4\n".into()));
+    let screen = person.screen();
+    assert!(screen.marks("agent 4") && !screen.contains("agent 3 "), "{screen}");
+    assert!(person.press(Code::Enter).contains("Tell agent 4 something"));
+    assert!(person.press(Code::Escape).marks("my draft"));
+}
