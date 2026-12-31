@@ -7,7 +7,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, SessionWish};
+use blinkcode_tui::{Choice, Code, Effect, SessionReply, SessionWish};
 use serde_json::json;
 use support::*;
 
@@ -228,4 +228,27 @@ fn enter_takes_only_the_file_that_was_looked_for() {
     person.app.found(second, vec!["main.rs".into()], true);
     assert!(person.screen().marks("read @main.rs"), "{}", person.screen());
     assert_eq!(person.sent(), []);
+}
+
+/// The way into another session takes a moment. Whatever was begun in it goes on.
+#[test]
+fn another_session_never_interrupts_what_was_begun_since() {
+    let own = |kind: &str| match kind {
+        "begins" => json!({"type": "own_started", "id": "own1", "command": "make"}),
+        _ => json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 0, "output": "",
+            "duration_ms": 5}),
+    };
+    let mut person = Person::with_agents(0);
+    person.sees(None, message("assistant", "Done."));
+    person.turn_ends();
+    person.types("/fork");
+    person.press(Code::Enter);
+    assert_eq!(opened(&mut person), [SessionWish::Fork]);
+    person.sees(None, own("begins"));
+    person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
+    assert_eq!(person.sent(), []);
+    assert!(person.screen().contains("Not now"), "{}", person.screen());
+    person.sees(None, own("ends"));
+    person.app.session_replied(Ok(SessionReply::Go("ses_2".into())));
+    assert_eq!(person.sent(), [Command::Shutdown]);
 }
