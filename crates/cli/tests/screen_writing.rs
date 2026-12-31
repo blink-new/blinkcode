@@ -511,6 +511,8 @@ async fn shortcuts_of_ones_own() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/keys reset");
     wait_for_words(&terminal, "You have no keys of your own");
+    let old = std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap();
+    assert_eq!(old, kept, "pressed twice, the copy is still there");
 }
 
 /// F-0699: a link to the file of Claude Code, and OpenCode's own words. Neither is ever written to.
