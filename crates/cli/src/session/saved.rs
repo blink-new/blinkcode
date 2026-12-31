@@ -45,7 +45,10 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf) -> Result<Saved, F
     };
     let writer = match &earlier {
         None => store.create(new),
-        Some(earlier) if cli.fork_session => store.fork(earlier, ForkPoint::End, new),
+        Some(earlier) if cli.fork_session => {
+            let title = new.title.clone().or_else(|| store.name_of_copy(earlier).ok());
+            store.fork(earlier, ForkPoint::End, NewSession { title, ..new })
+        }
         Some(earlier) => store.resume(earlier),
     }
     .map_err(failed)?;
