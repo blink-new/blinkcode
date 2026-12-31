@@ -61,12 +61,15 @@ class BlinkCode(BaseInstalledAgent):
         effort: str | None = None,
         context_window: int | None = None,
         max_output_tokens: int | None = None,
+        review: bool | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
         self._binary = Path(binary)
         self._sha256 = sha256
         self._effort = effort
+        #: Whether a fresh agent looks at each change. `None` leaves that to the program.
+        self._review = review
         self._sizes = {"contextWindow": context_window, "maxOutputTokens": max_output_tokens}
 
     @staticmethod
@@ -100,7 +103,8 @@ class BlinkCode(BaseInstalledAgent):
         protocol = _PROTOCOLS[access.model_api_format or ModelApiFormat.OPENAI_CHAT_COMPLETIONS]
         provider = {"baseUrl": access.execution_base_url, "protocol": protocol, "apiKeyEnv": KEY}
         sizes = {name: size for name, size in self._sizes.items() if size}
-        return {"providers": {PROVIDER: provider}, "models": {self._model(): sizes}}
+        review = {} if self._review is None else {"review": {"auto": self._review}}
+        return {"providers": {PROVIDER: provider}, "models": {self._model(): sizes}, **review}
 
     def _model(self) -> str:
         return self.model_connection.model_id or ""

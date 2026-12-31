@@ -67,8 +67,10 @@ TERMS = (
 )
 
 
-def arms(lead: str, worker: str) -> list[Arm]:
+def arms(lead: str, worker: str, no_review: bool = False) -> list[Arm]:
     ours = harbor_job.arms()["blinkcode"]
+    if no_review:
+        ours = dataclasses.replace(ours, kwargs={**ours.kwargs, "review": False})
     return [
         dataclasses.replace(
             ours,
@@ -282,6 +284,11 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--arms", nargs="+", choices=[SWARM, ONE_WORKER, LEAD_ALONE], help="only these")
+    parser.add_argument(
+        "--no-review",
+        action="store_true",
+        help="nobody looks at the change of one agent; a swarm always does",
+    )
     parser.add_argument("--lead", default=prove.MODEL, help="plans and reviews; a name in prices.toml")
     parser.add_argument("--worker", default=prove.MODEL, help="does the parts; a name in prices.toml")
     parser.add_argument("--effort", default="high", help="of the workers' model")
@@ -303,7 +310,8 @@ def parse(arguments: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--scripted costs nothing, so it doesn't go with --spend")
     if options.spend and not (options.limit and options.hours):
         parser.error("--spend needs --limit and --hours")
-    if options.spend and options.lead == options.worker:
+    alone = {ONE_WORKER, LEAD_ALONE} & set(options.arms or (ONE_WORKER, LEAD_ALONE))
+    if options.spend and options.lead == options.worker and len(alone) == 2:
         parser.error("with one model for both, two of the three arms are the same")
     if options.scripted:
         options.limit, options.hours = options.limit or 100.0, options.hours or 2.0
@@ -332,9 +340,8 @@ def describe(options: argparse.Namespace, chosen: Sequence[Arm], tasks: Sequence
 def main(arguments: Sequence[str] | None = None) -> None:
     options = parse(arguments)
     tasks = [task for task in swarm_tasks.tasks() if not options.tasks or task.name in options.tasks]
-    chosen = [
-        arm for arm in arms(options.lead, options.worker) if not options.arms or arm.key in options.arms
-    ]
+    every = arms(options.lead, options.worker, options.no_review)
+    chosen = [arm for arm in every if not options.arms or arm.key in options.arms]
     planned = trials.plan(chosen, tasks, options.repeats)
     waiting = still_to_run(options.out, planned)
     if not (options.spend or options.scripted):
