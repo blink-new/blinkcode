@@ -7,7 +7,6 @@ use blinkcode_testkit::{
     Key, Reply, Terminal,
     look::{Marks, has_choice, is_chosen, is_idle},
 };
-use serde_json::json;
 use support::{
     person::{leave, open, say},
     *,
@@ -106,7 +105,7 @@ async fn a_goal_whose_program_was_killed_rests() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_goal_says_what_proves_it() {
-    let check = Reply::tool_calls(&[("b", "Bash", json!({"command": "sh ./run_tests.sh"}))]);
+    let check = Reply::tool_calls(&[("b", "Bash", serde_json::json!({"command": "sh ./run_tests.sh"}))]);
     let stage = Stage::new([check, Reply::text("They pass.\nGOAL: reached")]).await;
     stage.write("run_tests.sh", "echo '3 passed in 0.01s'\n");
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
