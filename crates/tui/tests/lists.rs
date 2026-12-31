@@ -105,3 +105,33 @@ fn keys_of_an_editor_change_the_words_of_a_search() {
         );
     }
 }
+
+/// 2K3: as long as a new key is waited for, that stands where the prompt was, and Esc gives it back.
+#[test]
+fn a_wait_for_a_new_key_is_seen() {
+    let mut person = Person::new();
+    person.types("/keys agents");
+    person.press(Code::Enter);
+    person.waits(60_000);
+    let waits = "Press the new key for agents";
+    assert!(person.screen().contains(waits), "{}", person.screen());
+    assert!(person.screen().contains("esc cancel"), "{}", person.screen());
+    let screen = person.types("hello");
+    assert!(screen.contains(waits) && !screen.contains("hello"), "{screen}");
+    person.waits(60_000);
+    assert!(person.screen().contains(waits), "{}", person.screen());
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains(waits), "{screen}");
+    assert!(person.types("hello").contains("hello"), "{}", person.screen());
+
+    // A question goes before it, and the key is for that.
+    person.ctrl('u');
+    person.types("/keys agents");
+    person.press(Code::Enter);
+    person.asks(None, "c1", "rm -r build");
+    person.waits(5_000);
+    person.screen();
+    person.press(Code::Escape);
+    assert!(!person.screen().contains("rm -r build"), "{}", person.screen());
+    assert!(!person.screen().contains(waits), "{}", person.screen());
+}
