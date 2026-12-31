@@ -307,8 +307,14 @@ impl App {
         if self.agent_list.is_some() {
             return self.draw_agents(screen, place, height);
         }
-        if let Some(Panel { what: What::Takeover(offer), selected, .. }) = &self.panel {
-            let armed = self.panel_is_armed() && self.draft.is_empty();
+        let armed = self.panel_is_armed() && self.draft.is_empty();
+        if let Some(Panel { what: What::Takeover(_, Some(shown)), .. }) = &mut self.panel {
+            for (at, line) in shown.rows(place.width, height).iter().enumerate() {
+                screen.put_line(place.left, at, place.right, line);
+            }
+            return;
+        }
+        if let Some(Panel { what: What::Takeover(offer, None), selected, .. }) = &self.panel {
             let (rows, mark) = takeover::rows(offer, *selected, armed, self.now, place.width);
             let top = height.saturating_sub(rows.len());
             screen.put(place.mark, top, place.left, takeover::MARK.0, takeover::MARK.1);

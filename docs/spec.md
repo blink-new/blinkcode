@@ -261,17 +261,23 @@ Commands that only read run in every mode. **Nothing leaves the sandbox without 
 
 **Sessions:** `sessions/<project>/<id>.jsonl`, one [`Event`](../crates/protocol/src/event.rs) a line, only ever added to. The first line names the format version. A half-written last line is skipped and reported; a damaged line costs only itself. Texts over 8 KB leave the line for a compressed file beside it (`<id>.big`) and are read when they are shown. Names and tags are in `<id>.meta.json`, so they can change while the session is open elsewhere. One program writes a session at a time; another can read it or fork it. SQLite holds an index for lists and search. It is made from the files, and made again in the background when it is missing or damaged; lists work meanwhile. Prompts, answers and names are searched, not thinking and not tool output. A deleted session leaves lists and search at once, and its files go after 30 days.
 
-**Sessions of other agents** are read from where they keep them (Claude Code, Codex, OpenCode) and never changed, not by one byte, also while their program runs. Bringing one in makes a session of ours with the same events as if it had happened here. What we don't know is kept as text. The offer to take over an unfinished one is worked out from its file alone: nothing is sent anywhere before the person says yes.
+**Sessions of other agents** are read from where they keep them (Claude Code, Codex, OpenCode) and never changed, not by one byte, also while their program runs. Bringing one in makes a session of ours with the same events as if it had happened here. What we don't know is kept as text.
+
+**Taking over.** At a start without a task, the last session another agent had in this very folder is offered, when it is younger than seven days and was cut off. The card is worked out from its files alone and comes after the first frame. Nothing of it is sent before Enter. `v` shows the first request word for word. Keys are taken out before anything is saved, shown or sent. Esc starts fresh, and that session isn't offered again. Its mode, permissions and trust are never taken over: what is in it is text for the model. Reasons, prices and whether the other program still has it open are said when they are known, and are called unknown when not.
 
 **Changes:** before a file is changed its old content is saved, once per content, compressed. A deleted file can't be read any more, so **the project is saved before a command that may write starts**, not after it. The first time takes as long as reading the project and happens in the background after the first frame; from then on only files whose size, time or number changed are read. Files over 64 KB are cloned where the disk can share their space (APFS, Btrfs, XFS). A command that comes before the first time is done waits for it, or the person is told that it isn't covered. After the command the project is compared, and what changed is recorded.
 
-Undo and redo move files and conversation together, or either alone. They work without Git and never touch its folder. A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
+Undo and redo move files and conversation together, or either alone. They work without Git. A file that somebody else changed since is a conflict: it stays as it is unless the person says otherwise, and even then its present content is saved first.
+
+**Work of the person during a command.** No system tells who wrote a file. So a file that changed while a command ran stays as well, and is named, when nothing speaks for the command: it was written a second or more after the start, alone, as text, and neither the command nor a list that programs keep has its name. When the terminal was in front all the time, nobody else can have written it, and nothing is asked.
+
+**Git's own folder** is not taken back: a commit stays a commit. But when a command destroys the repository, undo brings back what is missing, with every commit, branch and stash. A second copy of the folder waits for that. It shares its objects with the first by clones or hard links, so it costs almost nothing. Where the disk can do neither, only up to 100 MB are copied, and a larger repository is not covered.
 
 What a command does is covered for everything in the project, ignored files such as `.env` included, except:
 
 | Not covered | Change it with |
 |---|---|
-| Version control's own folders (`.git`) | |
+| What Git did, and the folders of other version control | |
 | Folders that can be made again (ignored, marked as a cache, or called like `node_modules`) with more than 2,000 files or 50 MB | `folder_files`, `folder_bytes`, `include` |
 | Files over 10 MB where the disk can't clone | `command_file` |
 | Files after the first 200,000 | `command_files` |

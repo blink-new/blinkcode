@@ -211,13 +211,8 @@ fn identity(path: &Path) -> Option<String> {
 /// Where the repository comes from, read from its settings without running Git. Without the
 /// name or key somebody may have put into the address.
 fn git_remote(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    let config = path.join(".git/config");
     // A pipe or an endless device in an untrusted project must not hold us up.
-    if !fs::metadata(&config).ok()?.is_file() {
-        return None;
-    }
-    fs::File::open(config).ok()?.take(1 << 20).read_to_string(&mut text).ok()?;
+    let text = String::from_utf8(crate::changes::read_some(&path.join(".git/config"), 1 << 20).ok()?).ok()?;
     let mut in_origin = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {

@@ -94,10 +94,20 @@ pub(super) fn is_open(home: &Path, id: &str) -> Option<bool> {
         if text(&about, "sessionId") == Some(id)
             && let Some(process) = about.get("pid").and_then(Value::as_i64)
         {
-            return is_running(process);
+            return is_running(process).map(|runs| runs && is_same(process, text(&about, "procStart")));
         }
     }
     Some(false)
+}
+
+/// After a crash the file stays, and the number may belong to another program by now. Linux
+/// tells when a process began, in the same clock that the file has.
+fn is_same(process: i64, began: Option<&str>) -> bool {
+    let Some(began) = began.filter(|began| began.bytes().all(|b| b.is_ascii_digit())) else { return true };
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{process}/stat")) else { return true };
+    // The name of the program, in brackets, can have spaces in it.
+    let now = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19));
+    now.is_none_or(|now| now == began)
 }
 
 #[cfg(unix)]

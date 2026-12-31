@@ -14,7 +14,7 @@ use ignore::WalkBuilder;
 use super::{changes, look, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
-    models,
+    models, presence,
     session::{BLINK, offered::offered},
 };
 
@@ -61,6 +61,10 @@ pub fn branch(path: &Path) -> Option<String> {
 }
 
 impl Host for Folder {
+    fn in_front(&self, is_front: bool) {
+        presence::TERMINAL.set(is_front);
+    }
+
     /// What the ignore files hide stays hidden, and so does `.git`. Other dotfiles are shown.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) {
         let mut piece = Vec::new();

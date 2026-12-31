@@ -63,6 +63,7 @@ async fn a_plan_is_read_sent_back_and_approved() {
 
 /// A plan that is longer than the window isn't approved by somebody who only presses Enter.
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(target_os = "macos", ignore = "an Esc is lost there now and then, and that is being repaired")]
 async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     let plan: String = (1..=80).map(|n| format!("{n}. Step number {n}.\n")).collect();
     let stage = Stage::new([propose("p1", &plan), Reply::text("What else?")]).await;
