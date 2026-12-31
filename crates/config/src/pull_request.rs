@@ -31,14 +31,14 @@ const ORDERS: &[&str] = &[
 const TEXTS: &[&str] =
     &[":(top,glob)**/*.md", ":(top,glob)**/*.mdx", ":(top,glob)**/*.mdc", ":(top,glob)**/*.txt"];
 
-/// A build of a pull request.
+/// A build of a pull request, or one in which what lies in the folder may be from one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullRequest {
     /// The CI system, for messages.
     pub system: String,
     /// The branch it wants to be merged into.
     pub base: Option<String>,
-    /// The commit of that branch, when the CI system says it.
+    /// The commit of that branch, or without one the commit that started the build.
     pub commit: Option<String>,
 }
 
@@ -48,46 +48,56 @@ pub enum ProjectFiles {
     /// From the folder as it is. The usual case.
     #[default]
     Folder,
-    /// From the base branch of a pull request.
+    /// From the base branch of a pull request, or from the commit that started the build.
     Base {
+        /// Why not from the folder.
+        because: &'static str,
         branch: String,
         commit: String,
         /// Files of the pull request that differ from the base branch and were not used.
         ignored: Vec<String>,
     },
-    /// The base branch could not be read, so nothing of the project was used.
-    LeftOut { why: String, ignored: Vec<String> },
+    /// That could not be read, so nothing of the project was used.
+    LeftOut { because: &'static str, why: String, ignored: Vec<String> },
 }
 
 impl std::fmt::Display for ProjectFiles {
     /// One or two sentences for the output of the build. Empty in the usual case.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ignored = match self {
+        let (because, ignored) = match self {
             Self::Folder => return Ok(()),
-            Self::Base { branch, commit, ignored } => {
-                write!(
-                    f,
-                    "This builds a pull request, so instructions, settings and skills come from {branch} ({}).",
-                    commit.get(..12).unwrap_or(commit)
-                )?;
-                ignored
+            Self::Base { because, branch, commit, ignored } => {
+                let commit = commit.get(..12).unwrap_or(commit);
+                write!(f, "{because}, so instructions, settings and skills come from {branch} ({commit}).")?;
+                (because, ignored)
             }
-            Self::LeftOut { why, ignored } => {
+            Self::LeftOut { because, why, ignored } => {
+                let what = if *because == OTHERS { THAT_COMMIT } else { "its base branch" };
                 write!(
                     f,
-                    "This builds a pull request, and its base branch can't be read, so the project's instructions, settings and skills are left out. {why}"
+                    "{because}, and {what} can't be read, so the project's instructions, settings and skills are left out. {why}"
                 )?;
-                ignored
+                (because, ignored)
             }
         };
         if !ignored.is_empty() {
-            write!(f, " Not used from the pull request: {}.", ignored.join(", "))?;
+            let place = if *because == OTHERS { "from here" } else { "from the pull request" };
+            write!(f, " Not used {place}: {}.", ignored.join(", "))?;
         }
         Ok(())
     }
 }
 
+/// Why the folder doesn't count.
+const REQUEST: &str = "This builds a pull request";
+const OTHERS: &str = "Nothing says that what lies here is the project's own";
+const THAT_COMMIT: &str = "the commit that started this build";
+
 impl PullRequest {
+    fn because(&self) -> &'static str {
+        if self.base.is_none() && self.commit.is_some() { OTHERS } else { REQUEST }
+    }
+
     /// Looks whether this is a build of a pull request, by the variables of the usual CI
     /// systems. Set `BLINKCODE_PULL_REQUEST_BASE` to the base branch where that can't be seen, as
     /// in a build that a comment starts.
@@ -112,22 +122,22 @@ impl PullRequest {
         if let Some(base) = var("BLINKCODE_PULL_REQUEST_BASE") {
             return build("BLINKCODE_PULL_REQUEST_BASE", Some(base), None);
         }
-        let event = var("GITHUB_EVENT_NAME").unwrap_or_default();
-        if is("GITHUB_ACTIONS") && (event.starts_with("pull_request") || var("GITHUB_BASE_REF").is_some()) {
-            return build("GitHub Actions", var("GITHUB_BASE_REF"), None);
-        }
-        // These run for the default branch, and `GITHUB_SHA` is its commit. A workflow that answers a
-        // comment often checks out the pull request, which nothing here would say.
-        let answers = [
-            "issue_comment",
-            "issues",
-            "workflow_run",
-            "discussion_comment",
-            "discussion",
-            "repository_dispatch",
-        ];
-        if is("GITHUB_ACTIONS") && answers.contains(&event.as_str()) {
-            return build("GitHub Actions", None, var("GITHUB_SHA"));
+        if is("GITHUB_ACTIONS") {
+            let base = var("GITHUB_BASE_REF");
+            let (base, commit) = match var("GITHUB_EVENT_NAME").unwrap_or_default().as_str() {
+                // Only two of the events of a pull request set the variable.
+                event if base.is_some() || event.starts_with("pull_request") => {
+                    (base.or_else(|| base_in(&var("GITHUB_EVENT_PATH")?)), None)
+                }
+                // Whoever can push writes the project.
+                "" | "push" => return None,
+                // What is deployed can be anybody's, so no commit is known to be the project's.
+                "deployment" | "deployment_status" => (None, Some(String::new())),
+                // The rest runs a commit of the project, and `GITHUB_SHA` names it. But a workflow that a comment,
+                // a timer or a hand starts often checks out a pull request, which nothing here would say.
+                _ => (None, var("GITHUB_SHA")),
+            };
+            return build("GitHub Actions", base, commit);
         }
         if is("GITLAB_CI")
             && (var("CI_MERGE_REQUEST_IID").is_some() || var("CI_MERGE_REQUEST_TARGET_BRANCH_NAME").is_some())
@@ -154,6 +164,12 @@ impl PullRequest {
         }
         None
     }
+}
+
+/// The base branch in the file with which GitHub tells what happened.
+fn base_in(event: &str) -> Option<String> {
+    let event: serde_json::Value = serde_json::from_slice(&fs::read(event).ok()?).ok()?;
+    event.pointer("/pull_request/base/ref")?.as_str().map(str::to_owned)
 }
 
 /// A copy of the base branch's files, deleted with the last `Config` that uses it.
@@ -184,14 +200,18 @@ impl View {
             Ok((branch, commit)) => {
                 view.commit = Some(commit.clone());
                 let ignored = differing(&project.root, Some(&commit));
-                ProjectFiles::Base { branch, commit, ignored }
+                ProjectFiles::Base { because: request.because(), branch, commit, ignored }
             }
             Err(why) => {
                 // Half a copy is no copy. If it can't be deleted, it must not be found.
                 if fs::remove_dir_all(&view.root).is_err() {
                     view.root = view.root.join("nothing");
                 }
-                ProjectFiles::LeftOut { why, ignored: differing(&project.root, None) }
+                ProjectFiles::LeftOut {
+                    because: request.because(),
+                    why,
+                    ignored: differing(&project.root, None),
+                }
             }
         };
         Arc::new(view)
@@ -247,7 +267,11 @@ fn commit_of(request: &PullRequest, project: &Project) -> Result<(String, String
             && !text.chars().any(char::is_control)
     };
     let branch = request.base.clone().filter(fine);
-    let hint = "Fetch the base branch too, for example with `fetch-depth: 0`.";
+    let hint = if request.because() == OTHERS {
+        "Fetch it too, for example with `fetch-depth: 0`, or name the base branch in BLINKCODE_PULL_REQUEST_BASE."
+    } else {
+        "Fetch the base branch too, for example with `fetch-depth: 0`."
+    };
     let mut names = Vec::new();
     if let Some(commit) = request
         .commit
@@ -273,7 +297,7 @@ fn commit_of(request: &PullRequest, project: &Project) -> Result<(String, String
         ) {
             Ok(out) => {
                 let commit = String::from_utf8_lossy(&out).trim().to_owned();
-                return Ok((branch.unwrap_or_else(|| "the base branch".into()), commit));
+                return Ok((branch.unwrap_or_else(|| THAT_COMMIT.into()), commit));
             }
             Err(why) => last = why,
         }
@@ -332,6 +356,34 @@ fn differing(root: &Path, commit: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who may have written what lies in the folder of a build on GitHub. `GITHUB_SHA` is a commit of the project
+    /// but for pull requests and deployments.
+    #[test]
+    fn on_github_everything_but_a_push_goes_by_what_started_the_build() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("event.json");
+        fs::write(&file, r#"{"action": "created", "pull_request": {"base": {"ref": "dev"}}}"#).unwrap();
+        let of = |event: &str| {
+            PullRequest::from_vars(|name| match name {
+                "GITHUB_ACTIONS" => Some("true".into()),
+                "GITHUB_EVENT_NAME" => Some(event.into()),
+                "GITHUB_SHA" => Some("c0ffee".into()),
+                "GITHUB_EVENT_PATH" => Some(file.display().to_string()),
+                _ => None,
+            })
+            .map(|request| (request.base, request.commit))
+        };
+        assert_eq!(of("push"), None);
+        for event in ["pull_request_review", "pull_request_review_comment"] {
+            assert_eq!(of(event), Some((Some("dev".into()), None)), "{event}");
+        }
+        for event in ["issue_comment", "workflow_dispatch", "workflow_run", "schedule", "repository_dispatch"]
+        {
+            assert_eq!(of(event), Some((None, Some("c0ffee".into()))), "{event}");
+        }
+        assert_eq!(of("deployment_status"), Some((None, Some(String::new()))), "none that can be trusted");
+    }
 
     fn detect(vars: &[(&str, &str)]) -> Option<(String, Option<String>)> {
         let var =
