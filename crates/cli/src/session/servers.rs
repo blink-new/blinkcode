@@ -73,7 +73,8 @@ impl blinkcode_engine::Servers for SessionServers {
                 }
                 _ => return None,
             };
-            Some(format!("The MCP server {} {why}.", server.name).replace("..", "."))
+            let end = if why.ends_with(['.', '?', '!']) { "" } else { "." };
+            Some(format!("The MCP server {} {why}{end}", server.name))
         });
         told.collect()
     }

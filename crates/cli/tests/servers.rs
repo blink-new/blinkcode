@@ -28,15 +28,6 @@ use tokio::{
 };
 use url::Url;
 
-/// A program that is an MCP server. The word after it says how it behaves.
-fn test_server() -> String {
-    let test = std::env::current_exe().unwrap();
-    let name = format!("examples/mcp_test_server{}", std::env::consts::EXE_SUFFIX);
-    let found = test.ancestors().map(|folder| folder.join(&name)).find(|path| path.is_file());
-    let found = found.expect("build it with `cargo build -p blinkcode-mcp --example mcp_test_server`");
-    found.to_str().unwrap().to_owned()
-}
-
 async fn servers(stage: &Stage) -> Vec<Value> {
     let listed = stage.run(&["mcp", "list", "--json"]).await;
     assert_eq!(listed.code, Some(0), "{}", listed.stderr);
@@ -746,7 +737,7 @@ async fn a_server_is_let_in_started_again_and_switched_off_on_the_screen() {
     assert!(terminal.screen().contains("› 1  Switch it on from now on"), "{}", terminal.screen());
 }
 
-/// Somebody with servers elsewhere and none here hears once that `/mcp` takes them over.
+/// Somebody with servers elsewhere and none here hears once that they can come over.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_start_says_once_that_servers_can_come_over() {
     use support::person::{leave, open};
@@ -754,14 +745,14 @@ async fn the_first_start_says_once_that_servers_can_come_over() {
     let stage = Stage::new([]).await;
     let entry = json!({"mcpServers": {"a": {"command": "/no/such/a"}, "b": {"type": "http", "url": "https://b.example"}}});
     std::fs::write(stage.home.path().join(".claude.json"), entry.to_string()).unwrap();
-    let line = "/mcp takes over your 2 servers from Claude Code";
+    let line = "2 servers of Claude Code can come over · /mcp";
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for(line).unwrap();
     assert_eq!(leave(terminal), 0);
     let terminal = open(&stage, &[], &[]);
     terminal.wait_for("Ask for anything").unwrap();
     terminal.wait_for("Model    model").unwrap();
-    assert!(!terminal.screen().contains("/mcp takes over"), "{}", terminal.screen());
+    assert!(!terminal.screen().contains("can come over"), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
     assert!(servers(&stage).await.is_empty(), "nothing comes over by itself");
 }

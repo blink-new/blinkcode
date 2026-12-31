@@ -68,7 +68,7 @@ impl Window {
 
     /// Puts the page in the place of the one before, and waits for the person.
     pub async fn ask(&mut self, page: &Page) -> Did {
-        let mut marked = 0;
+        let mut marked = (!page.starts_unmarked).then_some(0);
         self.draw(page, marked);
         loop {
             match self.presses.recv().await.unwrap_or(Press::Back) {
@@ -78,12 +78,15 @@ impl Window {
                     }
                 }
                 Press::Enter => {
-                    if let Some(way) = page.ways.get(marked) {
+                    if let Some(way) = marked.and_then(|at: usize| page.ways.get(at)) {
                         return Did::Chose(way.answer.clone());
                     }
                 }
-                Press::Up => marked = marked.saturating_sub(1),
-                Press::Down => marked = (marked + 1).min(page.ways.len().saturating_sub(1)),
+                Press::Up => marked = Some(marked.map_or(0, |at| at.saturating_sub(1))),
+                Press::Down => {
+                    let last = page.ways.len().saturating_sub(1);
+                    marked = Some(marked.map_or(0, |at| (at + 1).min(last)));
+                }
                 Press::Paste(text) => {
                     self.letters = 0;
                     if page.takes_a_key {
@@ -100,10 +103,10 @@ impl Window {
 
     /// A page without anything to choose. [`Self::ask`] works for it, too.
     pub fn show(&mut self, page: &Page) {
-        self.draw(page, 0);
+        self.draw(page, Some(0));
     }
 
-    fn draw(&mut self, page: &Page, marked: usize) {
+    fn draw(&mut self, page: &Page, marked: Option<usize>) {
         let (cols, height) = terminal::size().map_or((80, 24), |(cols, rows)| (usize::from(cols), rows));
         let colors = std::env::var_os("NO_COLOR").is_none();
         let mut lines = rows(page, (marked, self.letters), cols.saturating_sub(1).max(20), colors);
@@ -133,7 +136,7 @@ impl Drop for Window {
     }
 }
 
-fn rows(page: &Page, (marked, letters): (usize, usize), width: usize, colors: bool) -> Vec<String> {
+fn rows(page: &Page, (marked, letters): (Option<usize>, usize), width: usize, colors: bool) -> Vec<String> {
     let style = |code: &str, text: &str| {
         if colors && !text.is_empty() { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
     };
@@ -154,7 +157,7 @@ fn rows(page: &Page, (marked, letters): (usize, usize), width: usize, colors: bo
     out.push(String::new());
     let names = page.ways.iter().map(|way| way.name.chars().count()).max().unwrap_or_default();
     for (at, way) in page.ways.iter().enumerate() {
-        let is_marked = at == marked;
+        let is_marked = Some(at) == marked;
         let mark = if is_marked { style("34", "›") } else { " ".into() };
         let name = cut(&way.name, width.saturating_sub(5));
         let gap = " ".repeat(names.saturating_sub(name.chars().count()) + 2);
@@ -174,6 +177,8 @@ fn rows(page: &Page, (marked, letters): (usize, usize), width: usize, colors: bo
     let leaves = if page.has_a_page_before { "esc goes back" } else { "esc leaves" };
     let keys = if page.ways.is_empty() {
         leaves.to_owned()
+    } else if marked.is_none() {
+        format!("↑↓ choose, or press its number, {leaves}")
     } else {
         format!("enter takes the marked one, {leaves}")
     };

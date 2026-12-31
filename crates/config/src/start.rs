@@ -9,13 +9,13 @@ use std::{
     collections::BTreeMap,
     fmt, io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use serde::Serialize;
 
 use crate::{
-    Config, HeldBack, Hook, McpEntry, McpServer, Origin, State, Transport,
+    Config, HeldBack, Hook, Level, McpEntry, McpServer, Origin, Paths, State, Transport,
     check::clean,
     files::{self, Unread},
     jsonc::{Kind, Node},
@@ -238,6 +238,8 @@ impl Config {
 
     pub(crate) fn checker(&self) -> Checker<'_> {
         Checker {
+            paths: self.paths(),
+            met: &self.options().met,
             project: self.project(),
             trust: self.trust(),
             data: &self.paths().data,
@@ -307,8 +309,22 @@ pub(crate) fn shown(lines: &[Line]) -> String {
     clean(&lines.iter().map(line).collect::<Vec<_>>().join("; "))
 }
 
+/// The person's own scripts, with the content they had when this session met them. In the home folder
+/// they lie where the agent works, so one that changes meanwhile waits for a yes like any other.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Met(Arc<Mutex<BTreeMap<PathBuf, String>>>);
+
+impl Met {
+    fn is_as_before(&self, path: &Path, hash: &str) -> bool {
+        let mut met = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        met.entry(path.to_owned()).or_insert_with(|| hash.to_owned()) == hash
+    }
+}
+
 /// Compares files with what was approved.
 pub(crate) struct Checker<'a> {
+    pub paths: &'a Paths,
+    pub met: &'a Met,
     pub project: &'a Project,
     pub trust: &'a Trust,
     pub data: &'a Path,
@@ -350,7 +366,12 @@ impl Checker<'_> {
                         path.display()
                     ));
                 }
-                (Ok((hash, _)), None) if self.is_approved(&path, &hash) => cleared.push((path, hash)),
+                (Ok((hash, _)), None)
+                    if self.is_approved(&path, &hash)
+                        || self.is_persons(item, &path) && self.met.is_as_before(&path, &hash) =>
+                {
+                    cleared.push((path, hash))
+                }
                 (Ok((hash, bytes)), None) => {
                     fine = false;
                     held.files.push(self.describe(path, hash, bytes));
@@ -391,6 +412,23 @@ impl Checker<'_> {
                 file.key
             ));
         }
+    }
+
+    /// Whether the person's own settings run a file of their own. What a project brings is never theirs,
+    /// also when their own `npm run lint` starts it.
+    fn is_persons(&self, item: &Item, path: &Path) -> bool {
+        if item.origin.level != Level::User || item.plugin.is_some() || self.view.is_some() {
+            return false;
+        }
+        let home = self.paths.home.as_ref().and_then(|home| files::canonical(home).ok());
+        let own = self.paths.persons();
+        let root = &self.project.root;
+        // No project at all: the home folder, one above it, or one of the person's own.
+        if own.contains(root) || home.as_ref().is_some_and(|home| home.starts_with(root)) {
+            return true;
+        }
+        let real = files::canonical(path).unwrap_or_else(|_| path.to_owned());
+        own.iter().any(|own| Some(own) != home.as_ref() && real.starts_with(own))
     }
 
     fn is_approved(&self, path: &Path, hash: &str) -> bool {

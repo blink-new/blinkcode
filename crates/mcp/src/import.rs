@@ -107,8 +107,10 @@ pub fn find_foreign(places: &Places) -> Vec<Found> {
         look("Codex", project.join(".codex/config.toml"), Scope::Local, Form::Codex);
         look("Cursor", project.join(".cursor/mcp.json"), Scope::Local, Form::Keyed("mcpServers"));
         look("Gemini CLI", project.join(".gemini/settings.json"), Scope::Local, Form::Keyed("mcpServers"));
-        for name in ["opencode.json", "opencode.jsonc"] {
-            look("OpenCode", project.join(name), Scope::Local, Form::OpenCode);
+        for folder in [project.clone(), project.join(".opencode")] {
+            for name in ["opencode.json", "opencode.jsonc"] {
+                look("OpenCode", folder.join(name), Scope::Local, Form::OpenCode);
+            }
         }
         look("VS Code", project.join(".vscode/mcp.json"), Scope::Local, Form::Keyed("servers"));
     }

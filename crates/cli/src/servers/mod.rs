@@ -227,6 +227,49 @@ impl Settings for ServerFiles {
     }
 }
 
+/// Servers of the person's own that other programs have.
+pub struct Offer {
+    pub count: usize,
+    pub tools: Vec<&'static str>,
+}
+
+/// `None` when there are none, or when somebody has servers here already and knows the way.
+pub fn elsewhere(config: &Config) -> Option<Offer> {
+    let files = ServerFiles::new(config.clone());
+    if !files.read().servers.is_empty() {
+        return None;
+    }
+    let is_own = |found: &Elsewhere| found.server.problem.is_none() && found.server.scope == Scope::User;
+    let found: Vec<Elsewhere> = files.elsewhere().into_iter().filter(is_own).collect();
+    let mut tools: Vec<&str> = Vec::new();
+    for tool in found.iter().flat_map(|found| &found.tools) {
+        if !tools.contains(tool) {
+            tools.push(tool);
+        }
+    }
+    (!found.is_empty()).then_some(Offer { count: found.len(), tools })
+}
+
+impl Offer {
+    pub fn counted(&self) -> String {
+        if self.count == 1 { "1 server".to_owned() } else { format!("{} servers", self.count) }
+    }
+
+    /// For `/doctor`.
+    pub fn in_words(&self) -> String {
+        format!("{} of {} can come over. `/mcp` shows them.", self.counted(), names(&self.tools))
+    }
+}
+
+/// Two names at most.
+pub fn names(tools: &[&str]) -> String {
+    match tools {
+        [one, two] => format!("{one} and {two}"),
+        [one, two, more @ ..] => format!("{one}, {two} and {} more", more.len()),
+        few => few.concat(),
+    }
+}
+
 /// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, and
 /// an environment without the person's Blink key.
 pub fn options(config: &Config) -> Options {

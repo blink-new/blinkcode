@@ -693,6 +693,16 @@ fn nest(path: &[String], value: &Value) -> Value {
     path.iter().rev().fold(value.clone(), |inner, key| Value::Object(Map::from_iter([(key.clone(), inner)])))
 }
 
+/// JSON with comments and trailing commas, as people write it. For files of other programs: one
+/// mistake in it, and none of it is given.
+pub fn read_json(text: &str) -> Result<Value, String> {
+    let parsed = parse(text);
+    if let Some(fault) = parsed.faults.first() {
+        return Err(format!("line {}: {}", fault.line, fault.message.trim_end_matches('.')));
+    }
+    parsed.root.map(|root| root.to_value()).ok_or_else(|| "it is empty".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

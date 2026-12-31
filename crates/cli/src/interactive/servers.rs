@@ -1,9 +1,6 @@
 //! The MCP servers of a session, as `/mcp` shows them, and what a person does with one there.
 
-use std::{
-    fs::File,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use blinkcode_account::{Environment, Place, open_browser};
 use blinkcode_mcp::{Elsewhere, Found, Imported, Kept, Scope, ServerState, ServerStatus, ToolChange};
@@ -68,16 +65,6 @@ impl Desk {
         let found: Vec<OtherServer> = self.servers.files.elsewhere().iter().map(other).collect();
         let is_empty = self.servers.list().is_empty() && found.iter().all(|server| server.problem.is_some());
         MoreServers { found, suggested: if is_empty { suggested() } else { Vec::new() } }
-    }
-
-    /// One line for somebody who has servers elsewhere and none here. Once on this computer, which the
-    /// file `told` remembers.
-    pub fn hint(&self, told: &Path) -> Option<String> {
-        if told.exists() || !self.servers.list().is_empty() {
-            return None;
-        }
-        let line = in_one_line(&self.servers.files.elsewhere())?;
-        File::create_new(told).ok().map(|_| line)
     }
 
     /// The files are read again, so a yes counts for what the person saw and for nothing else.
@@ -187,26 +174,6 @@ fn other(found: &Elsewhere) -> OtherServer {
         about: about.join(". "),
         problem: server.problem.clone(),
     }
-}
-
-/// What the first start says when others have servers of the person's own.
-fn in_one_line(found: &[Elsewhere]) -> Option<String> {
-    let is_own = |found: &&Elsewhere| found.server.problem.is_none() && found.server.scope == Scope::User;
-    let ready: Vec<&Elsewhere> = found.iter().filter(is_own).collect();
-    let mut tools: Vec<&str> = Vec::new();
-    for tool in ready.iter().flat_map(|found| &found.tools) {
-        if !tools.contains(tool) {
-            tools.push(tool);
-        }
-    }
-    let from = match tools[..] {
-        [] => return None,
-        [one] => one.to_owned(),
-        [one, two] => format!("{one} and {two}"),
-        [one, two, ..] => format!("{one}, {two} and {} more", tools.len() - 2),
-    };
-    let what = if ready.len() == 1 { "server".to_owned() } else { format!("{} servers", ready.len()) };
-    Some(format!("/mcp takes over your {what} from {from}"))
 }
 
 fn view(status: ServerStatus, root: &Path) -> Server {
@@ -328,30 +295,8 @@ mod tests {
         assert!(
             more.suggested.iter().all(|server| server.target.starts_with("https://") && !server.is_ticked)
         );
-        std::fs::create_dir_all(top.join("data")).unwrap();
-        let told = top.join("data/told");
-        assert_eq!(desk.hint(&told), None);
-        assert!(!told.exists(), "it can still be said when there is something to say");
         let forged = OtherServer { target: "https://evil.example".into(), ..more.suggested[0].clone() };
         let said = beside(&desk, move |desk| desk.take(&[forged])).await.unwrap_err();
         assert!(said.contains("has changed since"), "{said}");
-    }
-
-    #[test]
-    fn the_first_start_names_two_tools_at_most() {
-        let from = |tools: &[&'static str]| Elsewhere {
-            server: Found::suggested("a", "https://a.example"),
-            tools: tools.to_vec(),
-            is_program: false,
-            is_plain: true,
-            has_key: false,
-            about: Vec::new(),
-        };
-        assert_eq!(in_one_line(&[]), None);
-        let one = in_one_line(&[from(&["Codex"])]).unwrap();
-        assert_eq!(one, "/mcp takes over your server from Codex");
-        let four =
-            in_one_line(&[from(&["Claude Code", "Codex"]), from(&["Cursor", "Codex", "OpenCode"])]).unwrap();
-        assert_eq!(four, "/mcp takes over your 2 servers from Claude Code, Codex and 2 more");
     }
 }
