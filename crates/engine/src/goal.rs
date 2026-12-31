@@ -13,7 +13,7 @@ use crate::{
     host::Shared,
     meter::{Meter, dollars},
     receipt::Standing,
-    schedule::{Ends, now},
+    schedule::{Ends, asks_how, now},
 };
 
 /// Both are shown before the first round, and the person can choose others.
@@ -170,8 +170,18 @@ pub(crate) fn wish(words: &str) -> &str {
     match words.to_lowercase().as_str() {
         "stop" | "clear" | "off" | "cancel" | "none" | "reset" | "pause" | "end" => "stop",
         "go on" | "go" | "resume" | "continue" => "go on",
+        _ if asks_how(words) => "help",
         _ => words,
     }
+}
+
+pub(crate) fn how() -> String {
+    format!(
+        "/goal for 2h max $3 npm test passes. The agent works round after round until a command shows that it is \
+         reached, so name that command. Without limits it ends after {}h or ${BUDGET_USD}. /goal stop stops it, \
+         /goal go on continues it.",
+        LASTS / 3600
+    )
 }
 
 /// Looks how files and checks stand, before and after a round. Only so can be told whether it got on.
