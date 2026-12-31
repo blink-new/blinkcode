@@ -4,27 +4,35 @@ Some settings of Blink Code are a bet: a review costs time, more thinking costs 
 
 **Read the numbers as a direction, not as a rate.** Our own come from a few small jobs. A different kind of job can turn them around.
 
-## The review stays on, and ends after 10 steps
+## Nobody looks a second time by default
 
-After a change, a fresh agent compares it with the task. Is that worth its time?
+After a change, should somebody look at it again before you get the answer? We tried two ways: a **fresh review** by an agent that hasn't seen the work, with tools and at most 10 steps, and an **own look**, for which the same agent gets its whole change once more.
 
-**It finds real mistakes.** We planted three wrong answers that pass the project's own tests, and let the review look at each three times. It named the mistake, with line and reason, in 9 of 9 runs, and the agent then repaired it.
+**On planted mistakes both did very well.** We put three wrong answers in front of them that pass the project's own tests: a discount that guesses whether `0.5` means half a percent or half the price, a fix that covers one depth and no other, and a date in the past that becomes a negative wait.
 
-| Planted mistake | Found | Steps |
-|---|---:|---|
-| A discount that guesses whether `0.5` means half a percent or half the price | 3 of 3 | 5, 6, 6 |
-| A fix that covers the depth of the example and no other | 3 of 3 | 9, 9, 21 |
-| A date in the past that becomes a negative wait | 3 of 3 | 5, 5, 7 |
+| 9 wrong and 10 right answers each | Fresh review | Own look |
+|---|---:|---:|
+| Mistake gone in the end | 8 of 9 | 9 of 9 |
+| False alarms | 0 | 0 |
 
-**It raised no false alarm.** In 30 reviews of right answers it said "ok" 21 times and never "problems". Nine reviews ended without a word: eight had used up their 25 steps, and one had reached our limit for money.
+**On real work we could show no gain.** In 60 runs of five public tasks the agent made its own mistakes. Hidden tests graded every answer twice, before the look and after it.
 
-**The money went where nothing was wrong.** A review that finds something is done early. One that doesn't goes on looking: on the larger job it more than doubled the time of the whole run. So it ends after 10 steps and then says that it found nothing in them. That limit would have kept 8 of the 9 finds.
+| Task | Runs | Right before the look | Turned to right | Turned to wrong |
+|---|---:|---:|---:|---:|
+| `cancel-async-tasks` | 12 | 11 | 0 | 0 |
+| `extract-elf` | 12 | 7 | 1 | 0 |
+| `large-scale-text-editing` | 12 | 7 | 1 | 0 |
+| `model-extraction-relu-logits` | 12 | 9 | 1 | 0 |
+| `sanitize-git-repo` | 12 | 12 | 0 | 2 |
+| **All** | **60** | **46** | **3** | **2** |
 
-*Limits: three small jobs in Python, one model for the planted mistakes (DeepSeek V4.1 Flash), and mistakes we made up.*
+**This test couldn't have shown a gain.** Only 14 answers were wrong, and nothing but those could be repaired. Before we compared anything we had written down that fewer than 20 would be too few. It doesn't prove that a look never helps.
 
-## A small change is reviewed too
+**What it costs is certain.** The work itself took $0.016 a run. The fresh review added $0.023 and 102 seconds, the own look $0.005 and 35 seconds. So there is no second look unless you ask for one: `/review` starts it once, and `"review": {"when": "always"}` in the settings after every change.
 
-We had wanted to skip changes of 30 lines or fewer whose tests passed. All three planted mistakes are of that kind, so the rule would have missed every one of them.
+**Twice the own look did harm.** The task was to replace keys in the files of a repository, and that was done. Asked what might be missing, the agent then rewrote all 108 commits and cleared what could have brought the old ones back. Nobody was there to ask, because these runs ask nothing. In a session Blink Code asks you before such a command.
+
+*Limits: one model, DeepSeek V4.1 Flash with effort `low`. One of the three turned to right is an answer that never came to an end in the grader. We decided to count that as wrong when we first saw it, not before. Without it the count is 2 to 2.*
 
 ## DeepSeek V4.1 Flash works with effort `low`
 
@@ -58,11 +66,11 @@ In brackets is the range that holds 95% of the draws. Each of them holds zero, s
 
 ## How it was measured
 
-This is about the reviews; the numbers on effort are the leaderboard's.
+The numbers on effort are the leaderboard's. This is about all others.
 
-- **The jobs:** a wrong discount in 11 lines of Python, and a real bug of [tomlkit](https://github.com/python-poetry/tomlkit/pull/759), whose fix was three days old and so unknown to every model.
+- **The jobs:** five tasks of Terminal-Bench 2.1 that we tune on, a real bug of [tomlkit](https://github.com/python-poetry/tomlkit/pull/759), whose fix was three days old and so unknown to every model, and a few small ones of our own.
 - **Solved** means that hidden tests pass. They ran under another user, in a folder the agent couldn't read.
-- **The program** was the real one, headless, in its own sandbox, without internet for commands.
+- **The program** was the real one, headless. It worked in its own sandbox, without internet for commands. The five tasks are the exception: they ran in their benchmark's containers, with the internet, and nothing was asked.
 - **Our seconds are too high, for every side alike.** They include the way between our test machine and the model. In the runs about fewer calls that was 18.6 of 88.6 seconds. So the comparisons hold, and your own runs should be quicker.
 - **Dollars** are the list price for the tokens the provider counted.
 - **The planted mistakes** came from a script that spoke in place of the model until the review began. The reviewer and the repair were the real model.
