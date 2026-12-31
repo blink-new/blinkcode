@@ -460,6 +460,22 @@ async fn a_session_in_a_worktree_leaves_the_main_folder_alone() {
     assert_eq!(git(&shop.app, &["log", "-1", "--format=%s"]), "agreed");
 }
 
+/// That the main folder can be read opens no place in which keys are kept.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_main_folder_among_keys_stays_shut() {
+    let mut shop = Shop::new().await;
+    shop.app = real(shop.stage.home.path()).join(".ssh/app");
+    begin(&shop.app);
+    commit(&shop.app, "id", "plums\n");
+    let folder = r#"{"worktree": {"folder": "~/trees"}}"#;
+    let calls = [read("id"), ("Read", json!({"file_path": shop.app.join("id")}))];
+    shop.work("fix", &["--settings", folder], &calls).await;
+    let got = results(&shop.stage);
+    assert!(got[0].contains("plums"), "the worktree lies elsewhere: {got:?}");
+    assert!(got[1].starts_with("Not allowed") && !got[1].contains("plums"), "{got:?}");
+}
+
 /// What people do with Git all day works in a worktree, inside the sandbox.
 #[cfg(unix)]
 #[tokio::test]
