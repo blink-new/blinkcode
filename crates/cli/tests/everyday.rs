@@ -30,11 +30,11 @@ async fn marked_text_is_copied_as_it_was_written() {
     assert_eq!(copied(&terminal), format!("{code}\n\nDone."));
 }
 
-/// F-0617: one row says that it thought, with how that begins. The rest is there when somebody opens it.
+/// F-0617: one row says that it thought, with the end of it. All of it is there when somebody opens it.
 #[tokio::test(flavor = "multi_thread")]
 async fn thoughts_are_folded_until_somebody_opens_them() {
     let piece = |delta: Value| json!({"choices": [{"index": 0, "delta": delta}]});
-    let thought = format!("{}\n\nThe bridge is older than the road.", "Two ways lead there. ".repeat(8));
+    let thought = format!("The bridge is older than the road.\n\n{}", "Two ways lead there. ".repeat(8));
     let reply = Reply::chunks(vec![
         piece(json!({"reasoning_content": thought})),
         piece(json!({"content": "Take the bridge."})),
