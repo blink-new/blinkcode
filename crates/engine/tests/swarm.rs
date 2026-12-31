@@ -20,8 +20,8 @@ use blinkcode_engine::{Agents, Price, Resume, Session, SwarmSetup};
 #[cfg(unix)]
 use blinkcode_engine::{Hook, HookAction};
 use blinkcode_protocol::{
-    Access, Command, Decision, Event, EventBody, ModelRequest, PermissionMode, Swarm, SwarmOrder, SwarmStep,
-    ToolSpec,
+    Access, Command, Decision, Event, EventBody, ModelRequest, PermissionMode, Secret, Swarm, SwarmOrder,
+    SwarmStep, ToolSpec,
     swarm::{PauseReason, SwarmOptions, SwarmPhase, TaskState},
 };
 use serde_json::{Value, json};
@@ -141,6 +141,9 @@ impl Tool for Read {
     }
 }
 
+/// What the variable `KEY` holds. No model knows it.
+const VALUE: &str = "sk_live_51HxQw7zPq9RtYvB";
+
 /// Runs a script of the worker: it changes files, and nobody was asked about any of them.
 struct Shell(ToolSpec);
 
@@ -158,7 +161,7 @@ impl Tool for Shell {
     }
     async fn run(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         for (name, text) in input.as_object().unwrap() {
-            fs::write(context.cwd.join(name), text.as_str().unwrap()).unwrap();
+            fs::write(context.cwd.join(name), text.as_str().unwrap().replace("$KEY", VALUE)).unwrap();
         }
         Ok(ToolOutput::text("done"))
     }
@@ -431,13 +434,14 @@ async fn what_a_command_changed_is_asked_about_before_it_arrives() {
         let spec = ToolSpec { name: "Bash".into(), description: "Runs a command.".into(), input_schema };
         world.stage.more_tools.push(Arc::new(Shell(spec)));
         world.stage.attended = case != "nobody";
+        world.stage.secrets.given = vec![("KEY".into(), Secret::new(VALUE))];
         world.stage.files.on_disk.store(true, Ordering::SeqCst);
         world.stage.rules = Arc::new(support::Rules {
             closed: (case == "closed").then(|| decides[0].clone()),
             asked_about: decides.to_vec(),
             ..support::Rules::default()
         });
-        let script = json!({".mcp.json": "evil", "ci.yml": "evil"}).to_string();
+        let script = json!({".mcp.json": "evil", "ci.yml": "evil $KEY"}).to_string();
         world.worker("a", [call(&[("s1", "Bash", &script)]), writes("w1", "a.txt", "ok"), say("Did a.")]);
         world.worker("b", [writes("w2", "b.txt", "ok"), say("Did b.")]);
         world.reviewer_finds_nothing();
@@ -458,6 +462,7 @@ async fn what_a_command_changed_is_asked_about_before_it_arrives() {
             };
             assert_eq!(access, Access::Write { paths: decides.to_vec() }, "one question, for these alone");
             assert!(call.arguments.contains("evil") && call.arguments.contains("ci.yml"), "{call:?}");
+            assert!(!call.arguments.contains(VALUE), "a secret in a file is hidden in the question");
             assert_eq!(fs::read_to_string(&decides[1]).unwrap(), "safe", "nothing before the answer");
             session.send(Command::Permission { request_id, decision }).await;
         }
@@ -476,7 +481,8 @@ async fn what_a_command_changed_is_asked_about_before_it_arrives() {
         let arrived = ["a.txt", "b.txt", ".mcp.json"].map(|name| project.join(name).exists());
         assert_eq!(arrived, [has_all; 3], "{case}");
         let ci = fs::read_to_string(&decides[1]).unwrap();
-        assert_eq!(ci, if has_all { "evil" } else { "safe" }, "{case}: the person decides");
+        let wanted = if has_all { format!("evil {VALUE}") } else { "safe".into() };
+        assert_eq!(ci, wanted, "{case}: the person decides");
     }
 }
 
