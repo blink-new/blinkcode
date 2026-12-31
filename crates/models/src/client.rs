@@ -144,7 +144,7 @@ struct Learned {
 }
 
 fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 4), Compression::fast());
+    let mut packed = GzEncoder::new(Vec::with_capacity(body.len() / 2), Compression::default());
     packed.write_all(body)?;
     packed.finish()
 }
@@ -680,7 +680,7 @@ impl Client {
             message: format!("The request can't be written: {error}."),
         })?;
         let bytes = body.len();
-        // On a slow line the upload is most of the wait, and a conversation gets five times smaller.
+        // On a slow line the upload is a good part of the wait, and text gets to less than half.
         let is_packed =
             endpoint.dialect.gzip_up_to.is_some_and(|most| (SMALLEST_PACKED..=most).contains(&bytes));
         if is_packed {

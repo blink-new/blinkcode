@@ -5,7 +5,7 @@
 ### Changed
 
 - The first answer of a session comes sooner: the connection to the model is opened at the start, and again when you come back to the terminal, so Enter doesn't wait for it.
-- Requests to Blink go packed, which makes them about a fifth as long. On a slow line the first answer comes sooner.
+- Requests to Blink go packed, which makes them less than half as long. On a slow line every answer begins sooner.
 
 ### Fixed
 
