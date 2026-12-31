@@ -2,7 +2,7 @@
 
 use crate::{
     look::signs,
-    style::{ACCENT, Paper, SOFT, TEXT},
+    style::{ACCENT, Paper, SOFT, Style, TEXT},
     text::{self, Line},
 };
 
@@ -19,20 +19,38 @@ impl Choice {
     }
 }
 
+fn style_of(armed: bool, is_marked: bool) -> Style {
+    match (armed, is_marked) {
+        (true, true) => TEXT.bold(),
+        (true, false) => TEXT,
+        (false, _) => SOFT,
+    }
+}
+
 /// Draw the rows, with as many more between them as there is room for. While `armed` is false nothing can be
 /// chosen, and it shows.
 pub fn rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> Vec<Line> {
     let row = |(index, choice): (usize, &Choice)| {
         let is_marked = armed && index == selected;
-        let style = match (armed, is_marked) {
-            (true, true) => TEXT.bold(),
-            (true, false) => TEXT,
-            (false, _) => SOFT,
-        };
+        let style = style_of(armed, is_marked);
         let mut row = [Line::new(&text::shorten(&choice.label, width), style)];
         number(&mut row, index, is_marked);
         let [row] = row;
         row
+    };
+    choices.iter().enumerate().map(row).collect()
+}
+
+/// The same with every choice in full, on as many rows as it needs: for one that says itself what it allows.
+pub fn whole_rows(choices: &[Choice], selected: usize, armed: bool, width: usize) -> Vec<Vec<Line>> {
+    let none = Line::default();
+    let row = |(index, choice): (usize, &Choice)| {
+        let is_marked = armed && index == selected;
+        let style = style_of(armed, is_marked);
+        let mut rows = Vec::new();
+        text::wrap(&Line::new(&choice.label, style), width, &none, &none, &mut rows);
+        number(&mut rows, index, is_marked);
+        rows
     };
     choices.iter().enumerate().map(row).collect()
 }
@@ -58,6 +76,16 @@ pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
         line.push(&format!(" {does}"), SOFT);
     }
     line
+}
+
+/// In the place of a question that has no room. Nobody can have read it, so it takes no answer but a no.
+pub fn too_small(width: usize, height: usize) -> Vec<Line> {
+    let none = Line::default();
+    let mut out = Vec::new();
+    text::wrap(&Line::new("Make the window larger to answer", TEXT.bold()), width, &none, &none, &mut out);
+    out.push(keys_of(&[("esc", "no")], width));
+    out.truncate(height.max(1));
+    out
 }
 
 /// From this height on a card has a row with its keys.

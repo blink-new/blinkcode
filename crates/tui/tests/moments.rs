@@ -466,7 +466,8 @@ fn the_lists_of_prompts_have_a_title_and_keys() {
     opens(&[Code::Escape.into(), Code::Escape.into()], "Go back to before a prompt");
 }
 
-/// SAFE-070: the question is whole in a tiny window, and one answer counts once.
+/// SAFE-070: in a window without room for the question no answer counts, and in the smallest that has it one answer
+/// counts once.
 #[test]
 fn a_question_survives_a_tiny_window() {
     let mut person = working();
@@ -474,7 +475,13 @@ fn a_question_survives_a_tiny_window() {
     person.screen();
     person.size = (20, 4);
     let screen = person.screen();
-    assert!(screen.contains("make release") || screen.contains("Run this command?"), "{screen}");
+    assert!(screen.contains("Make the window"), "{screen}");
+    person.waits(1_000);
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+    person.size = (20, 9);
+    let screen = person.screen();
+    assert!(screen.contains("make release") && screen.contains("Yes, run it"), "{screen}");
     person.waits(1_000);
     person.press(Code::Enter);
     person.press(Code::Enter);
