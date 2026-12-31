@@ -1046,6 +1046,37 @@ async fn single_places_are_opened_and_closed_for_commands() {
     assert!(ended.stderr.contains(told), "{}", ended.stderr);
 }
 
+/// F-0471: who opens a folder around a place with keys doesn't open that place. It has to be named itself.
+#[tokio::test]
+async fn a_home_that_is_readable_keeps_its_keys() {
+    let stage = Stage::apart().await;
+    at_home(&stage, "diary.txt", "a word of mine");
+    at_home(&stage, "closed/notes.txt", "KEEP");
+    let keys = [
+        ".ssh/id_ed25519",
+        ".aws/credentials",
+        "blinkcode/provider-keys.json",
+        "blinkcode/data/notes",
+        "closed/notes.txt",
+    ];
+    for name in keys {
+        at_home(&stage, name, "KEEP");
+    }
+    let sandbox = json!({"readable": ["~", stage.home.path()], "unreadable": ["~/closed"]});
+    at_home(&stage, "blinkcode/settings.json", &json!({"sandbox": sandbox}).to_string());
+    let look = format!(
+        "import os\nfor name in {keys:?} + ['diary.txt']:\n  try: print(name, open(os.path.expanduser('~/' + name)).read())\n  \
+         except OSError as error: print(name, 'no:', error.strerror)\n"
+    );
+    stage.write("look.py", &look);
+    let tools = keys.iter().map(|name| ("Read", json!({"file_path": stage.home.path().join(name)})));
+    let calls: Vec<_> = [run("python3 look.py")].into_iter().chain(tools).collect();
+    let got = call(&stage, &calls).await;
+    assert!(got[0].contains("a word of mine"), "{}", got[0]);
+    assert_eq!(got[0].matches("no:").count(), keys.len(), "{}", got[0]);
+    assert!(!got.concat().contains("KEEP"), "{got:#?}");
+}
+
 /// F-0474, the part about sockets: a program outside answers a command that may talk to it, and no other.
 #[tokio::test]
 async fn a_named_socket_of_a_program_outside_is_reached() {
