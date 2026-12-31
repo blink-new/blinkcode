@@ -198,7 +198,7 @@ fn an_interrupt_closes_the_card() {
 fn a_click_never_gives_it() {
     let mut person = asked();
     person.types(VALUE);
-    let words = "Give it, also for the same command";
+    let words = "Give it to this command until this session ends";
     let screen = person.screen();
     let at = |line: &str| line.find(words).map(|at| line[..at].chars().count());
     let (row, col) = screen.lines().enumerate().find_map(|(row, line)| Some((row, at(line)?))).unwrap();

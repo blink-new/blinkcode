@@ -19,7 +19,7 @@ const REVIEW: &str = "review";
 enum What {
     Summary,
     Hook { event: String, name: String, status: Option<String> },
-    Agent { id: String, name: String, is_review: bool },
+    Agent { id: String, is_review: bool },
 }
 
 #[derive(Debug)]
@@ -43,9 +43,9 @@ impl Waits {
             EventBody::HookStarted { event, name, status } => {
                 begin(What::Hook { event: event.clone(), name: name.clone(), status: status.clone() });
             }
-            EventBody::AgentStarted { id, name, kind, .. } => {
+            EventBody::AgentStarted { id, kind, .. } => {
                 let is_review = kind.as_deref() == Some(REVIEW);
-                begin(What::Agent { id: id.clone(), name: name.clone(), is_review });
+                begin(What::Agent { id: id.clone(), is_review });
             }
             EventBody::Compacted { .. } | EventBody::CompactionFailed { .. } => {
                 self.end(who, |what| *what == What::Summary);
@@ -139,10 +139,8 @@ impl Waits {
                 format!("Waiting for the hook {}", text::shorten(&one_line(name), NAME))
             }
             What::Agent { is_review: true, .. } => "Waiting for the review".to_owned(),
-            What::Agent { .. } if agents > 1 => {
-                format!("Waiting for {}", format::plural(agents, "agent", "agents"))
-            }
-            What::Agent { name, .. } => format!("Waiting for {}", text::exact(name)),
+            // Its row in the conversation has its name.
+            What::Agent { .. } => format!("Waiting for {}", format::plural(agents, "agent", "agents")),
         };
         Some((words, first.since))
     }

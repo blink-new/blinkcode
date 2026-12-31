@@ -153,7 +153,7 @@ impl App {
                     sheet.rows.push(Line::default());
                 }
                 if sheet.choices.is_empty() {
-                    sheet.rows.push(Line::new("Nothing is planned any more.", SOFT));
+                    sheet.rows.push(Line::new("Nothing scheduled", SOFT));
                 } else {
                     sheet.keys.push(('x', "remove"));
                 }
@@ -335,7 +335,7 @@ impl App {
     fn with_lists(&self) -> [(&'static str, String, &'static str); 5] {
         let view = View::ALL.iter().find(|(_, view)| *view == self.look.view).map_or("", |(name, _)| name);
         let theme = if self.look.theme.is_empty() { "auto" } else { &self.look.theme };
-        let effort = self.effort.map_or("as the model wants", foot::effort_name);
+        let effort = self.effort.map_or(OWN_LEVEL, foot::effort_name);
         [
             ("Model", self.model_title(&self.model), "/model "),
             ("Thinking", effort.to_owned(), "/effort "),
@@ -360,7 +360,7 @@ impl App {
         let choices = (0..rows.len()).collect();
         if !kept.file.is_empty() {
             rows.push(Line::default());
-            let rest = format!("Everything else is in {}. Or type /config key=value", kept.file);
+            let rest = format!("Edit {} or use /config key=value for other settings", kept.file);
             text::wrap(&Line::new(&rest, SOFT), width, &Line::default(), &Line::default(), &mut rows);
         }
         Sheet { rows, choices, enter: "change", ..Sheet::default() }

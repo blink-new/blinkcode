@@ -125,8 +125,8 @@ impl SecretCard {
             };
             let label = |keep: &Keep| match keep {
                 Keep::Command => once,
-                Keep::Session => "Give it, also for the same command later in this session",
-                Keep::Project => "Give it, and keep it in the keychain for this project",
+                Keep::Session => "Give it to this command until this session ends",
+                Keep::Project => "Give it to this command in this project, and keep it in the keychain",
             };
             return self.wanted.keep.iter().map(|keep| Choice::new(label(keep), "")).collect();
         }

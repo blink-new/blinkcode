@@ -256,7 +256,7 @@ async fn a_trusted_project_needs_no_second_answer() {
     let hook = json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "true"}]}]}});
     stage.write(".blinkcode/settings.json", &hook.to_string());
     let trusts = |terminal: Terminal| {
-        terminal.wait_for("this project would run").unwrap();
+        terminal.wait_for("off until you trust").unwrap();
         say(&terminal, "/trust");
         terminal.wait_for("from now on").unwrap();
         terminal.wait_for("enter").unwrap();

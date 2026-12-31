@@ -19,7 +19,7 @@
   "output_tokens": 131072,
   "system_midway": true,
   "compact_at": 786432,
-  "review": true,
+  "review": false,
   "tool_call_marks": ["<｜DSML｜", "<｜tool▁calls▁begin｜>", "<tool_call>"],
   "think_tags": true,
   "variants": [

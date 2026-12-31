@@ -24,7 +24,7 @@ fn the_list_of_agents_does_not_look_like_the_prompt() {
     let mut person = Person::with_agents(5);
     let list = person.ctrl('t');
     assert!(list.contains("type to filter") && !list.contains("›"), "{list}");
-    assert!(list.contains("esc back") && !list.contains("esc to stop"), "{list}");
+    assert!(list.contains("esc back") && !list.contains("esc stop"), "{list}");
     let filtered = person.types("part 3");
     assert!(filtered.contains("Filter  part 3") && filtered.contains("agent 3"), "{filtered}");
     assert!(!filtered.contains("agent 4") && !filtered.contains("›"), "{filtered}");
@@ -94,9 +94,6 @@ fn the_kinds_of_agents_are_on_a_page() {
     person.app.show_kinds(&kinds(&["critic"]), &kinds(&["general", "plan"]));
     let page = person.screen();
     let place = |words: &str| page.find(words).unwrap_or_else(|| panic!("{words} is missing: {page}"));
-    assert!(
-        place("Yours") < place("What critic is for.") && place("critic") < place("Always there"),
-        "{page}"
-    );
+    assert!(place("Yours") < place("What critic is for.") && place("critic") < place("Built-in"), "{page}");
     assert!(page.contains("general") && !page.contains("have worked"), "{page}");
 }

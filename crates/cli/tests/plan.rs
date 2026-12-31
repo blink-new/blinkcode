@@ -22,7 +22,7 @@ fn takes_a_yes(terminal: &Terminal) {
 }
 
 fn turn_ends(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// F-0558, AGENT-243, AGENT-245: words are a remark and no yes, the mode changes with the yes, and

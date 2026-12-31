@@ -126,6 +126,37 @@ fn what_is_cut_short_is_read_with_one_key() {
     assert_eq!(person.sent(), []);
 }
 
+/// The tool cuts the middle out of a very long output. What is hidden is counted from what was printed, and the page
+/// says where all of it is.
+#[test]
+fn a_very_long_output_says_how_much_was_printed() {
+    let lines = |from: usize, to: usize| (from..=to).map(|n| format!("{n}\n")).collect::<String>();
+    let sign = "\n[… 19700 lines, 100 KB left out. The whole output is in /out/own1.txt …]\n\n";
+    let output = format!("{}{sign}{}[exit code 1]", lines(1, 100), lines(19_801, 20_000));
+    let end = |display: Value| {
+        json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 1,
+        "output": output, "duration_ms": 13, "display": display})
+    };
+    let shown = |display| {
+        let mut person = Person::with_agents(0);
+        person.size = (90, 40);
+        own_begins(&mut person, "own1", "seq 1 20000");
+        person.sees(None, end(display));
+        (person.screen(), person)
+    };
+    let (screen, mut person) =
+        shown(json!({"left_out": {"lines": 19_700, "after": 201}, "file": "/out/own1.txt"}));
+    assert!(screen.contains("19984 more lines    ctrl+o to read them"), "{screen}");
+    assert!(screen.contains(" 19985\n") && !screen.contains("19984\n"), "{screen}");
+    person.ctrl('o');
+    let mut page = String::new();
+    (0..8).for_each(|_| page.push_str(&person.press(Code::PageDown)));
+    assert!(page.contains("19700 lines, 100 KB left out. The whole output is in /out/own1.txt"), "{page}");
+    // A session of an earlier version doesn't tell the number, so nobody says one.
+    let (screen, _) = shown(Value::Null);
+    assert!(screen.contains("More lines    ctrl+o to read them"), "{screen}");
+}
+
 /// The search counts every place, not every block, and shows them one after the other.
 #[test]
 fn a_search_on_the_page_counts_every_place() {

@@ -43,7 +43,7 @@ use crate::{
     input::{Code, Input, Key},
     keep_key::{self, FindsKeys},
     look::{foot, frame::Place, signs, wordmark},
-    menu::Menu,
+    menu::{Kind, Menu},
     meter::Meter,
     own_theme::{OwnTheme, ThemeFile},
     page::{About, Page},
@@ -661,6 +661,10 @@ impl App {
     pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
         commands.retain(|custom| !commands::is_builtin(&custom.name));
         self.custom = commands;
+        // Somebody may have typed faster than they were read.
+        if self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Command) {
+            self.list_again();
+        }
     }
 
     /// Milliseconds since 1970, like the time of an event. Only for a moment in which no key is on its
@@ -810,7 +814,7 @@ impl App {
                 self.transcript.note(&format!("${} {how}", text::exact(&name)), SOFT);
             }
             EventBody::PlanProposed { request_id, plan } => {
-                self.notify("A plan waits for your yes".to_owned());
+                self.notify("A plan needs your approval".to_owned());
                 let shown = Plan::new(request_id, &plan, &self.options.forbidden_modes);
                 self.questions.add(Pending::Plan(shown));
                 self.proposed = Some(plan);
@@ -963,9 +967,7 @@ impl App {
                 if let Some(command) = command {
                     let waited = std::mem::replace(&mut self.draft, command);
                     self.keep_aside(waited);
-                    self.say(
-                        "What waited was not sent and is put aside. ctrl+s on an empty prompt brings it back",
-                    );
+                    self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
                 }
             }
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
@@ -987,8 +989,8 @@ impl App {
             EventBody::FolderChanged { folder } => {
                 self.command_folder = (folder != self.folder).then(|| folder.into());
             }
-            EventBody::OwnFinished { id, how, exit_code, output, duration_ms } => {
-                self.own_finished(&id, how, exit_code, &output, duration_ms);
+            EventBody::OwnFinished { id, how, exit_code, output, duration_ms, display } => {
+                self.own_finished(&id, (how, exit_code), (&output, display.as_ref()), duration_ms);
             }
             EventBody::ToolFinished { call_id, result, duration_ms, display } => {
                 self.transcript_of(None).tool_finished(&call_id, &result, duration_ms, display.as_ref());
@@ -1027,7 +1029,7 @@ impl App {
             EventBody::PermissionModeChanged { mode } => {
                 if mode == PermissionMode::Bypass && self.mode_is_known && self.mode != mode {
                     self.say(
-                        "Full access: edits and commands go ahead without asking, also outside the sandbox",
+                        "Full access allows edits and commands without approval, even outside the sandbox",
                     );
                 }
                 (self.mode, self.mode_is_known, self.wanted_mode) = (mode, true, None);
@@ -1486,7 +1488,7 @@ impl App {
             1 => page.push_str("One has worked in this session. `ctrl+t` shows it.\n"),
             count => page.push_str(&format!("{count} have worked in this session. `ctrl+t` shows them.\n")),
         }
-        for (title, kinds) in [("Yours", own), ("Always there", ours)] {
+        for (title, kinds) in [("Yours", own), ("Built-in", ours)] {
             if kinds.is_empty() {
                 continue;
             }
@@ -1497,7 +1499,9 @@ impl App {
             }
         }
         if own.is_empty() {
-            page.push_str("\nA file in `.claude/agents` or `.blinkcode/agents` makes one of your own.\n");
+            page.push_str(
+                "\nAdd a file to `.claude/agents` or `.blinkcode/agents` to define a custom agent\n",
+            );
         }
         self.open_words("Agents", &page);
     }
@@ -1507,7 +1511,7 @@ impl App {
         let mut page = hooks::page(rows);
         for (at, told) in self.transcript.told().enumerate() {
             if at == 0 {
-                page.push_str("\n**What the model was told beside your words**\n");
+                page.push_str("\n**Additional context sent to the model**\n");
             }
             page.push_str(&format!("\n{}\n", crate::pages::block(told)));
         }
@@ -1518,7 +1522,7 @@ impl App {
     pub fn ask_for_trust(&mut self, held: Option<HeldBack>) {
         self.held = held.unwrap_or_else(|| self.held.clone());
         if self.held.things.is_empty() {
-            self.say("This project brings nothing that waits for a yes");
+            self.say("Nothing in this project is waiting for your trust");
         } else {
             self.open(What::Trust(trust::Question::new(self.held.clone())));
         }

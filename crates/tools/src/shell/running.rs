@@ -22,7 +22,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use super::{
     clean::{Cleaner, Found},
-    output::Output,
+    output::{Gap, Output},
 };
 use crate::tool::{floor, lock};
 
@@ -210,11 +210,11 @@ impl Running {
         self.heard.subscribe()
     }
 
-    /// The whole output so far, limited.
-    pub fn text(&self) -> String {
-        let mut text = lock(&self.output).text();
+    /// The whole output so far, limited, and what is missing in it.
+    pub fn text(&self) -> (String, Option<Gap>) {
+        let (mut text, gap) = lock(&self.output).text();
         text.push_str(&lock(&self.facts).open_line);
-        text
+        (text, gap)
     }
 
     pub fn file(&self) -> Option<PathBuf> {

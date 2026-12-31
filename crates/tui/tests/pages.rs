@@ -44,7 +44,7 @@ fn esc_on_a_page_does_not_stop_the_work() {
     person.sees(None, json!({"type": "text_delta", "text": "Meanwhile I found it."}));
     assert!(!person.screen().contains("Meanwhile"));
     let back = person.press(Code::Escape);
-    assert!(back.contains("Meanwhile I found it.") && back.contains("esc to stop"), "{back}");
+    assert!(back.contains("Meanwhile I found it.") && back.contains("esc stop"), "{back}");
     assert_eq!(person.sent(), []);
     person.press(Code::Escape);
     assert_eq!(person.sent(), [Command::Interrupt]);
@@ -208,7 +208,7 @@ fn the_context_is_a_page_of_its_own() {
     insta::assert_snapshot!(person.screen());
     person.press(Code::Char('d'));
     insta::assert_snapshot!("every_part", person.screen());
-    assert!(person.press(Code::Char('d')).contains("What fills it"));
+    assert!(person.press(Code::Char('d')).contains("Context"));
     person.size = (60, 24);
     insta::assert_snapshot!("context_in_a_small_window", person.screen());
     assert_eq!(person.sent(), []);
@@ -224,7 +224,7 @@ fn a_page_that_was_closed_stays_closed() {
     person.types("and then");
     person.sees(None, filling());
     let screen = person.screen();
-    assert!(screen.marks("and then") && !screen.contains("What fills it"), "{screen}");
+    assert!(screen.marks("and then") && !screen.contains("Context"), "{screen}");
 }
 
 /// Nothing stands beyond the edge, and a name is there whole or not at all.

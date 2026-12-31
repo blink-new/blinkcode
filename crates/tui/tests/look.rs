@@ -116,7 +116,7 @@ fn trust_shows_what_would_run() {
         screen.text()
     };
     let shown = text(&mut app);
-    assert!(shown.marks("n") && shown.contains("/trust asks again"), "{shown}");
+    assert!(shown.marks("n") && shown.contains("Use /trust to review"), "{shown}");
     let (mut app, _) = open();
     app.input(key(Code::Up));
     app.set_time(10_100);
@@ -167,7 +167,7 @@ fn the_hooks_are_a_page() {
     let close = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let all = "Yours, ~/.claude/settings.json PreToolUse Edit|Write say a|b Stop say a|b not there The plugin x Stop say a|b";
     assert!(close.contains(all), "those of one file stand together: {text}");
-    assert!(!text.contains("What the model was told"), "{text}");
+    assert!(!text.contains("Additional context sent to the model"), "{text}");
 }
 
 /// After a turn that changed files too, no letter and no number does anything in an empty prompt but begin a word.
@@ -262,13 +262,13 @@ fn the_list_of_models_opens_and_grows_when_they_come() {
     // What is known is shown at once, and that it isn't all.
     app.set_models(models(&["b/two", "c/three"]), true);
     let screen = shown(&mut app);
-    assert!(screen.marks("b/two") && screen.contains("are still coming"), "{screen}");
+    assert!(screen.marks("b/two") && screen.contains("Loading models"), "{screen}");
     // The mark stays on what somebody went to, wherever that is in the longer list.
     app.input(Input::Key(Key::new(Code::Down)));
     app.set_models(models(&["a/one", "c/three", "b/two", "d/four"]), false);
     let screen = shown(&mut app);
     assert!(screen.marks("c/three") && screen.contains("a/one"), "{screen}");
-    assert!(!screen.contains("are still coming"), "{screen}");
+    assert!(!screen.contains("Loading models"), "{screen}");
 }
 
 /// F-0593: Up right after the start, before the file with the earlier prompts was read.
@@ -372,10 +372,7 @@ mod several_agents {
         insta::assert_snapshot!(press(&mut app, Code::Char('t'), true));
         press(&mut app, Code::Down, false);
         let inside = press(&mut app, Code::Enter, false);
-        assert!(
-            inside.contains("I read invoices.rs") && inside.contains("Tell invoices something"),
-            "{inside}"
-        );
+        assert!(inside.contains("I read invoices.rs") && inside.contains("Message invoices"), "{inside}");
         for letter in "stop there".chars() {
             press(&mut app, Code::Char(letter), false);
         }
@@ -809,13 +806,13 @@ fn many_models() -> Vec<blinkcode_tui::Choice> {
         ..Choice::default()
     };
     let mut all = vec![
-        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "cheap", true, [0.25, 1.0]),
+        model("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "low cost", true, [0.25, 1.0]),
         model("anthropic/claude-opus-4.8", "Claude Opus 4.8", "", true, [5.0, 25.0]),
-        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, cheap", false, [0.3, 1.2]),
+        model("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", "fast, low cost", false, [0.3, 1.2]),
+        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
         model("anthropic/claude-opus-5.6", "Claude Opus 5.6", "long tasks", false, [4.0, 20.0]),
         model("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", "everyday work", false, [2.0, 10.0]),
         model("openai/gpt-6.3-astra", "GPT-6.3 Astra", "hard problems", false, [8.0, 40.0]),
-        model("zai/glm-5.4", "GLM 5.4", "coding", false, [1.4, 4.4]),
         model("google/gemini-4-neon", "Gemini 4 Neon", "fast answers", false, [3.0, 15.0]),
         model("openai/gpt-6-luna", "GPT-6 Luna", "small tasks", false, [0.056, 0.2248]),
         model("anthropic/claude-opus-5.5", "Claude Opus 5.5", "", false, [4.0, 20.0]),
@@ -852,6 +849,15 @@ fn a_page_of_models() {
     insta::assert_snapshot!(screen_after("receipt", (120, 36), ask));
     insta::assert_snapshot!(screen_after("receipt", (80, 24), ask));
     insta::assert_snapshot!(screen_after("receipt", (50, 24), ask));
+    // Where there is little room the whole name is there, and "in use" stands below.
+    let long = |app: &mut App| {
+        let mut models = many_models();
+        models[0].model.as_mut().unwrap().name = "DeepSeek V4.1 Flash 1214".into();
+        app.set_models(models, false);
+        typed(app, "/model ");
+    };
+    let screen = screen_after("receipt", (50, 24), long);
+    assert!(screen.marks("DeepSeek V4.1 Flash 1214") && screen.contains("In use"), "{screen}");
 }
 
 /// F11: the best known first, then the newest, whatever is short to write. Words in any order.
@@ -912,7 +918,7 @@ fn a_model_named_before_the_list_came_is_found() {
         let mut app = App::new(blinkcode_tui::Options::default());
         app.set_models(Vec::new(), true);
         typed(&mut app, "/model opus 5.6");
-        assert!(shown(&mut app, 120, 36).contains("are still coming"));
+        assert!(shown(&mut app, 120, 36).contains("Loading models"));
         then.iter().for_each(|code| press(&mut app, *code));
         assert_eq!(app.take_commands(), [], "nobody knows yet what is meant");
         app
@@ -1026,5 +1032,5 @@ fn agents_side_by_side() {
         app.draw(&mut Screen::new(120, 36));
         app.input(Input::Key(Key::new(Code::Char('3'))));
     };
-    assert!(screen_after("side", (120, 36), opened).contains("Tell Check the opening hours something"));
+    assert!(screen_after("side", (120, 36), opened).contains("Message Check the opening hours"));
 }

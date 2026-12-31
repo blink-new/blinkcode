@@ -293,12 +293,16 @@ impl Host for Folder {
         if catalog.age().is_none() {
             // In the first session of all, the session fetches them while the person looks around.
             show(choices(&catalog, &[]), true);
-            for _ in 0..FIRST_MODELS.as_millis() / LOOK_AGAIN.as_millis() {
-                std::thread::sleep(LOOK_AGAIN);
-                catalog = read();
-                if catalog.age().is_some() {
-                    break;
+            let begun = Instant::now();
+            let mut pause = LOOK_AGAIN;
+            while catalog.age().is_none() && begun.elapsed() < LAST_LOOK {
+                std::thread::sleep(pause);
+                if pause == LOOK_AGAIN && begun.elapsed() > FIRST_MODELS {
+                    // Nobody is told to wait any more. On a slow line they still come.
+                    show(choices(&catalog, &used_lately()), false);
+                    pause = LOOK_LATER;
                 }
+                catalog = read();
             }
         }
         // Nobody waits for the sessions to be looked through.
@@ -325,16 +329,16 @@ fn used_lately() -> Vec<String> {
 const SESSIONS_TO_LOOK_AT: usize = 20;
 const MOST_USED: usize = 3;
 
-/// First those used lately, then the recommended ones, then all others, the newest first in both.
+/// First those used lately, then the recommended ones in their order, then all others, the newest first.
 fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     let mut models = catalog.list();
-    let is_recommended = |id: &str| RECOMMENDED.iter().any(|(known, _)| *known == id);
+    let place = |id: &str| RECOMMENDED.iter().position(|(known, _)| *known == id).unwrap_or(usize::MAX);
     // Dearer ones that answer faster, and names that move, such as `~zai/glm-latest`, stand behind the others.
     let is_other_name = |id: &str| id.contains(':') || id.ends_with("-fast") || id.starts_with('~');
     models.sort_by_key(|model| {
         let lately = used.iter().position(|id| *id == model.id).unwrap_or(usize::MAX);
         let is_other = is_other_name(&model.id);
-        (lately, !is_recommended(&model.id), is_other, std::cmp::Reverse(model.released))
+        (lately, place(&model.id), is_other, std::cmp::Reverse(model.released))
     });
     // One such as `:batch` answers hours later, and nobody means it here.
     let is_for_later = |id: &str| id.ends_with(":batch") || id.ends_with("-batch");
@@ -358,10 +362,13 @@ fn choices(catalog: &Catalog, used: &[String]) -> Vec<Choice> {
     all
 }
 
-/// How long the first list of models may take, and how often to look for it. After that, those that
-/// the program knows by itself are all there are.
+/// So long the screen says that the first list of models is still coming, and so often somebody looks for it.
+/// After that they look less often, and in the end no more: a session asks for the list once and gives up after 20
+/// seconds, and each session on the screen has a search of its own.
 const FIRST_MODELS: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
+const LOOK_LATER: Duration = Duration::from_secs(2);
+const LAST_LOOK: Duration = Duration::from_secs(2 * 60);
 
 /// `Retry payments that time out   2 hours ago   $0.41`
 fn said(error: StoreError) -> String {

@@ -14,7 +14,7 @@ use serde_json::json;
 use support::{person::*, *};
 
 fn turn_ends(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// A person takes longer than this between two clicks that aren't one gesture.
@@ -116,11 +116,11 @@ async fn every_screen_can_be_clicked_through() {
     click(&terminal, "1 agent");
     terminal.wait_for("ctrl+x stop this agent").unwrap();
     click(&terminal, "the parser");
-    terminal.wait_for("Tell the parser something").unwrap();
+    terminal.wait_for("Message the parser").unwrap();
     terminal.wait_for("looking looking").unwrap();
-    click(&terminal, "esc goes back");
-    terminal.wait_for("esc to stop").unwrap();
-    click(&terminal, "esc to stop");
+    click(&terminal, "esc back");
+    terminal.wait_for("esc stop").unwrap();
+    click(&terminal, "esc stop");
     terminal.wait_for("Stopped after").unwrap();
 }
 

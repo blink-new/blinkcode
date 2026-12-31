@@ -541,7 +541,7 @@ async fn used_up_money_is_said_at_the_start_with_the_page() {
     let screen = terminal.wait_for("enter").unwrap();
     assert!(screen.contains("/ai/balance") && screen.contains("Use my own API key"), "{screen}");
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Waiting for what you do on the page").unwrap();
+    terminal.wait_for("Waiting for you to finish in the browser").unwrap();
     take_all(&stage);
     terminal.wait_for("It is done").unwrap();
     first_answer(&terminal, &stage.model);
@@ -635,7 +635,8 @@ async fn plan_credits_are_named_once_in_one_line() {
     let paid = || {
         Reply::chunks(vec![
             json!({"choices": [{"index": 0, "delta": {"content": "Hi."}, "finish_reason": "stop"}]}),
-            json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "notice": long}}),
+            json!({"choices": [], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost": 0.025,
+                "credits": 0.1, "paid_with": "plan_credits", "notice": long}}),
         ])
     };
     let stage = Stage::new([paid(), paid()]).await;

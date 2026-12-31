@@ -341,8 +341,9 @@ async fn words_to_the_model_are_not_in_the_conversation() {
     terminal.press(Key::Enter).unwrap();
     terminal.press(Key::Escape).unwrap();
     say(&terminal, "/hooks");
-    let screen = terminal.wait_for("What the model was told beside your words").unwrap();
-    assert!(!is_quiet(&screen), "{screen}");
+    let screen = terminal.wait_for("Additional context sent to the model").unwrap();
+    assert!(!is_quiet(&screen) && screen.contains("From a hook:"), "{screen}");
+    assert!(sent.contains("From a hook of the person:"), "{sent}");
     terminal.press(Key::Escape).unwrap();
     let screen = terminal.wait_until("the page to close", is_idle).unwrap();
     assert!(is_quiet(&screen), "{screen}");

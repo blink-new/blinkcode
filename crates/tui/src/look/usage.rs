@@ -436,7 +436,7 @@ pub fn status(
     // Whoever comes from `/doctor` wants these.
     let mut notes = more.iter().filter(|(name, _)| is_note(name)).peekable();
     if notes.peek().is_some() {
-        out.extend([Line::default(), Line::new("Notes about your set-up", TEXT.bold())]);
+        out.extend([Line::default(), Line::new("Setup notes", TEXT.bold())]);
     }
     for (_, note) in notes {
         let point = Line::new(&format!("{POINT} "), SOFT);

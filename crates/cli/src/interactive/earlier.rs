@@ -3,11 +3,16 @@
 use std::collections::HashSet;
 
 use blinkcode_config::Paths;
-use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, event::TurnOutcome};
-use blinkcode_store::{Record, RecordBody, SessionId, Store};
+use blinkcode_protocol::{Event, EventBody, GoalEnd, OwnEnd, ToolContent, event::TurnOutcome};
+use blinkcode_store::{Record, RecordBody, SessionId, SessionReader, Store};
+
+use crate::plan_credits;
 
 /// Read this many records at a time.
 const PIECE: usize = 2_000;
+/// So many of the newest long outputs are there in full. Of those before them the beginning has to do, or a long
+/// session would open slowly.
+const WHOLE: usize = 200;
 
 /// The session as its file has it. What can't be read is left out: the engine has already
 /// taken the session, and this is only for the eyes.
@@ -18,16 +23,63 @@ pub fn events(session_id: &str) -> Vec<Event> {
         Store::open(&paths.data).ok()?.read(&id).ok()
     };
     let Some(reader) = read() else { return Vec::new() };
-    let mut out = Vec::new();
+    let mut records = Vec::new();
     for from in (0..reader.len()).step_by(PIECE) {
-        let records = reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default();
-        out.extend(records.into_iter().filter_map(to_event));
+        records.extend(reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default());
     }
+    bring_outputs_back(&reader, &mut records);
+    let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
     // The page of `/context` was asked for then. Now it would lie over the conversation.
-    out.retain(|event| !matches!(event.body, EventBody::Context { .. }));
+    let is_past = |body: &EventBody| {
+        matches!(body, EventBody::Context { .. }) || plan_credits::is_old_explanation(body)
+    };
+    out.retain(|event| !is_past(&event.body));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
     out
+}
+
+/// The file has only the beginning of a long text in its place, and what a command printed is read at its end.
+fn bring_outputs_back(reader: &SessionReader, records: &mut [Record]) {
+    let is_output = |record: &Record| {
+        let RecordBody::Known(body) = &record.body else { return false };
+        matches!(**body, EventBody::ToolFinished { .. } | EventBody::OwnFinished { .. })
+    };
+    let long = records.iter_mut().rev().filter(|record| !record.long.is_empty() && is_output(record));
+    for (at, record) in long.enumerate() {
+        match (at < WHOLE).then(|| reader.whole(record).ok()).flatten() {
+            Some(whole) => *record = whole,
+            None => say_what_is_missing(record),
+        }
+    }
+}
+
+/// So that nobody takes the beginning for the end.
+fn say_what_is_missing(record: &mut Record) {
+    let is_text = |at: &str| at == "/output" || at.starts_with("/result/content/");
+    let bytes: u64 = record.long.iter().filter(|long| is_text(&long.at)).map(|long| long.bytes).sum();
+    let RecordBody::Known(body) = &mut record.body else { return };
+    let (text, display) = match &mut **body {
+        EventBody::OwnFinished { output, display, .. } => (Some(output), display),
+        EventBody::ToolFinished { result, display, .. } => {
+            let texts = result.content.iter_mut().rev().find_map(|content| match content {
+                ToolContent::Text { text } => Some(text),
+                ToolContent::Image { .. } => None,
+            });
+            (texts, display)
+        }
+        _ => return,
+    };
+    if let (Some(text), 1..) = (text, bytes) {
+        let kilobytes = bytes.div_ceil(1_000);
+        text.push_str(&format!(
+            "\n[… the rest of {kilobytes} KB left out here. The session's file has it. …]"
+        ));
+        // It told where in the whole text something is missing.
+        if let Some(display) = display.as_mut().and_then(|display| display.as_object_mut()) {
+            display.remove("left_out");
+        }
+    }
 }
 
 /// The program ended while something waited for the person. Nobody listens to an answer now.
@@ -96,6 +148,7 @@ fn end_what_was_cut_off(events: &mut Vec<Event>) {
         exit_code: None,
         output: String::new(),
         duration_ms: at.saturating_sub(since),
+        display: None,
     });
     let closed = || "the program was closed".to_owned();
     let goal = goal.map(|goal| EventBody::GoalEnded {
@@ -121,5 +174,31 @@ fn to_event(record: Record) -> Option<Event> {
         RecordBody::Known(body) => Some(Event { seq, at, agent_id, body: *body }),
         // Written by a newer version.
         RecordBody::Unknown(_) => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
+mod tests {
+    use blinkcode_store::LongText;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_beginning_of_an_old_output_says_that_it_is_one() {
+        let body: EventBody = serde_json::from_value(json!({
+            "type": "own_finished", "id": "own1", "how": "ended", "output": "1\n2\n3", "duration_ms": 1,
+            "display": {"left_out": {"lines": 9, "after": 4}, "file": "/out/a.txt"},
+        }))
+        .unwrap();
+        let long = vec![LongText { at: "/output".into(), bytes: 29_100, offset: 0 }];
+        let mut record =
+            Record { seq: 1, at: 1, agent_id: None, body: RecordBody::Known(Box::new(body)), long };
+        say_what_is_missing(&mut record);
+        let RecordBody::Known(body) = record.body else { panic!() };
+        let EventBody::OwnFinished { output, display, .. } = *body else { panic!() };
+        assert!(output.starts_with("1\n2\n3\n[… the rest of 30 KB left out here."), "{output}");
+        assert_eq!(display.unwrap(), json!({"file": "/out/a.txt"}));
     }
 }

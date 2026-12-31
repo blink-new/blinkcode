@@ -58,7 +58,7 @@ impl App {
             return false;
         }
         if self.shown_agent.is_some() {
-            self.say("Commands of your own run in the main conversation. esc goes there");
+            self.say("Run commands in the main conversation    esc back");
             return false;
         }
         self.draft.set_own(true);
@@ -72,7 +72,7 @@ impl App {
         let text = self.draft.full_text();
         let command = text.trim();
         if self.shown_agent.is_some() {
-            return self.say("Commands of your own run in the main conversation. esc goes there");
+            return self.say("Run commands in the main conversation    esc back");
         }
         let seen = text::exact(command);
         if seen != command {
@@ -82,16 +82,13 @@ impl App {
                 .filter(|letter| text::exact(&letter.to_string()) == letter.to_string())
                 .collect();
             self.draft.set(&visible.into());
-            return self.say(
-                "There were characters in it that can't be seen. They are gone now. Enter runs the rest",
-            );
+            return self.say("Removed hidden characters. Press Enter to run the rest.");
         }
         if let Some(program) = own::wants_terminal(command)
             && !self.is_confirmed(command)
         {
             return self.say(&format!(
-                "{program} needs a terminal to itself, and here is none. ctrl+z goes to your shell. Enter \
-                 again runs it anyway"
+                "{program} needs an interactive terminal    ctrl+z open shell    enter run anyway"
             ));
         }
         self.remember();
@@ -112,9 +109,15 @@ impl App {
         self.own.push(Running { id, command, since: now, heard: now, is_stopping: false });
     }
 
-    pub(super) fn own_finished(&mut self, id: &str, how: OwnEnd, code: Option<i32>, output: &str, ms: u64) {
+    pub(super) fn own_finished(
+        &mut self,
+        id: &str,
+        end: (OwnEnd, Option<i32>),
+        output: (&str, Option<&serde_json::Value>),
+        ms: u64,
+    ) {
         self.own.retain(|own| own.id != id);
-        self.transcript_of(None).own_finished(id, how, code, output, ms);
+        self.transcript_of(None).own_finished(id, end, output, ms);
     }
 
     pub(super) fn stop_own(&mut self) {

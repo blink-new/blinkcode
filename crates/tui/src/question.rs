@@ -590,7 +590,7 @@ impl Questions {
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Line> {
         let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
         // The sums of files say nothing to a person.
-        let shown = if while_unchanged(&rule).is_some() { in_words(&rule) } else { rule.clone() };
+        let shown = if while_unchanged(&rule).is_some() { in_words(&rule, &self.root) } else { rule.clone() };
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {shown} in this project"), ""),
@@ -609,18 +609,18 @@ impl Questions {
                     choices::Choice::new("Yes, and don't ask again for edits in this session", "")
                 }
                 Choice::Always => {
-                    let what = in_words(&rule);
+                    let what = in_words(&rule, &self.root);
                     let label = match hosts_of(&rule) {
                         Some(_) => format!("Yes, and always {what} in this project"),
-                        None => format!("Yes, and don't ask again in this project for {what}"),
+                        None => format!("Yes, and don't ask again for {what} in this project"),
                     };
                     choices::Choice::new(label, "")
                 }
                 Choice::Keep(Keep::Project) => {
-                    choices::Choice::new("Yes, and whenever this very command comes in this project", "")
+                    choices::Choice::new("Yes, and don't ask again for this command in this project", "")
                 }
                 Choice::Keep(_) => {
-                    choices::Choice::new("Yes, and whenever this very command comes in this session", "")
+                    choices::Choice::new("Yes, and don't ask again for this command in this session", "")
                 }
                 Choice::No => choices::Choice::new("No", "esc"),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
@@ -679,7 +679,7 @@ fn covers(rule: &str, access: &Access) -> bool {
 }
 
 /// A rule as a person would say it. What isn't known is shown as it is.
-fn in_words(rule: &str) -> String {
+fn in_words(rule: &str, root: &str) -> String {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     if let Some(hosts) = hosts_of(rule) {
         let name = |host: &&str| match host.strip_prefix("localhost:") {
@@ -689,7 +689,7 @@ fn in_words(rule: &str) -> String {
         return listed(&hosts.iter().map(name).collect::<Vec<_>>());
     }
     if let Some((files, rule)) = while_unchanged(rule) {
-        return format!("{}, while {} stay as they are", in_words(&rule), listed(&files));
+        return format!("{}, while {} stay as they are", in_words(&rule, root), listed(&files));
     }
     if let Some(prefix) = inside("Bash").and_then(|rule| rule.strip_suffix(":*")) {
         return format!("commands that start with {prefix}");
@@ -697,14 +697,25 @@ fn in_words(rule: &str) -> String {
     if let Some(domain) = inside("WebFetch").and_then(|rule| rule.strip_prefix("domain:")) {
         return format!("pages on {domain}");
     }
+    // `//x` starts at the root of the disk, `/x` in the project.
+    let place = |path: &str| {
+        let Some(absolute) = path.strip_prefix('/').filter(|rest| rest.starts_with('/')) else {
+            return path.to_owned();
+        };
+        Path::new(absolute)
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| !root.is_empty() && relative.file_name().is_some())
+            .map_or_else(|| absolute.to_owned(), |relative| relative.display().to_string())
+    };
     if let Some(path) = inside("Edit") {
         return match path.strip_suffix("/**").filter(|folder| !folder.contains('*')) {
-            Some(folder) => format!("changes in {}", place_of(folder)),
-            None => format!("changes to {}", place_of(path)),
+            Some(folder) => format!("changes in {}", place(folder)),
+            None => format!("changes to {}", place(path)),
         };
     }
     if let Some(path) = inside("Read") {
-        return format!("reading {}", place_of(path));
+        return format!("reading {}", place(path));
     }
     rule.to_owned()
 }
@@ -1318,16 +1329,24 @@ mod tests {
         ] {
             let compose = "Bash(unchanged:.env=1a,compose.yaml=2b docker compose up:*)";
             assert_eq!(
-                in_words(compose),
+                in_words(compose, ""),
                 "commands that start with docker compose up, while .env and compose.yaml stay as they are"
             );
-            assert_eq!(in_words(rule), words);
+            assert_eq!(in_words(rule, ""), words);
             let mut questions = Questions::default();
             questions.ask(Permission { rule: Some(rule.into()), ..run("1", "npm ci") });
             shown_until(&mut questions, 1_000);
             let shown = text(&questions.rows(100, 30));
             assert!(shown.contains(&format!("Yes, and always {words} in this project")), "{shown}");
         }
+    }
+
+    #[test]
+    fn rule_labels_preserve_subfolders_and_outside_paths() {
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", "/work/shop"), "changes to list.txt");
+        assert_eq!(in_words("Edit(//work/shop/docs/list.txt)", "/work/shop"), "changes to docs/list.txt");
+        assert_eq!(in_words("Edit(//work/shops/list.txt)", "/work/shop"), "changes to /work/shops/list.txt");
+        assert_eq!(in_words("Edit(//work/shop/list.txt)", ""), "changes to /work/shop/list.txt");
     }
 
     #[test]
