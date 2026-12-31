@@ -11,7 +11,7 @@ use blinkcode_permissions::{
     Call, Evaluation, Hold, PermissionEngine, PolicyFile, RuleSet, Sandbox, Shell,
 };
 use blinkcode_protocol::{
-    Access,
+    Access, AnsweredBy,
     PermissionMode::{self, AcceptEdits, Auto, Bypass, Default, DontAsk, Plan},
 };
 use common::World;
@@ -903,7 +903,7 @@ fn a_name_that_only_the_command_can_follow_gets_round_no_refusal() {
 }
 
 /// Places that the settings close. In the sandbox a command that names one can't work, so it is
-/// refused with the reason, and without one it takes a yes.
+/// refused with the reason. Outside nothing keeps them, so a person says yes, in every mode.
 #[test]
 fn closed_places() {
     let world = World::new();
@@ -918,7 +918,7 @@ fn closed_places() {
         (Default, Deny, Ask, Ask, Ask),
         (AcceptEdits, Deny, Ask, Ask, Ask),
         (Plan, Deny, Deny, Deny, Deny),
-        (Bypass, Deny, Allow, Deny, Allow),
+        (Bypass, Deny, Ask, Deny, Ask),
     ] {
         for line in ["touch src/x", "echo x > src/main.rs", "rm links/../src/main.rs", "cp README.md src"] {
             assert_eq!(world.run(&held, mode, line).action, in_sandbox, "{mode:?}: {line}");
@@ -932,6 +932,18 @@ fn closed_places() {
         }
         assert_eq!(world.run(&held, mode, "cat docs/a.md").action, Deny, "{mode:?}");
     }
+    for mode in [Default, AcceptEdits, Auto, Bypass] {
+        // It names no closed place, and could change one all the same.
+        for (engine, line) in [(&open, "make"), (&held, "git push"), (&held, "docker ps && make")] {
+            let got = world.run(engine, mode, line);
+            assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Person), "{mode:?}: {line}");
+        }
+        assert_eq!(world.run(&held, mode, "make").action, Allow, "{mode:?}: the sandbox keeps them");
+    }
+    assert_eq!(world.run(&open, Bypass, "cat docs/a.md").action, Ask);
+    assert_eq!(world.run(&open, Bypass, "ls -la && cat README.md").action, Allow, "it only reads");
+    let free = world.engine(RuleSet::new(), false);
+    assert_eq!(world.run(&free, Bypass, "make").action, Allow, "without a closed place nothing is asked");
     let reason = world.run(&held, AcceptEdits, "touch src/x").reason;
     assert_eq!(reason, "It changes src/x, which your settings keep as it is (`sandbox.readOnly`).");
     let reason = touch(&held, "Read", Default, &shut).reason;

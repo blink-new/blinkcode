@@ -463,10 +463,10 @@ async fn places_that_the_settings_close() {
         for name in ["vendor/new", "vendor/written", "vendor/seen", "away"] {
             assert!(!project.join(name).exists(), "{mode}: {name}");
         }
-        // The person can still let one command out.
-        let came_out = came(&ask(&[outside("touch vendor/yes")]).await[0]);
-        assert_eq!(came_out, if mode == "bypass" { Ran } else { Asked });
-        assert_eq!(std::fs::remove_file(project.join("vendor/yes")).is_ok(), mode == "bypass");
+        // Only the person can let a command out, in `bypass` too.
+        let came_out = ask(&[outside("touch vendor/yes"), outside("sh change.sh")]).await;
+        assert_eq!(came_out.iter().map(|result| came(result)).collect::<Vec<_>>(), [Asked, Asked], "{mode}");
+        assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{mode}");
         talk.finish().await;
     }
 }
