@@ -171,16 +171,28 @@ pub fn choices(name: &str) -> &'static [(&'static str, &'static str)] {
             ("max", "As long as it takes"),
         ],
         Some("mode") => &[
-            ("default", "Asks before it writes, runs or reaches the network"),
-            ("accept-edits", "Edits inside the project go through, the rest asks"),
-            ("plan", "Reads and thinks, and ends with a plan"),
-            ("auto", "Works in the sandbox by itself, asks to leave it"),
-            ("dont-ask", "Runs what your rules allow, and refuses the rest"),
+            ("default", "Asks before edits, commands run sandboxed"),
+            ("accept-edits", "Edits the project, commands run sandboxed"),
+            ("plan", "Changes nothing, and ends with a plan"),
+            ("auto", "Works in the sandbox, asks to leave it"),
+            ("dont-ask", "Commands run sandboxed, edits need a rule"),
             // Shown only to who started with it. For anybody else the engine refuses it.
-            ("bypass", "Never asks, also not outside the sandbox"),
+            ("bypass", "Doesn't ask, even to leave the sandbox"),
         ],
         _ => &[],
     }
+}
+
+/// The same about a mode where commands have no sandbox around them: then most of them ask as well.
+pub fn without_sandbox(mode: &str) -> Option<&'static str> {
+    Some(match mode {
+        "default" => "Asks before edits and commands",
+        "accept-edits" | "auto" => "Edits the project, asks before commands",
+        "plan" => "Only reads, and ends with a plan",
+        "dont-ask" => "Only what your rules allow",
+        "bypass" => "Doesn't ask, and there is no sandbox",
+        _ => return None,
+    })
 }
 
 /// What a command line asks for.

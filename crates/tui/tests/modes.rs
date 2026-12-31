@@ -36,7 +36,7 @@ fn round(person: &mut Person, times: usize) -> Vec<PermissionMode> {
 fn full_access_is_there_for_who_started_with_it() {
     use PermissionMode::{AcceptEdits, Auto, Bypass, Default, Plan};
     let mut person = starts_with("bypass");
-    assert!(person.types("/mode ").contains("Full access   Never asks"), "{}", person.screen());
+    assert!(person.types("/mode ").contains("Full access    Doesn't ask"), "{}", person.screen());
     assert_eq!(person.screen().lines().filter(|line| line.contains("in use")).count(), 1);
     person.ctrl('u');
     assert_eq!(round(&mut person, 6), [Default, AcceptEdits, Plan, Auto, Bypass, Default]);
@@ -73,4 +73,31 @@ fn a_forbidden_mode_stays_forbidden() {
     assert!(!modes.contains(&PermissionMode::Bypass) && !modes.contains(&PermissionMode::Auto), "{modes:?}");
     let screen = person.types("/mode ");
     assert!(!screen.contains("Full access   ") && !screen.contains("Auto mode   "), "{screen}");
+}
+
+/// The words say what really happens, and that depends on whether commands have a sandbox. All of it can
+/// be read in a window of 80 columns.
+#[test]
+fn a_mode_says_what_it_does_with_commands() {
+    let mut person = starts_with("bypass");
+    person.size = (80, 24);
+    let with = person.types("/mode ");
+    for words in [
+        "Asks before edits, commands run sandboxed",
+        "Edits the project, commands run sandboxed",
+        "Changes nothing, and ends with a plan",
+        "Works in the sandbox, asks to leave it",
+        "Commands run sandboxed, edits need a rule",
+        "Doesn't ask, even to leave the sandbox",
+    ] {
+        assert!(with.contains(words), "{words}: {with}");
+    }
+    assert!(with.contains("leave the sandbox   in use"), "{with}");
+    person.ctrl('u');
+    person.app.set_sandbox(false);
+    let without = person.types("/mode ");
+    assert!(
+        !without.contains("sandboxed") && without.contains("Asks before edits and commands"),
+        "{without}"
+    );
 }

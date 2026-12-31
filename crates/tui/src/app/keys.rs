@@ -982,6 +982,8 @@ impl App {
             .map(|(value, detail)| match mode(value) {
                 // By the name that stands in the last line, and found by what is typed as well.
                 Some(name) => {
+                    let has_none = self.sandbox == Some(false);
+                    let detail = commands::without_sandbox(value).filter(|_| has_none).unwrap_or(detail);
                     Item { value: Some((*value).to_owned()), label: name.to_owned(), ..item(value, detail) }
                         .that_is(value)
                 }

@@ -326,7 +326,7 @@ async fn who_started_with_full_access_finds_the_way_back() {
         terminal.wait_for(&format!("▸▸ {mode} on")).unwrap();
     }
     terminal.type_text("/mode full").unwrap();
-    terminal.wait_for("Never asks").unwrap();
+    terminal.wait_for("Doesn't ask").unwrap();
     terminal.press(Key::Enter).unwrap();
     terminal.wait_for("▸▸ Full access on").unwrap();
 }
