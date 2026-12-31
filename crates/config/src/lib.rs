@@ -50,7 +50,7 @@ pub use config::{Config, Options, WriteError};
 pub use extension::*;
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
 pub use instructions::{
-    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses,
+    InstructionChange, InstructionFile, InstructionState, Instructions, Refuses, holds_login,
     render as render_instructions,
 };
 pub use jsonc::Edit;

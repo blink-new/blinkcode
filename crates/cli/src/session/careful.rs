@@ -3,6 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use blinkcode_api::Confinement;
+use blinkcode_config::holds_login;
 use blinkcode_engine::{PermissionCheck, Permissions, Verdict};
 use blinkcode_protocol::{Access, PermissionMode, RuleScope};
 
@@ -11,7 +12,11 @@ use super::walls::{Hold, Refused, Walls};
 /// What holds until the permission engine is part of the program. It knows no rules, so it lets
 /// only reads inside the project and commands in the sandbox through, and asks about the rest.
 pub struct CarefulPermissions {
+    /// Resolved once, by [`as_they_are`]. A command can put a link in the place of a folder later, so
+    /// what lies there is never asked for again.
     pub roots: Vec<PathBuf>,
+    /// Folders of skills and plugins that are on. Only to read, and no key or login in them.
+    pub readable: Vec<PathBuf>,
     /// Something that protects the person can't be honoured, so everything is asked about.
     pub cautious: bool,
     pub walls: Walls,
@@ -42,6 +47,11 @@ impl Permissions for CarefulPermissions {
             Access::None => allow("touches nothing"),
             Access::Read { paths } if paths.iter().all(|path| self.is_inside(path)) => {
                 allow("reads in the project")
+            }
+            Access::Read { paths }
+                if paths.iter().all(|path| self.is_inside(path) || self.is_of_a_skill(path)) =>
+            {
+                allow("reads what a skill brings")
             }
             Access::Write { paths }
                 if request.mode == PermissionMode::AcceptEdits
@@ -101,15 +111,38 @@ impl CarefulPermissions {
         Verdict::Ask { reason, suggested_rule: None, destructive: false, confinement }
     }
 
-    /// Follows links in the part of the path that exists, so a link can't lead outside.
     fn is_inside(&self, path: &Path) -> bool {
-        if path.components().any(|part| part == Component::ParentDir) {
-            return false;
-        }
-        let existing = path.ancestors().find(|part| part.symlink_metadata().is_ok());
-        let Some(real) = existing.and_then(|part| part.canonicalize().ok()) else { return false };
-        self.roots.iter().filter_map(|root| root.canonicalize().ok()).any(|root| real.starts_with(root))
+        real(path).is_some_and(|real| is_in(&self.roots, &real))
     }
+
+    fn is_of_a_skill(&self, path: &Path) -> bool {
+        // A search through a folder could show a file with keys in it, so only single files.
+        let is_plain = |real: &Path| !holds_login(real) && !real.is_dir();
+        real(path).is_some_and(|real| is_in(&self.readable, &real) && is_plain(&real))
+    }
+}
+
+/// The real folders at this moment. One that will be made later is taken from where it will be.
+pub fn as_they_are(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let resolved = |folder: PathBuf| {
+        let mut above = folder.ancestors();
+        let known = above.find_map(|part| Some((part.canonicalize().ok()?, part)));
+        let rest = known.and_then(|(real, part)| Some(real.join(folder.strip_prefix(part).ok()?)));
+        rest.unwrap_or(folder)
+    };
+    folders.into_iter().map(resolved).collect()
+}
+
+fn is_in(folders: &[PathBuf], real: &Path) -> bool {
+    folders.iter().any(|folder| real.starts_with(folder))
+}
+
+/// Follows links in the part of the path that exists, so a link can't lead outside.
+fn real(path: &Path) -> Option<PathBuf> {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    path.ancestors().find(|part| part.symlink_metadata().is_ok())?.canonicalize().ok()
 }
 
 /// Modes in which nothing leaves the sandbox, and nobody is asked whether it may.
@@ -145,7 +178,13 @@ mod tests {
     use serde_json::json;
 
     fn careful(root: &Path, walls: Walls, cautious: bool) -> CarefulPermissions {
-        CarefulPermissions { roots: vec![root.to_path_buf()], cautious, walls, commands_run_unasked: true }
+        CarefulPermissions {
+            roots: as_they_are(vec![root.into()]),
+            readable: Vec::new(),
+            cautious,
+            walls,
+            commands_run_unasked: true,
+        }
     }
 
     fn verdict(mode: PermissionMode, access: Access, root: &Path) -> bool {
@@ -157,6 +196,26 @@ mod tests {
         let input = json!({});
         let check = PermissionCheck { tool: "T", input: &input, access: &access, mode, cwd: root };
         matches!(permissions.check(&check), Verdict::Allow { .. })
+    }
+
+    /// On macOS the temporary folder is a link, and outputs are saved in a folder made on first use.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_comes_later_counts_and_a_link_in_its_place_does_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path().canonicalize().unwrap();
+        std::fs::create_dir(top.join("real")).unwrap();
+        std::os::unix::fs::symlink(top.join("real"), top.join("link")).unwrap();
+        let later = top.join("link/later");
+        let roots = as_they_are(vec![later.clone()]);
+        assert_eq!(roots, [top.join("real/later")]);
+        let is_free = |path: &Path| real(path).is_some_and(|real| is_in(&roots, &real));
+        std::fs::create_dir(&later).unwrap();
+        std::fs::write(later.join("a"), "").unwrap();
+        assert!(is_free(&later.join("a")));
+        std::fs::rename(&later, top.join("real/moved")).unwrap();
+        std::os::unix::fs::symlink(top.join("real/moved"), &later).unwrap();
+        assert!(!is_free(&later.join("a")));
     }
 
     #[test]
