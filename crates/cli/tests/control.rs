@@ -290,3 +290,21 @@ async fn calls_and_refusals_are_events_that_name_each_other() {
     assert_eq!((&denied["call"]["name"], &again["tool_name"]), (&json!("Bash"), &json!("Bash")));
     assert_eq!(denied["reason"], again["reason"]);
 }
+
+/// A command that runs outside the sandbox and asks nobody comes from a person at a screen, never
+/// from a line another program wrote.
+#[tokio::test]
+async fn no_line_runs_a_command_of_the_person() {
+    for line in [
+        json!({"type": "run_own", "id": "1", "command": "touch made"}),
+        json!({"type": "run_own", "id": "1", "line": "touch made"}),
+        json!({"type": "RunOwn", "id": "1", "line": "touch made"}),
+    ] {
+        let stage = Stage::new([Reply::text("ok")]).await;
+        let args = [&STREAM[..], &["--permission-mode", "bypass"]].concat();
+        let ended = stage.run_with_stdin(&args, &format!("{line}\n{}\n", said("hi"))).await;
+        let said = format!("{}{}", ended.stdout, ended.stderr);
+        assert!(said.contains("is no command") && !said.contains("own_started"), "{said}");
+        assert!(!stage.project.path().join("made").exists());
+    }
+}
